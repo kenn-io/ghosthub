@@ -29,13 +29,10 @@ Each keeps its own panes, key bindings, and running programs. See
 [Sessions](sessions.md) for what Ghosthub discovers and which actions work for
 each backend.
 
-Native Windows SSH hosts are experimental and have extra requirements. See
+Connecting from macOS to a Windows host over SSH is experimental. See
 [Remote Hosts](remote-hosts.md#experimental-windows-hosts).
 
-Native Windows and Linux apps are in development in Rust and are not part of the
-macOS release. See the
-[Rust development guide](https://github.com/kenn-io/ghosthub/blob/main/docs/rust-port.md)
-for what they support today and how to build them.
+For the native apps, see [Windows and Linux previews](#windows-and-linux-previews).
 
 ## Install Ghosthub
 
@@ -111,6 +108,49 @@ source commit, since a nightly can lag behind `main`. Installing a nightly
 replaces the stable app and shares the same settings and saved state. Follow the
 enrollment instructions included with the test build before installing it.
 Website downloads and Homebrew stay on the stable channel.
+
+## Windows and Linux previews
+
+Preview archives are available for x64 and ARM64. Download a fresh archive
+when you want to update.
+
+1. Download the [preview index](https://dl.kenn.sh/channels/unstable/install-index-v1)
+   and open it in a text editor. Copy the address on its `manifest_url` line
+   into your browser to download the manifest.
+2. Open the manifest in a text editor and find `ghosthub` in the `packages`
+   list. Match your `os` (`windows` or `linux`) and `arch` (`amd64` for x64
+   or `arm64` for ARM64).
+3. Download the archive from the package's `url`. Its `sha256` field gives
+   the checksum you can use to verify the download.
+
+### Windows
+
+1. Choose **Extract All** on the ZIP file. Open `ghosthub.exe` from the
+   extracted folder with `ghostty-vt.dll` beside it. The preview executable
+   is unsigned, so Windows may show a publisher warning.
+2. Set up a WSL 2 distribution for local sessions and SSH connections. Run
+   `wsl --list --verbose` in PowerShell to see your distributions and their
+   WSL versions. [Microsoft's WSL setup guide](https://learn.microsoft.com/en-us/windows/wsl/install)
+   covers installation and setup.
+3. Install tmux 3.2 or newer inside the distribution you use with Ghosthub.
+   For remote hosts, install OpenSSH in the same distribution and use its SSH
+   configuration. On Ubuntu or Debian, run `sudo apt install tmux openssh-client`.
+
+### Linux
+
+1. Use a Linux desktop with glibc 2.31 or newer and a Vulkan-capable graphics
+   driver. On Debian or Ubuntu, install `libxkbcommon-x11-0` if the loader
+   reports that `libxkbcommon-x11.so.0` is missing.
+2. Extract the `.tar.gz` archive and run `./ghosthub` from the extracted
+   folder. Install tmux 3.2 or newer for local tmux sessions.
+
+To try a tmux session, run `tmux new-session -d -s preview` in the Linux
+terminal, or inside your WSL distribution on Windows. Open **preview**
+under **Local** on Linux or **WSL** on Windows. Closing Ghosthub leaves
+the session running.
+
+See the [Rust development guide](https://github.com/kenn-io/ghosthub/blob/main/docs/rust-port.md)
+for the current capabilities and source build instructions.
 
 ## What to do next
 
