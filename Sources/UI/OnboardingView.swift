@@ -9,6 +9,7 @@ struct OnboardingView: View {
     let finish: () -> Void
 
     @State private var autoInstallAgentHooks: Bool
+    @State private var continueInterruptedAgents: Bool
 
     init(
         settingsStore: SettingsStore,
@@ -23,6 +24,9 @@ struct OnboardingView: View {
             initialValue: settingsStore.onboardingCompleted
                 ? settingsStore.autoInstallAgentHooks
                 : true
+        )
+        _continueInterruptedAgents = State(
+            initialValue: settingsStore.continueInterruptedAgents
         )
     }
 
@@ -57,6 +61,21 @@ struct OnboardingView: View {
                 .foregroundStyle(.secondary)
             }
 
+            step("After a Restart", systemImage: "arrow.clockwise") {
+                Toggle(
+                    "Continue interrupted agents after a restart",
+                    isOn: $continueInterruptedAgents
+                )
+                .accessibilityIdentifier("onboarding-continue-interrupted-agents")
+                Text(
+                    "When Ghosthub restores a saved tmux session, an agent that"
+                        + " was mid-turn gets a prompt to check its work and"
+                        + " continue. Claude Code needs agent hooks."
+                )
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+            }
+
             HStack {
                 Spacer()
                 Button("Add a Host\u{2026}") {
@@ -78,6 +97,7 @@ struct OnboardingView: View {
 
     private func apply() {
         settingsStore.setAutoInstallAgentHooks(autoInstallAgentHooks)
+        settingsStore.setContinueInterruptedAgents(continueInterruptedAgents)
         settingsStore.setOnboardingCompleted(true)
     }
 
