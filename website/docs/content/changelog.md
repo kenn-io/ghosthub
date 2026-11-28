@@ -35,8 +35,8 @@ docs-only changes are left out.
   and panes and resume the Claude Code, Codex, and Antigravity CLI (`agy`)
   conversations inside it, or restore all of them from the host's **+** menu.
 - Agents a reboot stopped mid-turn can carry on by themselves. Turn on
-  **Continue interrupted agents after a restart** in **Settings → Agents**, and
-  restored Claude Code and Codex sessions get a prompt to check their work and
+  **Continue interrupted agents after a restart** in **Settings → Agents** or on
+  the welcome sheet, and restored Claude Code and Codex sessions get a prompt to check their work and
   continue. Saved rows show which sessions were **interrupted**, and **Restore
   and Continue** in a row's **⋯** menu continues them once.
   See [Restore sessions after a reboot](sessions.md#restore-sessions-after-a-reboot).

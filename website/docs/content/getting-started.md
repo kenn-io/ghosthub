@@ -71,10 +71,10 @@ brew install zellij
 
 ## First launch
 
-The first time Ghosthub opens, a welcome sheet helps you set up hosts and
-agent hooks.
+The first time Ghosthub opens, a welcome sheet helps you set up hosts, agent
+hooks, and what happens to agents after a restart.
 
-![Ghosthub welcome sheet with the automatic agent hooks setting checked, and Add a Host and Get Started buttons](/docs/assets/guide-welcome.png)
+![Ghosthub welcome sheet with the automatic agent hooks setting checked, the continue interrupted agents setting, and Add a Host and Get Started buttons](/docs/assets/guide-welcome.png)
 
 ### Hosts
 
@@ -107,14 +107,24 @@ Uncheck it to leave agent settings unchanged. Windows hosts are never set up
 automatically. Codex asks you to trust new hooks: run `/hooks` once in Codex
 on each host.
 
+### After a restart
+
+A reboot can stop an agent in the middle of a turn. Check **Continue
+interrupted agents after a restart** to have each such agent pick up on its
+own when Ghosthub restores its tmux session: it gets a prompt to check its work
+and continue. The setting is off unless you check it. See
+[Continue interrupted agents](sessions.md#continue-interrupted-agents).
+
 ### Change it later
 
 - **Settings → Agents → Agent Hooks** turns automatic hooks on or off, lists
   each host's hooks, and installs them on every host at once. See
   [Agents waiting for you](sessions.md#agents-waiting-for-you).
+- **Settings → Agents → After a Restart** turns continuing interrupted agents
+  on or off.
 - **Show Welcome** in the Command Palette reopens the welcome sheet.
-- Closing the sheet with Escape keeps automatic hooks off and does not show
-  the sheet again.
+- Closing the sheet with Escape leaves both settings off and does not show the
+  sheet again.
 
 ### If you used Ghosthub before
 
