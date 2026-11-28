@@ -657,9 +657,9 @@ public struct SettingsView: View {
                 )
 
                 Text(
-                    "When Ghosthub restores a saved tmux session, an agent that"
-                        + " was mid-turn resumes with a prompt to check its work"
-                        + " and continue. Claude Code needs agent hooks."
+                    "Agents that were mid-turn get a prompt to check their work and"
+                        + " continue. Worktree and directory sessions don't"
+                        + " continue. Claude Code needs agent hooks."
                 )
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)

@@ -549,8 +549,10 @@ become restorable:
   mid-turn when the server stopped. Their rows read **interrupted** instead of
   **saved**. The off-by-default setting **Continue interrupted agents after a
   restart** (`SettingsStore.continueInterruptedAgents`) adds `--continue` to
-  every restore, including a window restoring its own session; kwt then resumes
-  only those panes with a fixed prompt to check their work and continue. With
+  every `kwt session restore`, including a window restoring its own session; kwt
+  then resumes only those panes with a fixed prompt to check their work and
+  continue. Worktree and directory sessions restore through `kwt open`, which
+  has no `--continue`, so they never continue. With
   the setting off, **Restore and Continue** on an interrupted row's menu passes
   `--continue` once. A continue request that joins another window's restore
   without `--continue` does not restore again (that would tear down the panes

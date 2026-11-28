@@ -36,7 +36,8 @@ docs-only changes are left out.
   conversations inside it, or restore all of them from the host's **+** menu.
 - Agents a reboot stopped mid-turn can carry on by themselves. Turn on
   **Continue interrupted agents after a restart** in **Settings → Agents** or on
-  the welcome sheet, and restored Claude Code and Codex sessions get a prompt to check their work and
+  the welcome sheet, and restored Claude Code and Codex agents get a prompt to
+  check their work and continue. Worktree and directory sessions don't
   continue. Saved rows show which sessions were **interrupted**, and **Restore
   and Continue** in a row's **⋯** menu continues them once.
   See [Restore sessions after a reboot](sessions.md#restore-sessions-after-a-reboot).

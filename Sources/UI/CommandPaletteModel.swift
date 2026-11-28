@@ -460,7 +460,7 @@ public enum CommandPaletteModel {
             subtitle: enabled
                 ? "Restored agents that were mid-turn wait for your next prompt."
                 : "Restored agents that were mid-turn get a prompt to check their"
-                + " work and continue.",
+                + " work and continue, except in worktree and directory sessions.",
             keywords: [
                 "continue", "interrupted", "agents", "restart", "reboot",
                 "restore", "resume", "claude", "codex", "settings",
