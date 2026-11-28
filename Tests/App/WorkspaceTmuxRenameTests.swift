@@ -1,4 +1,5 @@
 import Foundation
+import GhosthubTestSupport
 import GhosthubTmux
 @testable import GhosthubUI
 import GhosthubWorkspace
@@ -15,7 +16,7 @@ extension WorkspaceTmuxDiscoveryTests {
         let renames = LockedValue<[(String, String, TmuxSessionIdentity)]>([])
         let store = SceneTmuxSurfaceStoreStub()
         let defaults = try #require(UserDefaults(
-            suiteName: "ghosthub-rename-\(UUID().uuidString)"
+            suiteName: testDefaultsSuite()
         ))
         defaults.set(
             [

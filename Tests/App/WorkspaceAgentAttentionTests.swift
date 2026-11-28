@@ -1,4 +1,5 @@
 import Foundation
+import GhosthubTestSupport
 import GhosthubTmux
 @testable import GhosthubUI
 import GhosthubWorkspace
@@ -254,7 +255,7 @@ private struct AttentionFixture {
         let environment = try setupStandardEnvironment()
         hostID = environment.host.id
         defaults = try #require(UserDefaults(
-            suiteName: "ghosthub-agent-attention-\(UUID().uuidString)"
+            suiteName: testDefaultsSuite()
         ))
         let clientSessionIDs = clientSessionIDs
         let launchCommands = store.launchCommands

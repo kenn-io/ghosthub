@@ -226,7 +226,7 @@ final class FlagStoreFixture {
     private let suite: String
 
     init() throws {
-        suite = "worktree-flags-tests.\(UUID().uuidString)"
+        suite = testDefaultsSuite()
         defaults = try #require(UserDefaults(suiteName: suite))
     }
 

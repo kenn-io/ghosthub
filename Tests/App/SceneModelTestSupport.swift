@@ -562,7 +562,7 @@ func makeModel(
     tmuxSessionRenameCoordinator: TmuxSessionRenameCoordinator =
         TmuxSessionRenameCoordinator(),
     sidebarOrderDefaults: UserDefaults = UserDefaults(
-        suiteName: "ghosthub-tests-\(UUID().uuidString)"
+        suiteName: testDefaultsSuite()
     )!,
     sshHostProbeRunner: @escaping
     WorkspaceSceneModel.SSHHostProbeRunner = { _, _, _ in

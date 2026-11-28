@@ -2,6 +2,7 @@ import AppKit
 import GhosthubSettings
 import GhosthubTerminalSupport
 @testable import GhosthubUI
+import GhosthubTestSupport
 import GhosthubWorkspace
 import SwiftUI
 import XCTest
@@ -17,7 +18,7 @@ final class SettingsViewTests: XCTestCase {
             at: tempRoot,
             withIntermediateDirectories: true
         )
-        let suiteName = "ghosthub.settings.view.\(UUID().uuidString)"
+        let suiteName = testDefaultsSuite()
         let defaults = UserDefaults(suiteName: suiteName)!
         let store = SettingsStore(
             configPipeline: LibghosttyConfigPipeline(

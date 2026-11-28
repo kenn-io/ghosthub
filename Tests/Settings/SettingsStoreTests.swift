@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import GhosthubTestSupport
 import Testing
 @testable import GhosthubTerminalSupport
 @testable import GhosthubSettings
@@ -25,7 +26,7 @@ final class SettingsStoreTests {
             .appendingPathComponent("ghosthub", isDirectory: true)
         paths = LibghosttyConfigPaths(configDirectory: configDir)
 
-        suiteName = "ghosthub.settings.tests.\(UUID().uuidString)"
+        suiteName = testDefaultsSuite()
         defaults = try #require(
             UserDefaults(suiteName: suiteName)
         )
