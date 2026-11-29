@@ -68,8 +68,8 @@ struct OnboardingView: View {
                 )
                 .accessibilityIdentifier("onboarding-continue-interrupted-agents")
                 Text(
-                    "When Ghosthub restores a saved tmux session, an agent that"
-                        + " was mid-turn gets a prompt to check its work and"
+                    "Agents that were mid-turn get a prompt to check their work and"
+                        + " continue. Worktree and directory sessions don't"
                         + " continue. Claude Code needs agent hooks."
                 )
                 .font(.system(size: 12))
