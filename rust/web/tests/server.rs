@@ -1232,6 +1232,63 @@ fn continuous_activity_does_not_starve_the_scene_deadline_check() {
     }
 }
 
+/// A server-initiated close completes the WebSocket closing handshake while
+/// client frames are still in flight. Dropping the TCP socket with unread data
+/// in its receive buffer emits a TCP RST that resets the peer and can discard
+/// the server's close frame before the client reads it.
+#[test]
+fn server_close_drains_in_flight_client_frames_without_resetting_the_peer() {
+    let server = Server::start().expect("start server");
+    let mut socket = attach_shell(&server);
+    await_echo(&mut socket, "close-handshake-ready");
+
+    // Trigger a server-initiated POLICY close, then immediately pipeline a
+    // ping behind it. This mirrors a viewer whose keepalive or input is in
+    // flight during teardown before it observes the close frame.
+    socket
+        .send(Message::Text("{not json".into()))
+        .expect("send invalid resize");
+    socket
+        .send(Message::Ping(b"in-flight-1".to_vec().into()))
+        .expect("send in-flight ping during teardown");
+
+    // Wait without consuming the client receive buffer until the server's
+    // Close frame arrives. That confirms teardown completed and the server
+    // entered its close path.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut peek_buf = vec![0_u8; 64 * 1024];
+    loop {
+        assert!(
+            Instant::now() < deadline,
+            "server close frame never arrived in receive buffer"
+        );
+        let n = socket.get_ref().peek(&mut peek_buf).expect("peek socket");
+        assert!(n > 0, "server closed TCP before sending Close frame");
+        if contains(&peek_buf[..n], b"invalid resize") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    // The server keeps the socket open and drains in-flight frames until our
+    // Close reply or EOF arrives, so further writes before we consume the
+    // buffered Close frame succeed without hitting TCP RST.
+    for index in 0_u8..5 {
+        socket
+            .send(Message::Ping(vec![index].into()))
+            .expect("server must not reset the peer before the close handshake completes");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    expect_policy_close(&mut socket, "invalid resize");
+    // Flushing our automatic Close reply lets the server finish the closing
+    // handshake and close TCP cleanly.
+    match socket.read() {
+        Err(tungstenite::Error::ConnectionClosed) => {}
+        other => panic!("expected clean close after Close reply, got {other:?}"),
+    }
+}
+
 /// Input typed by a viewer queued behind the serialization lock is
 /// buffered and replayed into its shell once the lock frees, so a
 /// reconnecting viewer loses no keystrokes while it waits.
@@ -1304,6 +1361,86 @@ fn a_queued_attachments_invalid_resize_closes_with_policy() {
         .send(Message::Text("{not json".into()))
         .expect("send malformed control while queued");
     expect_policy_close(&mut second, "invalid resize");
+}
+
+/// A queued attachment rejected before acquiring the scene lock drops its
+/// pending lock request before running the closing handshake. If it kept its
+/// queue position during the five-second close grace period, a later viewer in
+/// the same scene would stall until the rejected viewer timed out.
+#[test]
+fn a_rejected_queued_attachment_does_not_stall_a_later_viewer() {
+    let server = Server::start().expect("start server");
+    let scene = establish_scene(&server);
+    let mut first = attach_shell_in_scene(&server, &scene);
+    await_echo(&mut first, "first-live");
+
+    // Queue `rejected`, then `third`, behind `first` in deterministic FIFO
+    // order. A ping/pong round-trip on each proves its handler is already
+    // inside the lock-wait select loop and registered in the mutex queue.
+    let mut rejected = attach_shell_in_scene(&server, &scene);
+    rejected
+        .send(Message::Ping(b"q1".to_vec().into()))
+        .expect("ping rejected");
+    assert!(
+        matches!(rejected.read().expect("pong rejected"), Message::Pong(_)),
+        "expected pong from queued rejected viewer"
+    );
+
+    let mut third = attach_shell_in_scene(&server, &scene);
+    third
+        .send(Message::Ping(b"q2".to_vec().into()))
+        .expect("ping third");
+    assert!(
+        matches!(third.read().expect("pong third"), Message::Pong(_)),
+        "expected pong from queued third viewer"
+    );
+
+    // Reject `rejected` without reading its Close frame or dropping it, so
+    // its server handler sits in the closing handshake waiting for a reply.
+    rejected
+        .send(Message::Text("{not json".into()))
+        .expect("send invalid resize on queued viewer");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut peek_buf = vec![0_u8; 64 * 1024];
+    loop {
+        assert!(
+            Instant::now() < deadline,
+            "rejected queued viewer never received close frame"
+        );
+        let n = rejected
+            .get_ref()
+            .peek(&mut peek_buf)
+            .expect("peek rejected");
+        assert!(n > 0, "server closed rejected viewer before Close frame");
+        if contains(&peek_buf[..n], b"invalid resize") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    // Release `first`. `third` must spawn its shell while `rejected` is still
+    // inside its closing handshake, not after `rejected` times out.
+    drop(first);
+    let deadline = Instant::now() + Duration::from_mins(1);
+    loop {
+        assert!(Instant::now() < deadline, "third shell never started");
+        match third.read().expect("third shell output") {
+            Message::Binary(_) => break,
+            Message::Ping(_) | Message::Pong(_) => {}
+            other => panic!("expected binary output, got {other:?}"),
+        }
+    }
+
+    // Proves `third` acquired the lock while `rejected`'s closing handshake
+    // was still active: if `third` had waited for `rejected` to time out and
+    // drop its socket, writing to `rejected` now would fail with a reset.
+    for index in 0_u8..5 {
+        rejected
+            .send(Message::Ping(vec![index].into()))
+            .expect("rejected viewer's closing handshake should still be open");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    expect_policy_close(&mut rejected, "invalid resize");
 }
 
 /// A viewer that stops reading must not hold the per-instance attachment
