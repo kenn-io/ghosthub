@@ -965,26 +965,6 @@ extension XCTestCase {
         }
         XCTFail("Timed out waiting for condition", file: file, line: line)
     }
-
-    @MainActor
-    func waitUntilAsync(
-        timeout: TimeInterval = 5.0,
-        file: StaticString = #filePath,
-        line: UInt = #line,
-        condition: @escaping @Sendable () async -> Bool
-    ) async {
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            if await condition() {
-                return
-            }
-            try? await Task.sleep(for: .milliseconds(20))
-        }
-        XCTFail(
-            "Timed out waiting for async condition",
-            file: file, line: line
-        )
-    }
 }
 
 // MARK: - View Hosting Helpers
@@ -999,59 +979,4 @@ func hostView(
     hostingView.layoutSubtreeIfNeeded()
     RunLoop.main.run(until: Date().addingTimeInterval(0.2))
     return hostingView
-}
-
-@MainActor
-func hostWindow(
-    rootView: AnyView,
-    size: CGSize = CGSize(width: 960, height: 640)
-) -> NSWindow {
-    let hostingView = hostView(rootView: rootView, size: size)
-    let window = NSWindow(
-        contentRect: NSRect(origin: .zero, size: size),
-        styleMask: [.titled, .closable, .resizable],
-        backing: .buffered,
-        defer: false
-    )
-    window.contentView = hostingView
-    window.makeKeyAndOrderFront(nil)
-    window.displayIfNeeded()
-    RunLoop.main.run(until: Date().addingTimeInterval(0.2))
-    return window
-}
-
-// MARK: - View Hierarchy Traversal
-
-@MainActor
-func descendants(
-    of view: NSView
-) -> [NSView] {
-    [view] + view.subviews.flatMap(descendants(of:))
-}
-
-@MainActor
-func buttons(
-    in view: NSView
-) -> [NSButton] {
-    descendants(of: view).compactMap { $0 as? NSButton }
-}
-
-@MainActor
-func button(
-    accessibilityIdentifier identifier: String,
-    in view: NSView
-) -> NSButton? {
-    if let button = buttons(in: view)
-        .first(where: { $0.accessibilityIdentifier() == identifier }) {
-        return button
-    }
-    guard let identifiedView = descendants(of: view).first(
-        where: { $0.accessibilityIdentifier() == identifier }
-    ) else {
-        return nil
-    }
-    if let button = identifiedView as? NSButton {
-        return button
-    }
-    return descendants(of: identifiedView).compactMap { $0 as? NSButton }.first
 }

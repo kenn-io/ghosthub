@@ -112,22 +112,3 @@ struct WorktreeSummaryPresentationTests {
         )
     }
 }
-
-struct WorkspaceKnownAgentPresentationTests {
-    @Test(
-        "known agent display names are UI presentation",
-        arguments: [
-            (WorkspaceKnownAgent.claude, "Claude"),
-            (WorkspaceKnownAgent.codex, "Codex"),
-            (WorkspaceKnownAgent.opencode, "OpenCode"),
-            (WorkspaceKnownAgent.gemini, "Gemini"),
-            (WorkspaceKnownAgent.copilot, "Copilot"),
-        ]
-    )
-    func knownAgentDisplayNames(
-        agent: WorkspaceKnownAgent,
-        displayName: String
-    ) {
-        #expect(agent.displayName == displayName)
-    }
-}

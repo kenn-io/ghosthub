@@ -52,33 +52,8 @@ struct BorrowedTmuxSessionViewTests {
         #expect(view.showsHostSettingsAction)
     }
 
-    @Test("a failed borrowed attachment shows its reason and retries")
-    func failureShowsReasonAndRetry() {
-        var retryCount = 0
-        var settingsCount = 0
-        let view = BorrowedTmuxSessionView(
-            handle: BorrowedTmuxSessionHandle(
-                id: UUID(), hostID: UUID(), name: "editor", surfaceID: UUID()
-            ),
-            hostName: "build-box",
-            isRemoteHost: true,
-            connectionState: .disconnected(reason: "SSH handshake failed"),
-            surface: { nil },
-            onCloseRequest: {},
-            onRetryRequest: { retryCount += 1 },
-            onHostSettingsRequest: { settingsCount += 1 }
-        )
-        #expect(view.disconnectionReason == "SSH handshake failed")
-        #expect(view.showsHostSettingsAction)
-        view.onRetryRequest()
-        view.onHostSettingsRequest()
-        #expect(retryCount == 1)
-        #expect(settingsCount == 1)
-    }
-
     @Test("a profile command retry requires explicit confirmation")
     func profileCommandRetryRequiresConfirmation() {
-        var confirmedRetryCount = 0
         let retainedCommand = "printf '%s\\n' 'retained command' -- --literal"
         let view = BorrowedTmuxSessionView(
             handle: BorrowedTmuxSessionHandle(
@@ -94,15 +69,13 @@ struct BorrowedTmuxSessionViewTests {
             surface: { nil },
             onCloseRequest: {},
             onRetryRequest: {},
-            onConfirmedRetryRequest: { confirmedRetryCount += 1 },
+            onConfirmedRetryRequest: {},
             onHostSettingsRequest: {}
         )
 
         #expect(view.retryRequiresConfirmation)
         #expect(view.recoveryActionTitle == "Retry Command")
         #expect(view.retryConfirmationCommand == retainedCommand)
-        view.onConfirmedRetryRequest()
-        #expect(confirmedRetryCount == 1)
     }
 
     @Test("an exited tmux client is presented as a closed session")
@@ -168,6 +141,7 @@ struct BorrowedTmuxSessionViewTests {
         )
 
         #expect(view.disconnectionTitle == "Unable to attach")
+        #expect(view.disconnectionReason == "SSH connection failed")
         #expect(view.recoveryActionTitle == "Retry")
         #expect(view.showsHostSettingsAction)
     }

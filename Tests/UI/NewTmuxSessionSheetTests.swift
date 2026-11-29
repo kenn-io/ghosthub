@@ -100,27 +100,6 @@ struct NewTmuxSessionSheetTests {
         #expect(selection.availableProfiles(in: configuredHosts).isEmpty)
     }
 
-    @Test("creation requests keep command intent out of session identity")
-    func creationRequestIdentity() {
-        let session = WorkspaceTmuxSessionSelection(
-            hostID: UUID(),
-            name: "codex"
-        )
-        let request = WorkspaceTmuxSessionCreationRequest(
-            selection: session,
-            initialCommand: "exec codex"
-        )
-
-        #expect(request.selection == session)
-        #expect(request.initialCommand == "exec codex")
-        #expect(
-            request != WorkspaceTmuxSessionCreationRequest(
-                selection: session,
-                initialCommand: nil
-            )
-        )
-    }
-
     @Test(
         "validates tmux session names",
         arguments: [

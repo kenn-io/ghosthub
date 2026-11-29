@@ -111,20 +111,6 @@ func makeIsolatedSurfacePipeline(windowVsync: Bool = false) -> (LibghosttyConfig
     return (pipeline, tempRoot)
 }
 
-func withIsolatedPipeline<T>(
-    _ block: (LibghosttyConfigPipeline, URL) throws -> T
-) throws -> T {
-    try withTemporaryDirectory { tempRoot in
-        let configDirectory = tempRoot
-            .appendingPathComponent(".config", isDirectory: true)
-            .appendingPathComponent("ghosthub", isDirectory: true)
-        let pipeline = LibghosttyConfigPipeline(
-            paths: .init(configDirectory: configDirectory)
-        )
-        return try block(pipeline, tempRoot)
-    }
-}
-
 // MARK: - Model Fixtures
 
 extension WorkspaceSnapshot {

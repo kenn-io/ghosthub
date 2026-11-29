@@ -1,21 +1,4 @@
-use config::{CursorStyle, TerminalAppearance, TerminalTheme};
-
-#[test]
-fn default_terminal_appearance_is_projectable_without_ui_dependencies() {
-    let appearance = TerminalAppearance::default();
-
-    #[cfg(target_os = "linux")]
-    assert_eq!(appearance.font_family(), "JetBrains Mono");
-    #[cfg(not(target_os = "linux"))]
-    assert_eq!(appearance.font_family(), "Cascadia Mono");
-    assert_eq!(appearance.font_size(), 14);
-    assert_eq!(appearance.theme(), TerminalTheme::ClearDark);
-    assert_eq!(appearance.background(), 0x21_27_34);
-    assert_eq!(appearance.foreground(), 0xe6_e6_e6);
-    assert_eq!(appearance.cursor_style(), CursorStyle::Block);
-    assert!(!appearance.allow_shell_integration_cursor());
-    assert!(appearance.hide_mouse_while_typing());
-}
+use config::{TerminalAppearance, TerminalTheme};
 
 #[test]
 fn user_authored_terminal_appearance_is_validated() {

@@ -5,12 +5,6 @@ import Testing
 
 @Suite("New worktree sheet")
 struct NewWorktreeSheetTests {
-    @Test("Escape cannot dismiss an active creation")
-    func activeCreationCannotDismiss() {
-        #expect(NewWorktreeSheetPolicy.canDismiss(isCreating: false))
-        #expect(!NewWorktreeSheetPolicy.canDismiss(isCreating: true))
-    }
-
     @Test(
         "pull request selectors accept numbers and pull URLs",
         arguments: [

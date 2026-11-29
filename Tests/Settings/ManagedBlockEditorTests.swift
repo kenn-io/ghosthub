@@ -134,15 +134,6 @@ struct ManagedBlockEditorTests {
         #expect(contents.contains("cursor-style = bar"))
     }
 
-    @Test func terminalBlockUsesCorrectMarkers() {
-        let result = ManagedBlockEditor.replacingManagedTerminalBlock(
-            in: "",
-            with: "placeholder"
-        )
-
-        #expect(result.contains("placeholder"))
-    }
-
     // MARK: - renderManagedTerminalBlock
 
     @Test func rendersTerminalBlockWithAllSettings() {

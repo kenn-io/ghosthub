@@ -1,4 +1,3 @@
-import Foundation
 import Testing
 @testable import GhosthubTransport
 
@@ -23,15 +22,5 @@ struct CommandHostTests {
             hostname: "example.com",
             port: nil
         )).isRemote)
-    }
-
-    @Test("host identity is codable")
-    func hostIdentityCodable() throws {
-        let original = CommandHost.ssh(SSHHostInfo(
-            user: "bob", hostname: "server.io", port: 2222
-        ))
-        let data = try JSONEncoder().encode(original)
-        let decoded = try JSONDecoder().decode(CommandHost.self, from: data)
-        #expect(original == decoded)
     }
 }

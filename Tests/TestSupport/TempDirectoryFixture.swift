@@ -94,12 +94,3 @@ public final class TempDirectoryFixture {
         return dirURL
     }
 }
-
-public func withTemporaryDirectory<T>(
-    perform body: (URL) throws -> T
-) throws -> T {
-    let fixture = try TempDirectoryFixture()
-    return try withExtendedLifetime(fixture) {
-        try body(fixture.url)
-    }
-}

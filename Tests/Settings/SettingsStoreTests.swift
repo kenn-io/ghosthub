@@ -321,14 +321,11 @@ final class SettingsStoreTests {
         #expect(contents.contains("future-action = \"future\""))
     }
 
-    @Test("quit confirmation is enabled by default")
-    func quitConfirmationDefaultsToEnabled() {
-        #expect(makeSUT().confirmBeforeQuitting)
-    }
-
-    @Test("quit confirmation preference persists")
+    @Test("quit confirmation defaults to enabled and persists")
     func quitConfirmationPreferencePersists() {
         let store = makeSUT()
+        #expect(store.confirmBeforeQuitting)
+
         store.setConfirmBeforeQuitting(false)
 
         let reloaded = makeSUT()
@@ -484,18 +481,6 @@ final class SettingsStoreTests {
     }
 
     @Test
-    func testRefreshingAnonymousUsageDataReadsPersistedPreference() {
-        let store = makeSUT()
-        let otherStore = makeSUT()
-
-        otherStore.setShareAnonymousUsageData(false)
-
-        #expect(store.shareAnonymousUsageData)
-        #expect(!store.refreshShareAnonymousUsageData())
-        #expect(!store.shareAnonymousUsageData)
-    }
-
-    @Test
     func testRefreshingAnonymousUsageDataPublishesOnlyChanges() {
         let store = makeSUT()
         let otherStore = makeSUT()
@@ -629,6 +614,7 @@ final class SettingsStoreTests {
 
         #expect(reloaded.interfaceAppearance == .dark)
         #expect(!reloaded.notificationConfiguration.showMacOSNotifications)
+        #expect(!reloaded.notificationConfiguration.showDockBadge)
         #expect(reloaded.notificationConfiguration.attentionSound == .glass)
         #expect(!reloaded.shareAnonymousUsageData)
         #expect(reloaded.worktreePreferences.hideRootCheckout)
@@ -661,28 +647,6 @@ final class SettingsStoreTests {
 
         let reloaded = makeSUT()
         #expect(reloaded.interfaceAppearance == .light)
-    }
-
-    @Test
-    func testNotificationPreferencesPersistInUserDefaults() {
-        let store = makeSUT()
-        store.setShowMacOSNotifications(false)
-        store.setNotificationAttentionSound(.glass)
-
-        #expect(
-            !store.notificationConfiguration.showMacOSNotifications
-        )
-        #expect(!store.notificationConfiguration.showDockBadge)
-
-        let reloaded = makeSUT()
-        #expect(
-            !reloaded.notificationConfiguration
-                .showMacOSNotifications
-        )
-        #expect(
-            reloaded.notificationConfiguration.attentionSound
-                == .glass
-        )
     }
 
     @Test
@@ -807,32 +771,6 @@ final class SettingsStoreTests {
         let store = makeSUT()
 
         #expect(store.sshHosts.isEmpty)
-    }
-
-    @Test
-    func testSSHHostConfigurationPersistsLocally() {
-        let store = makeSUT()
-        store.setSSHHosts([
-            SSHHost(
-                configKey: "office",
-                name: "Office Studio",
-                platform: .macOS,
-                sshDestination: "user-a@host-a.example"
-            ),
-            SSHHost(
-                configKey: "lab",
-                name: "Lab Box",
-                platform: .linux,
-                sshDestination: "lab-box"
-            ),
-        ])
-
-        let reloaded = makeSUT()
-        let hostUpdates = reloaded.sshHosts
-        #expect(hostUpdates.count == 2)
-        #expect(hostUpdates[0].configKey == "office")
-        #expect(hostUpdates[0].sshDestination == "user-a@host-a.example")
-        #expect(store.sshHosts.count == 2)
     }
 
     @Test

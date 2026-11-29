@@ -173,7 +173,7 @@ struct ConfigHomeGhosthubHomeTests {
 struct StateHomeTests {
     @Test("resolved defaults to ~/.ghosthub")
     func resolvedDefaultsToDotGhosthubInHomeDirectory() {
-        #expect(StateHome.resolved() == ExpectedPaths.stateHome)
+        #expect(StateHome.resolved(environment: [:]) == ExpectedPaths.stateHome)
     }
 
     @Test("default worktrees directory lives under the state home")
@@ -206,12 +206,6 @@ struct StateHomeTests {
         ]
         let url = StateHome.resolved(environment: env)
         #expect(url.path == "/specific")
-    }
-
-    @Test("empty environment falls back to ~/.ghosthub")
-    func defaultsToHomeDotGhosthub() {
-        let url = StateHome.resolved(environment: [:])
-        #expect(url.path.hasSuffix(".ghosthub"))
     }
 
     @Test("empty GHOSTHUB_STATE_HOME is ignored")

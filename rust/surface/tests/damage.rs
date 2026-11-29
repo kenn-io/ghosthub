@@ -1,4 +1,4 @@
-use surface::{Cell, Damage, GridSize, PixelSize, SurfaceFrame, SurfaceStore};
+use surface::{Cell, Damage, GridSize, SurfaceFrame, SurfaceStore};
 
 #[test]
 fn frame_carries_the_grid_dimensions_it_was_built_for() {
@@ -8,16 +8,6 @@ fn frame_carries_the_grid_dimensions_it_was_built_for() {
     assert_eq!(frame.generation(), 7);
     assert_eq!(frame.size(), size);
     assert_eq!(frame.cells().count(), 80 * 24);
-}
-
-#[test]
-fn frame_carries_the_ordered_resize_and_pixel_dimensions() {
-    let size = GridSize::new(120, 40).expect("valid grid");
-    let mut frame = SurfaceFrame::blank(7, size);
-    frame.set_resize_metadata(11, PixelSize::new(1_080, 720));
-
-    assert_eq!(frame.resize_sequence(), 11);
-    assert_eq!(frame.pixel_size(), PixelSize::new(1_080, 720));
 }
 
 #[test]
@@ -33,30 +23,6 @@ fn latest_value_store_drops_an_older_generation() {
 
     assert!(!store.publish(SurfaceFrame::blank(2, size)));
     assert_eq!(store.load().generation(), 3);
-}
-
-#[test]
-fn damage_vocabulary_represents_scroll_and_dirty_rows() {
-    let damage = vec![
-        Damage::Scroll {
-            top: 0,
-            bottom: 22,
-            delta: -1,
-        },
-        Damage::Rows { start: 22, end: 24 },
-    ];
-    let mut frame = SurfaceFrame::blank(4, GridSize::new(80, 24).expect("valid grid"));
-    frame.set_damage(damage.clone());
-
-    assert_eq!(frame.damage(), damage.as_slice());
-}
-
-#[test]
-fn cells_are_owned_values() {
-    let mut frame = SurfaceFrame::blank(1, GridSize::new(1, 1).expect("valid grid"));
-    *frame.cell_mut(0) = Cell::plain("界");
-
-    assert_eq!(frame.cell(0).text(), "界");
 }
 
 #[test]

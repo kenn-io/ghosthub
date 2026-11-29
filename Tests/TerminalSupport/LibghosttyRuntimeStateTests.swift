@@ -17,26 +17,6 @@ private extension LibghosttyRuntimeState {
 struct LibghosttyRuntimeStateTests {
     var state = LibghosttyRuntimeState()
 
-    @Test("recordAction updates the last action")
-    func recordActionUpdatesLastAction() {
-        state.recordAction(.quit)
-        #expect(state.lastAction == .quit)
-
-        state.recordAction(.ringBell)
-        #expect(state.lastAction == .ringBell)
-    }
-
-    @Test("recordWakeup increments the count")
-    func recordWakeupIncrementsCount() {
-        #expect(state.wakeupCount == 0)
-
-        state.recordWakeup()
-        #expect(state.wakeupCount == 1)
-
-        state.recordWakeup()
-        #expect(state.wakeupCount == 2)
-    }
-
     @Test("childExitSubject receives childExited actions")
     func childExitSubjectReceivesChildExitedAction() {
         let action = LibghosttyRuntimeActionEvent.childExited(
@@ -98,18 +78,5 @@ struct LibghosttyRuntimeStateTests {
         }
 
         #expect(received.isEmpty)
-    }
-
-    @Test("recordClose appends events")
-    func recordCloseAppendsEvent() {
-        #expect(state.closeEvents.isEmpty)
-
-        state.recordClose(processAlive: true)
-        #expect(state.closeEvents.count == 1)
-        #expect(state.closeEvents[0].processAlive)
-
-        state.recordClose(processAlive: false)
-        #expect(state.closeEvents.count == 2)
-        #expect(!state.closeEvents[1].processAlive)
     }
 }

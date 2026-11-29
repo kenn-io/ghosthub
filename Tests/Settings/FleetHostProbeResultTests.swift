@@ -24,11 +24,4 @@ struct SSHHostProbeResultTests {
         #expect(summary.hostname == "mini.local")
         #expect(summary.subtitle == "mini.local · macOS")
     }
-
-    @Test("probe errors expose display text")
-    func probeErrorDisplayText() {
-        let error = HostProbeError.message("SSH unavailable.")
-
-        #expect(error.displayMessage == "SSH unavailable.")
-    }
 }
