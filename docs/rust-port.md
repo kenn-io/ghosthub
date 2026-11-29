@@ -31,8 +31,9 @@ rules live in [architecture.md](architecture.md) and
 ### Download a preview
 
 See [Windows and Linux previews](https://ghosthub.ai/docs/getting-started/#windows-and-linux-previews)
-for downloads, runtime requirements, and first launch. Preview archives follow
-a reviewed source pin, so changes on `main` can reach source builds first.
+for downloads, runtime requirements, and first launch. Preview installers and
+archives follow a reviewed source pin, so changes on `main` can reach source
+builds first.
 
 ## 1. Product and Dependency Boundary
 
