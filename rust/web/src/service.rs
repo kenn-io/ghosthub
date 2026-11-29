@@ -496,20 +496,10 @@ pub(crate) async fn close_websocket(
         code,
         reason: Utf8Bytes::from_static(reason),
     }));
-    let send_timeout = tokio::time::sleep(OUTBOUND_SEND_TIMEOUT);
-    tokio::pin!(send_timeout);
-    let sent = if *shutdown.borrow() {
-        tokio::select! {
-            result = socket.send(frame) => result.is_ok(),
-            () = &mut send_timeout => false,
-        }
-    } else {
-        tokio::select! {
-            result = socket.send(frame) => result.is_ok(),
-            () = stopped(shutdown) => false,
-            () = &mut send_timeout => false,
-        }
-    };
+    let sent = matches!(
+        tokio::time::timeout(OUTBOUND_SEND_TIMEOUT, socket.send(frame)).await,
+        Ok(Ok(()))
+    );
     if !sent {
         return;
     }

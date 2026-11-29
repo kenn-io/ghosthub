@@ -112,106 +112,76 @@ async fn attach_session(
     // waits for its own predecessor's teardown, but a different scene's
     // viewer is never blocked.
     let serial = scenes.serialization_lock(&scene_id);
-    let mut lock = std::pin::pin!(serial.lock());
     let mut queued_input: Vec<u8> = Vec::new();
-    // One persistent timer, not a fresh `sleep` per iteration: a
-    // per-iteration timer is dropped and restarted whenever another
-    // select branch fires, so a viewer that keeps the loop busy (steady
-    // input or pings) could otherwise hold an expired scene open forever.
-    let mut deadline_poll = tokio::time::interval(scene_deadline_poll);
-    deadline_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    deadline_poll.reset();
-    let serial_guard = loop {
-        tokio::select! {
-            // Biased: an uncontended lock wins immediately, so a prompt
-            // viewer's first input frames are never consumed by the wait.
-            biased;
-            guard = &mut lock => break guard,
-            () = stopped(&mut shutdown) => {
-                close_websocket(
-                    &mut socket,
-                    close_code::AWAY,
-                    "server shutting down",
-                    &mut shutdown,
-                )
-                .await;
-                return;
-            }
-            _ = deadline_poll.tick() => {
-                // A queued attachment whose scene expired while it waited
-                // for the lock closes instead of buffering input on a dead
-                // scene until its predecessor finally releases.
-                if !scenes.is_live(&scene_id, Instant::now()) {
-                    close_websocket(
-                        &mut socket,
-                        close_code::POLICY,
-                        "scene expired",
-                        &mut shutdown,
-                    )
-                    .await;
-                    return;
+    let lock_result = {
+        let mut lock = std::pin::pin!(serial.lock());
+        // One persistent timer, not a fresh `sleep` per iteration: a
+        // per-iteration timer is dropped and restarted whenever another
+        // select branch fires, so a viewer that keeps the loop busy (steady
+        // input or pings) could otherwise hold an expired scene open forever.
+        let mut deadline_poll = tokio::time::interval(scene_deadline_poll);
+        deadline_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        deadline_poll.reset();
+        loop {
+            tokio::select! {
+                // Biased: an uncontended lock wins immediately, so a prompt
+                // viewer's first input frames are never consumed by the wait.
+                biased;
+                guard = &mut lock => break Ok(guard),
+                () = stopped(&mut shutdown) => {
+                    break Err(Some((close_code::AWAY, "server shutting down")));
                 }
-            }
-            message = socket.recv() => match message {
-                Some(Ok(Message::Text(frame))) => {
-                    // A post-hello text frame is a resize control; enforce
-                    // it the same way whether the attachment is queued or
-                    // live, so a malformed or out-of-range frame is a
-                    // protocol violation here too, not silently dropped.
-                    let Some(resize) = parse_resize(&frame) else {
-                        close_websocket(
-                            &mut socket,
-                            close_code::POLICY,
-                            "invalid resize",
-                            &mut shutdown,
-                        )
-                        .await;
-                        return;
-                    };
-                    if !scenes.refresh(&scene_id, Instant::now()) {
-                        close_websocket(
-                            &mut socket,
-                            close_code::POLICY,
-                            "scene expired",
-                            &mut shutdown,
-                        )
-                        .await;
-                        return;
+                _ = deadline_poll.tick() => {
+                    // A queued attachment whose scene expired while it waited
+                    // for the lock closes instead of buffering input on a dead
+                    // scene until its predecessor finally releases.
+                    if !scenes.is_live(&scene_id, Instant::now()) {
+                        break Err(Some((close_code::POLICY, "scene expired")));
                     }
-                    geometry = resize;
                 }
-                Some(Ok(Message::Binary(bytes))) => {
-                    // Client activity refreshes the scene's idle clock even
-                    // while queued; an expired scene fails closed.
-                    if !scenes.refresh(&scene_id, Instant::now()) {
-                        close_websocket(
-                            &mut socket,
-                            close_code::POLICY,
-                            "scene expired",
-                            &mut shutdown,
-                        )
-                        .await;
-                        return;
+                message = socket.recv() => match message {
+                    Some(Ok(Message::Text(frame))) => {
+                        // A post-hello text frame is a resize control; enforce
+                        // it the same way whether the attachment is queued or
+                        // live, so a malformed or out-of-range frame is a
+                        // protocol violation here too, not silently dropped.
+                        let Some(resize) = parse_resize(&frame) else {
+                            break Err(Some((close_code::POLICY, "invalid resize")));
+                        };
+                        if !scenes.refresh(&scene_id, Instant::now()) {
+                            break Err(Some((close_code::POLICY, "scene expired")));
+                        }
+                        geometry = resize;
                     }
-                    // Bounded: a viewer cannot make a queued attachment
-                    // buffer unbounded pre-launch input. Past the bound the
-                    // connection is cut rather than silently truncated.
-                    if queued_input.len() + bytes.len() > MAX_QUEUED_INPUT_BYTES {
-                        close_websocket(
-                            &mut socket,
-                            close_code::POLICY,
-                            "input overflow",
-                            &mut shutdown,
-                        )
-                        .await;
-                        return;
+                    Some(Ok(Message::Binary(bytes))) => {
+                        // Client activity refreshes the scene's idle clock even
+                        // while queued; an expired scene fails closed.
+                        if !scenes.refresh(&scene_id, Instant::now()) {
+                            break Err(Some((close_code::POLICY, "scene expired")));
+                        }
+                        // Bounded: a viewer cannot make a queued attachment
+                        // buffer unbounded pre-launch input. Past the bound the
+                        // connection is cut rather than silently truncated.
+                        if queued_input.len() + bytes.len() > MAX_QUEUED_INPUT_BYTES {
+                            break Err(Some((close_code::POLICY, "input overflow")));
+                        }
+                        queued_input.extend_from_slice(&bytes);
                     }
-                    queued_input.extend_from_slice(&bytes);
+                    Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
+                    _ => break Err(None),
                 }
-                Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
-                _ => return,
             }
         }
+    };
+    let serial_guard = match lock_result {
+        Ok(guard) => guard,
+        Err(Some((code, reason))) => {
+            // Drop the pending lock future before the closing handshake so a
+            // rejected viewer never keeps a FIFO waiter ahead of later viewers.
+            close_websocket(&mut socket, code, reason, &mut shutdown).await;
+            return;
+        }
+        Err(None) => return,
     };
     // Revalidate after acquiring the lock, before spawning: the biased
     // select prioritizes the lock, so a shutdown or a peer close that
