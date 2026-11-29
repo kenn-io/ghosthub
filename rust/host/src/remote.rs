@@ -424,8 +424,7 @@ pub struct RemoteTmuxHost<R> {
 }
 
 impl<R> RemoteTmuxHost<R> {
-    /// Construct a native POSIX transport with an explicit SSH controller home.
-    /// Windows transports use the WSL command prefixes instead.
+    /// Construct a native transport with an explicit SSH controller home.
     #[must_use]
     pub fn new(
         config: RemoteTmuxConfig,
@@ -434,14 +433,10 @@ impl<R> RemoteTmuxHost<R> {
         kwt_home: &Path,
         runner: R,
     ) -> Self {
-        let mut home = OsString::from("KWT_HOME=");
-        home.push(kwt_home);
         Self {
             config,
-            controller: CommandPrefix::new(
-                "/usr/bin/env",
-                vec![home, controller.as_os_str().to_os_string()],
-            ),
+            controller: CommandPrefix::native(controller.as_os_str().to_os_string())
+                .with_env("KWT_HOME", kwt_home.as_os_str().to_os_string()),
             ssh: CommandPrefix::native(ssh.as_os_str().to_os_string()),
             runner,
         }
@@ -473,6 +468,20 @@ impl<R> RemoteTmuxHost<R> {
 }
 
 impl<R: CommandRunner + Clone> RemoteTmuxHost<R> {
+    /// Resolve the reviewed OpenSSH route for this host without opening a lease.
+    ///
+    /// # Errors
+    ///
+    /// Returns a classified KWT or OpenSSH route-resolution failure.
+    pub fn resolve_route(
+        &self,
+        cancellation: &CancellationToken,
+    ) -> Result<crate::SshRouteSnapshot, RemoteTmuxError> {
+        KwtSshResolver::with_command(self.controller.clone(), self.runner.clone())
+            .resolve(self.config.target(), cancellation)
+            .map_err(|error| RemoteTmuxError::ssh(&error))
+    }
+
     /// Resolve, acquire, and verify one remote tmux inventory.
     ///
     /// # Errors
@@ -484,9 +493,7 @@ impl<R: CommandRunner + Clone> RemoteTmuxHost<R> {
         prompt: impl FnMut(&SshLeasePrompt) -> Result<String, crate::SshError>,
         status: impl FnMut(&SshLeaseEvent),
     ) -> Result<RemoteTmuxSnapshot, RemoteTmuxError> {
-        let route = KwtSshResolver::with_command(self.controller.clone(), self.runner.clone())
-            .resolve(self.config.target(), cancellation)
-            .map_err(|error| RemoteTmuxError::ssh(&error))?;
+        let route = self.resolve_route(cancellation)?;
         let lease = KwtSshLeaseClient::with_command(self.controller.clone())
             .acquire(&route, cancellation, prompt, status)
             .map_err(|error| RemoteTmuxError::ssh(&error))?;
@@ -3250,5 +3257,98 @@ mod tests {
         )
         .expect_err("relative path");
         assert_eq!(error.kind(), DiagnosticKind::MalformedOutput);
+    }
+
+    #[test]
+    fn native_remote_host_invokes_controller_directly_with_isolated_kwt_home() {
+        struct RecordedCall {
+            program: OsString,
+            args: Vec<OsString>,
+            environment: Vec<(OsString, OsString)>,
+        }
+
+        #[derive(Clone, Default)]
+        struct CapturingRunner {
+            calls: std::sync::Arc<std::sync::Mutex<Vec<RecordedCall>>>,
+        }
+
+        impl CommandRunner for CapturingRunner {
+            fn run(
+                &self,
+                program: &OsStr,
+                args: &[OsString],
+                cancellation: &CancellationToken,
+                timeout: Duration,
+            ) -> std::io::Result<crate::CommandOutput> {
+                self.run_with_env(program, args, &[], cancellation, timeout)
+            }
+
+            fn run_with_env(
+                &self,
+                program: &OsStr,
+                args: &[OsString],
+                environment: &[(OsString, OsString)],
+                _cancellation: &CancellationToken,
+                _timeout: Duration,
+            ) -> std::io::Result<crate::CommandOutput> {
+                self.calls.lock().expect("record call").push(RecordedCall {
+                    program: program.to_owned(),
+                    args: args.to_vec(),
+                    environment: environment.to_vec(),
+                });
+                Ok(crate::CommandOutput {
+                    status: 0,
+                    stdout: br#"{
+                      "logical_target":{"hostname":"studio.example","user":null,"port":null},
+                      "targets":[{
+                        "logical_target":{"hostname":"studio.example","user":null,"port":null},
+                        "effective_target":{"hostname":"studio.example","user":null,"port":null},
+                        "display_target":"studio.example","host_key_alias":null,
+                        "strict_host_key_checking":"ask",
+                        "projection":{"arguments":["-F","/dev/null"],"private_config":[]}
+                      }],
+                      "route_identity":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                      "projection_policy":"kwt.openssh.projection.v2",
+                      "observed_at":"2026-08-15T12:00:00Z"
+                    }"#
+                    .to_vec(),
+                    stderr: Vec::new(),
+                })
+            }
+        }
+
+        let config = RemoteTmuxConfig::new(
+            "ssh:studio",
+            "Studio",
+            SshTarget::new("studio.example", None, None).expect("target"),
+            "/usr/bin/tmux",
+            None,
+        )
+        .expect("config");
+        let controller =
+            KwtSshExecutable::from_absolute(std::env::current_exe().expect("test executable"))
+                .expect("controller");
+        let ssh = SshExecutable::from_absolute(std::env::current_exe().expect("test executable"))
+            .expect("ssh");
+        let kwt_home = std::env::temp_dir().join("ghosthub-native-kwt-home");
+        let runner = CapturingRunner::default();
+        let host = RemoteTmuxHost::new(config, &controller, &ssh, &kwt_home, runner.clone());
+
+        let route = host
+            .resolve_route(&CancellationToken::new())
+            .expect("resolve route directly");
+
+        assert_eq!(route.logical_target().hostname(), "studio.example");
+        let calls = runner.calls.lock().expect("recorded calls");
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].program, controller.as_os_str());
+        assert_eq!(
+            calls[0].args,
+            ["ssh", "resolve", "--json", "--", "studio.example"].map(OsString::from)
+        );
+        assert_eq!(
+            calls[0].environment,
+            vec![(OsString::from("KWT_HOME"), kwt_home.into_os_string())]
+        );
     }
 }

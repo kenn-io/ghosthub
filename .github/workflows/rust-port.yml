@@ -12,6 +12,7 @@ on:
       - KWT_REVISION
       - KWT_GO_VERSION
       - tools/build_pinned_kwt.sh
+      - tools/build_rust_kwt.ps1
       - tools/run_rust_ssh_fixture.sh
       - tools/build_libghostty_vt.py
       - Vendor/libghostty-vt.version.json
@@ -27,6 +28,7 @@ on:
       - KWT_REVISION
       - KWT_GO_VERSION
       - tools/build_pinned_kwt.sh
+      - tools/build_rust_kwt.ps1
       - tools/run_rust_ssh_fixture.sh
       - tools/build_libghostty_vt.py
       - Vendor/libghostty-vt.version.json
@@ -100,8 +102,7 @@ jobs:
           path: .build/libghostty-vt/${{ matrix.target }}
           key: ${{ steps.libghostty-vt-cache.outputs.cache-primary-key }}
 
-      - name: Set up Go for the Linux KWT helper
-        if: runner.os == 'Linux'
+      - name: Set up Go for the pinned KWT helper
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: KWT_GO_VERSION
@@ -170,12 +171,19 @@ jobs:
           tar -xzf "$RUNNER_TEMP/ghosthub-rex/rex.tar.gz" -C "$RUNNER_TEMP/ghosthub-rex"
           echo "REX_BINARY_PATH=$RUNNER_TEMP/ghosthub-rex/rex" >> "$GITHUB_ENV"
 
+      - name: Build the pinned Windows KWT helpers
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ..\tools\build_rust_kwt.ps1 -Architecture amd64
+
       - name: Test and lint on Linux
         if: runner.os == 'Linux'
         shell: bash
         run: |
           cargo test-contracts --locked
           make -C .. rust-check
+          GHOSTHUB_KWT_CONTROLLER_BUNDLE_TEST="$PWD/../.build/kwt/kwt" \
+            cargo test --locked -p ghosthub-host --test kwt_ssh_live -- --ignored --nocapture
           xvfb-run -a make -C .. rust-test-fonts-live
           make -C .. rust-test-kwt-live KWT_BINARY_PATH=.build/kwt/kwt
           make -C .. rust-test-herdr-live
@@ -199,6 +207,8 @@ jobs:
           cargo fmt --all --check || exit /b 1
           cargo test-contracts --locked || exit /b 1
           cargo test --workspace --locked || exit /b 1
+          set "GHOSTHUB_KWT_CONTROLLER_BUNDLE_TEST=%CD%\..\.build\kwt\variants\windows-amd64\kwt"
+          cargo test --locked -p ghosthub-host --test kwt_ssh_live -- --ignored --nocapture || exit /b 1
           cargo check --workspace --all-targets --locked || exit /b 1
           cargo clippy --workspace --all-targets --locked -- -D warnings || exit /b 1
           cargo build --locked -p ghosthub-app || exit /b 1

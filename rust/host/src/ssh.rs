@@ -442,7 +442,13 @@ impl<R: CommandRunner> KwtSshResolver<R> {
         let args = self.command.with_arguments(resolve_arguments(target));
         let output = self
             .runner
-            .run(self.command.program(), &args, cancellation, ROUTE_TIMEOUT)
+            .run_with_env(
+                self.command.program(),
+                &args,
+                self.command.environment(),
+                cancellation,
+                ROUTE_TIMEOUT,
+            )
             .map_err(classify_io_error)?;
         if output.status != 0 {
             return Err(classify_kwt_failure(
@@ -989,6 +995,12 @@ impl KwtSshLeaseClient {
         require_active_acquisition(cancellation)?;
         let mut command = Command::new(self.command.program());
         command_process::prepare(&mut command);
+        command.envs(
+            self.command
+                .environment()
+                .iter()
+                .map(|(key, value)| (key, value)),
+        );
         let args = self
             .command
             .with_arguments(lease_arguments(route, self.connection));
@@ -2521,5 +2533,52 @@ mod tests {
         let error = KwtSshExecutable::activate(&bundle, &root).expect_err("reject replacement");
         assert_eq!(error.kind(), DiagnosticKind::MalformedOutput);
         fs::remove_dir_all(&root).expect("remove exact test root");
+    }
+
+    #[test]
+    fn lease_client_passes_command_environment_to_the_controller_process() {
+        let mut nonce = [0_u8; 16];
+        getrandom::fill(&mut nonce).expect("test nonce");
+        let expected_home = format!("ghosthub-lease-kwt-home-{}", hex::encode(nonce));
+        let complete = r#"{"operation_id":"op-1","sequence":1,"kind":"complete","result":{"lease_id":"lease-1","route_identity":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","generation":7,"mode":"multiplexed","arguments":["-S","control-path","-o","ProxyCommand=/usr/bin/false"]}}"#;
+        #[cfg(windows)]
+        let command = CommandPrefix::new(
+            "powershell.exe",
+            [
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                &format!(
+                    "if ($env:KWT_HOME -ne '{expected_home}') {{ exit 19 }}; [Console]::Out.WriteLine('{complete}'); while ($null -ne [Console]::In.ReadLine()) {{}}; #"
+                ),
+            ]
+            .map(OsString::from)
+            .to_vec(),
+        )
+        .with_env("KWT_HOME", &expected_home);
+        #[cfg(not(windows))]
+        let command = CommandPrefix::new(
+            "/bin/sh",
+            vec![
+                "-c".into(),
+                format!(
+                    "test \"$KWT_HOME\" = '{expected_home}' || exit 19; printf '%s\\n' '{complete}'; cat >/dev/null"
+                )
+                .into(),
+            ],
+        )
+        .with_env("KWT_HOME", &expected_home);
+
+        let lease = KwtSshLeaseClient::with_command(command)
+            .acquire(
+                &route(),
+                &CancellationToken::new(),
+                |_| Err(SshError::prompt_cancelled()),
+                |_| {},
+            )
+            .expect("lease controller must receive configured KWT_HOME");
+
+        lease.release().expect("release scripted lease");
     }
 }
