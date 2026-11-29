@@ -98,6 +98,28 @@ fn finite_binary_input_reaches_the_child_without_shell_encoding() {
     );
 }
 
+#[test]
+fn environment_overrides_reach_the_child_process() {
+    let expected = "ghosthub-isolated-kwt-home";
+    let output = StdCommandRunner
+        .run_with_env(
+            std::env::current_exe()
+                .expect("current test executable")
+                .as_os_str(),
+            &exact_helper_args("env_echo_helper"),
+            &[(OsString::from("KWT_HOME"), OsString::from(expected))],
+            &CancellationToken::new(),
+            Duration::from_secs(5),
+        )
+        .expect("environment command completes");
+
+    assert_eq!(output.status, 0);
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains(&format!("KWT_HOME={expected}")),
+        "the subprocess must receive explicit environment overrides directly"
+    );
+}
+
 fn helper_args() -> Vec<OsString> {
     exact_helper_args("blocking_runner_helper")
 }
@@ -145,4 +167,11 @@ fn stdin_echo_helper() {
     let mut input = Vec::new();
     io::stdin().read_to_end(&mut input).expect("read stdin");
     io::stdout().write_all(&input).expect("write stdout");
+}
+
+#[test]
+#[ignore = "subprocess helper selected explicitly by the runner tests"]
+fn env_echo_helper() {
+    let value = std::env::var("KWT_HOME").expect("KWT_HOME override");
+    writeln!(io::stdout(), "KWT_HOME={value}").expect("write env output");
 }

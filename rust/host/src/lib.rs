@@ -51,6 +51,7 @@ pub use ssh::{
 struct CommandPrefix {
     program: OsString,
     arguments: Vec<OsString>,
+    environment: Vec<(OsString, OsString)>,
 }
 
 impl CommandPrefix {
@@ -58,11 +59,17 @@ impl CommandPrefix {
         Self {
             program: program.into(),
             arguments,
+            environment: Vec::new(),
         }
     }
 
     fn native(program: impl Into<OsString>) -> Self {
         Self::new(program, Vec::new())
+    }
+
+    fn with_env(mut self, key: impl Into<OsString>, value: impl Into<OsString>) -> Self {
+        self.environment.push((key.into(), value.into()));
+        self
     }
 
     fn program(&self) -> &OsStr {
@@ -72,6 +79,10 @@ impl CommandPrefix {
     #[cfg(test)]
     fn arguments(&self) -> &[OsString] {
         &self.arguments
+    }
+
+    fn environment(&self) -> &[(OsString, OsString)] {
+        &self.environment
     }
 
     fn with_arguments(&self, arguments: impl IntoIterator<Item = OsString>) -> Vec<OsString> {
@@ -168,6 +179,23 @@ pub trait CommandRunner: Send + Sync {
         timeout: Duration,
     ) -> io::Result<CommandOutput>;
 
+    /// Run one executable with exact argv and explicit process environment overrides.
+    ///
+    /// # Errors
+    ///
+    /// Returns the platform spawn or wait error.
+    fn run_with_env(
+        &self,
+        program: &OsStr,
+        args: &[OsString],
+        environment: &[(OsString, OsString)],
+        cancellation: &CancellationToken,
+        timeout: Duration,
+    ) -> io::Result<CommandOutput> {
+        let _ = environment;
+        self.run(program, args, cancellation, timeout)
+    }
+
     /// Run one executable with exact argv and finite binary standard input.
     ///
     /// Implementations that do not support input may retain the default for
@@ -206,6 +234,17 @@ impl<R: CommandRunner + ?Sized> CommandRunner for Arc<R> {
         timeout: Duration,
     ) -> io::Result<CommandOutput> {
         (**self).run(program, args, cancellation, timeout)
+    }
+
+    fn run_with_env(
+        &self,
+        program: &OsStr,
+        args: &[OsString],
+        environment: &[(OsString, OsString)],
+        cancellation: &CancellationToken,
+        timeout: Duration,
+    ) -> io::Result<CommandOutput> {
+        (**self).run_with_env(program, args, environment, cancellation, timeout)
     }
 
     fn run_with_input(
@@ -256,7 +295,18 @@ impl CommandRunner for StdCommandRunner {
         cancellation: &CancellationToken,
         timeout: Duration,
     ) -> io::Result<CommandOutput> {
-        run_command(program, args, None, cancellation, timeout)
+        run_command(program, args, &[], None, cancellation, timeout)
+    }
+
+    fn run_with_env(
+        &self,
+        program: &OsStr,
+        args: &[OsString],
+        environment: &[(OsString, OsString)],
+        cancellation: &CancellationToken,
+        timeout: Duration,
+    ) -> io::Result<CommandOutput> {
+        run_command(program, args, environment, None, cancellation, timeout)
     }
 
     fn run_with_input(
@@ -267,7 +317,7 @@ impl CommandRunner for StdCommandRunner {
         cancellation: &CancellationToken,
         timeout: Duration,
     ) -> io::Result<CommandOutput> {
-        run_command(program, args, Some(input), cancellation, timeout)
+        run_command(program, args, &[], Some(input), cancellation, timeout)
     }
 }
 
@@ -275,12 +325,14 @@ impl CommandRunner for StdCommandRunner {
 fn run_command(
     program: &OsStr,
     args: &[OsString],
+    environment: &[(OsString, OsString)],
     input: Option<&[u8]>,
     cancellation: &CancellationToken,
     timeout: Duration,
 ) -> io::Result<CommandOutput> {
     let mut command = Command::new(program);
     command_process::prepare(&mut command);
+    command.envs(environment.iter().map(|(key, value)| (key, value)));
     if input.is_some() {
         command.stdin(Stdio::piped());
     }
