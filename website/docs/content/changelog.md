@@ -71,6 +71,10 @@ docs-only changes are left out.
 - Rust port: local tmux discovery on Linux and WSL now waits for its temporary
   probe server to exit before restarting it. Previously, startup could fail
   when `tmux kill-server` returned before the server finished shutting down.
+- Rust port: closing a web terminal connection now finishes the WebSocket close
+  handshake before dropping the socket. Previously, frames still arriving from
+  the browser during teardown could trigger a TCP reset and drop the close
+  reason or reset a busy client.
 
 ## [0.13.1] - 2026-11-10
 

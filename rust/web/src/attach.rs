@@ -18,7 +18,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::extract::State;
-use axum::extract::ws::{CloseFrame, Message, Utf8Bytes, WebSocket, WebSocketUpgrade, close_code};
+use axum::extract::ws::{Message, Utf8Bytes, WebSocket, WebSocketUpgrade, close_code};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use surface::{GridSize, PixelSize};
@@ -27,7 +27,8 @@ use tokio::sync::{mpsc, watch};
 
 use crate::scenes::SceneRegistry;
 use crate::service::{
-    ServerState, exact_origin, hello_scene_credential, server_hello, stopped, valid_client_hello,
+    OUTBOUND_SEND_TIMEOUT, ServerState, close_websocket, exact_origin, hello_scene_credential,
+    server_hello, stopped, valid_client_hello,
 };
 use crate::{CLIENT_HELLO_TIMEOUT, MAX_FRAME_BYTES, MAX_QUEUED_OUTPUT_BYTES};
 
@@ -44,13 +45,6 @@ const MAX_QUEUED_INPUT_BYTES: usize = 64 * 1024;
 /// How long the output pump waits per poll before rechecking whether the
 /// viewer is gone.
 const OUTPUT_POLL: Duration = Duration::from_millis(250);
-
-/// Longest a single outbound frame may block on a non-draining viewer
-/// before the attachment is cut. On the loopback/Tailscale/SSH transports
-/// Ghosthub runs on, a send stalling this long means the viewer is gone;
-/// cutting it frees the per-instance attachment lock for a replacement
-/// instead of holding it while a wedged peer refuses to read.
-const OUTBOUND_SEND_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How often the relay loop re-checks that the bound scene is still
 /// live, so an idle session is closed at its deadline even without any
@@ -127,14 +121,20 @@ async fn attach_session(
     let mut deadline_poll = tokio::time::interval(scene_deadline_poll);
     deadline_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     deadline_poll.reset();
-    let _serial = loop {
+    let serial_guard = loop {
         tokio::select! {
             // Biased: an uncontended lock wins immediately, so a prompt
             // viewer's first input frames are never consumed by the wait.
             biased;
             guard = &mut lock => break guard,
             () = stopped(&mut shutdown) => {
-                close(&mut socket, close_code::AWAY, "server shutting down").await;
+                close_websocket(
+                    &mut socket,
+                    close_code::AWAY,
+                    "server shutting down",
+                    &mut shutdown,
+                )
+                .await;
                 return;
             }
             _ = deadline_poll.tick() => {
@@ -142,7 +142,13 @@ async fn attach_session(
                 // for the lock closes instead of buffering input on a dead
                 // scene until its predecessor finally releases.
                 if !scenes.is_live(&scene_id, Instant::now()) {
-                    close(&mut socket, close_code::POLICY, "scene expired").await;
+                    close_websocket(
+                        &mut socket,
+                        close_code::POLICY,
+                        "scene expired",
+                        &mut shutdown,
+                    )
+                    .await;
                     return;
                 }
             }
@@ -153,11 +159,23 @@ async fn attach_session(
                     // live, so a malformed or out-of-range frame is a
                     // protocol violation here too, not silently dropped.
                     let Some(resize) = parse_resize(&frame) else {
-                        close(&mut socket, close_code::POLICY, "invalid resize").await;
+                        close_websocket(
+                            &mut socket,
+                            close_code::POLICY,
+                            "invalid resize",
+                            &mut shutdown,
+                        )
+                        .await;
                         return;
                     };
                     if !scenes.refresh(&scene_id, Instant::now()) {
-                        close(&mut socket, close_code::POLICY, "scene expired").await;
+                        close_websocket(
+                            &mut socket,
+                            close_code::POLICY,
+                            "scene expired",
+                            &mut shutdown,
+                        )
+                        .await;
                         return;
                     }
                     geometry = resize;
@@ -166,14 +184,26 @@ async fn attach_session(
                     // Client activity refreshes the scene's idle clock even
                     // while queued; an expired scene fails closed.
                     if !scenes.refresh(&scene_id, Instant::now()) {
-                        close(&mut socket, close_code::POLICY, "scene expired").await;
+                        close_websocket(
+                            &mut socket,
+                            close_code::POLICY,
+                            "scene expired",
+                            &mut shutdown,
+                        )
+                        .await;
                         return;
                     }
                     // Bounded: a viewer cannot make a queued attachment
                     // buffer unbounded pre-launch input. Past the bound the
                     // connection is cut rather than silently truncated.
                     if queued_input.len() + bytes.len() > MAX_QUEUED_INPUT_BYTES {
-                        close(&mut socket, close_code::POLICY, "input overflow").await;
+                        close_websocket(
+                            &mut socket,
+                            close_code::POLICY,
+                            "input overflow",
+                            &mut shutdown,
+                        )
+                        .await;
                         return;
                     }
                     queued_input.extend_from_slice(&bytes);
@@ -190,21 +220,42 @@ async fn attach_session(
     // refused, and one non-blocking drain catches a close/EOF (or a final
     // control frame) already waiting on the socket.
     if *shutdown.borrow() {
-        close(&mut socket, close_code::AWAY, "server shutting down").await;
+        drop(serial_guard);
+        close_websocket(
+            &mut socket,
+            close_code::AWAY,
+            "server shutting down",
+            &mut shutdown,
+        )
+        .await;
         return;
     }
     while let Ok(pending) = tokio::time::timeout(Duration::ZERO, socket.recv()).await {
         match pending {
             Some(Ok(Message::Text(frame))) => {
                 let Some(resize) = parse_resize(&frame) else {
-                    close(&mut socket, close_code::POLICY, "invalid resize").await;
+                    drop(serial_guard);
+                    close_websocket(
+                        &mut socket,
+                        close_code::POLICY,
+                        "invalid resize",
+                        &mut shutdown,
+                    )
+                    .await;
                     return;
                 };
                 geometry = resize;
             }
             Some(Ok(Message::Binary(bytes))) => {
                 if queued_input.len() + bytes.len() > MAX_QUEUED_INPUT_BYTES {
-                    close(&mut socket, close_code::POLICY, "input overflow").await;
+                    drop(serial_guard);
+                    close_websocket(
+                        &mut socket,
+                        close_code::POLICY,
+                        "input overflow",
+                        &mut shutdown,
+                    )
+                    .await;
                     return;
                 }
                 queued_input.extend_from_slice(&bytes);
@@ -216,7 +267,14 @@ async fn attach_session(
         }
     }
     if !scenes.is_live(&scene_id, Instant::now()) {
-        close(&mut socket, close_code::POLICY, "scene expired").await;
+        drop(serial_guard);
+        close_websocket(
+            &mut socket,
+            close_code::POLICY,
+            "scene expired",
+            &mut shutdown,
+        )
+        .await;
         return;
     }
     let spawned = tokio::task::spawn_blocking(move || {
@@ -231,7 +289,14 @@ async fn attach_session(
     })
     .await;
     let Ok(Ok(worker)) = spawned else {
-        close(&mut socket, close_code::ERROR, "terminal launch failed").await;
+        drop(serial_guard);
+        close_websocket(
+            &mut socket,
+            close_code::ERROR,
+            "terminal launch failed",
+            &mut shutdown,
+        )
+        .await;
         return;
     };
     let worker = Arc::new(worker);
@@ -373,8 +438,12 @@ async fn attach_session(
     let teardown = tokio::task::spawn_blocking(move || drop(worker));
     let _ = pump.await;
     let _ = teardown.await;
+    // Relay threads have joined and the PTY child is reaped, so release the
+    // per-scene lock before the closing handshake: a stalled or slow-closing
+    // peer must not block a replacement attachment.
+    drop(serial_guard);
     if let Some((code, reason)) = pending_close {
-        close(&mut socket, code, reason).await;
+        close_websocket(&mut socket, code, reason, &mut shutdown).await;
     }
 }
 
@@ -390,11 +459,11 @@ async fn client_hello_geometry(
     loop {
         tokio::select! {
             () = &mut deadline => {
-                close(socket, close_code::POLICY, "client hello timed out").await;
+                close_websocket(socket, close_code::POLICY, "client hello timed out", shutdown).await;
                 return None;
             }
             () = stopped(shutdown) => {
-                close(socket, close_code::AWAY, "server shutting down").await;
+                close_websocket(socket, close_code::AWAY, "server shutting down", shutdown).await;
                 return None;
             }
             message = socket.recv() => {
@@ -405,18 +474,18 @@ async fn client_hello_geometry(
                         // from the ambient cookie the upgrade carried.
                         let Some((scene_id, scene_secret)) = hello_scene_credential(&frame)
                         else {
-                            close(socket, close_code::POLICY, "invalid scene credential").await;
+                            close_websocket(socket, close_code::POLICY, "invalid scene credential", shutdown).await;
                             return None;
                         };
                         if !scenes.validate(&scene_id, &scene_secret, Instant::now()) {
-                            close(socket, close_code::POLICY, "invalid scene credential").await;
+                            close_websocket(socket, close_code::POLICY, "invalid scene credential", shutdown).await;
                             return None;
                         }
                         let Some(geometry) = valid_client_hello(&frame)
                             .then(|| hello_geometry(&frame))
                             .flatten()
                         else {
-                            close(socket, close_code::POLICY, "invalid client hello").await;
+                            close_websocket(socket, close_code::POLICY, "invalid client hello", shutdown).await;
                             return None;
                         };
                         return Some((geometry, scene_id));
@@ -478,17 +547,4 @@ fn disconnect_close(disconnect: &RelayDisconnect) -> (u16, &'static str) {
         RelayDisconnect::Failed(_) => (close_code::ERROR, "relay failed"),
         RelayDisconnect::Closed => (close_code::AWAY, "relay closed"),
     }
-}
-
-async fn close(socket: &mut WebSocket, code: u16, reason: &'static str) {
-    // Bounded: the teardown close frame must not block indefinitely on a
-    // peer that has stopped reading.
-    let _ = tokio::time::timeout(
-        OUTBOUND_SEND_TIMEOUT,
-        socket.send(Message::Close(Some(CloseFrame {
-            code,
-            reason: Utf8Bytes::from_static(reason),
-        }))),
-    )
-    .await;
 }

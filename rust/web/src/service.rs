@@ -470,6 +470,65 @@ pub(crate) async fn stopped(shutdown: &mut watch::Receiver<bool>) {
     }
 }
 
+/// Longest a single outbound frame may block on a non-draining viewer
+/// before the connection is cut. On the loopback, Tailscale, and SSH
+/// transports Ghosthub uses, a send stalling this long means the viewer
+/// is gone, so cutting it frees per-scene resources.
+pub(crate) const OUTBOUND_SEND_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Longest the server waits after sending its Close frame for the peer to
+/// drain in-flight frames and reply with a Close frame or close its end.
+/// Completing the RFC 6455 closing handshake empties the server's kernel
+/// receive buffer before dropping the TCP socket, avoiding a TCP RST that
+/// can reset the peer or discard the buffered Close frame before it is read.
+const CLOSE_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Send a bounded WebSocket Close frame and complete the RFC 6455 closing
+/// handshake by draining incoming frames until the peer's Close reply or
+/// EOF arrives, bounded by [`CLOSE_HANDSHAKE_TIMEOUT`] and server shutdown.
+pub(crate) async fn close_websocket(
+    socket: &mut WebSocket,
+    code: u16,
+    reason: &'static str,
+    shutdown: &mut watch::Receiver<bool>,
+) {
+    let frame = Message::Close(Some(CloseFrame {
+        code,
+        reason: Utf8Bytes::from_static(reason),
+    }));
+    let send_timeout = tokio::time::sleep(OUTBOUND_SEND_TIMEOUT);
+    tokio::pin!(send_timeout);
+    let sent = if *shutdown.borrow() {
+        tokio::select! {
+            result = socket.send(frame) => result.is_ok(),
+            () = &mut send_timeout => false,
+        }
+    } else {
+        tokio::select! {
+            result = socket.send(frame) => result.is_ok(),
+            () = stopped(shutdown) => false,
+            () = &mut send_timeout => false,
+        }
+    };
+    if !sent {
+        return;
+    }
+
+    let deadline = tokio::time::sleep(CLOSE_HANDSHAKE_TIMEOUT);
+    tokio::pin!(deadline);
+    loop {
+        tokio::select! {
+            biased;
+            () = stopped(shutdown) => return,
+            () = &mut deadline => return,
+            message = socket.recv() => match message {
+                Some(Ok(Message::Close(_)) | Err(_)) | None => return,
+                Some(Ok(_)) => {}
+            }
+        }
+    }
+}
+
 /// How long an upgraded socket may wait for the client hello before the
 /// server closes it, so idle upgrades cannot hold resources indefinitely.
 pub const CLIENT_HELLO_TIMEOUT: Duration = Duration::from_secs(10);
@@ -488,21 +547,23 @@ async fn hello_exchange(mut socket: WebSocket, mut shutdown: watch::Receiver<boo
     loop {
         tokio::select! {
             () = &mut deadline => {
-                let _ = socket
-                    .send(Message::Close(Some(CloseFrame {
-                        code: close_code::POLICY,
-                        reason: Utf8Bytes::from_static("client hello timed out"),
-                    })))
-                    .await;
+                close_websocket(
+                    &mut socket,
+                    close_code::POLICY,
+                    "client hello timed out",
+                    &mut shutdown,
+                )
+                .await;
                 return;
             }
             () = stopped(&mut shutdown) => {
-                let _ = socket
-                    .send(Message::Close(Some(CloseFrame {
-                        code: close_code::AWAY,
-                        reason: Utf8Bytes::from_static("server shutting down"),
-                    })))
-                    .await;
+                close_websocket(
+                    &mut socket,
+                    close_code::AWAY,
+                    "server shutting down",
+                    &mut shutdown,
+                )
+                .await;
                 return;
             }
             message = socket.recv() => {
@@ -513,12 +574,7 @@ async fn hello_exchange(mut socket: WebSocket, mut shutdown: watch::Receiver<boo
                         } else {
                             close_code::POLICY
                         };
-                        let _ = socket
-                            .send(Message::Close(Some(CloseFrame {
-                                code,
-                                reason: Utf8Bytes::from_static("hello complete"),
-                            })))
-                            .await;
+                        close_websocket(&mut socket, code, "hello complete", &mut shutdown).await;
                         return;
                     }
                     Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}

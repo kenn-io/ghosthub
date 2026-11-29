@@ -1232,6 +1232,63 @@ fn continuous_activity_does_not_starve_the_scene_deadline_check() {
     }
 }
 
+/// A server-initiated close completes the WebSocket closing handshake while
+/// client frames are still in flight. Dropping the TCP socket with unread data
+/// in its receive buffer emits a TCP RST that resets the peer and can discard
+/// the server's close frame before the client reads it.
+#[test]
+fn server_close_drains_in_flight_client_frames_without_resetting_the_peer() {
+    let server = Server::start().expect("start server");
+    let mut socket = attach_shell(&server);
+    await_echo(&mut socket, "close-handshake-ready");
+
+    // Trigger a server-initiated POLICY close, then immediately pipeline a
+    // ping behind it. This mirrors a viewer whose keepalive or input is in
+    // flight during teardown before it observes the close frame.
+    socket
+        .send(Message::Text("{not json".into()))
+        .expect("send invalid resize");
+    socket
+        .send(Message::Ping(b"in-flight-1".to_vec().into()))
+        .expect("send in-flight ping during teardown");
+
+    // Wait without consuming the client receive buffer until the server's
+    // Close frame arrives. That confirms teardown completed and the server
+    // entered its close path.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut peek_buf = vec![0_u8; 64 * 1024];
+    loop {
+        assert!(
+            Instant::now() < deadline,
+            "server close frame never arrived in receive buffer"
+        );
+        let n = socket.get_ref().peek(&mut peek_buf).expect("peek socket");
+        assert!(n > 0, "server closed TCP before sending Close frame");
+        if contains(&peek_buf[..n], b"invalid resize") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    // The server keeps the socket open and drains in-flight frames until our
+    // Close reply or EOF arrives, so further writes before we consume the
+    // buffered Close frame succeed without hitting TCP RST.
+    for index in 0_u8..5 {
+        socket
+            .send(Message::Ping(vec![index].into()))
+            .expect("server must not reset the peer before the close handshake completes");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    expect_policy_close(&mut socket, "invalid resize");
+    // Flushing our automatic Close reply lets the server finish the closing
+    // handshake and close TCP cleanly.
+    match socket.read() {
+        Err(tungstenite::Error::ConnectionClosed) => {}
+        other => panic!("expected clean close after Close reply, got {other:?}"),
+    }
+}
+
 /// Input typed by a viewer queued behind the serialization lock is
 /// buffered and replayed into its shell once the lock frees, so a
 /// reconnecting viewer loses no keystrokes while it waits.
