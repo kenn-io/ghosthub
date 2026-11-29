@@ -23,10 +23,4 @@ public enum ExpectedPaths {
                 "ghosthub", isDirectory: true
             )
     }
-
-    public static var database: URL {
-        stateHome.appendingPathComponent(
-            "ghosthub.db", isDirectory: false
-        )
-    }
 }

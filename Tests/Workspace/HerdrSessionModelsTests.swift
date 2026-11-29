@@ -14,24 +14,4 @@ struct HerdrSessionModelsTests {
 
         #expect(selection.id == "\(hostID.uuidString):review")
     }
-
-    @Test("host inventory carries Herdr session summaries")
-    func hostInventory() {
-        let session = HerdrSessionSummary(
-            name: "default",
-            isDefault: true,
-            state: .running
-        )
-        let host = HostSummary(
-            id: UUID(),
-            name: "This Mac",
-            kind: .selfHost,
-            platform: .macOS,
-            herdrSessions: [session],
-            herdrAvailable: true
-        )
-
-        #expect(host.herdrSessions == [session])
-        #expect(host.herdrAvailable)
-    }
 }

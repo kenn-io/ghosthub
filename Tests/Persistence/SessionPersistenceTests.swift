@@ -1,4 +1,5 @@
 import Foundation
+import GhosthubTestSupport
 import GhosthubWorkspace
 import Testing
 @testable import GhosthubPersistence

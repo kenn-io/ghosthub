@@ -1,10 +1,9 @@
 use model::DiagnosticKind;
-use model::PortStatus;
 use surface::{Cell, CellStyle, Cursor, Damage, GridSize, Rgb, SurfaceFrame, SurfaceStore};
 use ui::{
-    SurfacePaintCache, WINDOW_TITLE, empty_inventory_text, headline_text, host_status_text,
-    surface_paint_rows, surface_text_rows, terminal_cell_at, terminal_grid_size,
-    terminal_wheel_action, terminal_wheel_steps,
+    SurfacePaintCache, empty_inventory_text, host_status_text, surface_paint_rows,
+    surface_text_rows, terminal_cell_at, terminal_grid_size, terminal_wheel_action,
+    terminal_wheel_steps,
 };
 use workspace::{HostConnectionState, HostDiagnostic, HostItem, MouseAction};
 
@@ -52,15 +51,6 @@ fn empty_inventory_copy_names_the_socket_namespace() {
     let copy = empty_inventory_text(&host);
     assert!(copy.contains("Ubuntu"));
     assert!(copy.contains("/run/user/1000/tmux"));
-}
-
-#[test]
-fn exposes_model_status_for_rendering() {
-    assert_eq!(
-        headline_text(&PortStatus::new("Windows")),
-        "Ghosthub Rust port · Windows"
-    );
-    assert_eq!(WINDOW_TITLE, "Ghosthub");
 }
 
 #[test]

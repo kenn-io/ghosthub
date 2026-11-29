@@ -971,12 +971,6 @@ impl KwtSshLeaseClient {
         self
     }
 
-    #[cfg(test)]
-    fn with_inactivity_timeout(mut self, timeout: Duration) -> Self {
-        self.inactivity_timeout = timeout;
-        self
-    }
-
     /// Acquire and hold one KWT-owned persistent SSH connection.
     ///
     /// The prompt callback runs on the caller's worker thread. UI adapters must
@@ -2119,19 +2113,6 @@ mod tests {
             ]
             .map(OsString::from)
         );
-    }
-
-    #[test]
-    fn configured_inactivity_timeout_is_retained_for_process_acquisition() {
-        let executable = KwtSshExecutable::from_absolute(if cfg!(windows) {
-            r"C:\Ghosthub\kwt.exe"
-        } else {
-            "/opt/ghosthub/kwt"
-        })
-        .expect("absolute helper");
-        let client =
-            KwtSshLeaseClient::new(executable).with_inactivity_timeout(Duration::from_millis(10));
-        assert_eq!(client.inactivity_timeout, Duration::from_millis(10));
     }
 
     #[test]

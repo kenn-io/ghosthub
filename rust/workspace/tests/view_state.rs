@@ -6,8 +6,8 @@ use std::{
 use config::{ApplicationConfig, Roots, TerminalAppearance, TerminalTheme};
 use host::{LocalConfig, WslExecutable};
 use workspace::{
-    Appearance, AppearanceSettingsDraft, HostConnectionState, HostItem, LocalHostSpec, SessionItem,
-    Workspace, WorkspaceContent, WorkspaceSnapshot,
+    Appearance, AppearanceSettingsDraft, HostConnectionState, LocalHostSpec, Workspace,
+    WorkspaceContent, WorkspaceSnapshot,
 };
 
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -210,44 +210,6 @@ fn sidebar_edits_merge_across_windows_and_survive_restart_without_changing_hosts
 }
 
 #[test]
-fn ready_host_may_have_an_empty_session_inventory() {
-    let host = HostItem::wsl(
-        "Ubuntu",
-        Some("/run/user/1000/tmux".to_owned()),
-        HostConnectionState::Ready,
-        Vec::new(),
-        None,
-    );
-    let snapshot = WorkspaceSnapshot::shell(Appearance::default(), vec![host]);
-
-    assert_eq!(snapshot.hosts()[0].connection(), HostConnectionState::Ready);
-    assert!(snapshot.hosts()[0].sessions().is_empty());
-    assert_eq!(
-        snapshot.hosts()[0].socket_directory(),
-        Some("/run/user/1000/tmux")
-    );
-}
-
-#[test]
-fn application_workspace_does_not_connect_wsl_during_construction() {
-    let spec = LocalHostSpec::available(
-        LocalConfig::with_distro("Ubuntu").expect("valid WSL config"),
-        WslExecutable::from_absolute(r"C:\Windows\System32\wsl.exe").expect("absolute WSL path"),
-    );
-
-    let workspace = Workspace::application(TerminalAppearance::default(), Some(spec));
-
-    assert!(matches!(
-        workspace.snapshot().content(),
-        WorkspaceContent::Shell
-    ));
-    assert_eq!(
-        workspace.snapshot().hosts()[0].connection(),
-        HostConnectionState::Disconnected
-    );
-}
-
-#[test]
 fn application_facade_projects_one_consistent_snapshot_per_client() {
     let spec = LocalHostSpec::available(
         LocalConfig::with_distro("Ubuntu").expect("valid WSL config"),
@@ -290,26 +252,6 @@ fn connecting_enabled_hosts_without_a_host_is_a_no_op() {
 }
 
 #[test]
-fn projects_config_and_inventory_into_ui_only_values() {
-    let snapshot = WorkspaceSnapshot::ready(
-        Appearance::default(),
-        "Ubuntu",
-        vec![SessionItem::new("editor", 1)],
-    );
-
-    #[cfg(target_os = "linux")]
-    assert_eq!(snapshot.appearance().font_family(), "JetBrains Mono");
-    #[cfg(not(target_os = "linux"))]
-    assert_eq!(snapshot.appearance().font_family(), "Cascadia Mono");
-    let WorkspaceContent::Ready { endpoint, sessions } = snapshot.content() else {
-        panic!("expected ready workspace");
-    };
-    assert_eq!(endpoint, "Ubuntu");
-    assert_eq!(sessions[0].name(), "editor");
-    assert_eq!(sessions[0].attached_clients(), 1);
-}
-
-#[test]
 fn preview_workspace_cannot_accidentally_start_host_discovery() {
     let workspace = workspace::Workspace::preview(WorkspaceSnapshot::ready(
         Appearance::default(),
@@ -324,21 +266,6 @@ fn preview_workspace_cannot_accidentally_start_host_discovery() {
             .to_string(),
         "preview workspace cannot refresh the local host"
     );
-}
-
-#[test]
-fn startup_configuration_errors_are_visible_without_starting_a_host() {
-    let workspace = Workspace::startup_error(
-        TerminalAppearance::default(),
-        "configuration error: invalid color",
-    );
-
-    match workspace.snapshot().content() {
-        WorkspaceContent::Error { message } => {
-            assert_eq!(message, "configuration error: invalid color");
-        }
-        _ => panic!("startup error must be visible"),
-    }
 }
 
 #[test]

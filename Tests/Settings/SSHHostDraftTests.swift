@@ -29,20 +29,6 @@ struct SSHHostDraftTests {
         #expect(draft.sshHost == host)
     }
 
-    @Test("SSH host drafts preserve host identity")
-    func preservesHostIdentity() {
-        let host = SSHHost(
-            configKey: "epyc",
-            name: "EPYC",
-            platform: .linux,
-            sshDestination: "wes@epyc.local"
-        )
-
-        let draft = SSHHostDraft(host)
-
-        #expect(draft.sshHost == host)
-    }
-
     @Test("SSH host draft list display falls back for blank names")
     func listDisplayFallsBackForBlankNames() {
         let draft = SSHHostDraft(

@@ -95,20 +95,7 @@ struct SSHHostKeyReviewModelTests {
         #expect(model.confirmation == nil)
     }
 
-    @Test("successful authentication remains visible for confirmation")
-    func successfulAuthenticationRequiresAcknowledgement() async {
-        let model = WorkspaceSSHHostKeyReviewModel()
-
-        await model.review(hostID: UUID(), hostName: "Build Node") {
-            .authenticationRequired
-        }
-        model.authenticationSucceeded()
-
-        #expect(model.isPresented)
-        #expect(model.presentation == .authenticationSucceeded)
-    }
-
-    @Test("successful authentication resumes the paused connection")
+    @Test("successful authentication stays visible and resumes the paused connection")
     func successfulAuthenticationResumesConnection() async {
         let model = WorkspaceSSHHostKeyReviewModel()
         var resumeCount = 0
@@ -121,6 +108,7 @@ struct SSHHostKeyReviewModelTests {
         }
 
         #expect(resumeCount == 1)
+        #expect(model.isPresented)
         #expect(model.presentation == .authenticationSucceeded)
     }
 

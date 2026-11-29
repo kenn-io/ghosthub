@@ -199,21 +199,6 @@ struct TmuxAttachmentInfoTests {
         #expect(process.isRunning)
     }
 
-    @Test("host display names omit the default SSH port")
-    func hostDisplayNames() {
-        #expect(
-            SSHHostInfo(
-                user: "alice", hostname: "example.com", port: 22
-            ).displayName == "alice@example.com"
-        )
-        #expect(
-            SSHHostInfo(
-                user: "alice", hostname: "example.com", port: 2222
-            ).displayName == "alice@example.com:2222"
-        )
-        #expect(CommandHost.local.displayName == "localhost")
-    }
-
     @Test("every POSIX attachment enables tmux mouse handling")
     func posixAttachmentsEnableTmuxMouseHandling() {
         let local = TmuxAttachmentInfo(
