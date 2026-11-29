@@ -42,7 +42,7 @@ struct HostOrderingTests {
         )
         #expect(moved)
 
-        let suite = "ghosthub.host-order.\(UUID().uuidString)"
+        let suite = testDefaultsSuite()
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         defaults.set(order.rawValue, forKey: WorkspaceSidebarOrderStorage.hostKey)
@@ -102,7 +102,7 @@ struct HostOrderingTests {
 
     @Test("the first Settings move can put a remote host above Local Mac")
     func firstSettingsMove() throws {
-        let suite = "ghosthub.host-order.\(UUID().uuidString)"
+        let suite = testDefaultsSuite()
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         var order = WorkspaceSidebarOrder(

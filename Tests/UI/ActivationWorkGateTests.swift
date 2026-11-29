@@ -1,6 +1,7 @@
 import AppKit
 import GhosthubSettings
 import GhosthubTerminalSupport
+import GhosthubTestSupport
 import GhosthubWorkspace
 import SwiftUI
 import Testing
@@ -245,7 +246,7 @@ struct ActivationWorkGateTests {
                 }
             }
         )
-        let suite = "ChangedFileRendering-\(UUID().uuidString)"
+        let suite = testDefaultsSuite()
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let sidebar = WorkspaceSidebarView(
@@ -516,7 +517,7 @@ private final class GateEnvironment {
             at: tempRoot,
             withIntermediateDirectories: true
         )
-        defaultsSuiteName = "ActivationWorkGate-\(UUID().uuidString)"
+        defaultsSuiteName = testDefaultsSuite()
         defaults = UserDefaults(suiteName: defaultsSuiteName)!
         defaults.removePersistentDomain(forName: defaultsSuiteName)
         flagStore = WorktreeFlagStore(userDefaults: defaults)

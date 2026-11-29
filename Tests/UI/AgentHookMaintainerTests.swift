@@ -2,6 +2,7 @@ import Foundation
 import GhosthubSettings
 import GhosthubTerminalSupport
 @testable import GhosthubUI
+import GhosthubTestSupport
 import Synchronization
 import Testing
 
@@ -229,7 +230,7 @@ struct OnboardingPresenterTests {
     )
 
     private func makeSettings() throws -> SettingsStore {
-        let suite = "ghosthub.onboarding.tests.\(UUID().uuidString)"
+        let suite = testDefaultsSuite()
         let defaults = try #require(UserDefaults(suiteName: suite))
         defaults.removePersistentDomain(forName: suite)
         let configDirectory = FileManager.default.temporaryDirectory

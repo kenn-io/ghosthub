@@ -1,6 +1,7 @@
 import Foundation
 @testable import GhosthubTerminalSupport
 @testable import GhosthubSettings
+import GhosthubTestSupport
 import GhosthubWorkspace
 import Testing
 
@@ -52,7 +53,7 @@ struct SettingsViewDraftTests {
 
     @Test("sidebar layout choices persist and survive a store reload")
     func sidebarPreferencesPersist() {
-        let suite = "ghosthub.settings.draft.\(UUID().uuidString)"
+        let suite = testDefaultsSuite()
         let store = makeStore(suiteName: suite)
         #expect(store.sidebarPreferences == SidebarPreferences())
 
@@ -339,7 +340,7 @@ struct SettingsViewDraftTests {
     }
 
     private func makeStore(
-        suiteName: String = "ghosthub.settings.draft.\(UUID().uuidString)"
+        suiteName: String = testDefaultsSuite()
     ) -> SettingsStore {
         let tempRoot = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)

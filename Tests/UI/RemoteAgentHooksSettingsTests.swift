@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import GhosthubSettings
 import GhosthubTerminalSupport
+import GhosthubTestSupport
 import GhosthubWorkspace
 import SwiftUI
 import Synchronization
@@ -29,7 +30,7 @@ struct RemoteAgentHooksSettingsTests {
             at: configDirectory, withIntermediateDirectories: true
         )
         defer { try? FileManager.default.removeItem(at: configDirectory) }
-        let suiteName = "ghosthub.settings.agent-hooks.\(UUID().uuidString)"
+        let suiteName = testDefaultsSuite()
         let defaults = try #require(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
         let store = SettingsStore(
@@ -98,7 +99,7 @@ struct RemoteAgentHooksSettingsTests {
     @MainActor
     @Test("an unsaved address is checked only after Test Connection")
     func unsavedAddressWaitsForConnectionCheck() async throws {
-        let suiteName = "ghosthub.settings.agent-hooks.\(UUID().uuidString)"
+        let suiteName = testDefaultsSuite()
         let defaults = try #require(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
         let requested = Mutex<[String?]>([])
@@ -143,7 +144,7 @@ struct RemoteAgentHooksSettingsTests {
         arguments: [false, true]
     )
     func addProjectWaitsForConfirmedConnection(tested: Bool) async throws {
-        let suiteName = "ghosthub.settings.agent-hooks.\(UUID().uuidString)"
+        let suiteName = testDefaultsSuite()
         let defaults = try #require(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
         let saved = HostsState(host: Self.buildServer)
@@ -178,7 +179,7 @@ struct RemoteAgentHooksSettingsTests {
     @MainActor
     @Test("a connection check reloads hook status that could not load before it")
     func connectionCheckReloadsHookStatus() async throws {
-        let suiteName = "ghosthub.settings.agent-hooks.\(UUID().uuidString)"
+        let suiteName = testDefaultsSuite()
         let defaults = try #require(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
         // The first load fails as it would before the host key is approved.

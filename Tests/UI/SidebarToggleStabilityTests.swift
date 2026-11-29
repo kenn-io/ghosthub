@@ -1,6 +1,7 @@
 import AppKit
 import GhosthubSettings
 import GhosthubTerminalSupport
+import GhosthubTestSupport
 import GhosthubWorkspace
 import SwiftUI
 import Testing
@@ -419,7 +420,7 @@ private final class StabilityTestEnvironment {
             at: tempRoot,
             withIntermediateDirectories: true
         )
-        defaultsSuiteName = "SidebarStability-\(UUID().uuidString)"
+        defaultsSuiteName = testDefaultsSuite()
         defaults = UserDefaults(suiteName: defaultsSuiteName)!
         defaults.removePersistentDomain(forName: defaultsSuiteName)
         settingsStore = SettingsStore(

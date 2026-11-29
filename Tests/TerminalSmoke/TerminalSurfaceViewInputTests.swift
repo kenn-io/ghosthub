@@ -2243,7 +2243,7 @@ final class TerminalSurfaceViewInputTests: XCTestCase {
             socket: .runOwned(purpose: "input-latency")
         )
         defer { server.stop() }
-        let suite = "InputLatency-\(UUID().uuidString)"
+        let suite = testDefaultsSuite()
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let (pipeline, configRoot) = makeIsolatedPipeline()

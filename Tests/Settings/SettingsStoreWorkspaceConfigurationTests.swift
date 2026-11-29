@@ -1,6 +1,7 @@
 import Foundation
 import GhosthubSettings
 import GhosthubTerminalSupport
+import GhosthubTestSupport
 import GhosthubWorkspace
 import Testing
 
@@ -18,7 +19,7 @@ struct SettingsStoreWorkspaceConfigurationTests {
             try? FileManager.default.removeItem(at: tempRoot)
         }
 
-        let suiteName = "ghosthub.settings.workspace.\(UUID().uuidString)"
+        let suiteName = testDefaultsSuite()
         let defaults = try #require(UserDefaults(suiteName: suiteName))
         defer {
             defaults.removePersistentDomain(forName: suiteName)

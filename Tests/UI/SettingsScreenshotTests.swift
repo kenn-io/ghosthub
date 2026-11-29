@@ -3,6 +3,7 @@ import Darwin
 import Foundation
 import GhosthubSettings
 import GhosthubTerminalSupport
+import GhosthubTestSupport
 import SwiftUI
 import Testing
 @testable import GhosthubUI
@@ -24,7 +25,7 @@ struct SettingsScreenshotTests {
             at: configDirectory, withIntermediateDirectories: true
         )
         defer { try? FileManager.default.removeItem(at: configDirectory) }
-        let suiteName = "ghosthub.settings.screenshot.\(UUID().uuidString)"
+        let suiteName = testDefaultsSuite()
         let defaults = try #require(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
         let store = SettingsStore(
@@ -72,7 +73,7 @@ struct SettingsScreenshotTests {
             at: configDirectory, withIntermediateDirectories: true
         )
         defer { try? FileManager.default.removeItem(at: configDirectory) }
-        let suiteName = "ghosthub.settings.screenshot.\(UUID().uuidString)"
+        let suiteName = testDefaultsSuite()
         let defaults = try #require(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
         let store = SettingsStore(
