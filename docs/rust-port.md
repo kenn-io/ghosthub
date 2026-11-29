@@ -30,18 +30,10 @@ rules live in [architecture.md](architecture.md) and
 
 ### Download a preview
 
-Kenn-dist publishes Rust preview archives for Linux and Windows on x86-64 and
-ARM64. The
-[unstable download index](https://dl.kenn.sh/channels/unstable/install-index-v1)
-points to a manifest listing each archive's URL, SHA-256, and source revision.
-Preview builds follow a reviewed source pin, so a merge to `main` may appear in
-source builds before the preview pin updates.
-
-Extract the archive and run `ghosthub` on Linux or `ghosthub.exe` on Windows.
-Keep the Windows DLLs beside `ghosthub.exe`. On Debian and Ubuntu, install
-`libxkbcommon-x11-0` if the loader reports that `libxkbcommon-x11.so.0` is
-missing. On Windows, connections to remote SSH hosts still use the selected
-WSL2 distro's OpenSSH configuration.
+See [Windows and Linux previews](https://ghosthub.ai/docs/getting-started/#windows-and-linux-previews)
+for downloads, runtime requirements, and first launch. Preview installers and
+archives follow a reviewed source pin, so changes on `main` can reach source
+builds first.
 
 ## 1. Product and Dependency Boundary
 

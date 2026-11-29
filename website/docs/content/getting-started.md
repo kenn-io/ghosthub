@@ -29,13 +29,10 @@ Each keeps its own panes, key bindings, and running programs. See
 [Sessions](sessions.md) for what Ghosthub discovers and which actions work for
 each backend.
 
-Native Windows SSH hosts are experimental and have extra requirements. See
+Connecting from macOS to a Windows host over SSH is experimental. See
 [Remote Hosts](remote-hosts.md#experimental-windows-hosts).
 
-Native Windows and Linux apps are in development in Rust and are not part of the
-macOS release. See the
-[Rust development guide](https://github.com/kenn-io/ghosthub/blob/main/docs/rust-port.md)
-for what they support today and how to build them.
+For the native apps, see [Windows and Linux previews](#windows-and-linux-previews).
 
 ## Install Ghosthub
 
@@ -176,6 +173,81 @@ source commit, since a nightly can lag behind `main`. Installing a nightly
 replaces the stable app and shares the same settings and saved state. Follow the
 enrollment instructions included with the test build before installing it.
 Website downloads and Homebrew stay on the stable channel.
+
+## Windows and Linux previews
+
+Preview builds are available for x64 and ARM64. Windows offers an MSI installer
+and a portable ZIP archive; Linux offers a `.tar.gz` archive. In-app updates
+are not available yet.
+
+1. Open the [preview index](https://dl.kenn.sh/channels/unstable/install-index-v1)
+   in your browser or a text editor. Copy the address on the `manifest_url`
+   line and open it to get the current manifest.
+2. Open the manifest in a text editor and find entries in `packages` where
+   `"component"` is `"ghosthub"`.
+3. Pick the entry that matches your `"os"` (`windows` or `linux`), `"arch"`
+   (`amd64` for x64 or `arm64` for ARM64), and `"format"`:
+   - Windows installer: `"msi"`
+   - Windows portable archive: `"zip"`
+   - Linux archive: `"tar.gz"`
+4. Download the file from that entry's `"url"`. Use its `"sha256"` field if you
+   want to verify the checksum.
+
+### Windows
+
+#### Install and upgrade with the MSI
+
+1. Run the `.msi` file for your architecture. Preview installers are unsigned,
+   so Windows may show a publisher warning before opening the wizard.
+2. Finish the wizard to install Ghosthub for your Windows user account under
+   `%LOCALAPPDATA%\Programs\Ghosthub`, with Start menu and desktop shortcuts.
+   This per-user install needs no administrator rights.
+3. To upgrade later, download a newer `.msi` for the same architecture from the
+   current manifest and run it. The installer replaces the app in place and
+   keeps your settings.
+4. To uninstall, remove **Ghosthub** from Windows **Settings → Apps →
+   Installed apps**.
+
+#### Portable ZIP option
+
+If you prefer a portable copy, download the `"zip"` package instead. Choose
+**Extract All**, then open `ghosthub.exe` from the extracted folder with
+`ghostty-vt.dll` beside it. Because the preview executable is unsigned, Windows
+may show a publisher warning. Download a fresh ZIP when you want to update.
+
+#### Where WSL 2 is still required
+
+Ghosthub runs as a native Windows app, so launching the app and changing
+settings work without WSL. You still need a WSL 2 distribution for local
+multiplexer sessions and for SSH connections to remote hosts, which currently
+use OpenSSH inside WSL.
+
+1. Set up a WSL 2 distribution. Run `wsl --list --verbose` in PowerShell to see
+   your distributions and their WSL versions.
+   [Microsoft's WSL setup guide](https://learn.microsoft.com/en-us/windows/wsl/install)
+   covers installation and setup.
+2. Install tmux 3.2 or newer inside the distribution you use with Ghosthub. For
+   remote hosts, install OpenSSH in the same distribution and use its SSH
+   configuration. On Ubuntu or Debian, run
+   `sudo apt install tmux openssh-client`.
+
+### Linux
+
+1. Use a Linux desktop with glibc 2.31 or newer and a Vulkan-capable graphics
+   driver. On Debian or Ubuntu, install `libxkbcommon-x11-0` if the loader
+   reports that `libxkbcommon-x11.so.0` is missing.
+2. Extract the `.tar.gz` archive and run `./ghosthub` from the extracted
+   folder. Install tmux 3.2 or newer for local tmux sessions. Download a fresh
+   archive when you want to update.
+
+### Try a first session
+
+Run `tmux new-session -d -s preview` in your Linux terminal, or inside your WSL
+distribution on Windows. Open **preview** under **Local** on Linux or **WSL**
+on Windows. Closing Ghosthub leaves the session running.
+
+See the [Rust development guide](https://github.com/kenn-io/ghosthub/blob/main/docs/rust-port.md)
+for the current capabilities and source build instructions.
 
 ## What to do next
 
