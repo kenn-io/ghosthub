@@ -490,7 +490,8 @@ server stops, those saved sessions appear in the host's session list as dimmed
   conversation references.
 
 Ghosthub rebuilds each session's windows and panes in their saved directories
-and resumes each saved agent conversation in its pane. Panes without a saved
+and resumes each saved agent conversation in its pane. Claude Code and Codex
+conversations resume on the model they last used. Panes without a saved
 agent come back as normal shells. If any session or pane fails to restore,
 Ghosthub tells you why, such as a session name already in use or a conversation
 kwt could not find.
