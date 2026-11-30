@@ -6050,15 +6050,14 @@ impl Workspace {
     /// scheduled.
     pub fn start_inventory_cadence(&self) -> Result<(), WorkspaceError> {
         start_event_pump(&self.scene.runtime)?;
-        if self.scene.runtime.local_config.is_none()
-            && self
-                .scene
-                .runtime
-                .remote_hosts
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .is_empty()
-        {
+        let has_remote_hosts = !self
+            .scene
+            .runtime
+            .remote_hosts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_empty();
+        if self.scene.runtime.local_config.is_none() && !has_remote_hosts {
             return Ok(());
         }
         if self
@@ -6077,12 +6076,14 @@ impl Workspace {
                 "schedule inventory refresh cadence: {error}"
             )));
         }
-        if self
+        let local_has_kwt = self
             .scene
             .runtime
             .local_config
             .as_ref()
-            .is_some_and(|config| config.kwt_bundle().is_some())
+            .is_some_and(|config| config.kwt_bundle().is_some());
+        let remote_has_kwt = has_remote_hosts && !self.scene.runtime.remote_kwt_bundles.is_empty();
+        if (local_has_kwt || remote_has_kwt)
             && self
                 .scene
                 .runtime
