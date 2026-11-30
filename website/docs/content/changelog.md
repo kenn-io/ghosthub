@@ -59,6 +59,10 @@ docs-only changes are left out.
 
 ### Fixed
 
+- After losing your network or Tailscale connection, SSH sessions keep
+  reconnecting until the host is reachable again. Previously, many views
+  stopped with **Unable to attach** and "kwt SSH resolution failed with status
+  -124" and stayed there until you clicked **Retry**.
 - When a Herdr desktop terminal's program exits, Ghosthub now closes its view
   automatically instead of showing **Reconnect** until you click it.
 - New Zellij sessions on your Mac now pick up programs added to `PATH` in

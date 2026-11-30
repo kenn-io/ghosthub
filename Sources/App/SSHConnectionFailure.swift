@@ -95,6 +95,13 @@ enum SSHConnectionFailure {
     static func retryableTransportFailure(
         _ error: Error
     ) -> Classification? {
+        // Without a network, resolving the route can outlast its time limit
+        // before any lease is tried. Treat that like a connection timeout so
+        // the reconnect keeps going until the host is reachable again.
+        if case let .commandFailed(status) = error as? KwtSSHRouteError {
+            guard status == AccountCommandRunner.timedOutStatus else { return nil }
+            return classify(status: status, output: "")
+        }
         guard let leaseError = error as? KwtSSHLeaseError else { return nil }
         switch leaseError {
         case let .operationFailed(_, _, retryable):

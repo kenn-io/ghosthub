@@ -391,8 +391,24 @@ extension WorkspaceTmuxDiscoveryTests {
     }
 
     @MainActor
-    @Test("retryable SSH transport acquisition keeps tmux reconnecting")
-    func retryableSSHTransportAcquisitionKeepsTmuxReconnect() async throws {
+    @Test(
+        "retryable SSH transport acquisition keeps tmux reconnecting",
+        arguments: [
+            KwtSSHLeaseError.operationFailed(
+                code: "ssh_connection_failed",
+                message: "ssh: connect to host build.example.test port 22: No route to host",
+                retryable: true
+            ) as any Error & Sendable,
+            // Offline, resolving the route can outlast its time limit before
+            // any lease is attempted.
+            KwtSSHRouteError.commandFailed(
+                status: AccountCommandRunner.timedOutStatus
+            ),
+        ]
+    )
+    func retryableSSHTransportAcquisitionKeepsTmuxReconnect(
+        transportError: any Error & Sendable
+    ) async throws {
         let environment = try setupRemoteTmuxEnvironment()
         let surfaceStore = SceneTmuxSurfaceStoreStub()
         let acquisitions = Mutex(0)
@@ -419,13 +435,7 @@ extension WorkspaceTmuxDiscoveryTests {
                     $0 += 1
                     return $0
                 }
-                guard attempt == 1 else {
-                    throw KwtSSHLeaseError.operationFailed(
-                        code: "ssh_connection_failed",
-                        message: "ssh: connect to host build.example.test port 22: No route to host",
-                        retryable: true
-                    )
-                }
+                guard attempt == 1 else { throw transportError }
                 return testKwtSSHAttachment()
             },
             tmuxReconnectIntervals: [.seconds(30)]

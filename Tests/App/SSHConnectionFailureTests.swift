@@ -243,6 +243,27 @@ struct SSHConnectionFailureTests {
         #expect(classification.map(\.kind) == (retryable ? .transport : nil))
     }
 
+    @Test(
+        "only a timed-out route resolution allows automatic retry",
+        arguments: [
+            (KwtSSHRouteError.commandFailed(status: AccountCommandRunner.timedOutStatus), true),
+            (KwtSSHRouteError.commandFailed(status: 1), false),
+            (KwtSSHRouteError.helperUnavailable, false),
+            (KwtSSHRouteError.malformedOutput, false),
+        ]
+    )
+    func classifiesRetryableRouteFailures(
+        error: KwtSSHRouteError,
+        retryable: Bool
+    ) {
+        let classification = SSHConnectionFailure.retryableTransportFailure(
+            error
+        )
+
+        #expect((classification != nil) == retryable)
+        #expect(classification.map(\.kind) == (retryable ? .transport : nil))
+    }
+
     @Test("an acquisition timeout keeps its specific connection diagnosis")
     func classifiesAcquisitionTimeout() {
         let classification = SSHConnectionFailure.classify(

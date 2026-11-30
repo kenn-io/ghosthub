@@ -112,7 +112,6 @@ extension KwtSSHRouteError: WorktreeChangesRetryClassifying {
     var requiresInventoryRefresh: Bool { false }
 
     var isRetryable: Bool {
-        guard case let .commandFailed(status) = self else { return false }
-        return status == AccountCommandRunner.timedOutStatus
+        SSHConnectionFailure.retryableTransportFailure(self) != nil
     }
 }
