@@ -44,6 +44,13 @@ docs-only changes are left out.
   See [Restore sessions after a reboot](sessions.md#restore-sessions-after-a-reboot).
 - Expand `~` and `~/...` to the target host's home directory when adding or
   locating a project on your Mac or an SSH host.
+- Browse folders and register child projects or directories from the sidebar on
+  your Mac and on macOS and Linux SSH hosts. Registered directories and projects
+  group nested registrations underneath them without scanning the filesystem.
+  Choose **Show Unregistered Folders** from a folder's **…** menu to discover
+  and explicitly register child folders, or choose **Remove Directory…** to
+  unregister a directory while keeping its files, nested registrations, and
+  running sessions.
 
 ### Changed
 

@@ -200,6 +200,109 @@ struct KeyboardNavigationModelTests {
         #expect(allSucceeded)
     }
 
+    @Test("directory navigation and shortcuts follow the sidebar hierarchy per host")
+    func directoryNavigationFollowsSidebarHierarchy() {
+        let hostID = UUID()
+        let windowsHostID = UUID()
+        func directory(
+            _ name: String,
+            path: String,
+            host: UUID = hostID
+        ) -> DirectoryWorkspaceSummary {
+            DirectoryWorkspaceSummary(
+                id: UUID(), hostID: host, name: name, path: path,
+                tmuxSessionName: name, sessionLive: true
+            )
+        }
+        let repo = ProjectSummary(id: UUID(), hostID: hostID, name: "repo", rootPath: "/repo")
+        let hubZ = directory("z", path: "/hub/z")
+        let other = directory("other", path: "/other")
+        let hub = directory("hub", path: "/hub")
+        let repoNotes = directory("notes", path: "/repo/notes")
+        let hubTeamZ = directory("team-z", path: "/hub/team/z")
+        let hubA = directory("a", path: "/hub/a")
+        let hubTeamA = directory("team-a", path: "/hub/team/a")
+        let winZ = directory("z", path: "/hub/z", host: windowsHostID)
+        let winHub = directory("hub", path: "/hub", host: windowsHostID)
+        let winA = directory("a", path: "/hub/a", host: windowsHostID)
+
+        let snapshot = WorkspaceSnapshot(
+            hosts: [
+                .fixture(id: hostID, name: "This Mac", kind: .selfHost, platform: .macOS),
+                .fixture(id: windowsHostID, name: "Windows", kind: .remote, platform: .windows),
+            ],
+            projects: [repo],
+            worktrees: [],
+            directoryWorkspaces: [
+                hubZ, other, hub, repoNotes, hubTeamZ, hubA, hubTeamA,
+                winZ, winHub, winA,
+            ]
+        )
+        let context = KeyboardNavigationContext(snapshot: snapshot)
+
+        let expected: [WorkspaceNavigationTarget] = [
+            .directoryWorkspace(repoNotes.id),
+            .directoryWorkspace(other.id),
+            .directoryWorkspace(hub.id),
+            .directoryWorkspace(hubA.id),
+            .directoryWorkspace(hubTeamA.id),
+            .directoryWorkspace(hubTeamZ.id),
+            .directoryWorkspace(hubZ.id),
+        ]
+        #expect(
+            KeyboardNavigationModel.siblingTargets(
+                for: .directoryWorkspace(hub.id),
+                in: context
+            ) == expected
+        )
+        #expect(
+            KeyboardNavigationModel.steppedTarget(
+                from: .directoryWorkspace(hub.id),
+                step: 1,
+                in: context
+            ) == .directoryWorkspace(hubA.id)
+        )
+        #expect(
+            KeyboardNavigationModel.steppedTarget(
+                from: .directoryWorkspace(hubA.id),
+                step: 1,
+                in: context
+            ) == .directoryWorkspace(hubTeamA.id)
+        )
+        #expect(
+            KeyboardNavigationModel.targetForShortcutIndex(
+                1,
+                from: .directoryWorkspace(hub.id),
+                in: context
+            ) == .directoryWorkspace(repoNotes.id)
+        )
+        #expect(
+            KeyboardNavigationModel.targetForShortcutIndex(
+                4,
+                from: .directoryWorkspace(hub.id),
+                in: context
+            ) == .directoryWorkspace(hubA.id)
+        )
+        #expect(
+            KeyboardNavigationModel.targetForShortcutIndex(
+                7,
+                from: .directoryWorkspace(hub.id),
+                in: context
+            ) == .directoryWorkspace(hubZ.id)
+        )
+        // Windows hosts display flat directory rows without folder nesting.
+        #expect(
+            KeyboardNavigationModel.siblingTargets(
+                for: .directoryWorkspace(winHub.id),
+                in: context
+            ) == [
+                .directoryWorkspace(winZ.id),
+                .directoryWorkspace(winHub.id),
+                .directoryWorkspace(winA.id),
+            ]
+        )
+    }
+
     @Test("single, missing, and non-session targets pass through")
     func unavailableTargetsPassThrough() {
         let snapshot = WorkspaceSnapshot.fixture(hosts: [.fixture()])

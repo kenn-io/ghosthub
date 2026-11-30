@@ -885,11 +885,18 @@ public enum WorkspaceSidebarModel {
                         worktreeRows: rows
                     )
                 }
+            let hostDirectories = snapshot.directoryWorkspaces
+                .filter { $0.hostID == host.id }
+            let orderedDirectories = host.canRegisterProjects
+                ? DirectoryBrowserModel.orderedDirectories(
+                    hostDirectories,
+                    projects: projects
+                )
+                : hostDirectories
             return WorkspaceSidebarSection(
                 host: host,
                 projects: projects,
-                directoryWorkspaceRows: snapshot.directoryWorkspaces
-                    .filter { $0.hostID == host.id }
+                directoryWorkspaceRows: orderedDirectories
                     .map { directoryWorkspaceRow($0, host: host) },
                 sessionRows: WorkspaceSidebarSessionOrdering.ordered(
                     savedTmuxSessionRows(host, liveSessions: sessionsByEndpoint)
