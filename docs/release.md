@@ -105,6 +105,18 @@ against representative user state. The pinned revision must preserve:
   (daemon-serialized, accepting missing checkouts, rejecting live protected
   sessions, bare `.git` repo support).
 
+Directory browsing uses `workspace browse <absolute-path>`, registration uses
+`workspace add <absolute-path>`, and removal uses
+`workspace remove --if-path <absolute-path> -- <name>`. The removal command
+checks the confirmed registration and unregisters it under one registry lock.
+The pinned-helper tests cover browsing without registration, explicit
+registration, and rejection of a mismatched removal path. Ship matching local
+and remote POSIX helper revisions.
+Bare-container recognition verifies the live checkout and recorded inventory,
+with at most three Git processes per recognized container. Linked checkouts
+must share their live primary checkout's Git common directory. An empty
+container identity must never compare equal to the current directory.
+
 ## Protected signing environment
 
 All signing, notarization, and publishing jobs in `release.yml` and
