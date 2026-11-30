@@ -2003,18 +2003,6 @@ impl RemoteHostSpec {
         }
     }
 
-    /// Construct a Windows SSH host whose KWT and OpenSSH processes will be
-    /// resolved inside the ready synthetic WSL host at connection time.
-    #[must_use]
-    pub fn wsl(config: RemoteTmuxConfig) -> Self {
-        Self {
-            config,
-            controller: None,
-            ssh: None,
-            diagnostic: None,
-        }
-    }
-
     fn host_item(&self) -> HostItem {
         HostItem::ssh(
             self.config.id(),
@@ -4998,9 +4986,9 @@ impl Workspace {
             .fetch_add(1, Ordering::AcqRel)
             + 1;
         let cancellation = CancellationToken::new();
-        let (config, native_host) = {
+        let native_host = {
             let _snapshot_write = begin_snapshot_write(&self.scene.runtime);
-            let connection = {
+            let native_host = {
                 let mut entries = self
                     .scene
                     .runtime
@@ -5044,7 +5032,7 @@ impl Workspace {
                     previous.cancel();
                 }
                 entry.generation = generation;
-                (entry.config.clone(), entry.native_host.clone())
+                entry.native_host.clone()
             };
             set_remote_host_state(
                 &self.scene.runtime,
@@ -5053,7 +5041,7 @@ impl Workspace {
                 None,
                 None,
             );
-            connection
+            native_host
         };
         let scene = Arc::clone(&self.scene);
         let host_id = id.to_owned();
@@ -5068,13 +5056,7 @@ impl Workspace {
                     &cancellation,
                     interactive,
                     || {
-                        remote_host_for_connection(
-                            &scene.runtime,
-                            config,
-                            native_host,
-                            &cancellation,
-                        )
-                        .and_then(|host| {
+                        remote_host_for_connection(native_host).and_then(|host| {
                             host.connect(
                                 &cancellation,
                                 move |prompt| {
@@ -5295,17 +5277,18 @@ impl Workspace {
         if let Some(original_id) = original_id {
             self.remove_ssh_host_runtime(navigation, original_id, Some(&new_id));
         }
-        #[cfg(windows)]
-        let dependencies_available = self
-            .scene
-            .runtime
-            .local_executable
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .is_some();
-        #[cfg(not(windows))]
-        let dependencies_available = self.scene.runtime.remote_controller.is_some()
-            && self.scene.runtime.ssh_executable.is_some();
+        let missing_dependency_message = if self.scene.runtime.remote_controller.is_none() {
+            Some("This build does not contain the pinned KWT SSH controller")
+        } else if self.scene.runtime.ssh_executable.is_none() {
+            Some(if cfg!(windows) {
+                "OpenSSH Client is unavailable. Install the Windows OpenSSH Client optional feature."
+            } else {
+                "OpenSSH is unavailable on this host"
+            })
+        } else {
+            None
+        };
+        let dependencies_available = missing_dependency_message.is_none();
         let item = HostItem::ssh(
             config.id(),
             config.name(),
@@ -5316,19 +5299,9 @@ impl Workspace {
                 HostConnectionState::Unavailable
             },
             Vec::new(),
-            (!dependencies_available).then(|| {
-                HostDiagnostic::new(
-                    DiagnosticKind::ExecutableNotFound,
-                    "SSH support is unavailable in this build",
-                )
-            }),
+            missing_dependency_message
+                .map(|message| HostDiagnostic::new(DiagnosticKind::ExecutableNotFound, message)),
         );
-        #[cfg(windows)]
-        let runtime = {
-            let _ = kwt_home;
-            None
-        };
-        #[cfg(not(windows))]
         let runtime = self
             .scene
             .runtime
@@ -6077,15 +6050,14 @@ impl Workspace {
     /// scheduled.
     pub fn start_inventory_cadence(&self) -> Result<(), WorkspaceError> {
         start_event_pump(&self.scene.runtime)?;
-        if self.scene.runtime.local_config.is_none()
-            && self
-                .scene
-                .runtime
-                .remote_hosts
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .is_empty()
-        {
+        let has_remote_hosts = !self
+            .scene
+            .runtime
+            .remote_hosts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_empty();
+        if self.scene.runtime.local_config.is_none() && !has_remote_hosts {
             return Ok(());
         }
         if self
@@ -6104,12 +6076,14 @@ impl Workspace {
                 "schedule inventory refresh cadence: {error}"
             )));
         }
-        if self
+        let local_has_kwt = self
             .scene
             .runtime
             .local_config
             .as_ref()
-            .is_some_and(|config| config.kwt_bundle().is_some())
+            .is_some_and(|config| config.kwt_bundle().is_some());
+        let remote_has_kwt = has_remote_hosts && !self.scene.runtime.remote_kwt_bundles.is_empty();
+        if (local_has_kwt || remote_has_kwt)
             && self
                 .scene
                 .runtime

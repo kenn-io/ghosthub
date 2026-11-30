@@ -1626,6 +1626,7 @@ type SpawnFailureHook = Box<dyn FnOnce() + Send>;
 #[derive(Default)]
 pub(super) struct ManualRefreshRuntime {
     pub(super) work: Mutex<VecDeque<RefreshTask>>,
+    work_names: Mutex<Vec<String>>,
     deadlines: Mutex<VecDeque<(Duration, CancellationToken, RefreshTask)>>,
     fail_next_work: AtomicBool,
     before_spawn_failure: Mutex<Option<SpawnFailureHook>>,
@@ -1662,6 +1663,10 @@ impl ManualRefreshRuntime {
             .collect()
     }
 
+    fn take_work_names(&self) -> Vec<String> {
+        std::mem::take(&mut *self.work_names.lock().expect("work names"))
+    }
+
     pub(super) fn fail_next_work(&self, before_failure: impl FnOnce() + Send + 'static) {
         *self
             .before_spawn_failure
@@ -1672,7 +1677,7 @@ impl ManualRefreshRuntime {
 }
 
 impl RefreshRuntime for ManualRefreshRuntime {
-    fn spawn(&self, _name: &str, task: RefreshTask) -> std::io::Result<()> {
+    fn spawn(&self, name: &str, task: RefreshTask) -> std::io::Result<()> {
         if self.fail_next_work.swap(false, Ordering::AcqRel) {
             if let Some(before_failure) = self
                 .before_spawn_failure
@@ -1684,6 +1689,10 @@ impl RefreshRuntime for ManualRefreshRuntime {
             }
             return Err(std::io::Error::other("scripted work spawn failure"));
         }
+        self.work_names
+            .lock()
+            .expect("work names")
+            .push(name.to_owned());
         self.work.lock().expect("work queue").push_back(task);
         Ok(())
     }
@@ -12604,6 +12613,197 @@ fn kwt_cadence_survives_its_initiating_scene_and_clears_when_none_remain() {
     assert!(
         !runtime.inventory_cadence_started.load(Ordering::Acquire),
         "the inventory started flag clears alongside it"
+    );
+}
+
+fn remote_cadence_workspace(
+    local: Option<LocalHostSpec>,
+    discovery: Arc<dyn LocalDiscovery>,
+    refresh: Arc<ManualRefreshRuntime>,
+    remote_kwt_bundles: Vec<(host::RemoteKwtTarget, host::KwtBundle)>,
+) -> Workspace {
+    let (mut runtime, selected_host) =
+        Workspace::application_runtime(TerminalAppearance::default(), local, discovery, refresh);
+    runtime.remote_kwt_bundles = remote_kwt_bundles;
+    let config = RemoteTmuxConfig::new(
+        "ssh:studio",
+        "Studio",
+        SshTarget::new("studio.example", None, None).expect("valid target"),
+        "/usr/bin/tmux",
+        None,
+    )
+    .expect("valid remote host");
+    let host = remote_host_fixture(&config);
+    let snapshot = RemoteTmuxSnapshot::test_fixture(
+        "studio.example",
+        TEST_REMOTE_ROUTE,
+        7,
+        Vec::new(),
+        HerdrInventory::Unavailable,
+        ZellijInventory::Unavailable,
+    );
+    runtime
+        .remote_hosts
+        .get_mut()
+        .expect("remote hosts")
+        .insert(
+            config.id().to_owned(),
+            RemoteEntry {
+                reconnect: remote_recovery::retry::Retry::default(),
+                kwt: remote_kwt::State::default(),
+                rex_refresh: None,
+                config: config.clone(),
+                native_host: Some(host.clone()),
+                context: Some(RemoteHostContext {
+                    generation: 7,
+                    host,
+                    snapshot,
+                }),
+                cancellation: None,
+                constructive_cancellation: None,
+                attachment_attempts: Vec::new(),
+                renames: Vec::new(),
+                session_recoveries: Vec::new(),
+                generation: 7,
+            },
+        );
+    runtime.hosts.get_mut().expect("hosts").push(HostItem::ssh(
+        config.id(),
+        config.name(),
+        config.endpoint(),
+        HostConnectionState::Ready,
+        Vec::new(),
+        None,
+    ));
+    Workspace {
+        scene: attach_scene(
+            Arc::new(runtime),
+            WorkspaceContent::Shell,
+            selected_host.or_else(|| Some(config.id().to_owned())),
+            None,
+        ),
+    }
+}
+
+#[test]
+fn remote_only_startup_schedules_kwt_and_rex_cadence_when_bundles_exist() {
+    let refresh = Arc::new(ManualRefreshRuntime::default());
+    let bundle =
+        host::KwtBundle::new("a".repeat(40), "b".repeat(64), [1_u8]).expect("valid bundle");
+    let workspace = remote_cadence_workspace(
+        None,
+        Arc::new(SystemLocalDiscovery::new()),
+        refresh.clone(),
+        vec![(host::RemoteKwtTarget::LinuxAmd64, bundle)],
+    );
+
+    workspace
+        .start_inventory_cadence()
+        .expect("start cadences for remote-only host");
+    assert_eq!(
+        refresh.deadline_delays(),
+        vec![INVENTORY_REFRESH_INTERVAL, KWT_REFRESH_INTERVAL],
+        "remote-only startup with bundled KWT helpers schedules both cadences"
+    );
+
+    workspace.set_inventory_polling_enabled(true);
+    refresh.run_next_deadline(); // inventory tick
+    let _ = refresh.take_work_names();
+    refresh.run_next_deadline(); // KWT + Rex tick
+
+    assert_eq!(
+        refresh.take_work_names(),
+        vec!["ghosthub-remote-kwt", "ghosthub-rex-inventory"],
+        "remote-only KWT cadence triggers both remote KWT and Rex refreshes"
+    );
+    assert!(
+        workspace
+            .scene
+            .runtime
+            .kwt_cadence_started
+            .load(Ordering::Acquire),
+        "KWT cadence stays active after ticking without a local host"
+    );
+    assert_eq!(
+        refresh.deadline_delays(),
+        vec![INVENTORY_REFRESH_INTERVAL, KWT_REFRESH_INTERVAL],
+        "both cadences reschedule"
+    );
+
+    // Without remote KWT bundles, remote-only startup schedules only the
+    // inventory cadence.
+    let without_bundles_refresh = Arc::new(ManualRefreshRuntime::default());
+    let without_bundles = remote_cadence_workspace(
+        None,
+        Arc::new(SystemLocalDiscovery::new()),
+        without_bundles_refresh.clone(),
+        Vec::new(),
+    );
+    without_bundles
+        .start_inventory_cadence()
+        .expect("start inventory cadence without remote bundles");
+    assert_eq!(
+        without_bundles_refresh.deadline_delays(),
+        vec![INVENTORY_REFRESH_INTERVAL]
+    );
+    assert!(
+        !without_bundles
+            .scene
+            .runtime
+            .kwt_cadence_started
+            .load(Ordering::Acquire)
+    );
+}
+
+#[test]
+fn remote_kwt_cadence_preserves_local_host_without_local_bundle() {
+    let refresh = Arc::new(ManualRefreshRuntime::default());
+    let discovery = Arc::new(FixedDiscovery::new(HostSnapshot::test_fixture(
+        "Ubuntu",
+        "boot",
+        42,
+        Vec::new(),
+    )));
+    let spec = LocalHostSpec::available(
+        LocalConfig::with_distro("Ubuntu").expect("valid config"),
+        WslExecutable::from_absolute(r"C:\Windows\System32\wsl.exe").expect("absolute WSL path"),
+    );
+    let bundle =
+        host::KwtBundle::new("a".repeat(40), "b".repeat(64), [1_u8]).expect("valid bundle");
+    let workspace = remote_cadence_workspace(
+        Some(spec),
+        discovery,
+        refresh.clone(),
+        vec![(host::RemoteKwtTarget::LinuxAmd64, bundle)],
+    );
+
+    workspace.connect_host("wsl").expect("connect local host");
+    refresh.run_next_work();
+    refresh.run_next_deadline(); // initial local discovery deadline
+    assert_eq!(
+        workspace.snapshot().hosts()[0].connection(),
+        HostConnectionState::Ready
+    );
+    assert!(
+        workspace.snapshot().hosts()[0].kwt_diagnostic().is_some(),
+        "initial local connect records the missing local KWT helper once"
+    );
+
+    workspace.start_inventory_cadence().expect("start cadences");
+    workspace.set_inventory_polling_enabled(true);
+    refresh.run_next_deadline(); // inventory tick
+    let _ = refresh.take_work_names();
+    workspace.scene.runtime.hosts.write().expect("hosts")[0].kwt_diagnostic = None;
+    refresh.run_next_deadline(); // KWT + Rex tick
+
+    assert_eq!(
+        refresh.take_work_names(),
+        vec!["ghosthub-remote-kwt", "ghosthub-rex-inventory"],
+        "remote KWT and Rex still refresh when the local host lacks a local KWT bundle"
+    );
+    assert!(
+        workspace.snapshot().hosts()[0].kwt_diagnostic().is_none(),
+        "remote KWT cadence does not publish a local missing-helper diagnostic"
     );
 }
 

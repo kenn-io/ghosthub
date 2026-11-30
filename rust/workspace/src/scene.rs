@@ -2301,7 +2301,14 @@ pub(crate) fn schedule_kwt_refresh(scene: &Arc<Scene>) -> std::io::Result<()> {
                 return;
             };
             if inventory_polling_wanted(&scene.runtime) {
-                start_kwt_refresh(&scene, false);
+                if scene
+                    .runtime
+                    .local_config
+                    .as_ref()
+                    .is_some_and(|config| config.kwt_bundle().is_some())
+                {
+                    start_kwt_refresh(&scene, false);
+                }
                 crate::remote_kwt::refresh_all(&scene);
                 let ids: Vec<_> = scene
                     .runtime

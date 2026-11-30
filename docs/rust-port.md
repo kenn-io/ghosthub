@@ -10,10 +10,14 @@ rules live in [architecture.md](architecture.md) and
 
 ### Current capabilities
 
-- **Windows (WSL2):** discovers, attaches to, creates, and confirms kills of
-  tmux sessions in a WSL2 distro, discovers optional Herdr and Zellij sessions
-  there, and connects to remote SSH hosts through the selected WSL2 distro's
-  OpenSSH configuration.
+- **Windows (native SSH and optional WSL2):** connects to remote macOS and
+  Linux SSH hosts natively using the bundled Windows KWT controller and
+  Windows OpenSSH Client (`C:\Windows\System32\OpenSSH\ssh.exe`) without WSL
+  (keys, Windows `ssh-agent`, or non-interactive Tailscale SSH; password
+  prompts, uncached key passphrases, and `ProxyJump` are not supported yet).
+  Optionally discovers, attaches to, creates, and confirms kills of tmux
+  sessions in a WSL2 distro and discovers optional Herdr and Zellij sessions
+  there.
 - **Native Linux (local):** discovers, attaches to, creates, and confirms kills
   of local tmux sessions; registers KWT projects, imports branches and GitHub
   pull requests, opens worktrees, and removes worktrees with confirmation;
@@ -103,9 +107,10 @@ extraction and compiled offline using bundled dependencies.
   and links it via its import library from the MSVC Rust binary. Cargo copies
   `ghostty-vt.dll` beside the app and test binaries; keep it next to
   `ghosthub.exe` in Windows CI artifacts and installs.
-- Windows x86_64 CI runs the engine contracts and real ConPTY tests without
-  WSL. Windows ARM64 can build the library but still needs separate runtime
-  acceptance. Removing WSL from Windows SSH leases remains separate host work.
+- Windows x86_64 CI runs the engine contracts, real ConPTY tests, and native
+  Windows SSH route/lease tests (`kwt_ssh_live` and `kwt_ssh_lease_live` via
+  `tools/run_rust_windows_ssh_fixture.ps1`) without WSL. Windows ARM64 can
+  build the library and helpers but still needs separate runtime acceptance.
 
 **Pinned KWT (`KWT_REVISION`):** repository-root `KWT_REVISION` is the sole
 source of the audited KWT revision. That revision reads `KWT_HOME` or defaults
@@ -1103,12 +1108,12 @@ pinned helper, never a binary discovered on `PATH`.
   which disables KWT inventory only.
 
 Windows Cargo builds also embed and validate the native Windows PE KWT
-controller alongside the Linux helper. The PE controller stays a packaged
-contract artifact rather than the Windows SSH path because Windows OpenSSH
-lacks the Unix-domain ControlMaster socket required by KWT's daemon lease;
-Windows SSH runs the Linux helper and `/usr/bin/ssh` inside WSL instead,
-activating it under its content-addressed WSL path and rejecting modified bytes
-rather than overwriting in place.
+controller alongside the Linux WSL helper. `host` activates the native Windows
+PE controller under the resolved Windows helper root (rejecting modified bytes
+rather than overwriting in place) and uses it with system-owned
+`C:\Windows\System32\OpenSSH\ssh.exe` for all remote SSH hosts on Windows
+without WSL. The Linux helper remains packaged for optional local WSL2 project
+and worktree workflows.
 
 #### Local KWT inventory and project workflows
 
@@ -1240,39 +1245,43 @@ only explicitly retryable reads retry (never mutations).
 Rust never reimplements OpenSSH config parsing, `ProxyJump` expansion,
 host-key or auth prompts, or `ControlMaster` lifecycle.
 
-- **Route resolution:** Linux activates the pinned native KWT bundle as its SSH
-  controller under the resolved helper root. Windows invokes the pinned Linux
-  controller inside WSL via `wsl.exe --distribution <distro> --exec` running
-  argv-only `kwt ssh resolve --json`, with WSL's `/usr/bin/ssh` owning masters
-  and clients. Every Windows SSH command checks the captured WSL kernel boot ID
-  and distro PID 1 start time inside the same `wsl.exe` call so a distro
-  restart invalidates routes, leases, inventory, and attachments. There is no
-  fallback to native Windows OpenSSH, masterless leases, or unguarded direct
-  SSH. `host` accepts only projection policy `kwt.openssh.projection.v2` as an
-  immutable snapshot; owner-private projection lines are redacted from debug
-  output and never reconstructed.
+- **Route resolution:** Linux and Windows both activate their pinned native KWT
+  bundle as the SSH controller under the resolved helper root and run argv-only
+  `kwt ssh resolve --json` directly with `KWT_HOME` set in the process
+  environment. Linux pairs the controller with `/usr/bin/ssh`; Windows pairs it
+  with system-owned `C:\Windows\System32\OpenSSH\ssh.exe` resolved through
+  `GetSystemDirectoryW` without consulting `PATH` or requiring WSL. `host`
+  accepts only projection policy `kwt.openssh.projection.v2` as an immutable
+  snapshot; owner-private projection lines are redacted from debug output and
+  never reconstructed.
 - **Leases and prompts:** `kwt ssh lease --json` runs bound to the route
   identity and projection policy. Its NDJSON stream must maintain one operation
   ID, contiguous sequence numbers, exact hop attribution, and one terminal
   result. Host-key prompts display KWT's host, algorithm, and fingerprint; auth
   prompts are masked, held only until the one-shot reply is sent, and never
   persisted or logged. Both keep KWT's deadline and exact logical, effective,
-  and display targets. Changed routes, masterless results, malformed events, or
-  attribution mismatches fail closed. Cancel returns that host to disconnected
-  state without affecting other hosts, and stale prompt generations are
-  rejected.
+  and display targets. On Linux, KWT issues `multiplexed` leases backed by an
+  OpenSSH `ControlMaster`. On Windows, where Win32-OpenSSH does not support
+  `ControlMaster`, KWT verifies the connection and reviews unknown host keys
+  over its Windows askpass pipe, then issues a `masterless` lease locked to
+  `-F`, `-o StrictHostKeyChecking=yes`, `-o ControlMaster=no`,
+  `-o ControlPersist=no`, `-S none`, and `-o BatchMode=yes` (rejecting
+  interactive password/passphrase prompts and `ProxyJump`). Changed routes,
+  unlocked or disallowed lease arguments, malformed events, or attribution
+  mismatches fail closed. Cancel returns that host to disconnected state
+  without affecting other hosts, and stale prompt generations are rejected.
 - **Lease lifetime and arguments:** a successful lease returns option-only
-  `-F`/`-o`/`-S` arguments; Ghosthub appends the reviewed logical destination
-  once before the remote command. `host` keeps the lease process alive while
-  any presentation uses it, closes stdin on final release, and kills it on
-  cancellation or protocol error. While Ready, nonblocking event polling checks
-  the controller; an unexpected exit drops the lease, cleans up descendants off
-  the UI thread, discards remote runtime context, and marks the host
-  unavailable before any command can reuse its arguments. Cancelling or failing
-  a refresh discards stale host context while retained presentations keep their
-  own explicit lease ownership. `terminal` never knows about WSL, KWT, routes,
-  or SSH; it receives only resolved program and argv. Lease authority is never
-  serialized.
+  arguments (`-F`/`-o`/`-S` for multiplexed leases, plus `-p` for masterless
+  leases); Ghosthub appends the reviewed logical destination once before the
+  remote command. `host` keeps the lease process alive while any presentation
+  uses it, closes stdin on final release, and kills it on cancellation or
+  protocol error. While Ready, nonblocking event polling checks the controller;
+  an unexpected exit drops the lease, cleans up descendants off the UI thread,
+  discards remote runtime context, and marks the host unavailable before any
+  command can reuse its arguments. Cancelling or failing a refresh discards
+  stale host context while retained presentations keep their own explicit lease
+  ownership. `terminal` never knows about WSL, KWT, routes, or SSH; it receives
+  only resolved program and argv. Lease authority is never serialized.
 - **Settings and explicit connect:** the native Settings shell (modeled on the
   Swift app with stable domain navigation, page header, and detail regions)
   exposes the **Hosts** pane to add, edit, or remove POSIX SSH hosts (name,

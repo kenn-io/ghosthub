@@ -235,10 +235,13 @@ activity dots.
 
 ## Rust source builds
 
-The unreleased Rust Linux build also connects to macOS and Linux SSH hosts
-through its bundled KWT helper. See the
-[native Linux SSH guide](https://github.com/kenn-io/ghosthub/blob/main/docs/rust-port.md#native-linux-ssh-sessions)
-for setup and limits. It supports remote tmux, Herdr, and Zellij sessions, plus
+The unreleased Rust Linux and Windows builds also connect to macOS and Linux
+SSH hosts natively through their bundled KWT helper without WSL. For Windows
+OpenSSH Client and `ssh-agent` setup and current limits, see
+[Connect to remote SSH hosts without WSL](getting-started.md#connect-to-remote-ssh-hosts-without-wsl).
+For Linux setup and engineering details, see the
+[Rust development guide](https://github.com/kenn-io/ghosthub/blob/main/docs/rust-port.md#native-linux-ssh-sessions).
+Connected hosts support remote tmux, Herdr, and Zellij sessions, plus
 [projects and worktrees](projects-worktrees.md#rust-source-builds).
 
 When an active tmux session loses its SSH connection, Ghosthub retries after 1,
