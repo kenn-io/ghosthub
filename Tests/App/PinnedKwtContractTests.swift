@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import GhosthubSettings
 import GhosthubTestSupport
 import GhosthubTmux
 import GhosthubTransport
