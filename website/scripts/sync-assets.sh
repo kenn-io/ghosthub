@@ -69,6 +69,7 @@ assets=(
   guide-worktree-flags.png
   guide-project-removal.png
   guide-project-recovery.png
+  guide-directory-browser.png
   docs-launch-profiles.png
   guide-quick-launch.png
   guide-terminal.png

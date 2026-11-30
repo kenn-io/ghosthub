@@ -35,6 +35,7 @@ struct DirectoryBrowserRow: View {
     @State private var listing: DirectoryListing?
     @State private var error: String?
     @State private var reload = 0
+    @State private var routeGeneration = 0
     @State private var registering = false
     @State private var registered = false
     @State private var showUnregisteredFolders = false
@@ -151,6 +152,9 @@ struct DirectoryBrowserRow: View {
                             Button(showUnregisteredFolders ? "Hide Unregistered Folders" :
                                 "Show Unregistered Folders") {
                                     showUnregisteredFolders.toggle()
+                                    if showUnregisteredFolders {
+                                        expanded = true
+                                    }
                                 }
                             Button("Refresh Folders") {
                                 listing = nil
@@ -237,8 +241,6 @@ struct DirectoryBrowserRow: View {
                                 Text("Large folder: only the first 1,000 entries were inspected.")
                                     .font(.caption).foregroundStyle(.secondary)
                             }
-                        } else if error == nil {
-                            ProgressView().controlSize(.small)
                         }
                     }
                     .padding(.leading, 18)
@@ -247,10 +249,12 @@ struct DirectoryBrowserRow: View {
         }
         .onChange(of: directory?.id) { _, _ in registered = false }
         .onChange(of: project?.id) { _, _ in registered = false }
-        .onChange(of: routeIdentity) { _, _ in
-            listing = nil
-            error = nil
-            reload += 1
+        .onChange(of: routeIdentity) { old, new in
+            if old != nil || (listing != nil && listing?.routeIdentity != new) {
+                listing = nil
+                error = nil
+                routeGeneration += 1
+            }
         }
         .alert("Remove Directory?", isPresented: Binding(
             get: { removal != nil },
@@ -278,7 +282,7 @@ struct DirectoryBrowserRow: View {
                 "Remove “\(request.directory.name)” (\(request.directory.path)) on \(request.confirmedHost.name) from registered directories? Files, nested project and directory registrations, and running sessions are preserved."
             )
         }
-        .task(id: "\(expanded)-\(showUnregisteredFolders)-\(reload)") {
+        .task(id: "\(expanded)-\(showUnregisteredFolders)-\(reload)-\(routeGeneration)") {
             guard project == nil || showUnregisteredFolders || reload > 0,
                   DirectoryBrowserModel.shouldLoad(
                       expanded: expanded, hasListing: listing != nil
@@ -322,7 +326,9 @@ struct DirectoryBrowserRow: View {
                 showUnregisteredFolders ? "Hide Unregistered Folders" : "Show Unregistered Folders"
             ) {
                 showUnregisteredFolders.toggle()
-                expanded = true
+                if showUnregisteredFolders {
+                    expanded = true
+                }
             },
             NativePopupMenuAction("Refresh Folders") {
                 listing = nil
@@ -488,17 +494,6 @@ enum DirectoryBrowserModel {
         } ?? projects.first {
             DirectoryPaths.key($0.project.rootPath)
                 == DirectoryPaths.key(entry.projectPath ?? entry.path)
-        }
-    }
-
-    static func roots(
-        _ directories: [DirectoryWorkspaceSummary]
-    ) -> [DirectoryWorkspaceSummary] {
-        directories.filter { directory in
-            !directories.contains {
-                $0.hostID == directory.hostID
-                    && DirectoryPaths.contains($0.path, directory.path)
-            }
         }
     }
 }

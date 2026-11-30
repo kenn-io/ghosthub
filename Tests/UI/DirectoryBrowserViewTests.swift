@@ -29,17 +29,34 @@ struct DirectoryBrowserViewTests {
         )
     }
 
+    @Test("remote route assignment does not scan child projects on normal expansion")
+    func remoteChildProjectExpansionDoesNotScan() async throws {
+        try await checkNestedRegistrations(
+            dark: false,
+            delayedListing: true,
+            registeredAncestor: true,
+            remote: true
+        )
+    }
+
     private func checkNestedRegistrations(
         dark: Bool,
         delayedListing: Bool,
-        registeredAncestor: Bool
+        registeredAncestor: Bool,
+        remote: Bool = false
     ) async throws {
         let app = NSApplication.shared
         let enhanced = app.value(forKey: "accessibilityEnhancedUserInterface")
         app.setValue(true, forKey: "accessibilityEnhancedUserInterface")
         defer { app.setValue(enhanced, forKey: "accessibilityEnhancedUserInterface") }
-        var host = HostSummary.fixture()
-        host.name = "This Mac"
+        let host = remote
+            ? HostSummary.fixture(
+                name: "Build Box",
+                kind: .remote,
+                platform: .linux,
+                sshDestination: "dev@builder.example"
+            )
+            : HostSummary.fixture(name: "This Mac")
         let parent = ProjectSummary(
             id: UUID(), hostID: host.id, name: "Atlas",
             rootPath: "/code/Studio/Atlas"
@@ -85,11 +102,15 @@ struct DirectoryBrowserViewTests {
                             projectPath: parent.rootPath
                         )]
                         : [DirectoryEntry(name: "Unregistered", path: path + "/Unregistered")]
-                    return .success(DirectoryListing(
+                    var listing = DirectoryListing(
                         path: path,
                         entries: entries,
                         truncated: false
-                    ))
+                    )
+                    if remote {
+                        listing.routeIdentity = "ssh-route-1"
+                    }
+                    return .success(listing)
                 },
                 onOpen: { _ in opens += 1 }
             )
@@ -130,11 +151,35 @@ struct DirectoryBrowserViewTests {
             let frameValue = element.value(forKey: "accessibilityFrame") as? NSValue
             let frame = try #require(frameValue).rectValue
             // Use the intended 18×28 button area, not the glyph's accessible bounds.
-            let point = window.convertPoint(fromScreen: NSPoint(
+            let pointInWindow = window.convertPoint(fromScreen: NSPoint(
                 x: frame.midX - 8,
                 y: frame.midY - 13
             ))
-            syntheticClick(at: view.convert(point, from: nil), in: view, window: window)
+            let timestamp = ProcessInfo.processInfo.systemUptime
+            let down = try #require(NSEvent.mouseEvent(
+                with: .leftMouseDown,
+                location: pointInWindow,
+                modifierFlags: [],
+                timestamp: timestamp,
+                windowNumber: window.windowNumber,
+                context: nil,
+                eventNumber: 0,
+                clickCount: 1,
+                pressure: 1
+            ))
+            let up = try #require(NSEvent.mouseEvent(
+                with: .leftMouseUp,
+                location: pointInWindow,
+                modifierFlags: [],
+                timestamp: timestamp + 0.01,
+                windowNumber: window.windowNumber,
+                context: nil,
+                eventNumber: 1,
+                clickCount: 1,
+                pressure: 0
+            ))
+            window.sendEvent(down)
+            window.sendEvent(up)
             try await settle()
         }
         func folderAction(_ name: String, project: String) async throws {
@@ -196,7 +241,7 @@ struct DirectoryBrowserViewTests {
         #expect(find("Expand Unregistered", in: view) == nil)
         #expect(find("Expand Notes", in: view) != nil)
         #expect(opens == 0)
-        if registeredAncestor, let directory = ProcessInfo.processInfo
+        if registeredAncestor, !remote, let directory = ProcessInfo.processInfo
             .environment["GHOSTHUB_DIRECTORY_SCREENSHOT_DIR"] {
             let frame = try #require(window.contentView?.superview)
             let bitmap = try #require(frame.bitmapImageRepForCachingDisplay(in: frame.bounds))

@@ -273,21 +273,31 @@ struct DirectoryBrowserModelTests {
         print("Directory projection: 10 x 1,000 folders / 500 projects: \(duration)")
     }
 
-    @Test("group roots compare host and path components")
+    @Test("group roots hide nested registrations and deduplicate shared paths")
     func roots() {
         let hostID = UUID()
-        func directory(_ path: String, host: UUID) -> DirectoryWorkspaceSummary {
+        func directory(_ path: String) -> DirectoryWorkspaceSummary {
             DirectoryWorkspaceSummary(
-                id: UUID(), hostID: host, name: path, path: path,
+                id: UUID(), hostID: hostID, name: path, path: path,
                 tmuxSessionName: path, sessionLive: false
             )
         }
-        let parent = directory("/hub", host: hostID)
-        let nested = directory("/hub/notes", host: hostID)
-        let sibling = directory("/hub-other", host: hostID)
-        let remote = directory("/hub/notes", host: UUID())
-        #expect(DirectoryBrowserModel.roots([parent, nested, sibling, remote]).map(\.id)
-            == [parent.id, sibling.id, remote.id])
+        let directories = [
+            directory("/hub"),
+            directory("/hub/notes"),
+            directory("/hub-other"),
+            directory("/repo"),
+            directory("/repo/docs"),
+        ]
+        let projects = [
+            project(path: "/repo"),
+            project(path: "/repo/nested-project"),
+            project(path: "/hub/widget"),
+        ]
+        #expect(
+            DirectoryBrowserModel.roots(directories, projects: projects).map(\.path)
+                == ["/repo", "/hub", "/hub-other"]
+        )
         #expect(DirectoryPaths.contains("/hub/./", "/hub/a/../widget/main"))
         #expect(!DirectoryPaths.contains("/hub", "/hub"))
         #expect(!DirectoryPaths.contains("/hub", "/hub-other"))
