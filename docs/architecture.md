@@ -760,7 +760,8 @@ None of those paths runs `kill-session`.
 - **Reconnect supervision:** each retained remote tmux view owns at most one
   supervisor (using shared host inventory for default server or headless
   `has-session` for named sockets) with 1, 2, 4, 8, 16, and 30s intervals and a
-  15s probe timeout. Transport failures retry automatically; auth/host-key
+  15s probe timeout. Transport failures retry automatically, including a kwt
+  route resolution that times out while the network is down; auth/host-key
   failures pause for native SSH recovery; exact absence ends the view;
   reachable non-transport errors show unable-to-attach. Navigation never
   cancels recovery. Remote commands record their exit status in a per-launch
