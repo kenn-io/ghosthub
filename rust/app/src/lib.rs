@@ -1,8 +1,6 @@
 //! Composition root for the Rust Ghosthub application.
 
-#[cfg(not(windows))]
-use host::SshExecutable;
-use host::{RemoteTmuxConfig, SshTarget};
+use host::{RemoteTmuxConfig, SshExecutable, SshTarget};
 use model::DiagnosticKind;
 use model::PortStatus;
 use workspace::{LocalHostSpec, RemoteHostSpec, Workspace};
@@ -79,11 +77,7 @@ fn workspace_for(
             settings.terminal().clone(),
         )
     };
-    #[cfg(windows)]
-    let wsl_transport_available = spec.as_ref().is_some_and(LocalHostSpec::is_available);
-    #[cfg(not(windows))]
     let controller = activate_bundled_kwt_controller(std::path::Path::new(&roots.helpers));
-    #[cfg(not(windows))]
     let ssh = SshExecutable::system();
     let remote_specs = settings
         .ssh_hosts()
@@ -103,17 +97,6 @@ fn workspace_for(
                 configured.socket_directory().map(str::to_owned),
             )
             .map_err(|error| error.to_string())?;
-            #[cfg(windows)]
-            let spec = if wsl_transport_available {
-                RemoteHostSpec::wsl(remote)
-            } else {
-                RemoteHostSpec::unavailable(
-                    remote,
-                    DiagnosticKind::UnsupportedEnvironment,
-                    "SSH hosts require an available WSL distro on Windows",
-                )
-            };
-            #[cfg(not(windows))]
             let spec = match (&controller, &ssh) {
                 (Ok(Some(controller)), Ok(ssh)) => {
                     RemoteHostSpec::available(remote, controller.clone(), ssh.clone())
@@ -131,15 +114,12 @@ fn workspace_for(
                 (_, Err(error)) => RemoteHostSpec::unavailable(
                     remote,
                     error.kind(),
-                    format!("OpenSSH unavailable: {error}"),
+                    missing_openssh_diagnostic(error),
                 ),
             };
             Ok(spec)
         })
         .collect::<Result<Vec<_>, String>>()?;
-    #[cfg(windows)]
-    let (controller, ssh) = (None, None);
-    #[cfg(not(windows))]
     let (controller, ssh) = (controller.ok().flatten(), ssh.ok());
     Ok(Workspace::application_with_remote_hosts(
         terminal,
@@ -151,6 +131,16 @@ fn workspace_for(
         ssh,
         bundled_remote_kwt(),
     ))
+}
+
+fn missing_openssh_diagnostic(error: &host::RemoteTmuxError) -> String {
+    if cfg!(windows) {
+        format!(
+            "OpenSSH Client unavailable: {error}. Install the Windows OpenSSH Client optional feature."
+        )
+    } else {
+        format!("OpenSSH unavailable: {error}")
+    }
 }
 
 #[cfg(any(windows, test))]
@@ -238,16 +228,17 @@ mod tests {
     use super::runtime_settings;
 
     struct PresentWsl;
+    struct NoWsl;
+
+    impl WslPresence for NoWsl {
+        fn resolve(&self) -> Result<Option<WslExecutable>, HostError> {
+            Ok(None)
+        }
+    }
 
     #[cfg(target_os = "linux")]
     #[test]
     fn linux_starts_with_a_disconnected_native_host_without_wsl() {
-        struct NoWsl;
-        impl WslPresence for NoWsl {
-            fn resolve(&self) -> Result<Option<WslExecutable>, HostError> {
-                Ok(None)
-            }
-        }
         let root =
             std::env::temp_dir().join(format!("ghosthub-app-native-roots-{}", std::process::id()));
         let roots = config::Roots {
@@ -323,7 +314,7 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn configured_ssh_hosts_use_the_available_wsl_transport() {
+    fn configured_and_saved_ssh_hosts_use_native_ssh_without_wsl() {
         let settings = ApplicationConfig::from_toml(
             r#"
                 [[ssh-host]]
@@ -343,17 +334,56 @@ mod tests {
             helpers: root.join("helpers").display().to_string(),
         };
 
-        let workspace =
-            super::workspace_for(&settings, roots, &PresentWsl).expect("valid workspace");
+        let workspace = super::workspace_for(&settings, roots, &NoWsl).expect("valid workspace");
         let snapshot = workspace.snapshot();
+        assert!(
+            snapshot.hosts().iter().all(workspace::HostItem::is_ssh),
+            "WSL host must stay omitted when WSL is absent"
+        );
         let remote = snapshot
             .hosts()
             .iter()
             .find(|host| host.is_ssh() && host.name() == "Studio")
             .expect("configured SSH host");
 
-        assert_eq!(remote.connection(), HostConnectionState::Disconnected);
-        assert!(remote.diagnostic().is_none());
+        let native_ssh_ready =
+            super::bundled_kwt_controller().is_some() && host::SshExecutable::system().is_ok();
+        if native_ssh_ready {
+            assert_eq!(remote.connection(), HostConnectionState::Disconnected);
+            assert!(remote.diagnostic().is_none());
+        } else {
+            assert_eq!(remote.connection(), HostConnectionState::Unavailable);
+            assert!(remote.diagnostic().is_some());
+        }
+
+        let added = workspace
+            .save_ssh_host(
+                None,
+                &workspace::SshHostDraft {
+                    name: "Build".to_owned(),
+                    hostname: "build.example".to_owned(),
+                    user: "deploy".to_owned(),
+                    port: "2222".to_owned(),
+                    tmux_binary: String::new(),
+                    socket_directory: String::new(),
+                },
+            )
+            .expect("save SSH host without WSL");
+        let updated = workspace.snapshot();
+        let saved = updated
+            .hosts()
+            .iter()
+            .find(|host| host.id() == added)
+            .expect("saved SSH host");
+        if native_ssh_ready {
+            assert_eq!(saved.connection(), HostConnectionState::Disconnected);
+            assert!(saved.diagnostic().is_none());
+        } else {
+            assert_eq!(saved.connection(), HostConnectionState::Unavailable);
+            assert!(saved.diagnostic().is_some());
+        }
+
+        workspace.close();
         if root.exists() {
             std::fs::remove_dir_all(root).expect("remove app SSH test roots");
         }

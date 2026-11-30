@@ -482,6 +482,23 @@ impl<R: CommandRunner + Clone> RemoteTmuxHost<R> {
             .map_err(|error| RemoteTmuxError::ssh(&error))
     }
 
+    /// Acquire one reviewed SSH lease for a previously resolved route.
+    ///
+    /// # Errors
+    ///
+    /// Returns a classified KWT, prompt, or OpenSSH failure.
+    pub fn acquire_lease(
+        &self,
+        route: &crate::SshRouteSnapshot,
+        cancellation: &CancellationToken,
+        prompt: impl FnMut(&SshLeasePrompt) -> Result<String, crate::SshError>,
+        status: impl FnMut(&SshLeaseEvent),
+    ) -> Result<SshLease, RemoteTmuxError> {
+        KwtSshLeaseClient::with_command(self.controller.clone())
+            .acquire(route, cancellation, prompt, status)
+            .map_err(|error| RemoteTmuxError::ssh(&error))
+    }
+
     /// Resolve, acquire, and verify one remote tmux inventory.
     ///
     /// # Errors
@@ -494,9 +511,7 @@ impl<R: CommandRunner + Clone> RemoteTmuxHost<R> {
         status: impl FnMut(&SshLeaseEvent),
     ) -> Result<RemoteTmuxSnapshot, RemoteTmuxError> {
         let route = self.resolve_route(cancellation)?;
-        let lease = KwtSshLeaseClient::with_command(self.controller.clone())
-            .acquire(&route, cancellation, prompt, status)
-            .map_err(|error| RemoteTmuxError::ssh(&error))?;
+        let lease = self.acquire_lease(&route, cancellation, prompt, status)?;
         let inventory = self.refresh(&lease, cancellation)?;
         Ok(RemoteTmuxSnapshot {
             endpoint: self.config.endpoint(),
@@ -3041,6 +3056,67 @@ mod tests {
                 "--",
                 "host-alias",
                 "'tmux' 'list-sessions'",
+            ]
+            .map(OsString::from)
+        );
+    }
+
+    #[test]
+    fn masterless_lease_arguments_place_destination_before_the_remote_command() {
+        let lease_arguments = [
+            "-F",
+            "NUL",
+            "-o",
+            "HostName=192.0.2.10",
+            "-o",
+            "User=deploy",
+            "-p",
+            "2222",
+            "-o",
+            "StrictHostKeyChecking=yes",
+            "-o",
+            "ControlMaster=no",
+            "-o",
+            "ControlPersist=no",
+            "-S",
+            "none",
+            "-o",
+            "BatchMode=yes",
+        ]
+        .map(str::to_owned);
+
+        let arguments = complete_ssh_arguments(
+            &lease_arguments,
+            "host-alias",
+            true,
+            "'tmux' 'attach-session'",
+        );
+
+        assert_eq!(
+            arguments,
+            [
+                "-F",
+                "NUL",
+                "-o",
+                "HostName=192.0.2.10",
+                "-o",
+                "User=deploy",
+                "-p",
+                "2222",
+                "-o",
+                "StrictHostKeyChecking=yes",
+                "-o",
+                "ControlMaster=no",
+                "-o",
+                "ControlPersist=no",
+                "-S",
+                "none",
+                "-o",
+                "BatchMode=yes",
+                "-tt",
+                "--",
+                "host-alias",
+                "'tmux' 'attach-session'",
             ]
             .map(OsString::from)
         );

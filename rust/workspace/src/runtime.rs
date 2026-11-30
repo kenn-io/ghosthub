@@ -9,7 +9,7 @@ use crate::{
     LocalHerdrLifecycle, Mutex, Ordering, PendingCreation, PendingKwtCreation, PresentationKey,
     ProjectItem, Published, RefreshRuntime, RemoteAttachmentAttempt, RemoteConstructiveState,
     RemoteConstructiveTarget, RemoteEntry, RemoteHerdrAttachRequest, RemoteHerdrCreateRequest,
-    RemoteTmuxAttachRequest, RemoteTmuxConfig, RemoteTmuxCreateRequest, RemoteTmuxSnapshot,
+    RemoteTmuxAttachRequest, RemoteTmuxCreateRequest, RemoteTmuxSnapshot,
     RemoteZellijAttachRequest, RemoteZellijCreateRequest, RuntimeHost, RuntimeRemoteHost, RwLock,
     Scene, SessionItem, SessionKind, SessionName, SessionSelection, SettingsState,
     SharedCommandRunner, SshExecutable, SuppressedHerdrPresentation, Weak, WorkspaceContent,
@@ -295,31 +295,11 @@ pub(crate) struct SnapshotWrite<'a> {
 }
 
 pub(crate) fn remote_host_for_connection(
-    runtime: &Runtime,
-    config: RemoteTmuxConfig,
     native_host: Option<RuntimeRemoteHost>,
-    cancellation: &CancellationToken,
 ) -> Result<RuntimeRemoteHost, host::RemoteTmuxError> {
-    if let Some(host) = native_host {
-        return Ok(host);
-    }
-    let (wsl_host, snapshot) = runtime
-        .host
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .as_ref()
-        .map(|context| (context.value.host.clone(), context.value.snapshot.clone()))
-        .ok_or_else(|| {
-            host::RemoteTmuxError::transport("Connect the WSL host before connecting an SSH host")
-        })?;
-    wsl_host
-        .remote_tmux_host(
-            snapshot.endpoint(),
-            snapshot.runtime(),
-            config,
-            cancellation,
-        )
-        .map_err(|error| host::RemoteTmuxError::from_host(&error))
+    native_host.ok_or_else(|| {
+        host::RemoteTmuxError::transport("Native SSH support is unavailable for this host")
+    })
 }
 
 pub(crate) fn pending_remote_constructive_snapshot(

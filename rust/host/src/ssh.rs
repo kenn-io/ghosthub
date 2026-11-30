@@ -507,6 +507,11 @@ impl SshLeaseResult {
     }
 
     #[must_use]
+    pub const fn mode(&self) -> SshLeaseMode {
+        self.mode
+    }
+
+    #[must_use]
     pub fn arguments(&self) -> &[String] {
         &self.arguments
     }
@@ -521,24 +526,21 @@ impl SshLeaseResult {
         if self.generation == 0 {
             return Err(SshError::malformed("SSH lease generation is zero"));
         }
-        if self.mode != SshLeaseMode::Multiplexed {
-            return Err(SshError::new(
-                DiagnosticKind::UnsupportedEnvironment,
-                "KWT did not provide a persistent multiplexed SSH lease",
-            ));
-        }
         if self.arguments.is_empty() {
             return Err(SshError::malformed("SSH lease has no OpenSSH arguments"));
         }
         for argument in &self.arguments {
             require_safe_value("SSH lease argument", argument)?;
         }
-        require_option_only_lease_arguments(&self.arguments)?;
+        match self.mode {
+            SshLeaseMode::Multiplexed => require_multiplexed_lease_arguments(&self.arguments)?,
+            SshLeaseMode::Masterless => require_masterless_lease_arguments(&self.arguments)?,
+        }
         Ok(())
     }
 }
 
-fn require_option_only_lease_arguments(arguments: &[String]) -> Result<(), SshError> {
+fn require_multiplexed_lease_arguments(arguments: &[String]) -> Result<(), SshError> {
     let mut pairs = arguments.chunks_exact(2);
     let mut has_control_path = false;
     let mut has_fail_closed_proxy = false;
@@ -568,6 +570,137 @@ fn require_option_only_lease_arguments(arguments: &[String]) -> Result<(), SshEr
     if !has_control_path || !has_fail_closed_proxy {
         return Err(SshError::malformed(
             "SSH lease does not provide fail-closed multiplexed execution",
+        ));
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct MasterlessLeaseLocks(u8);
+
+impl MasterlessLeaseLocks {
+    const CONFIG_FILE: u8 = 1 << 0;
+    const CONTROL_PATH_NONE: u8 = 1 << 1;
+    const STRICT_HOST_KEY: u8 = 1 << 2;
+    const BATCH_MODE: u8 = 1 << 3;
+    const CONTROL_MASTER_NO: u8 = 1 << 4;
+    const CONTROL_PERSIST_NO: u8 = 1 << 5;
+    const ALL: u8 = Self::CONFIG_FILE
+        | Self::CONTROL_PATH_NONE
+        | Self::STRICT_HOST_KEY
+        | Self::BATCH_MODE
+        | Self::CONTROL_MASTER_NO
+        | Self::CONTROL_PERSIST_NO;
+
+    const fn is_complete(&self) -> bool {
+        self.0 == Self::ALL
+    }
+
+    fn record_option(&mut self, value: &str) -> Result<(), SshError> {
+        let Some((key, option_value)) = value.split_once('=') else {
+            return Err(SshError::malformed(
+                "SSH masterless lease contains a malformed OpenSSH option",
+            ));
+        };
+        if key.is_empty() || option_value.is_empty() {
+            return Err(SshError::malformed(
+                "SSH masterless lease contains a malformed OpenSSH option",
+            ));
+        }
+        if key.eq_ignore_ascii_case("StrictHostKeyChecking") {
+            if option_value != "yes" {
+                return Err(SshError::malformed(
+                    "SSH masterless lease must require strict host-key verification",
+                ));
+            }
+            self.0 |= Self::STRICT_HOST_KEY;
+        } else if key.eq_ignore_ascii_case("BatchMode") {
+            if option_value != "yes" {
+                return Err(SshError::malformed(
+                    "SSH masterless lease must enforce non-interactive batch mode",
+                ));
+            }
+            self.0 |= Self::BATCH_MODE;
+        } else if key.eq_ignore_ascii_case("ControlMaster") {
+            if option_value != "no" {
+                return Err(SshError::malformed(
+                    "SSH masterless lease must disable OpenSSH control master",
+                ));
+            }
+            self.0 |= Self::CONTROL_MASTER_NO;
+        } else if key.eq_ignore_ascii_case("ControlPersist") {
+            if option_value != "no" {
+                return Err(SshError::malformed(
+                    "SSH masterless lease must disable OpenSSH control persistence",
+                ));
+            }
+            self.0 |= Self::CONTROL_PERSIST_NO;
+        } else if key.eq_ignore_ascii_case("ControlPath") {
+            if option_value != "none" {
+                return Err(SshError::malformed(
+                    "SSH masterless lease must disable OpenSSH control sockets",
+                ));
+            }
+        } else if key.eq_ignore_ascii_case("ProxyCommand")
+            || key.eq_ignore_ascii_case("ProxyJump")
+            || key.eq_ignore_ascii_case("LocalCommand")
+            || key.eq_ignore_ascii_case("PermitLocalCommand")
+        {
+            return Err(SshError::malformed(
+                "SSH masterless lease contains a disallowed OpenSSH execution option",
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn require_masterless_lease_arguments(arguments: &[String]) -> Result<(), SshError> {
+    let mut pairs = arguments.chunks_exact(2);
+    let mut locks = MasterlessLeaseLocks::default();
+
+    for pair in &mut pairs {
+        let (flag, value) = (pair[0].as_str(), pair[1].as_str());
+        match flag {
+            "-F" => {
+                if value.is_empty() {
+                    return Err(SshError::malformed(
+                        "SSH masterless lease contains an empty OpenSSH config path",
+                    ));
+                }
+                locks.0 |= MasterlessLeaseLocks::CONFIG_FILE;
+            }
+            "-p" => {
+                if !matches!(value.parse::<u16>(), Ok(1..)) {
+                    return Err(SshError::malformed(
+                        "SSH masterless lease contains an invalid OpenSSH port",
+                    ));
+                }
+            }
+            "-S" => {
+                if value != "none" {
+                    return Err(SshError::malformed(
+                        "SSH masterless lease must disable OpenSSH control sockets",
+                    ));
+                }
+                locks.0 |= MasterlessLeaseLocks::CONTROL_PATH_NONE;
+            }
+            "-o" => locks.record_option(value)?,
+            _ => {
+                return Err(SshError::malformed(
+                    "SSH lease contains an unsupported OpenSSH argument",
+                ));
+            }
+        }
+    }
+
+    if !pairs.remainder().is_empty() {
+        return Err(SshError::malformed(
+            "SSH lease contains a destination or incomplete OpenSSH option",
+        ));
+    }
+    if !locks.is_complete() {
+        return Err(SshError::malformed(
+            "SSH masterless lease does not lock strict non-interactive unshared execution",
         ));
     }
     Ok(())
@@ -2024,21 +2157,116 @@ mod tests {
     }
 
     #[test]
-    fn masterless_and_structured_failures_are_classified_without_retry_guessing() {
+    fn lease_stream_accepts_locked_masterless_lease() {
         let route = route();
         let mut stream = SshLeaseStream::new();
-        let masterless = br#"{
+        let complete = br#"{
           "operation_id":"op-1","sequence":1,"kind":"complete",
           "result":{
             "lease_id":"lease-1","route_identity":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","generation":7,
-            "mode":"masterless","arguments":["final.example"]
+            "mode":"masterless",
+            "arguments":[
+              "-F","NUL",
+              "-o","CanonicalizeHostname=no",
+              "-o","HostName=final.example",
+              "-o","User=deploy",
+              "-p","2200",
+              "-o","StrictHostKeyChecking=yes",
+              "-o","ControlMaster=no",
+              "-o","ControlPersist=no",
+              "-S","none",
+              "-o","BatchMode=yes"
+            ]
           }
         }"#;
-        let error = stream
-            .accept(masterless, &route)
-            .expect_err("masterless lease");
-        assert_eq!(error.kind(), DiagnosticKind::UnsupportedEnvironment);
 
+        let event = stream
+            .accept(complete, &route)
+            .expect("locked masterless lease");
+        let SshLeaseEvent::Complete(result) = event else {
+            panic!("expected completion event, got {event:?}");
+        };
+        assert_eq!(result.mode(), SshLeaseMode::Masterless);
+        assert_eq!(result.generation(), 7);
+        assert_eq!(
+            result.arguments(),
+            &[
+                "-F",
+                "NUL",
+                "-o",
+                "CanonicalizeHostname=no",
+                "-o",
+                "HostName=final.example",
+                "-o",
+                "User=deploy",
+                "-p",
+                "2200",
+                "-o",
+                "StrictHostKeyChecking=yes",
+                "-o",
+                "ControlMaster=no",
+                "-o",
+                "ControlPersist=no",
+                "-S",
+                "none",
+                "-o",
+                "BatchMode=yes",
+            ]
+        );
+    }
+
+    #[test]
+    fn lease_stream_rejects_unlocked_or_unsafe_masterless_arguments() {
+        let route = route();
+        for arguments in [
+            // Positional destination
+            r#"["final.example"]"#,
+            r#"["-F","NUL","-o","StrictHostKeyChecking=yes","-o","ControlMaster=no","-o","ControlPersist=no","-S","none","-o","BatchMode=yes","final.example"]"#,
+            // Missing or empty -F
+            r#"["-o","StrictHostKeyChecking=yes","-o","ControlMaster=no","-o","ControlPersist=no","-S","none","-o","BatchMode=yes"]"#,
+            r#"["-F","","-o","StrictHostKeyChecking=yes","-o","ControlMaster=no","-o","ControlPersist=no","-S","none","-o","BatchMode=yes"]"#,
+            // Missing or weakened StrictHostKeyChecking
+            r#"["-F","NUL","-o","ControlMaster=no","-o","ControlPersist=no","-S","none","-o","BatchMode=yes"]"#,
+            r#"["-F","NUL","-o","StrictHostKeyChecking=accept-new","-o","StrictHostKeyChecking=yes","-o","ControlMaster=no","-o","ControlPersist=no","-S","none","-o","BatchMode=yes"]"#,
+            r#"["-F","NUL","-o","stricthostkeychecking=no","-o","ControlMaster=no","-o","ControlPersist=no","-S","none","-o","BatchMode=yes"]"#,
+            // Missing or weakened BatchMode
+            r#"["-F","NUL","-o","StrictHostKeyChecking=yes","-o","ControlMaster=no","-o","ControlPersist=no","-S","none"]"#,
+            r#"["-F","NUL","-o","StrictHostKeyChecking=yes","-o","ControlMaster=no","-o","ControlPersist=no","-S","none","-o","BatchMode=no"]"#,
+            // Missing or weakened control sharing locks
+            r#"["-F","NUL","-o","StrictHostKeyChecking=yes","-o","ControlPersist=no","-S","none","-o","BatchMode=yes"]"#,
+            r#"["-F","NUL","-o","StrictHostKeyChecking=yes","-o","ControlMaster=auto","-o","ControlPersist=no","-S","none","-o","BatchMode=yes"]"#,
+            r#"["-F","NUL","-o","StrictHostKeyChecking=yes","-o","ControlMaster=no","-S","none","-o","BatchMode=yes"]"#,
+            r#"["-F","NUL","-o","StrictHostKeyChecking=yes","-o","ControlMaster=no","-o","ControlPersist=10m","-S","none","-o","BatchMode=yes"]"#,
+            r#"["-F","NUL","-o","StrictHostKeyChecking=yes","-o","ControlMaster=no","-o","ControlPersist=no","-o","BatchMode=yes"]"#,
+            r#"["-F","NUL","-o","StrictHostKeyChecking=yes","-o","ControlMaster=no","-o","ControlPersist=no","-S","/tmp/control","-o","BatchMode=yes"]"#,
+            r#"["-F","NUL","-o","StrictHostKeyChecking=yes","-o","ControlMaster=no","-o","ControlPersist=no","-S","none","-o","ControlPath=/tmp/control","-o","BatchMode=yes"]"#,
+            // Disallowed execution options and flags
+            r#"["-F","NUL","-o","ProxyCommand=calc.exe","-o","StrictHostKeyChecking=yes","-o","ControlMaster=no","-o","ControlPersist=no","-S","none","-o","BatchMode=yes"]"#,
+            r#"["-F","NUL","-o","ProxyJump=bastion","-o","StrictHostKeyChecking=yes","-o","ControlMaster=no","-o","ControlPersist=no","-S","none","-o","BatchMode=yes"]"#,
+            r#"["-F","NUL","-o","LocalCommand=calc.exe","-o","StrictHostKeyChecking=yes","-o","ControlMaster=no","-o","ControlPersist=no","-S","none","-o","BatchMode=yes"]"#,
+            r#"["-F","NUL","-i","/tmp/key","-o","StrictHostKeyChecking=yes","-o","ControlMaster=no","-o","ControlPersist=no","-S","none","-o","BatchMode=yes"]"#,
+            // Invalid port or malformed option
+            r#"["-F","NUL","-p","0","-o","StrictHostKeyChecking=yes","-o","ControlMaster=no","-o","ControlPersist=no","-S","none","-o","BatchMode=yes"]"#,
+            r#"["-F","NUL","-p","not-a-port","-o","StrictHostKeyChecking=yes","-o","ControlMaster=no","-o","ControlPersist=no","-S","none","-o","BatchMode=yes"]"#,
+            r#"["-F","NUL","-o","NoEqualsSign","-o","StrictHostKeyChecking=yes","-o","ControlMaster=no","-o","ControlPersist=no","-S","none","-o","BatchMode=yes"]"#,
+        ] {
+            let mut stream = SshLeaseStream::new();
+            let complete = format!(
+                r#"{{"operation_id":"op-1","sequence":1,"kind":"complete","result":{{"lease_id":"lease-1","route_identity":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","generation":7,"mode":"masterless","arguments":{arguments}}}}}"#
+            );
+
+            let error = stream
+                .accept(complete.as_bytes(), &route)
+                .expect_err(&format!(
+                    "unsafe masterless arguments must be rejected: {arguments}"
+                ));
+            assert_eq!(error.kind(), DiagnosticKind::MalformedOutput, "{arguments}");
+        }
+    }
+
+    #[test]
+    fn structured_failures_are_classified_without_retry_guessing() {
+        let route = route();
         let mut stream = SshLeaseStream::new();
         let failure = br#"{
           "operation_id":"op-2","sequence":1,"kind":"complete",
@@ -2047,6 +2275,17 @@ mod tests {
         let error = stream.accept(failure, &route).expect_err("changed route");
         assert_eq!(error.code(), Some("ssh_configuration_changed"));
         assert!(error.retryable());
+
+        let mut stream = SshLeaseStream::new();
+        let interaction = br#"{
+          "operation_id":"op-3","sequence":1,"kind":"complete",
+          "failure":{"code":"ssh_interaction_required","message":"SSH authentication requires a key or SSH agent when connection multiplexing is unavailable","retryable":false}
+        }"#;
+        let error = stream
+            .accept(interaction, &route)
+            .expect_err("masterless interactive auth rejection");
+        assert_eq!(error.code(), Some("ssh_interaction_required"));
+        assert!(!error.retryable());
     }
 
     #[test]

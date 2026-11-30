@@ -215,21 +215,64 @@ If you prefer a portable copy, download the `"zip"` package instead. Choose
 `ghostty-vt.dll` beside it. Because the preview executable is unsigned, Windows
 may show a publisher warning. Download a fresh ZIP when you want to update.
 
-#### Where WSL 2 is still required
+#### Connect to remote SSH hosts without WSL
 
-Ghosthub runs as a native Windows app, so launching the app and changing
-settings work without WSL. You still need a WSL 2 distribution for local
-multiplexer sessions and for SSH connections to remote hosts, which currently
-use OpenSSH inside WSL.
+*(Unreleased on `main`; included in the next preview build.)*
+
+Ghosthub on Windows connects to macOS and Linux SSH hosts natively using
+Windows OpenSSH Client. You do not need WSL to manage remote SSH hosts.
+
+1. Make sure the Windows **OpenSSH Client** optional feature is installed so
+   `C:\Windows\System32\OpenSSH\ssh.exe` exists. Open Windows **Settings →
+   System → Optional features** and install **OpenSSH Client**, or run this
+   command in an elevated PowerShell window:
+
+   ```powershell
+   Add-WindowsCapability -Online -Name OpenSSH.Client~~~~0.0.1.0
+   ```
+
+2. Add your host aliases, usernames, ports, and `IdentityFile` paths to
+   `%USERPROFILE%\.ssh\config`. Verify that plain SSH works from PowerShell
+   first:
+
+   ```powershell
+   ssh devbox
+   ```
+
+3. Use an SSH key, a Windows SSH agent, or non-interactive Tailscale SSH.
+   Windows OpenSSH does not support connection multiplexing (`ControlMaster`),
+   so Ghosthub opens each SSH connection non-interactively after verifying the
+   host key. If your key has a passphrase, load it into Windows' built-in
+   **OpenSSH Authentication Agent** (`ssh-agent`) or a compatible Windows SSH
+   agent such as 1Password or Bitwarden:
+
+   ```powershell
+   Set-Service -Name ssh-agent -StartupType Automatic
+   Start-Service ssh-agent
+   ssh-add "$env:USERPROFILE\.ssh\id_ed25519"
+   ```
+
+4. Open **Settings → Hosts** in Ghosthub, add your SSH host, and click
+   **Connect**. The first connection to an unknown host shows Ghosthub's
+   host-key review prompt and saves the key to `known_hosts` once approved.
+
+Current limits on native Windows SSH:
+
+- Password logins, interactive MFA challenges, and uncached key passphrases are
+  not supported yet. Add passphrase-protected keys to `ssh-agent` first.
+- Multi-hop `ProxyJump` routes are not supported yet on Windows.
+
+#### Optional WSL 2 for local sessions
+
+WSL 2 is optional on Windows. Install it only if you want local Linux
+multiplexer sessions (tmux, Herdr, or Zellij) running on the Windows PC itself.
 
 1. Set up a WSL 2 distribution. Run `wsl --list --verbose` in PowerShell to see
    your distributions and their WSL versions.
    [Microsoft's WSL setup guide](https://learn.microsoft.com/en-us/windows/wsl/install)
    covers installation and setup.
-2. Install tmux 3.2 or newer inside the distribution you use with Ghosthub. For
-   remote hosts, install OpenSSH in the same distribution and use its SSH
-   configuration. On Ubuntu or Debian, run
-   `sudo apt install tmux openssh-client`.
+2. Install tmux 3.2 or newer inside the distribution you use with Ghosthub. On
+   Ubuntu or Debian, run `sudo apt install tmux`.
 
 ### Linux
 
@@ -242,9 +285,11 @@ use OpenSSH inside WSL.
 
 ### Try a first session
 
-Run `tmux new-session -d -s preview` in your Linux terminal, or inside your WSL
-distribution on Windows. Open **preview** under **Local** on Linux or **WSL**
-on Windows. Closing Ghosthub leaves the session running.
+Add a remote macOS or Linux host in **Settings → Hosts** and click **Connect**,
+or start a local session: run `tmux new-session -d -s preview` in your Linux
+terminal or inside your WSL distribution on Windows, then open **preview**
+under **Local** on Linux or **WSL** on Windows. Closing Ghosthub leaves the
+session running.
 
 See the [Rust development guide](https://github.com/kenn-io/ghosthub/blob/main/docs/rust-port.md)
 for the current capabilities and source build instructions.

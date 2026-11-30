@@ -28,6 +28,13 @@ docs-only changes are left out.
 - Herdr desktop tabs open with their split panes side by side as one **herdr**
   row per tab and follow layout changes made in Herdr desktop. Focus and zoom
   panes in Ghosthub while Herdr desktop keeps control of the layout.
+- Rust port: Windows builds now connect to remote SSH hosts natively through
+  Windows OpenSSH Client (`C:\Windows\System32\OpenSSH\ssh.exe`) instead of
+  requiring WSL 2. WSL 2 stays optional for local Linux multiplexer sessions.
+  Native Windows SSH supports SSH keys, Windows `ssh-agent` (or another
+  compatible Windows SSH agent), and non-interactive Tailscale SSH, with
+  host-key review prompts on first connection; password logins, uncached key
+  passphrases, and `ProxyJump` are not supported yet.
 - Rust port: open remote Rex windows over SSH, including over Tailscale. Split,
   focus, zoom, resize, and close panes; detaching leaves your programs running.
 - Bring tmux sessions back after a reboot. Sessions kwt saved before a host

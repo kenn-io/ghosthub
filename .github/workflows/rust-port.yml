@@ -14,6 +14,7 @@ on:
       - tools/build_pinned_kwt.sh
       - tools/build_rust_kwt.ps1
       - tools/run_rust_ssh_fixture.sh
+      - tools/run_rust_windows_ssh_fixture.ps1
       - tools/build_libghostty_vt.py
       - Vendor/libghostty-vt.version.json
       - .github/zig.sha256
@@ -30,6 +31,7 @@ on:
       - tools/build_pinned_kwt.sh
       - tools/build_rust_kwt.ps1
       - tools/run_rust_ssh_fixture.sh
+      - tools/run_rust_windows_ssh_fixture.ps1
       - tools/build_libghostty_vt.py
       - Vendor/libghostty-vt.version.json
       - .github/zig.sha256
@@ -209,6 +211,7 @@ jobs:
           cargo test --workspace --locked || exit /b 1
           set "GHOSTHUB_KWT_CONTROLLER_BUNDLE_TEST=%CD%\..\.build\kwt\variants\windows-amd64\kwt"
           cargo test --locked -p ghosthub-host --test kwt_ssh_live -- --ignored --nocapture || exit /b 1
+          pwsh -NoProfile -File ..\tools\run_rust_windows_ssh_fixture.ps1 -AllowUserSshConfig -InstallOpenSshServer || exit /b 1
           cargo check --workspace --all-targets --locked || exit /b 1
           cargo clippy --workspace --all-targets --locked -- -D warnings || exit /b 1
           cargo build --locked -p ghosthub-app || exit /b 1
