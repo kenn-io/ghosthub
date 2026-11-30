@@ -407,6 +407,53 @@ enum DirectoryBrowserModel {
         }
     }
 
+    /// Flatten registered directories in the sidebar hierarchy's preorder
+    /// depth-first order so keyboard navigation and shortcuts match the sidebar.
+    static func orderedDirectories(
+        _ directories: [DirectoryWorkspaceSummary],
+        projects: [WorkspaceSidebarProject]
+    ) -> [DirectoryWorkspaceSummary] {
+        guard !directories.isEmpty else { return [] }
+        var directoriesByPath: [Data: [DirectoryWorkspaceSummary]] = [:]
+        for directory in directories {
+            directoriesByPath[DirectoryPaths.key(directory.path), default: []]
+                .append(directory)
+        }
+        var ordered: [DirectoryWorkspaceSummary] = []
+        ordered.reserveCapacity(directories.count)
+        var emittedIDs = Set<UUID>()
+        var visitedPaths = Set<Data>()
+
+        func visit(_ entry: DirectoryEntry) {
+            let key = DirectoryPaths.key(entry.path)
+            guard visitedPaths.insert(key).inserted else { return }
+            if let matches = directoriesByPath[key] {
+                for directory in matches where emittedIDs.insert(directory.id).inserted {
+                    ordered.append(directory)
+                }
+            }
+            guard directories.contains(where: { DirectoryPaths.contains(entry.path, $0.path) })
+            else { return }
+            for child in children(
+                of: entry.path,
+                entries: [],
+                directories: directories,
+                projects: [],
+                showUnregisteredFolders: false
+            ) {
+                visit(child)
+            }
+        }
+
+        for root in roots(directories, projects: projects) {
+            visit(root)
+        }
+        for directory in directories where emittedIDs.insert(directory.id).inserted {
+            ordered.append(directory)
+        }
+        return ordered
+    }
+
     static func containsRegistrations(
         beneath path: String,
         directories: [DirectoryWorkspaceSummary],
