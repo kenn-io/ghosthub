@@ -232,9 +232,14 @@ Allowed types:
 Mark breaking changes with `!` before the colon (`feat(api)!: remove v1`) and a
 `BREAKING CHANGE:` footer.
 
-No tool reads these types. Release notes come only from the dated section of
-`website/docs/content/changelog.md`, and the release maintainer picks the
-version in `RELEASE_VERSION` (see [docs/release.md](docs/release.md)). So:
+The **PR title** check fails a pull request whose title does not match this
+format (`tools/check_pr_title.py`); edit the title to rerun it. It cannot tell
+whether a PR belongs to the Rust port, so add the `rust-port` scope yourself.
+
+No release tool reads these types. Release notes come only from the dated
+section of `website/docs/content/changelog.md`, and the release maintainer
+picks the version in `RELEASE_VERSION` (see [docs/release.md](docs/release.md)).
+So:
 
 - A `feat`, `fix`, or `perf` PR adds its own plain-language entry under
   `## [Unreleased]` in `website/docs/content/changelog.md`. Without it, the
