@@ -12,87 +12,134 @@ docs-only changes are left out.
 
 ### Added
 
-- A welcome sheet on first launch helps you add SSH hosts and set up agent
-  hooks. Reopen it with **Show Welcome** in the Command Palette.
-- Ghosthub can install and update agent hooks on your Mac and every macOS and
-  Linux SSH host for you. Turn on **Install and update agent hooks
-  automatically** in **Settings → Agents**, where an **Agent Hooks** list also
-  shows every host's hooks and offers **Install on All Hosts**.
-- Open windows from a running [Rex](https://www.superlogical.com/rex/docs)
-  server on your Mac or an SSH host, complete with their split panes. They
-  appear in the host's session list with a **rex** label and in the Command
-  Palette. Split, resize, focus, zoom, close, rearrange, and float panes in
-  Ghosthub while Rex keeps the layout in sync. Closing a window in Ghosthub
-  leaves its panes running in Rex. Start a Rex session from the host's **+**
-  menu, or a new window in the shown session from the Command Palette.
-- Herdr desktop tabs open with their split panes side by side as one **herdr**
-  row per tab and follow layout changes made in Herdr desktop. Focus and zoom
-  panes in Ghosthub while Herdr desktop keeps control of the layout.
-- Rust port: Windows builds now connect to remote SSH hosts natively through
-  Windows OpenSSH Client (`C:\Windows\System32\OpenSSH\ssh.exe`) instead of
-  requiring WSL 2. WSL 2 stays optional for local Linux multiplexer sessions.
-  Native Windows SSH supports SSH keys, Windows `ssh-agent` (or another
-  compatible Windows SSH agent), and non-interactive Tailscale SSH, with
-  host-key review prompts on first connection; password logins, uncached key
-  passphrases, and `ProxyJump` are not supported yet.
-- Rust port: open remote Rex windows over SSH, including over Tailscale. Split,
-  focus, zoom, resize, and close panes; detaching leaves your programs running.
-- Bring tmux sessions back after a reboot. Sessions kwt saved before a host
-  restarted appear as dimmed **saved** rows; click one to rebuild its windows
-  and panes and resume the Claude Code, Codex, and Antigravity CLI (`agy`)
-  conversations inside it, or restore all of them from the host's **+** menu.
-  Claude Code and Codex conversations resume on the model they last used.
-- Agents a reboot stopped mid-turn can carry on by themselves. Turn on
-  **Continue interrupted agents after a restart** in **Settings → Agents** or on
-  the welcome sheet, and restored Claude Code and Codex agents get a prompt to
-  check their work and continue. Worktree and directory sessions don't
-  continue. Saved rows show which sessions were **interrupted**, and **Restore
-  and Continue** in a row's **⋯** menu continues them once.
-  See [Restore sessions after a reboot](sessions.md#restore-sessions-after-a-reboot).
-- Expand `~` and `~/...` to the target host's home directory when adding or
-  locating a project on your Mac or an SSH host.
-- Browse folders and register child projects or directories from the sidebar on
-  your Mac and on macOS and Linux SSH hosts. Registered directories and projects
-  group nested registrations underneath them without scanning the filesystem.
-  Choose **Show Unregistered Folders** from a folder's **…** menu to discover
-  and explicitly register child folders, or choose **Remove Directory…** to
-  unregister a directory while keeping its files, nested registrations, and
-  running sessions.
-
-### Changed
-
-- A window that Ghosthub 0.13 saved with a Herdr desktop terminal open now
-  reopens without that terminal; click it again in the sidebar to reattach.
+- Rust port (in development, not yet packaged): Windows builds now connect to
+  remote SSH hosts natively through Windows OpenSSH Client
+  (`C:\Windows\System32\OpenSSH\ssh.exe`) instead of requiring WSL 2. WSL 2
+  stays optional for local Linux multiplexer sessions. Native Windows SSH
+  supports SSH keys, Windows `ssh-agent` (or another compatible Windows SSH
+  agent), and non-interactive Tailscale SSH, with host-key review prompts on
+  first connection; password logins, uncached key passphrases, and `ProxyJump`
+  are not supported yet.
+- Rust port (in development, not yet packaged): open remote Rex windows over
+  SSH, including over Tailscale. Split, focus, zoom, resize, and close panes;
+  detaching leaves your programs running.
 
 ### Fixed
 
-- After losing your network or Tailscale connection, SSH sessions keep
-  reconnecting until the host is reachable again. Previously, many views
-  stopped with **Unable to attach** and "kwt SSH resolution failed with status
-  -124" and stayed there until you clicked **Retry**.
-- When a Herdr desktop terminal's program exits, Ghosthub now closes its view
-  automatically instead of showing **Reconnect** until you click it.
-- New Zellij sessions on your Mac now pick up programs added to `PATH` in
-  `~/.zprofile`, such as Homebrew tools. Previously, launching Ghosthub from
-  the Dock or Finder started Zellij with macOS's minimal default `PATH`, causing
-  "command not found" errors. Already-running Zellij sessions keep their old
-  `PATH` until you kill and recreate them.
-- Ghosthub keyboard shortcuts now fire once instead of also passing through to
-  the terminal, which could cause **Split Down** (`Cmd-Shift-D`) or **Split
-  Right** (`Cmd-D`) to split a tmux pane twice.
-- The local Mac's sidebar row now uses your Mac's Sharing name instead of
-  looking up local hostnames through `/etc/hosts`, so loopback aliases for
-  port-forwarded VMs no longer rename it.
-- Opening a worktree whose `kwt open` takes longer than 7.5 seconds no longer
-  gets stuck on "Opening…" indefinitely; Ghosthub now keeps waiting up to 60
-  seconds for `kwt` to attach and shows an **Unable to attach** error with
-  **Retry** if it still times out.
 - Rust port: local tmux discovery on Linux and WSL now waits for its temporary
   probe server to exit before restarting it. Previously, startup could fail
   when `tmux kill-server` returned before the server finished shutting down.
 - Rust port: the web terminal now reliably shows why a session ended, such as an
   expired session. Previously, if the browser was still sending data when the
   server closed the connection, the connection could reset and hide the reason.
+
+## [0.14.0] - 2026-11-30
+
+One labeled session list per host, automatic tmux reboot restore with agent
+resume, welcome setup with automatic agent hooks, experimental Rex windows and
+Herdr desktop split tabs, sidebar folder browsing, and per-host SSH agent
+forwarding.
+
+### Added
+
+- Every standalone session on a host now appears in one single-line list labeled
+  **tmux**, **zellij**, **herdr**, **herdr tui**, or **rex**, followed by a
+  compact **Projects** group. Each host row has one **+** menu and each session
+  row has a **⋯** menu on hover or selection. Use the sidebar options menu (or
+  the new **Settings → Sidebar** pane with a live preview) to sort by
+  **Manual**, **Name**, **Backend**, or **Needs Attention**, choose **Chip**,
+  **Text**, or **Dot** labels, and switch between **Regular** and **Compact**
+  row height.
+- A welcome sheet on first launch helps you add SSH hosts and set up agent
+  hooks. Reopen it anytime with **Show Welcome** in the Command Palette.
+- Ghosthub can install and update agent hooks on your Mac and every macOS and
+  Linux SSH host automatically. Turn on **Install and update agent hooks
+  automatically** in **Settings → Agents**, where an **Agent Hooks** list shows
+  every host's hooks and offers **Install on All Hosts**.
+- Bring tmux sessions back after a reboot. Sessions kwt saved before a host
+  restarted appear as dimmed **saved** rows; click one to rebuild its windows
+  and panes and resume the Claude Code, Codex, and Antigravity CLI (`agy`)
+  conversations inside it (with Claude Code and Codex resuming on the model they
+  last used), or restore all of them from the host's **+** menu. An open window
+  whose host reboots restores its session and reattaches automatically once the
+  host comes back.
+- Agents a reboot stopped mid-turn can carry on by themselves. Turn on
+  **Continue interrupted agents after a restart** in **Settings → Agents** or on
+  the welcome sheet so restored Claude Code and Codex agents get a prompt to
+  check their work and continue. Saved rows with interrupted agents are labeled
+  **interrupted**, and **Restore and Continue** in a row's **⋯** menu continues
+  them once. Worktree and directory sessions do not continue automatically. See
+  [Restore sessions after a reboot](sessions.md#restore-sessions-after-a-reboot).
+- Experimental: open windows from a running
+  [Rex](https://www.superlogical.com/rex/docs) server on your Mac or an SSH
+  host, complete with their tiled and floating split panes. Split, resize,
+  focus, zoom, close, drag headers to move or swap, float, and minimize panes
+  while Rex keeps the layout in sync both ways. Closing a window in Ghosthub
+  leaves its panes running in Rex. Start a Rex session from the host's **+**
+  menu, or a new window in the shown session from the Command Palette.
+- Experimental: Herdr desktop tabs open with their split panes side by side as
+  one **herdr** row per tab and follow layout changes made in Herdr desktop in
+  real time. Focus and zoom panes in Ghosthub while Herdr desktop keeps control
+  of the layout.
+- Browse folders and register child projects or plain directories from the
+  sidebar on your Mac and on macOS and Linux SSH hosts. Add a plain directory
+  from **Add Project** (**Directory**), expand projects or directories to see
+  nested registrations without scanning the filesystem, choose **Show
+  Unregistered Folders** from a folder's **…** menu to discover and register
+  child folders explicitly, or choose **Remove Directory…** to unregister a
+  directory while keeping its files, nested registrations, and running sessions.
+- Configure **Agent forwarding** (**SSH configuration**, **On**, or **Off**) per
+  saved host in **Settings → Hosts** without editing `~/.ssh/config`.
+- Expand `~` and `~/...` to the target host's home directory when adding or
+  locating a project on your Mac or an SSH host.
+
+### Changed
+
+- Saved per-backend session drag order resets once for the unified session list;
+  drag rows across backends in **Manual** sort to set a new order.
+- A window that Ghosthub 0.13 saved with a Herdr desktop terminal open reopens
+  without that terminal; click it again in the sidebar to reattach.
+
+### Fixed
+
+- After losing your network or Tailscale connection, SSH sessions keep
+  reconnecting until the host is reachable again. Previously, many views
+  stopped on **Unable to attach** with "kwt SSH resolution failed with status
+  -124" and stayed stuck until you clicked **Retry**.
+- Click a host's name in the sidebar to collapse or expand it without detaching
+  the open session.
+- Busy remote SSH hosts with several open terminals no longer fail with
+  **Connected, but Inventory Failed** (`Session open refused by peer`); Ghosthub
+  now reserves SSH session capacity for inventory and session commands.
+- exe.dev accounts and VMs no longer request SSH compression, fixing connection
+  failures on Macs whose OpenSSH client was built without compression support.
+- Opening a session now pauses keyboard input to the current tmux or Zellij view
+  while Ghosthub checks the target session, preventing stray keystrokes from
+  reaching the previous shell.
+- Ghosthub keyboard shortcuts now fire once instead of also passing through to
+  the terminal, fixing double splits from **Split Right** (`Cmd-D`) and **Split
+  Down** (`Cmd-Shift-D`).
+- When a Herdr desktop terminal's program exits, Ghosthub closes its view
+  automatically instead of showing **Reconnect** until you click it.
+- Saving terminal preferences no longer adds extra blank lines to
+  `~/.config/ghosthub/ghostty.conf`.
+- **Settings → Hosts** now loads **Agent Hooks** and **Projects** as soon as you
+  select a saved macOS or Linux SSH host, without requiring **Test Connection**
+  first.
+- New Zellij sessions on your Mac now start from your login shell so they pick
+  up programs added to `PATH` in `~/.zprofile`, such as Homebrew tools.
+  Already-running Zellij sessions keep their old `PATH` until recreated.
+- The local Mac's sidebar row now uses your Mac's Sharing name instead of
+  `/etc/hosts`, so loopback aliases for port-forwarded VMs no longer rename it.
+- Restored Codex and Antigravity CLI (`agy`) conversations now stay saved across
+  a second reboot.
+- Opening worktrees no longer hangs on untrusted `.kwt.toml` prompts, worktree
+  listing and opening run faster in repositories with many worktrees or live
+  tmux sessions, and slow `kwt open` calls now wait up to 60 seconds before
+  showing **Unable to attach** with **Retry**.
+- Opening a new native tab (`Cmd-T`) in a resized window now fills the window
+  right beneath the tab bar instead of leaving blank space at the top and right
+  edges.
 
 ## [0.13.1] - 2026-11-10
 
@@ -643,7 +690,8 @@ projects on local or remote hosts.
   reconnect automatically after dropped connections, and work with kwt projects
   and worktrees.
 
-[Unreleased]: https://github.com/kenn-io/ghosthub/compare/v0.13.1...HEAD
+[Unreleased]: https://github.com/kenn-io/ghosthub/compare/v0.14.0...HEAD
+[0.14.0]: https://github.com/kenn-io/ghosthub/compare/v0.13.1...v0.14.0
 [0.13.1]: https://github.com/kenn-io/ghosthub/compare/v0.13.0...v0.13.1
 [0.13.0]: https://github.com/kenn-io/ghosthub/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/kenn-io/ghosthub/compare/v0.11.3...v0.12.0

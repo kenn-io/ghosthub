@@ -21,7 +21,7 @@ group:
   | **zellij** | active Zellij session |
   | **herdr** | live Herdr desktop tab or terminal (macOS) |
   | **herdr tui** | running or stopped session from the older Herdr terminal app |
-  | **rex** | window on a running Rex server (macOS and Linux) |
+  | **rex** | window on a running Rex server (experimental) |
 
 - **Projects** lists Git worktrees and registered directories backed by tmux
   sessions.
@@ -82,9 +82,9 @@ known state until discovery succeeds again.
 ## Create a standalone session
 
 1. Click the **+** at the right end of the host's row in the sidebar.
-2. Choose **New tmux Session…**, **New Zellij Session…**, or **New Herdr
-   Session…**.
-3. Enter a session name.
+2. Choose **New tmux Session…**, **New Zellij Session…**, **New Herdr
+   Session…**, or **New Rex Session…**.
+3. Enter a session name (optional for Rex).
 
 Backends that are not installed on that host stay in the menu, dimmed. Hover
 over one to see why it is unavailable.
@@ -233,9 +233,10 @@ local client. On SSH hosts, it uses the
 
 ### Linux: remote Rex windows
 
-The Linux client opens Rex windows on macOS and Linux SSH hosts, showing their
-tiled terminal panes. Rex owns the layout and running programs; changes made in
-Rex appear in Ghosthub, and Ghosthub's pane controls send changes back to Rex.
+The unreleased Rust Linux build opens Rex windows on macOS and Linux SSH hosts,
+showing their tiled terminal panes. Rex owns the layout and running programs;
+changes made in Rex appear in Ghosthub, and Ghosthub's pane controls send
+changes back to Rex.
 
 1. [Install and start Rex Server](https://www.superlogical.com/rex/docs/linux/installation)
    on the remote machine under your SSH account, and create a Rex session such
@@ -524,6 +525,8 @@ Palette, to continue them this once.
 - If another window is already restoring that session without continuing,
   Ghosthub waits for it and tells you its agents were not continued.
 
+### Restore limits
+
 - Conversations resume only in panes where kwt's agent hooks recorded them. See
   [Agents waiting for you](#agents-waiting-for-you) to install the hooks.
 - Codex running on its shared background daemon comes back as a plain shell
@@ -617,8 +620,8 @@ the sidebar) to pick how every host's session list is ordered:
   onto another row on the same host, including across backends. Sessions you
   have not arranged yet appear after placed ones, grouped by backend.
 - **Name** sorts alphabetically.
-- **Backend** groups tmux, Zellij, Herdr desktop, and Herdr TUI sessions, sorted
-  by name within each group.
+- **Backend** groups tmux, Zellij, Herdr desktop, Herdr TUI, and Rex sessions,
+  sorted by name within each group.
 - **Needs Attention** puts sessions waiting for agent approval or input at the
   top, followed by working agents, then finished turns. Other sessions keep
   their manual order.

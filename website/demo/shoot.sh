@@ -245,7 +245,7 @@ if [[ "${GHOSTHUB_DEMO_AGENT_ATTENTION_ONLY:-}" == "1" ]]; then
 fi
 
 if [[ "${GHOSTHUB_DEMO_HERDR_CORE_ONLY:-}" == "1" ]]; then
-  demo_input press "web-app / desktop-review"
+  palette "desktop-review"
   sleep 3
   demo_input expect-window-title "desktop-review"
   capture_state guide-herdr-core.png exact
@@ -294,7 +294,7 @@ const sharp = require("sharp");
     throw new Error("matrix windows did not capture at one consistent size");
   }
   const gap = 6;
-  await sharp({
+  const composed = await sharp({
     create: {
       width: width * 2 + gap,
       height: height * 2 + gap,
@@ -307,6 +307,9 @@ const sharp = require("sharp");
       left: (index % 2) * (width + gap),
       top: Math.floor(index / 2) * (height + gap),
     })))
+    .png()
+    .toBuffer();
+  await sharp(composed)
     .resize({ width: 1800 })
     .png({ compressionLevel: 9 })
     .toFile(destination);
@@ -320,37 +323,29 @@ EOF
 }
 
 capture_project_removal() {
-  demo_input click "32,489"
+  demo_input click "40,625"
   sleep 1
-  demo_input click "32,450"
-  sleep 1
-  demo_input click "300,412"
+  demo_input click "295,598"
   sleep 1
   capture_state guide-project-removal.png
   demo_input escape
   sleep 1
-  demo_input click "32,450"
-  sleep 1
-  demo_input click "32,489"
+  demo_input click "40,625"
   sleep 1
 }
 
 capture_worktree_window_counts() {
-  # Collapse Zellij, then expand Projects and the synthetic ghosthub project.
+  # Expand Projects and the synthetic ghosthub project.
   # These disclosure positions are stable at the fixed demo window size.
-  demo_input click "32,489"
+  demo_input click "40,625"
   sleep 0.5
-  demo_input click "32,450"
-  sleep 0.5
-  demo_input click "32,412"
+  demo_input click "18,598"
   sleep 1
   capture_state guide-worktree-window-counts.png
   # Restore the initial disclosure state for the remaining guide captures.
-  demo_input click "32,412"
+  demo_input click "18,598"
   sleep 0.5
-  demo_input click "32,450"
-  sleep 0.5
-  demo_input click "32,489"
+  demo_input click "40,625"
   sleep 0.5
 }
 
@@ -359,44 +354,41 @@ capture_worktree_changes() {
   # Reassert the fixed frame here so this focused capture starts with a key
   # workspace window even when the invoking terminal regained focus.
   demo_input frame
-  demo_input click "32,489"
+  demo_input click "40,625"
   sleep 0.5
-  demo_input click "32,450"
-  sleep 0.5
-  demo_input click "32,412"
+  demo_input click "18,598"
   sleep 1
-  demo_input click "55,340"
+  demo_input click "30,540"
   sleep 3
   capture_state guide-worktree-changes.png
   # Restore the initial disclosure state for the remaining guide captures.
-  demo_input click "55,340"
+  demo_input click "30,540"
   sleep 0.5
-  demo_input click "32,412"
+  demo_input click "18,598"
   sleep 0.5
-  demo_input click "32,450"
-  sleep 0.5
-  demo_input click "32,489"
+  demo_input click "40,625"
   sleep 0.5
 }
 
 capture_hero() {
   palette "fix-reconnect-backoff"
   sleep 5
-  # Show the selected worktree and leave space for the remote host below it.
-  demo_input click "32,489"  # collapse Zellij
-  demo_input click "32,450"  # expand Projects
-  demo_input click "32,412"  # expand ghosthub
-  demo_input click "32,658"  # collapse Herdr
+  # Show the selected worktree with the unified session list and remote host visible.
+  demo_input click "40,625"  # expand Projects
+  sleep 0.5
+  demo_input click "18,598"  # expand ghosthub
   sleep 1
   capture_state hero.png
   # Restore the disclosure layout expected by the remaining captures.
-  demo_input click "32,658"
-  demo_input click "32,412"
-  demo_input click "32,450"
+  demo_input click "18,598"
+  sleep 0.5
+  demo_input click "40,625"
   sleep 0.5
 }
 
 capture_window_title() {
+  demo_input frame
+  sleep 0.5
   demo_input rename-window
   sleep 1
   demo_input expect-sheet
@@ -499,18 +491,13 @@ capture_hero
 echo "==> guide: ordinary worktree session"
 palette "add-session-filters"
 sleep 4
-# The hero capture collapses the local Zellij group to keep its terminal
-# content prominent. Reopen it, attach to a synthetic Zellij session, and
-# leave Tmux and Herdr visible as peer groups while the palette names the
-# available Zellij actions. AppKit uses a bottom-left coordinate origin.
-demo_input click "32,489"
+# Attach to a synthetic Zellij session while tmux, Zellij, and Herdr stay
+# visible in the unified host list and the palette names Zellij actions.
 palette "docs-preview"
 sleep 2
 palette "Zellij" false
 capture_state guide-sessions.png
 demo_input escape
-# Restore the compact disclosure state used by the later fixed-size captures.
-demo_input click "32,489"
 sleep 0.5
 
 echo "==> guide: active-pane Find"
@@ -527,12 +514,12 @@ if [[ "${GHOSTHUB_DEMO_SKIP_SESSION_PREVIEWS:-}" != "1" ]]; then
   # The demo window is fixed at 1600x1000. SwiftUI does not expose this
   # disclosure button to the injected accessibility tree, so click the stable
   # scratch-row chevron in window coordinates.
-  demo_input click "31,746"
+  demo_input click "31,826"
   sleep 5
   demo_input expect-text "Live"
   capture_state guide-session-previews.png
   # Keep later settings and palette captures focused on their own workflows.
-  demo_input click "31,746"
+  demo_input click "31,826"
   sleep 0.5
 fi
 
@@ -589,10 +576,10 @@ prepare_command_window() {
         sleep 0.5
         demo_input click "80,95"
         ;;
-      docbank-export) demo_input click "80,603" ;;
-      release-watch) demo_input click "80,558" ;;
-      scratch) demo_input click "80,515" ;;
-      test-matrix) demo_input click "80,470" ;;
+      docbank-export) demo_input click "80,645" ;;
+      release-watch) demo_input click "80,616" ;;
+      scratch) demo_input click "80,586" ;;
+      test-matrix) demo_input click "80,558" ;;
       *)
         echo "error: no fixed demo row for $query" >&2
         return 1
@@ -666,7 +653,7 @@ echo "==> guide: passive session activity indicator"
 demo_input new-window
 sleep 2
 demo_input frame
-sleep 1
+sleep 5
 palette "add-session-filters"
 sleep 3
 demo_tmux_socket="$scratch/tmux/tmux-$(id -u)/default"

@@ -16,7 +16,7 @@ demo_new_session() {
     startup="$1"$'\n''exec /bin/zsh -l'
     pane_command=(/bin/zsh -lc "$startup")
   fi
-  tmux new-session -d -x 210 -y 55 -s "$name" -c "$dir" \
+  tmux -f /dev/null new-session -d -x 210 -y 55 -s "$name" -c "$dir" \
     -e HOME="$scratch/home" \
     -e ZDOTDIR="$scratch/home" \
     -e SHELL=/bin/zsh \

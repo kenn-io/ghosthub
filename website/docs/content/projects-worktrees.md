@@ -81,84 +81,88 @@ and on macOS and Linux SSH hosts, not on native Windows hosts.
 
 ## Register a plain directory
 
-**Development preview:** the macOS Add Project sheet now has a **Directory**
-choice. Enter or choose a folder, then select **Add Directory**. The folder
-does not need Git.
+You can also register a notes tree, monorepo parent, or other folder that is
+not a Git checkout, then browse its child folders directly from the sidebar.
 
-Select its name to open the root terminal. Select its chevron to browse child
-folders. Unregistered folders appear gray with a “Not registered” tooltip.
-Browsing never registers anything. Use a child row's **…** menu to **Add
-Project** when kwt recognizes a checkout, or **Add Directory** to give the folder
-its own root terminal. Registered projects show their normal worktree rows.
-Expand a project to see its worktrees and nested registrations together.
-Every registered project supports nested navigation, including a top-level
-project without an ancestor directory registration. Its normal disclosure shows
-worktrees and registered descendants without searching the filesystem.
-To find and add another nested project, choose **Show Unregistered Folders**
-from the project's **…** menu. Unregistered folders appear in gray; use their
-**…** menus to register them explicitly. **Hide Unregistered Folders** hides
-those candidates while keeping registered descendants visible. Sibling checkouts
-share one project group, while folders leading to other registrations stay
-reachable.
+1. Expand your Mac or a remote macOS or Linux host in the sidebar and click
+   **+** beside **Projects**.
+2. Switch the sheet to **Directory**.
+3. Type a path (starting with `/` or `~`) or click **Choose Folder…** on your
+   Mac (which preserves exact paths, including trailing spaces), then click
+   **Add Directory**.
+
+Click a registered directory's name to open its tmux session. Click its arrow
+to expand its child folders.
+
+### Browse and register child folders
+
+Expanding a registered directory or project shows its worktrees and any nested
+projects or directories you have already registered, without scanning the rest
+of the filesystem.
+
+- **Find unregistered folders:** Open a folder's **…** menu and choose **Show
+  Unregistered Folders**. Unregistered folders appear in gray with a "Not
+  registered" tooltip; folders that lead to a known registration stay in normal
+  text. Browsing never registers anything on its own.
+- **Register a child folder:** Open an unregistered folder's **…** menu and
+  choose **Add Project** (when kwt recognizes a Git checkout) or **Add
+  Directory** to give it its own session.
+- **Hide candidates again:** Choose **Hide Unregistered Folders** to show only
+  registered items and the ancestor folders leading to them. That setting stays
+  with the folder while it remains in the sidebar.
+- **Refresh after disk changes:** Folder listings are cached across collapse
+  and reopen. Choose **… → Refresh Folders** to reload a folder from disk.
+- **Kill a directory's session:** If a registered directory has a running
+  session, open its **…** menu and choose **Kill Session…** to end it after
+  confirmation.
 
 ![Nested projects and worktrees with a registered Notes folder](/docs/assets/guide-directory-browser.png)
 
-Use **… → Refresh Folders** to reload a folder after filesystem changes.
-Unregistered folders are hidden by default. Use **… → Show Unregistered
-Folders** to see the full listing. **Hide Unregistered Folders** shows only
-registered children and folders leading to registered projects or directories.
-This choice applies to that folder while
-it remains in the sidebar.
-The registered-only view shows known projects immediately and displays
-**Loading projects…** while the first folder lookup is running. First expansion
-also requests a folder listing to recognize nested project containers and show
-their worktrees directly, without requiring a visibility toggle.
-Ancestor folders containing registered projects or directories use normal text
-even before browsing. Expand them to reach the registered project and its
-worktrees; gray text is reserved for folders with no known registrations.
-Full folder listings are loaded on demand and reused when you collapse and
-reopen a folder. **Refresh Folders** clears that folder's cached listing.
-For a registered directory with a running session, the same **…** menu includes
-**Kill Session…**, which asks for confirmation.
-Browsing is available on the local Mac and remote macOS/Linux hosts. It omits
-hidden folders and symbolic links and inspects up to 1,000 filesystem entries
-per expansion. Known registrations remain reachable even when their folders
-are missing or outside that listing limit.
-Directory names containing a dollar sign can be browsed but cannot currently
-be registered because kwt expands environment variables in stored paths.
-If an SSH alias points to a different server after browsing, registration stops
-and asks you to refresh the parent folder. Expanding a child cannot replace the
-destination that supplied its path; refresh its parent to use the new destination.
-A folder selected with **Choose
-Folder…** keeps its exact path, including trailing spaces.
+While the first lookup runs, the sidebar shows **Loading projects…** and
+immediately lists already-known nested projects alongside their worktrees.
+Sibling checkouts share one project group.
 
-### Register from a shell
+### Remove a directory
 
-A hub, notes tree, or other directory that is not a Git checkout can still use
-the same kwt layouts and Ghosthub terminal flow. Register it on the target host:
+Open a registered directory's **…** menu, choose **Remove Directory…**, and
+confirm. Unregistering a directory keeps its files, nested registrations, and
+any running tmux session (which stays available in the host's session list). An
+unregistered parent may stay visible as a navigation folder if it still contains
+registered children.
+
+Before removing, Ghosthub verifies the host connection and kwt checks the
+confirmed name and path. If either changes while the sheet is open, choose
+**Remove Directory…** again to confirm the updated target.
+
+### Directory browsing limits
+
+- Works on your Mac and on macOS and Linux SSH hosts.
+- Skips hidden folders and symbolic links, and inspects up to 1,000 entries per
+  expansion. Already-registered items stay reachable even if their folder is
+  missing or past that limit.
+- Folder names containing `$` can be browsed, but cannot currently be
+  registered because kwt expands environment variables in stored paths.
+- If an SSH alias points to a different server after you browsed a parent
+  folder, registration stops and asks you to refresh the parent folder first.
+
+### Register or remove from a shell
+
+On the target host, you can also register or remove a plain directory with kwt:
 
 ```sh
 kwt workspace add /absolute/path/to/directory
 ```
 
-Refresh Ghosthub. The directory appears in **Projects**. In the development
-preview it expands into browsable child folders; older builds show a flat row.
-Each registered directory owns one workspace session. Projects nested beneath
-it retain their own independently registered worktrees.
+Refresh Ghosthub to see the directory under **Projects** and expand its child
+folders. Each registered directory owns one workspace session, while projects
+nested beneath it keep their own worktrees.
 
-Click the row to let kwt create or repair its layout and attach tmux.
-In the development preview, choose **Remove Directory…** from its **…** menu
-and confirm to unregister it. Files, nested project and directory registrations,
-and running sessions are preserved. The sidebar refreshes automatically; a live
-session remains available in the host's session list. An unregistered parent may
-still appear as a navigation folder when it contains registered children.
-Ghosthub checks the host and registration before confirmation. On removal,
-it verifies the connection and kwt checks the confirmed name and path before
-unregistering the folder. If either changes, choose
-**Remove Directory…** again to review the current target.
+To unregister from a shell, pass the registered name shown by `kwt workspace
+list` (not the filesystem path):
 
-From a shell on the owning host, use `kwt workspace remove <name>` with the
-registered name shown by `kwt workspace list`, not its filesystem path.
+```sh
+kwt workspace remove <name>
+```
 
 ## Open a project checkout
 
