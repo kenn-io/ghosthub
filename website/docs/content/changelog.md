@@ -26,6 +26,11 @@ docs-only changes are left out.
 
 ### Fixed
 
+- A directory workspace with a `.kwt.toml` you haven't trusted in kwt now
+  opens, on your Mac and on SSH hosts. kwt ignores the untrusted file, as it
+  already did for worktrees. Previously, kwt waited for a trust answer in a
+  terminal Ghosthub had not shown yet, so the workspace stayed on "Opening…"
+  and then reported "Unable to attach".
 - A new `~/.config/ghosthub/ghostty.conf` now sets `term`, `cursor-style`,
   `mouse-hide-while-typing`, `copy-on-select`, and `shell-integration` once,
   inside Ghosthub's managed block, instead of also repeating them above it.

@@ -995,6 +995,8 @@ struct TmuxAttachmentInfoTests {
         #expect(script.contains("'--start-session' '--json'"))
         #expect(script.contains(
             powerShellEncodedArgument(#"C:\code\release work"#)
+                + " " + powerShellEncodedArgument("--expected-session")
+                + " " + powerShellEncodedArgument("release work")
                 + " '--start-session' '--json'"
         ))
         #expect(script.contains("ConvertFrom-Json"))
@@ -1036,6 +1038,8 @@ struct TmuxAttachmentInfoTests {
         let script = try Self.decodedPowerShellScript(from: command)
         #expect(script.contains(
             powerShellEncodedArgument(#"C:\code\release work"#)
+                + " " + powerShellEncodedArgument("--expected-session")
+                + " " + powerShellEncodedArgument("release work")
                 + " '--start-session' '--json'"
         ))
         #expect(script.contains("'--start-session' '--json'"))

@@ -211,6 +211,104 @@ struct PinnedKwtContractTests {
         #expect(preservedSession.status == 0)
     }
 
+    /// Ghosthub hides the terminal until kwt's tmux client attaches, so a
+    /// trust prompt on the PTY would hang the open. Run the generated command
+    /// with a terminal on stdin, as the app does, and require the session.
+    @Test("directory workspace with an untrusted .kwt.toml opens without a trust prompt")
+    func directoryWorkspaceUntrustedConfig() async throws {
+        guard ProcessInfo.processInfo.environment[
+            "GHOSTHUB_RUN_PINNED_KWT_CONTRACT_TESTS"
+        ] == "1" else { return }
+        let binary = try #require(ProcessInfo.processInfo.environment[
+            "GHOSTHUB_KWT_CONTRACT_BINARY"
+        ])
+        let fixture = try TempDirectoryFixture(shortPath: true)
+        let kwtHome = try fixture.createSubdirectory("kwt-home")
+        let workspace = try fixture.createSubdirectory("untrusted workspace")
+        try Data("setup_commands = [\"true\"]\n".utf8).write(
+            to: workspace.appendingPathComponent(".kwt.toml")
+        )
+        let environment = ["KWT_HOME": kwtHome.path, "TERM": "xterm-256color"]
+        defer {
+            _ = AccountCommandRunner.runProcess(
+                executable: binary, arguments: ["daemon", "stop"], timeout: 10,
+                environmentOverrides: environment
+            )
+        }
+        let tmuxPath = try #require(ProcessInfo.processInfo.environment[
+            "GHOSTHUB_TEST_TMUX_BINARY"
+        ])
+        let server = try TestTmuxServer(
+            tmuxPath: tmuxPath, socket: .productContract(name: "kwt")
+        )
+        defer { server.stop() }
+        // Start the fixture server without loading the account's tmux config.
+        try server.createSession("fixture", command: "/bin/sleep 60")
+        let shell = try fixture.createExecutable(name: "shell", content: """
+        #!/bin/sh
+        exec /bin/sleep 60
+        """)
+        let shellSetup = AccountCommandRunner.runProcess(
+            executable: tmuxPath,
+            arguments: server.connectionArguments + [
+                "set-option", "-g", "default-shell", shell.path,
+            ], timeout: 2
+        )
+        try #require(shellSetup.status == 0, Comment(rawValue: shellSetup.stderr))
+        let registration = AccountCommandRunner.runProcess(
+            executable: binary,
+            arguments: ["workspace", "add", workspace.path, "--name", "desk"],
+            timeout: 10, environmentOverrides: environment
+        )
+        try #require(registration.status == 0, Comment(rawValue: registration.stderr))
+        let listing = AccountCommandRunner.runProcess(
+            executable: binary, arguments: ["workspace", "list", "--json"],
+            timeout: 10, environmentOverrides: environment
+        )
+        let record = try #require(JSONDecoder().decode(
+            [KwtDirectoryWorkspaceRecord].self, from: Data(listing.stdout.utf8)
+        ).first)
+        let command = TmuxAttachmentInfo(
+            sessionName: record.sessionName, host: .local,
+            socketName: record.tmuxSocketName, workspacePath: record.path,
+            kwtExpectedSessionName: record.sessionName
+        ).attachCommand(tmuxPath: tmuxPath, kwtPath: binary)
+
+        // script(1) gives the command a terminal; the open pipe keeps that
+        // terminal's input pending, so a prompt would wait indefinitely.
+        let open = Process()
+        open.executableURL = URL(fileURLWithPath: "/usr/bin/script")
+        open.arguments = ["-q", "/dev/null", "/bin/sh", "-c", command]
+        open.environment = ProcessInfo.processInfo.environment
+            .merging(environment) { _, override in override }
+        let input = Pipe()
+        open.standardInput = input
+        open.standardOutput = FileHandle.nullDevice
+        open.standardError = FileHandle.nullDevice
+        try open.run()
+        defer {
+            if open.isRunning {
+                open.terminate()
+            }
+            try? input.fileHandleForWriting.close()
+        }
+
+        var established = false
+        for _ in 0 ..< 60 where !established {
+            let probe = AccountCommandRunner.runProcess(
+                executable: tmuxPath,
+                arguments: server.connectionArguments + [
+                    "has-session", "-t", "=\(record.sessionName)",
+                ], timeout: 2
+            )
+            established = probe.status == 0
+            if !established {
+                try await Task.sleep(for: .milliseconds(250))
+            }
+        }
+        #expect(established, "kwt did not create the session within 15 seconds")
+    }
+
     enum RemovalGuard: CaseIterable, Sendable {
         case repositoryMismatch
         case liveProtectedSession
