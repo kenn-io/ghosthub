@@ -3673,9 +3673,14 @@ extension WorkspaceTmuxDiscoveryTests {
 
         model.openBorrowedTmuxSession(selection)
         await launchActiveTmuxSurface(model, store: surfaceStore)
-        // Wait past the initial discovery delay while psmux has not created the session yet.
-        try await Task.sleep(for: .milliseconds(40))
-        #expect(endpointReads.count >= 2)
+        // Wait until confirmation probes past the initial discovery delays
+        // ([.zero, .milliseconds(5)]) while psmux has not created the session yet.
+        await waitUntilMainActor {
+            endpointReads.count >= 3
+                || model.activeBorrowedTmuxConnectionState != .connecting
+                || model.activeBorrowedTmuxSelection != selection
+        }
+        #expect(endpointReads.count >= 3)
         #expect(model.activeBorrowedTmuxSelection == selection)
         #expect(model.activeBorrowedTmuxConnectionState == ConnectionState.connecting)
         #expect(surfaceStore.removedKeys.isEmpty)
