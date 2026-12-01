@@ -1,0 +1,33 @@
+name: PR title
+
+# PRs squash-merge, so the title becomes the commit subject on main.
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  conventional-commit:
+    name: Conventional Commit title
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+
+      - name: Check the title
+        env:
+          # Passed through the environment so the title is never parsed as
+          # shell syntax.
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: uv run --no-project python tools/check_pr_title.py "$PR_TITLE"
