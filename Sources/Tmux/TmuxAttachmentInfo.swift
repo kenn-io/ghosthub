@@ -720,7 +720,9 @@ public struct TmuxAttachmentInfo: Equatable, Sendable {
             ]
         } else if let kwtExpectedSessionName {
             guard kwtExpectedSessionName == sessionName else { return nil }
-            // KWT's expected-* flags apply only to Git worktrees, as a set.
+            // A directory workspace takes --expected-session alone. It also
+            // keeps kwt from prompting on the hidden PTY to trust .kwt.toml.
+            arguments += ["--expected-session", kwtExpectedSessionName]
         }
         return arguments
     }
