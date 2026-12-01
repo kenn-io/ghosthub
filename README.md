@@ -63,15 +63,20 @@ requests in [GitHub issues](https://github.com/kenn-io/ghosthub/issues).
 
 ## What it does
 
-- Manage tmux, Herdr, and Zellij sessions across your Mac and SSH hosts without
-  opening a local shell.
+- Manage tmux, Herdr, and Zellij sessions across your Mac and SSH hosts in one
+  labeled sidebar without opening a local shell.
 - Open local and remote sessions side by side in native Mac windows and tabs,
   and reconnect automatically after ordinary SSH drops.
-- Preview tmux sessions in the sidebar and see which ones have new output
-  without switching windows.
-- Create Git worktrees from branches or pull requests, check changed files from
-  the sidebar, and flag work to come back to.
-- Rename standalone tmux sessions without stopping the programs inside them.
+- See when coding agents need attention (**Approval**, **Input**, **Done**, or
+  **Working**) and sort waiting sessions to the top.
+- Bring tmux sessions back after a host reboot and resume Claude Code, Codex,
+  and Antigravity CLI (`agy`) conversations inside them.
+- Paste Mac clipboard images with **Command-V** into local or remote tmux
+  sessions, search scrollback with **Command-F**, and preview tmux sessions in
+  the sidebar.
+- Create Git worktrees from branches or pull requests, register plain
+  directories to browse nested folders, inspect changed files, and flag work to
+  come back to.
 - Jump straight to any session, host, project, or action with **Command-Shift-P**.
 - Render attached sessions with libghostty 1.4.0, configured in Ghosthub's own
   `ghostty.conf` separate from Ghostty.app.
@@ -115,14 +120,12 @@ Read about
 [stable and nightly builds](https://ghosthub.ai/docs/getting-started/#release-and-nightly-builds)
 before switching channels.
 
-On macOS, Ghosthub also opens
-[Herdr desktop terminals and tabs](https://ghosthub.ai/docs/sessions/#herdr-desktop-terminals).
-You see [Herdr's split layout](https://ghosthub.ai/docs/sessions/#herdr-desktop-splits)
-as read-only panes, while Herdr desktop keeps control of splits and sizing.
-Ghosthub also opens [Rex windows](https://ghosthub.ai/docs/sessions/#rex-windows)
-and their split panes on your Mac and on SSH hosts. The Linux client opens
-[remote Rex windows](https://ghosthub.ai/docs/sessions/#linux-remote-rex-windows)
-over SSH, including over Tailscale.
+On macOS, Ghosthub also has experimental support for
+[Herdr desktop terminals and tabs](https://ghosthub.ai/docs/sessions/#herdr-desktop-terminals)
+(with [read-only split layouts](https://ghosthub.ai/docs/sessions/#herdr-desktop-splits))
+and [Rex windows](https://ghosthub.ai/docs/sessions/#rex-windows) on your Mac
+and SSH hosts. Native Rust apps for Linux and Windows are in development and
+not packaged for release yet; see [`docs/rust-port.md`](docs/rust-port.md).
 
 ## Work with your agents
 

@@ -163,16 +163,50 @@ open_worktree() {
 }
 
 resolve_ssh() {
-  if [[ "$#" -ne 6 || "$2" != "resolve" || "$3" != "--json" || "$4" != "--compression" ]]; then
+  if [[ "${2:-}" != "resolve" ]]; then
     echo "faux kwt: unsupported SSH command" >&2
     exit 64
   fi
-  local hostname="$6" compression
-  case "$5" in
-    yes) compression=true ;;
-    no) compression=false ;;
-    *) echo "faux kwt: invalid compression" >&2; exit 64 ;;
-  esac
+  shift 2
+  local json="" compression="" hostname=""
+  while [[ "$#" -gt 0 ]]; do
+    case "$1" in
+      --json)
+        json=1
+        shift
+        ;;
+      --compression)
+        [[ "$#" -ge 2 ]] || { echo "faux kwt: unsupported SSH command" >&2; exit 64; }
+        case "$2" in
+          yes) compression=true ;;
+          no) compression=false ;;
+          *) echo "faux kwt: invalid compression" >&2; exit 64 ;;
+        esac
+        shift 2
+        ;;
+      --forward-agent)
+        [[ "$#" -ge 2 ]] || { echo "faux kwt: unsupported SSH command" >&2; exit 64; }
+        case "$2" in
+          yes|no) ;;
+          *) echo "faux kwt: invalid forward-agent" >&2; exit 64 ;;
+        esac
+        shift 2
+        ;;
+      -*)
+        echo "faux kwt: unsupported SSH command" >&2
+        exit 64
+        ;;
+      *)
+        [[ -z "$hostname" ]] || { echo "faux kwt: unsupported SSH command" >&2; exit 64; }
+        hostname="$1"
+        shift
+        ;;
+    esac
+  done
+  if [[ -z "$json" || -z "$compression" || -z "$hostname" ]]; then
+    echo "faux kwt: unsupported SSH command" >&2
+    exit 64
+  fi
   case "$hostname" in
     build-node.demo.example|studio-mini.demo.example|windows-lab.demo.example) ;;
     *) echo "faux kwt: unknown demo SSH host" >&2; exit 64 ;;
@@ -278,6 +312,14 @@ case "${1:-}" in
   changes) changes_json "$@" ;;
   open) open_worktree "$@" ;;
   session) saved_sessions "$@" ;;
+  rex)
+    if [[ "${2:-}" == "ls" && "${3:-}" == "--json" && "$#" -eq 3 ]]; then
+      echo '{"status":"not_installed","terminals":[]}'
+    else
+      echo "faux kwt: unsupported rex command" >&2
+      exit 64
+    fi
+    ;;
   agent-hook)
     if [[ "${2:-}" =~ ^(status|install)$ && "${3:-}" == "--json" && "$#" -eq 3 ]]; then
       echo '{"agents":[{"agent":"claude","display_name":"Claude Code","available":true,"installed":true,"current":true},{"agent":"codex","display_name":"Codex","available":true,"installed":true,"current":true}]}'

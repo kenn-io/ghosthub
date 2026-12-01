@@ -7,10 +7,36 @@
  * copy is re-signed without the hardened runtime so the insert applies). */
 #import <AppKit/AppKit.h>
 #import <ImageIO/ImageIO.h>
+#import <SystemConfiguration/SystemConfiguration.h>
 #import <dlfcn.h>
 #import <objc/runtime.h>
 #import <stdlib.h>
 #import <unistd.h>
+
+#define DEMO_INTERPOSE(_replacement, _replacee) \
+  __attribute__((used)) static struct { \
+    const void *replacement; \
+    const void *replacee; \
+  } _demo_interpose_##_replacee \
+      __attribute__((section("__DATA,__interpose"))) = { \
+          (const void *)(unsigned long)&_replacement, \
+          (const void *)(unsigned long)&_replacee, \
+      };
+
+static CFStringRef DemoCopyComputerName(SCDynamicStoreRef store,
+                                        CFStringEncoding *nameEncoding) {
+  (void)store;
+  if (nameEncoding != NULL) *nameEncoding = kCFStringEncodingUTF8;
+  return CFRetain(CFSTR("studio.local"));
+}
+
+static CFStringRef DemoCopyLocalHostName(SCDynamicStoreRef store) {
+  (void)store;
+  return CFRetain(CFSTR("studio"));
+}
+
+DEMO_INTERPOSE(DemoCopyComputerName, SCDynamicStoreCopyComputerName)
+DEMO_INTERPOSE(DemoCopyLocalHostName, SCDynamicStoreCopyLocalHostName)
 
 static NSString *const DemoCaptureNotification =
     @"com.ghosthub.demo.capture";
@@ -590,15 +616,33 @@ static BOOL DemoCaptureWindow(NSWindow *window, NSString *path,
         (CGWindowID)window.windowNumber, imageOptions);
   } else {
     CFArrayRef windowIDs = DemoOwnedWindowIDs(bounds);
+    if (CFArrayGetCount(windowIDs) == 0) {
+      CFRelease(windowIDs);
+      NSMutableArray<NSWindow *> *related = [NSMutableArray array];
+      DemoAppendRelatedWindows(window, related);
+      CFMutableArrayRef fallbackIDs = CFArrayCreateMutable(
+          kCFAllocatorDefault, 0, &kCFTypeArrayCallBacks);
+      for (NSInteger index = (NSInteger)related.count - 1; index >= 0; index--) {
+        NSWindow *candidate = related[(NSUInteger)index];
+        if (!candidate.isVisible || candidate.windowNumber <= 0) continue;
+        CGWindowID wid = (CGWindowID)candidate.windowNumber;
+        CFNumberRef num = CFNumberCreate(
+            kCFAllocatorDefault, kCGWindowIDCFNumberType, &wid);
+        if (num != NULL) {
+          CFArrayAppendValue(fallbackIDs, num);
+          CFRelease(num);
+        }
+      }
+      windowIDs = fallbackIDs;
+    }
     if (CFArrayGetCount(windowIDs) > 0) {
       image = DemoCreateOwnedWindowComposite(
           bounds, windowIDs, createImage);
     }
     CFRelease(windowIDs);
   }
-  if (image == NULL) return NO;
-  if (!DemoImageHasVisibleColor(image)) {
-    CGImageRelease(image);
+  if (image == NULL || !DemoImageHasVisibleColor(image)) {
+    if (image != NULL) CGImageRelease(image);
     image = exactWindow
         ? DemoCreateViewSnapshot(window)
         : DemoCreateViewSnapshotComposite(window);

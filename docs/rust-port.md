@@ -32,12 +32,10 @@ rules live in [architecture.md](architecture.md) and
   Herdr TUI. The macOS app's `herdr-core` desktop-terminal integration remains
   separate parity work.
 
-### Download a preview
+### Package availability
 
-See [Windows and Linux previews](https://ghosthub.ai/docs/getting-started/#windows-and-linux-previews)
-for downloads, runtime requirements, and first launch. Preview installers and
-archives follow a reviewed source pin, so changes on `main` can reach source
-builds first.
+Packaged Windows and Linux releases are not published yet. Developers testing
+the Rust port can build from source using the instructions below.
 
 ## 1. Product and Dependency Boundary
 

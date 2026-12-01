@@ -691,6 +691,7 @@ final class ApplicationDelegateTests: XCTestCase {
             NSRect(x: 80, y: 120, width: 224, height: 200),
             display: false
         )
+        child.contentView?.frame = NSRect(x: 0, y: 0, width: 140, height: 100)
         await withCheckedContinuation { continuation in
             DispatchQueue.main.async {
                 continuation.resume()
@@ -699,6 +700,13 @@ final class ApplicationDelegateTests: XCTestCase {
 
         XCTAssertEqual(parent.frame, expectedFrame)
         XCTAssertEqual(child.frame, expectedFrame)
+        XCTAssertEqual(
+            child.contentView?.frame,
+            NSRect(
+                origin: .zero,
+                size: child.contentRect(forFrameRect: expectedFrame).size
+            )
+        )
     }
 
     func testWorkspaceTabGroupOpensSequentiallyInProjectOrder() async {

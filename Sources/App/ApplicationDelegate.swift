@@ -348,6 +348,7 @@ final class ApplicationDelegate: NSObject,
                 .contains(where: { $0 === window })
             else { return }
             let parentFrame = parent.frame
+            window.setFrame(parentFrame, display: false)
             if let group = parent.tabGroup {
                 group.insertWindow(window, at: group.windows.count)
             } else {
@@ -355,7 +356,7 @@ final class ApplicationDelegate: NSObject,
             }
             window.makeKeyAndOrderFront(nil)
             NativeTabCommands.installBracketShortcuts()
-            window.setFrame(parentFrame, display: true)
+            syncAdoptedTabFrame(window, to: parentFrame)
             groupWindow = parent
             adoptedParent = parent
             preservedFrame = parentFrame
@@ -375,13 +376,27 @@ final class ApplicationDelegate: NSObject,
                       group === window.tabGroup
                 else { return }
                 if let preservedFrame {
-                    window.setFrame(preservedFrame, display: true)
+                    syncAdoptedTabFrame(window, to: preservedFrame)
                 }
             }
             openNextWorkspaceTab(
                 request.remainingStates,
                 parent: groupWindow
             )
+        }
+    }
+
+    private func syncAdoptedTabFrame(_ window: NSWindow, to frame: NSRect) {
+        if window.frame != frame {
+            window.setFrame(frame, display: true)
+        }
+        guard let contentView = window.contentView else { return }
+        let expectedSize = window.contentRect(forFrameRect: window.frame).size
+        let expectedFrame = NSRect(origin: .zero, size: expectedSize)
+        if contentView.frame != expectedFrame {
+            contentView.frame = expectedFrame
+            contentView.needsLayout = true
+            contentView.layoutSubtreeIfNeeded()
         }
     }
 

@@ -12,6 +12,7 @@ if [[ -n "${AUTHORIZED_KEYS:-}" ]]; then
 fi
 
 sed -i 's/^#\?PasswordAuthentication.*/PasswordAuthentication no/' /etc/ssh/sshd_config
+printf '\nMaxStartups 64:30:100\n' >> /etc/ssh/sshd_config
 
 mkdir -p /var/log/demo
 cat > /usr/local/bin/serve-log.sh <<'EOF'
@@ -50,6 +51,20 @@ case "${1:-}" in
   workspace)
     if [[ "${2:-}" == "list" && "${3:-}" == "--json" && "$#" -eq 3 ]]; then
       echo "[]"
+    else
+      exit 64
+    fi
+    ;;
+  rex)
+    if [[ "${2:-}" == "ls" && "${3:-}" == "--json" && "$#" -eq 3 ]]; then
+      echo '{"status":"not_installed","terminals":[]}'
+    else
+      exit 64
+    fi
+    ;;
+  session)
+    if [[ "${2:-}" == "snapshot" && "${3:-}" == "--json" && "$#" -eq 3 ]]; then
+      echo '{"sessions":[]}'
     else
       exit 64
     fi

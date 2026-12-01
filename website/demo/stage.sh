@@ -291,6 +291,7 @@ codesign --force --deep -s - "$app_copy" 2>/dev/null
 xattr -dr com.apple.provenance "$app_copy" 2>/dev/null || true
 
 cc -dynamiclib -fobjc-arc -framework AppKit -framework ImageIO \
+  -framework SystemConfiguration \
   -o "$scratch/libdemohost.dylib" "$demo_root/assets/demohost.m"
 
 echo "==> staging docker remote (127.0.0.1:2201)"
