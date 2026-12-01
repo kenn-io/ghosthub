@@ -1,4 +1,5 @@
 import Foundation
+import GhosthubTerminalSupport
 import GhosthubWorkspace
 
 /// Pure-function helpers for rendering and replacing managed config blocks.
@@ -9,9 +10,9 @@ enum ManagedBlockEditor {
     // MARK: - Marker Constants
 
     static let managedTerminalBlockStart =
-        "# >>> Ghosthub managed terminal settings >>>"
+        LibghosttyConfigPipeline.managedTerminalBlockStart
     static let managedTerminalBlockEnd =
-        "# <<< Ghosthub managed terminal settings <<<"
+        LibghosttyConfigPipeline.managedTerminalBlockEnd
 
     // MARK: - Rendering
 
