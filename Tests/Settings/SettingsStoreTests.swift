@@ -233,6 +233,34 @@ final class SettingsStoreTests {
         ))
     }
 
+    @Test(
+        "a new ghostty.conf sets each terminal setting once",
+        arguments: [
+            "term",
+            "cursor-style",
+            "mouse-hide-while-typing",
+            "copy-on-select",
+            "shell-integration",
+        ]
+    )
+    func newConfigSetsEachTerminalSettingOnce(key: String) throws {
+        // The pipeline may create the file before the settings store runs,
+        // and the store then rewrites it on every launch.
+        _ = try LibghosttyConfigPipeline(paths: paths).prepareGlobalConfig()
+        _ = makeSUT()
+        _ = makeSUT()
+
+        let contents = try String(
+            contentsOf: paths.globalConfigFile,
+            encoding: .utf8
+        )
+        let settings = contents.split(separator: "\n").filter {
+            $0.split(separator: "=", maxSplits: 1).first?
+                .trimmingCharacters(in: .whitespaces) == key
+        }
+        #expect(settings.count == 1)
+    }
+
     @Test("startup uses defaults and reports invalid shortcut config")
     func invalidStartupShortcutConfigUsesDefaults() throws {
         try writeAppConfig(toml: """

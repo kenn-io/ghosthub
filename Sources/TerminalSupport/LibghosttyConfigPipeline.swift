@@ -171,6 +171,17 @@ public enum LibghosttyConfigPipelineError: LocalizedError, Equatable {
 }
 
 public struct LibghosttyConfigPipeline {
+    /// Marks the block Settings rewrites from the person's terminal choices.
+    public static let managedTerminalBlockStart =
+        "# >>> Ghosthub managed terminal settings >>>"
+    public static let managedTerminalBlockEnd =
+        "# <<< Ghosthub managed terminal settings <<<"
+
+    /// A new config holds the settings Ghosthub manages only inside the
+    /// managed block, which Settings replaces in place. Writing them at the
+    /// root as well left every new file with five duplicate keys. The block
+    /// is part of the template because libghostty can load the file before
+    /// Settings first rewrites it.
     public static let defaultGlobalConfigContents = """
     # ~/.config/ghosthub/ghostty.conf
     # Terminal configuration for Ghosthub (standard Ghostty config format)
@@ -179,16 +190,20 @@ public struct LibghosttyConfigPipeline {
     font-size = 13
     background-opacity = 0.95
     scrollback-limit = 50000000
-    term = xterm-256color
-    cursor-style = block
     minimum-contrast = 3
-    mouse-hide-while-typing = true
-    copy-on-select = clipboard
     macos-option-as-alt = true
-    shell-integration = detect
 
     # Ghosthub handles its own keybindings for splits, tabs, and navigation.
     # Terminal-level keybindings (e.g., for shell interaction) go here.
+
+    \(managedTerminalBlockStart)
+    term = xterm-256color
+    cursor-style = block
+    mouse-hide-while-typing = true
+    copy-on-select = clipboard
+    shell-integration = detect
+    \(managedTerminalBlockEnd)
+
     """
 
     public static var live: Self {

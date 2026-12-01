@@ -26,6 +26,10 @@ docs-only changes are left out.
 
 ### Fixed
 
+- A new `~/.config/ghosthub/ghostty.conf` now sets `term`, `cursor-style`,
+  `mouse-hide-while-typing`, `copy-on-select`, and `shell-integration` once,
+  inside Ghosthub's managed block, instead of also repeating them above it.
+  Existing files keep their settings as written.
 - Rust port: local tmux discovery on Linux and WSL now waits for its temporary
   probe server to exit before restarting it. Previously, startup could fail
   when `tmux kill-server` returned before the server finished shutting down.
