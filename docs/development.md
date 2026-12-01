@@ -211,7 +211,7 @@ Build a DMG (and sign/notarize it if Apple credentials are in the environment):
 make release-dmg
 ```
 
-See [Release](release.md) for the full tag-release workflow and secrets setup.
+See [Release](release.md) for release inputs, packaging, and verification.
 
 ## Working style
 
@@ -219,4 +219,5 @@ See [Release](release.md) for the full tag-release workflow and secrets setup.
   assumptions change.
 - Add or update tests in the same change as logic edits.
 - Never add database migrations before the first production release.
-- Keep [release.md](release.md) and `.github/workflows/release.yml` in sync.
+- Keep [release.md](release.md) in sync with packaging, signing, and embedded
+  kwt changes.

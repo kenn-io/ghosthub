@@ -137,14 +137,50 @@ def test_sensitive_jobs_cannot_run_in_forks() -> None:
     assert fork_runnable_sensitive_jobs(WORKFLOWS) == []
 
 
+def sample_workflow(workflow_name: str) -> dict:
+    if workflow_name == "scheduled.yml":
+        return {
+            "name": "Scheduled",
+            "on": {"schedule": [{"cron": "0 8 * * *"}]},
+            "jobs": {
+                "eligibility": {
+                    "if": CANONICAL_GUARD,
+                    "runs-on": "ubuntu-24.04",
+                    "steps": [{"run": "echo ok"}],
+                }
+            },
+        }
+    if workflow_name == "release.yml":
+        return {
+            "name": "Release",
+            "on": {"push": {"tags": ["v*"]}},
+            "jobs": {
+                "macos-release": {
+                    "if": CANONICAL_GUARD,
+                    "runs-on": "macos-15",
+                    "env": {"APPLE_API_KEY": "${{ secrets.APPLE_API_KEY }}"},
+                    "steps": [{"run": "echo ok"}],
+                },
+                "publish-release": {
+                    "needs": ["macos-release"],
+                    "if": CANONICAL_GUARD,
+                    "permissions": {"contents": "write"},
+                    "runs-on": "ubuntu-24.04",
+                    "steps": [{"run": "echo ok"}],
+                },
+            },
+        }
+    return load(WORKFLOWS / workflow_name)
+
+
 @pytest.mark.parametrize(
     ("workflow_name", "job_name", "mutation", "expected"),
     [
         pytest.param(
-            "nightly.yml",
+            "scheduled.yml",
             "eligibility",
             "remove",
-            "nightly.yml:eligibility",
+            "scheduled.yml:eligibility",
             id="scheduled-job-loses-guard",
         ),
         pytest.param(
@@ -162,17 +198,17 @@ def test_sensitive_jobs_cannot_run_in_forks() -> None:
             id="write-enabled-job-bypasses-skipped-dependency",
         ),
         pytest.param(
-            "nightly.yml",
+            "scheduled.yml",
             "eligibility",
             "negate",
-            "nightly.yml:eligibility",
+            "scheduled.yml:eligibility",
             id="scheduled-job-negates-guard",
         ),
         pytest.param(
-            "nightly.yml",
+            "scheduled.yml",
             "eligibility",
             "unary-not-precedence",
-            "nightly.yml:eligibility",
+            "scheduled.yml:eligibility",
             id="unary-not-binds-before-equality",
         ),
         pytest.param(
@@ -205,7 +241,7 @@ def test_audit_catches_jobs_that_a_fork_could_run(
     mutation: str,
     expected: str,
 ) -> None:
-    workflow = load(WORKFLOWS / workflow_name)
+    workflow = sample_workflow(workflow_name)
     job = workflow["jobs"][job_name]
     if mutation == "remove":
         job.pop("if", None)
@@ -234,17 +270,17 @@ def test_audit_catches_jobs_that_a_fork_could_run(
 
 
 def test_audit_checks_yaml_workflows(tmp_path: pathlib.Path) -> None:
-    workflow = load(WORKFLOWS / "nightly.yml")
+    workflow = sample_workflow("scheduled.yml")
     workflow["jobs"]["eligibility"].pop("if")
-    (tmp_path / "nightly.yaml").write_text(yaml.safe_dump(workflow, sort_keys=False))
+    (tmp_path / "scheduled.yaml").write_text(yaml.safe_dump(workflow, sort_keys=False))
 
-    assert fork_runnable_sensitive_jobs(tmp_path) == ["nightly.yaml:eligibility"]
+    assert fork_runnable_sensitive_jobs(tmp_path) == ["scheduled.yaml:eligibility"]
 
 
 def test_job_is_guarded_only_while_its_guarded_dependency_must_succeed(
     tmp_path: pathlib.Path,
 ) -> None:
-    workflow = load(WORKFLOWS / "release.yml")
+    workflow = sample_workflow("release.yml")
     publish = workflow["jobs"]["publish-release"]
     path = tmp_path / "release.yml"
 

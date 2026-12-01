@@ -316,13 +316,12 @@ than a client-contained failure.
   latest in one transition so out-of-order workflow retries cannot roll back the
   channel or expose partial uploads. A compromised hosting path can still deny
   availability, never forge a valid update.
-- **Operational isolation:** unattended `nightly-signing` (`main`-restricted)
-  mints a short-lived `kenn-dist-update-bot` token with Contents write access
-  only to `kenn-io/ghosthub-nightly` and cannot alter `kenn-io/ghosthub`
-  releases or the stable appcast. Approval-gated `release-signing`, the
-  organization 1Password vault, both Sparkle private keys, Apple credentials,
-  and the bot key are trusted operational components; suspected disclosure
-  follows the Kenn operations runbook rather than silent key rotation.
+- **Operational isolation:** unattended nightly publication is scoped only to
+  `kenn-io/ghosthub-nightly` and cannot alter `kenn-io/ghosthub` releases or the
+  stable appcast. Approval-gated stable signing, both Sparkle private keys,
+  Apple credentials, and publication credentials are trusted operational
+  components; suspected disclosure requires incident response rather than silent
+  key rotation.
 
 ## In-scope failures
 
