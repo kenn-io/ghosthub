@@ -142,7 +142,8 @@ sh tools/verify_release_candidate.sh /path/to/release-dir "$version"
 `tools/verify_release_candidate.sh` verifies both checksums, quarantines the
 DMG, checks the stapled notarization ticket, Gatekeeper `Notarized Developer ID`
 acceptance on both DMG and app, strict deep signature, bundle ID `com.ghosthub`,
-team `2YMZH84KR8`, version `RELEASE_VERSION`, and a runnable bundled kwt helper
+team `2YMZH84KR8` or `F5VF635APT` (during the transition to the company Apple
+Developer account), version `RELEASE_VERSION`, and a runnable bundled kwt helper
 (printing `PASS` only if all hold). When packaging, signing, kwt helpers, or
 Sparkle changed, also launch the app manually and verify About, local/SSH tmux
 attach, remote kwt install, and **Check for Updates…**.
@@ -178,7 +179,8 @@ must pass:
 - `stapler` ticket validation and Gatekeeper `Notarized Developer ID` on both
   the DMG and mounted `Ghosthub.app`;
 - strict deep signature check, bundle ID `com.ghosthub`, and Team ID
-  `2YMZH84KR8`;
+  `2YMZH84KR8` or `F5VF635APT` during the transition to the company Apple
+  Developer account;
 - Homebrew style, strict online audit, livecheck, install, installed-app check,
   and uninstall.
 
@@ -249,7 +251,8 @@ Before enrolling, quit Ghosthub and back up shared state:
 - `defaults export com.ghosthub Ghosthub-preferences.plist`.
 
 Because manual enrollment bypasses Sparkle, verify Gatekeeper acceptance and
-pin Team ID `2YMZH84KR8` on both the DMG (before mounting) and the app:
+pin Team ID `2YMZH84KR8` or `F5VF635APT` (during the transition to the company
+Apple Developer account) on both the DMG (before mounting) and the app:
 
 ```bash
 bash <<'SCRIPT'
@@ -273,7 +276,7 @@ verify_team() {
   codesign_output="$(codesign -dv --verbose=4 "$path" 2>&1)"
   printf '%s\n' "$codesign_output"
   team_id="$(printf '%s\n' "$codesign_output" | sed -n 's/^TeamIdentifier=//p')"
-  if [[ "$team_id" != "2YMZH84KR8" ]]; then
+  if [[ "$team_id" != "2YMZH84KR8" && "$team_id" != "F5VF635APT" ]]; then
     printf 'Refusing code signed by unexpected Apple team: %s\n' "$team_id" >&2
     exit 1
   fi

@@ -15,7 +15,8 @@ fi
 artifacts=$1
 version=$2
 dmg="Ghosthub_${version}_macos_arm64.dmg"
-team_id=2YMZH84KR8
+legacy_team_id=2YMZH84KR8
+company_team_id=F5VF635APT
 bundle_id=com.ghosthub
 
 fail() {
@@ -61,13 +62,15 @@ spctl --assess --type execute -vv "$app" 2>&1 | tee /dev/stderr \
     || fail "Gatekeeper does not accept Ghosthub.app as notarized"
 
 # Pin the app and its Developer ID team before running anything from it.
-# codesign evaluates the requirement against the signature and certificate
-# chain, so a crafted signing identifier cannot imitate it the way it could
-# imitate lines of `codesign -dv` output.
+# Accept both the legacy and company Apple Developer team IDs during the
+# account transition. codesign evaluates the requirement against the signature
+# and certificate chain, so a crafted signing identifier cannot imitate it the
+# way it could imitate lines of `codesign -dv` output.
 requirement="anchor apple generic and identifier \"$bundle_id\""
-requirement="$requirement and certificate leaf[subject.OU] = \"$team_id\""
+requirement="$requirement and (certificate leaf[subject.OU] = \"$legacy_team_id\""
+requirement="$requirement or certificate leaf[subject.OU] = \"$company_team_id\")"
 codesign --verify -R="$requirement" "$app" \
-    || fail "Ghosthub.app is not $bundle_id signed by Developer ID team $team_id"
+    || fail "Ghosthub.app is not $bundle_id signed by Developer ID team $legacy_team_id or $company_team_id"
 
 plist="$app/Contents/Info.plist"
 app_version=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$plist")

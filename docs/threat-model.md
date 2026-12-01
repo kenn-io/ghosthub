@@ -300,15 +300,16 @@ Apple Developer ID signing and notarization provide an independent platform
 check, though stock Sparkle accepts either a valid Ed25519 chain or a matching
 Apple identity for key rotation (Ghosthub does not intentionally use rotation).
 Because stable and nightly share Kenn Software's Apple Developer ID identity
-(Team ID `2YMZH84KR8`), separate Sparkle keys are defense in depth while
-stable-feed routing and publication authority are the primary boundary keeping
-unattended nightly automation away from stable users. Compromise of either a
-Sparkle private key or the shared Apple identity is a release incident rather
-than a client-contained failure.
+(Team ID `2YMZH84KR8`, transitioning to company Team ID `F5VF635APT`), separate
+Sparkle keys are defense in depth while stable-feed routing and publication
+authority are the primary boundary keeping unattended nightly automation away
+from stable users. Compromise of either a Sparkle private key or an accepted
+Apple Developer ID identity is a release incident rather than a
+client-contained failure.
 
 - **Manual nightly enrollment:** bypasses Sparkle, so the operator must verify
-  Gatekeeper acceptance and pin Team ID `2YMZH84KR8` on the DMG (before
-  mounting) and on the app bundle.
+  Gatekeeper acceptance and pin Team ID `2YMZH84KR8` or `F5VF635APT` on the DMG
+  (before mounting) and on the app bundle.
 - **Nightly manifest consistency:** nightly eligibility treats missing or
   incomplete feed signatures as repairable (an operational check, not client
   authorization). Publication validates against the directly read manifest,
