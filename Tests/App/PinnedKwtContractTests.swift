@@ -211,6 +211,70 @@ struct PinnedKwtContractTests {
         #expect(preservedSession.status == 0)
     }
 
+    /// The sidebar marks an ignored `.kwt.toml` from kwt's listings. The
+    /// project listing comes from kwt's daemon, so both listings must read the
+    /// trust that `kwt config trust` records.
+    @Test("listings report .kwt.toml trust that kwt config trust records")
+    func configTrustListings() throws {
+        guard ProcessInfo.processInfo.environment[
+            "GHOSTHUB_RUN_PINNED_KWT_CONTRACT_TESTS"
+        ] == "1" else { return }
+        let binary = try #require(ProcessInfo.processInfo.environment[
+            "GHOSTHUB_KWT_CONTRACT_BINARY"
+        ])
+        let fixture = try TempDirectoryFixture(shortPath: true)
+        let kwtHome = try fixture.createSubdirectory("kwt-home")
+        let repository = try fixture.createSubdirectory("widget")
+        try initializeRepository(repository)
+        let workspace = try fixture.createSubdirectory("notes")
+        for directory in [repository, workspace] {
+            try Data("setup_commands = [\"true\"]\n".utf8).write(
+                to: directory.appendingPathComponent(".kwt.toml")
+            )
+        }
+        let environment = ["KWT_HOME": kwtHome.path]
+        defer {
+            _ = AccountCommandRunner.runProcess(
+                executable: binary, arguments: ["daemon", "stop"], timeout: 10,
+                environmentOverrides: environment
+            )
+        }
+        func run(_ arguments: [String]) throws -> String {
+            let result = AccountCommandRunner.runProcess(
+                executable: binary, arguments: arguments, timeout: 20,
+                environmentOverrides: environment
+            )
+            try #require(result.status == 0, Comment(rawValue: result.stderr))
+            return result.stdout
+        }
+        func trust() throws -> (project: KwtConfigTrust?, workspace: KwtConfigTrust?) {
+            let projects = try JSONDecoder().decode(
+                [KwtProjectRecord].self, from: Data(run(["projects", "--json"]).utf8)
+            )
+            let workspaces = try JSONDecoder().decode(
+                [KwtDirectoryWorkspaceRecord].self,
+                from: Data(run(["workspace", "list", "--json"]).utf8)
+            )
+            return (
+                try #require(projects.first { $0.name == "widget" }).configTrust,
+                try #require(workspaces.first { $0.name == "notes" }).configTrust
+            )
+        }
+        _ = try run(["projects", "add", repository.path, "--json"])
+        _ = try run(["workspace", "add", workspace.path, "--name", "notes"])
+
+        let before = try trust()
+        #expect(before.project == .untrusted)
+        #expect(before.workspace == .untrusted)
+
+        for directory in [repository, workspace] {
+            _ = try run(["config", "trust", "--yes", directory.path])
+        }
+        let after = try trust()
+        #expect(after.project == .trusted)
+        #expect(after.workspace == .trusted)
+    }
+
     /// Ghosthub hides the terminal until kwt's tmux client attaches, so a
     /// trust prompt on the PTY would hang the open. Run the generated command
     /// with a terminal on stdin, as the app does, and require the session.

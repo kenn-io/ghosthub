@@ -848,6 +848,9 @@ public struct RootView: View {
             loadWorktreeChanges: handlers.loadWorktreeChanges,
             onRequestRemoveProject: requestProjectRemoval,
             onLocateProject: { recoveringProject = $0 },
+            kwtConfigTrustCommand: { hostID, path in
+                handlers.kwtConfigTrustCommand?(hostID, path)
+            },
             onOpenProjectWorktreesAsTabs: { project, worktrees in
                 handlers.openProjectWorktreesAsTabs?(project, worktrees)
             },

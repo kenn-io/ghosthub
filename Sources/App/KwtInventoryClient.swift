@@ -17,6 +17,7 @@ struct KwtProjectRecord: Decodable, Equatable, Sendable {
     var lastTouched: String?
     var registrationFingerprint: String
     var pathIssue: ProjectPathIssue?
+    var configTrust: KwtConfigTrust?
 
     init(
         repository: String,
@@ -24,7 +25,8 @@ struct KwtProjectRecord: Decodable, Equatable, Sendable {
         path: String,
         lastTouched: String?,
         registrationFingerprint: String = "",
-        pathIssue: ProjectPathIssue? = nil
+        pathIssue: ProjectPathIssue? = nil,
+        configTrust: KwtConfigTrust? = nil
     ) {
         self.repository = repository
         self.name = name
@@ -32,6 +34,7 @@ struct KwtProjectRecord: Decodable, Equatable, Sendable {
         self.lastTouched = lastTouched
         self.registrationFingerprint = registrationFingerprint
         self.pathIssue = pathIssue
+        self.configTrust = configTrust
     }
 
     init(from decoder: Decoder) throws {
@@ -48,6 +51,7 @@ struct KwtProjectRecord: Decodable, Equatable, Sendable {
             forKey: .registrationFingerprint
         )
         pathIssue = try container.decodeIfPresent(ProjectPathIssue.self, forKey: .pathIssue)
+        configTrust = try KwtConfigTrust.decodeIfKnown(from: container, forKey: .configTrust)
         guard !registrationFingerprint.isEmpty else {
             throw DecodingError.dataCorruptedError(
                 forKey: .registrationFingerprint,
@@ -63,6 +67,19 @@ struct KwtProjectRecord: Decodable, Equatable, Sendable {
         case lastTouched = "last_touched"
         case registrationFingerprint = "registration_fingerprint"
         case pathIssue = "path_issue"
+        case configTrust = "config_trust"
+    }
+}
+
+extension KwtConfigTrust {
+    /// A newer kwt may report a value this build does not know; treat it as
+    /// absent rather than failing the whole listing.
+    static func decodeIfKnown<Key: CodingKey>(
+        from container: KeyedDecodingContainer<Key>,
+        forKey key: Key
+    ) throws -> KwtConfigTrust? {
+        try container.decodeIfPresent(String.self, forKey: key)
+            .flatMap(KwtConfigTrust.init(rawValue:))
     }
 }
 
@@ -97,6 +114,7 @@ struct KwtDirectoryWorkspaceRecord: Codable, Equatable, Sendable {
     var sessionLive: Bool
     var tmuxSocketName: String? = nil
     var tmuxAttachMode: TmuxAttachMode = .direct
+    var configTrust: KwtConfigTrust? = nil
 
     private enum CodingKeys: String, CodingKey {
         case name, path
@@ -104,6 +122,22 @@ struct KwtDirectoryWorkspaceRecord: Codable, Equatable, Sendable {
         case sessionLive = "session_live"
         case tmuxSocketName = "tmux_socket_name"
         case tmuxAttachMode = "tmux_attach_mode"
+        case configTrust = "config_trust"
+    }
+}
+
+extension KwtDirectoryWorkspaceRecord {
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        name = try container.decode(String.self, forKey: .name)
+        path = try container.decode(String.self, forKey: .path)
+        sessionName = try container.decode(String.self, forKey: .sessionName)
+        sessionLive = try container.decode(Bool.self, forKey: .sessionLive)
+        tmuxSocketName = try container.decodeIfPresent(String.self, forKey: .tmuxSocketName)
+        tmuxAttachMode = try container.decodeIfPresent(
+            TmuxAttachMode.self, forKey: .tmuxAttachMode
+        ) ?? .direct
+        configTrust = try KwtConfigTrust.decodeIfKnown(from: container, forKey: .configTrust)
     }
 }
 
@@ -115,7 +149,8 @@ extension KwtDirectoryWorkspaceRecord {
             sessionName: workspace.tmuxSessionName,
             sessionLive: workspace.sessionLive,
             tmuxSocketName: workspace.tmuxSocketName,
-            tmuxAttachMode: workspace.tmuxAttachMode
+            tmuxAttachMode: workspace.tmuxAttachMode,
+            configTrust: workspace.configTrust
         )
     }
 }
@@ -897,6 +932,7 @@ enum KwtSnapshotMerger {
             workspace.tmuxSocketName = record.tmuxSocketName
             workspace.tmuxAttachMode = record.tmuxAttachMode
             workspace.sessionLive = record.sessionLive
+            workspace.configTrust = record.configTrust
             return workspace
         }
 
@@ -944,6 +980,7 @@ enum KwtSnapshotMerger {
             project.rootPath = record.path
             project.registrationFingerprint = record.registrationFingerprint
             project.pathIssue = record.pathIssue
+            project.configTrust = record.configTrust
             project.isStale = false
             project.kind = .repository
             project.isSynthesized = false

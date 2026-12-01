@@ -237,6 +237,8 @@ struct WorkspaceSidebarView: View {
     let worktreeChangesSleep: WorktreeChangesSleep
     let onRequestRemoveProject: (ProjectSummary) -> Void
     let onLocateProject: (ProjectSummary) -> Void
+    /// The kwt command that trusts the `.kwt.toml` at a path on a host.
+    let kwtConfigTrustCommand: (UUID, String) -> String?
     let onOpenProjectWorktreesAsTabs:
         (ProjectSummary, [WorktreeSummary]) -> Void
     let canOpenProjectWorktreesAsTabs:
@@ -361,6 +363,7 @@ struct WorkspaceSidebarView: View {
             ProjectSummary
         ) -> Void = { _ in },
         onLocateProject: @escaping (ProjectSummary) -> Void = { _ in },
+        kwtConfigTrustCommand: @escaping (UUID, String) -> String? = { _, _ in nil },
         onOpenProjectWorktreesAsTabs: @escaping (
             ProjectSummary,
             [WorktreeSummary]
@@ -444,6 +447,7 @@ struct WorkspaceSidebarView: View {
         self.worktreeChangesSleep = worktreeChangesSleep
         self.onRequestRemoveProject = onRequestRemoveProject
         self.onLocateProject = onLocateProject
+        self.kwtConfigTrustCommand = kwtConfigTrustCommand
         self.onOpenProjectWorktreesAsTabs = onOpenProjectWorktreesAsTabs
         self.canOpenProjectWorktreesAsTabs =
             canOpenProjectWorktreesAsTabs
@@ -828,7 +832,10 @@ struct WorkspaceSidebarView: View {
                             )
                             return tmuxPreviewRow(
                                 row,
-                                content: AnyView(sidebarButton(row, showsSessionMenu: false))
+                                content: AnyView(directoryRowContent(
+                                    directory,
+                                    sidebarButton(row, showsSessionMenu: false)
+                                ))
                             )
                         },
                         directoryActions: { AnyView(directorySessionActions($0)) },
@@ -858,7 +865,10 @@ struct WorkspaceSidebarView: View {
                 ForEach(section.directoryWorkspaceRows) { row in
                     tmuxPreviewRow(
                         row,
-                        content: AnyView(sidebarButton(row))
+                        content: AnyView(directoryRowContent(
+                            directoryWorkspace(for: row),
+                            sidebarButton(row)
+                        ))
                     )
                 }
             }
@@ -1055,6 +1065,47 @@ struct WorkspaceSidebarView: View {
             Color.clear.frame(width: 14)
             content
         })
+    }
+
+    @ViewBuilder
+    private func directoryRowContent(
+        _ directory: DirectoryWorkspaceSummary?,
+        _ button: some View
+    ) -> some View {
+        if let directory, let trust = directory.configTrust, trust.isIgnored {
+            HStack(spacing: 0) {
+                button
+                kwtConfigTrustNotice(
+                    trust,
+                    name: directory.name,
+                    hostID: directory.hostID,
+                    path: directory.path
+                )
+            }
+        } else {
+            button
+        }
+    }
+
+    private func directoryWorkspace(
+        for row: WorkspaceSidebarRow
+    ) -> DirectoryWorkspaceSummary? {
+        guard case let .directoryWorkspace(id) = row.target else { return nil }
+        return snapshot.directoryWorkspace(id: id)
+    }
+
+    private func kwtConfigTrustNotice(
+        _ trust: KwtConfigTrust,
+        name: String,
+        hostID: UUID,
+        path: String
+    ) -> some View {
+        KwtConfigTrustNoticeButton(
+            trust: trust,
+            name: name,
+            hostName: snapshot.host(id: hostID)?.name ?? "its host",
+            trustCommand: kwtConfigTrustCommand(hostID, path)
+        )
     }
 
     @ViewBuilder
@@ -2272,6 +2323,15 @@ struct WorkspaceSidebarView: View {
                 .accessibilityLabel("Locate folder for \(project.project.name)")
                 .accessibilityIdentifier("locate-project-folder")
                 .disabled(!canRemove)
+            }
+
+            if let trust = project.project.configTrust, trust.isIgnored {
+                kwtConfigTrustNotice(
+                    trust,
+                    name: project.project.name,
+                    hostID: project.project.hostID,
+                    path: project.project.rootPath
+                )
             }
 
             NativePopupMenuButton(

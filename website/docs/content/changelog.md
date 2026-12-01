@@ -12,6 +12,12 @@ Windows packages ship.
 
 ## [Unreleased]
 
+### Added
+
+- The sidebar marks a project or directory whose `.kwt.toml` kwt ignored
+  because you haven't trusted it yet. Click the shield to copy the
+  `kwt config trust` command to run on that host.
+
 ### Fixed
 
 - A directory workspace with a `.kwt.toml` you haven't trusted in kwt now

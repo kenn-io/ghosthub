@@ -570,6 +570,18 @@ primary checkout path, including `.bare` containers with sibling `main`
 checkouts. Grouping changes presentation only; the command palette and terminal
 selection retain authoritative inventory.
 
+#### Repository config trust
+
+kwt applies a repository's `.kwt.toml` only after the user trusts that exact
+file content, and kwt alone records that decision. `kwt projects --json` and
+`kwt workspace list --json` report `config_trust` (`trusted`, `untrusted`, or
+`unsafe`) for each project and directory workspace that has the file. Ghosthub
+shows a read-only sidebar notice for `untrusted` and `unsafe`, with the
+`kwt config trust <path>` command for that host's pinned or managed helper.
+Ghosthub never writes kwt trust, and opening a session never prompts: guarded
+opens make kwt skip an untrusted file. A kwt that predates the field reports
+nothing, so no notice appears.
+
 #### exe.dev host provider
 
 An enabled exe.dev account is a host-inventory provider, not a terminal
