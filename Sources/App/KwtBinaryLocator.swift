@@ -1,6 +1,7 @@
 import GhosthubTransport
 import Foundation
 import GhosthubTmux
+import GhosthubWorkspace
 
 enum KwtBinaryLocator {
     private static let remoteRevisionKey =
@@ -110,6 +111,30 @@ enum KwtBinaryLocator {
             .appendingPathComponent("windows-\(architecture.rawValue)")
             .appendingPathComponent("kwt")
             .path
+    }
+
+    /// The command a person runs on a host to review and trust a `.kwt.toml`,
+    /// naming the kwt binary Ghosthub itself runs there.
+    static func configTrustCommand(
+        host: HostSummary,
+        path: String,
+        bundleURL: URL = Bundle.main.bundleURL,
+        remoteRevision: String? = bundledRemoteRevision()
+    ) -> String {
+        if host.kind == .remote, host.platform == .windows {
+            let kwt = windowsRemoteManagedRelativePath(revision: remoteRevision)
+                .map { "& \"$HOME\\\($0)\"" } ?? "kwt"
+            let quotedPath = "'" + path.replacingOccurrences(of: "'", with: "''") + "'"
+            return "\(kwt) config trust \(quotedPath)"
+        }
+        let kwt: String = if host.kind == .remote {
+            remoteRevision.flatMap(remoteManagedPath(revision:))
+                .map { $0.replacingOccurrences(of: "$HOME/", with: "~/") } ?? "kwt"
+        } else {
+            bundledPath(bundleURL: bundleURL)
+                .map(shellQuotedCommandArgument) ?? "kwt"
+        }
+        return "\(kwt) config trust \(shellQuotedCommandArgument(path))"
     }
 
     private static func validRevision(_ value: String?) -> String? {

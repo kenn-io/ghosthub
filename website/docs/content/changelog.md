@@ -12,6 +12,9 @@ docs-only changes are left out.
 
 ### Added
 
+- The sidebar marks a project or directory whose `.kwt.toml` kwt ignored
+  because you haven't trusted it yet. Click the shield to copy the
+  `kwt config trust` command to run on that host.
 - Rust port (in development, not yet packaged): Windows builds now connect to
   remote SSH hosts natively through Windows OpenSSH Client
   (`C:\Windows\System32\OpenSSH\ssh.exe`) instead of requiring WSL 2. WSL 2

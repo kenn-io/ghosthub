@@ -74,6 +74,19 @@ public enum ProjectPathIssue: String, Codable, Sendable {
     case unavailable
 }
 
+/// How kwt treats a project's or directory workspace's `.kwt.toml`.
+public enum KwtConfigTrust: String, Codable, Sendable {
+    /// kwt applies the file as it is now.
+    case trusted
+    /// kwt skips the file until someone trusts its current contents.
+    case untrusted
+    /// The path is a symlink or not a regular file, so kwt always skips it.
+    case unsafe
+
+    /// True when kwt skips the file.
+    public var isIgnored: Bool { self != .trusted }
+}
+
 public struct ProjectSummary: Identifiable, Equatable, Sendable {
     public let id: UUID
     public var hostID: UUID
@@ -85,6 +98,8 @@ public struct ProjectSummary: Identifiable, Equatable, Sendable {
     /// Opaque kwt registry observation required to authorize removal.
     public var registrationFingerprint: String
     public var pathIssue: ProjectPathIssue?
+    /// Nil when the project root has no `.kwt.toml`.
+    public var configTrust: KwtConfigTrust?
     public var isStale: Bool
     public var repositoryKind: ProjectRepositoryKind
     public var kind: ProjectKind
@@ -106,6 +121,7 @@ public struct ProjectSummary: Identifiable, Equatable, Sendable {
         rootPath: String,
         registrationFingerprint: String = "",
         pathIssue: ProjectPathIssue? = nil,
+        configTrust: KwtConfigTrust? = nil,
         isStale: Bool = false,
         repositoryKind: ProjectRepositoryKind = .standard,
         kind: ProjectKind = .repository,
@@ -122,6 +138,7 @@ public struct ProjectSummary: Identifiable, Equatable, Sendable {
         self.rootPath = rootPath
         self.registrationFingerprint = registrationFingerprint
         self.pathIssue = pathIssue
+        self.configTrust = configTrust
         self.isStale = isStale
         self.repositoryKind = repositoryKind
         self.kind = kind
@@ -300,6 +317,8 @@ public struct DirectoryWorkspaceSummary: Identifiable, Equatable, Sendable {
     /// Advisory inventory state. Exact endpoint identity remains authoritative
     /// for destructive actions and active-session presentation.
     public var sessionLive: Bool
+    /// Nil when the directory has no `.kwt.toml`.
+    public var configTrust: KwtConfigTrust?
 
     public init(
         id: UUID,
@@ -309,7 +328,8 @@ public struct DirectoryWorkspaceSummary: Identifiable, Equatable, Sendable {
         tmuxSessionName: String,
         tmuxSocketName: String? = nil,
         tmuxAttachMode: TmuxAttachMode = .direct,
-        sessionLive: Bool
+        sessionLive: Bool,
+        configTrust: KwtConfigTrust? = nil
     ) {
         self.id = id
         self.hostID = hostID
@@ -319,6 +339,7 @@ public struct DirectoryWorkspaceSummary: Identifiable, Equatable, Sendable {
         self.tmuxSocketName = tmuxSocketName
         self.tmuxAttachMode = tmuxAttachMode
         self.sessionLive = sessionLive
+        self.configTrust = configTrust
     }
 }
 
