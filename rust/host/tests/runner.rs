@@ -120,6 +120,60 @@ fn environment_overrides_reach_the_child_process() {
     );
 }
 
+#[cfg(windows)]
+#[test]
+fn background_command_does_not_show_a_console() {
+    let output = StdCommandRunner
+        .run(
+            std::env::current_exe()
+                .expect("current test executable")
+                .as_os_str(),
+            &exact_helper_args("background_console_helper"),
+            &CancellationToken::new(),
+            Duration::from_secs(5),
+        )
+        .expect("background command completes");
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status, 0, "{stdout}");
+    let child_console = stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("console "))
+        .expect("child reported its console handle");
+    let parent_console = console_window();
+    if !parent_console.is_null() {
+        // A hidden CI console must also stay separate from the command.
+        assert_ne!(
+            child_console,
+            format!("{parent_console:p}"),
+            "background command inherited the parent console"
+        );
+    }
+}
+
+#[cfg(windows)]
+#[allow(unsafe_code, reason = "GetConsoleWindow queries the current process")]
+fn console_window() -> windows_sys::Win32::Foundation::HWND {
+    // SAFETY: This function takes no arguments and returns the current console handle or null.
+    unsafe { windows_sys::Win32::System::Console::GetConsoleWindow() }
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "subprocess helper selected explicitly by the runner tests"]
+#[allow(unsafe_code, reason = "Query the console window")]
+fn background_console_helper() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+
+    let console = console_window();
+    // SAFETY: A non-null handle comes from GetConsoleWindow.
+    assert!(
+        console.is_null() || unsafe { IsWindowVisible(console) } == 0,
+        "background command opened a visible console",
+    );
+    writeln!(io::stdout(), "\nconsole {console:p}").expect("report child console handle");
+}
+
 fn helper_args() -> Vec<OsString> {
     exact_helper_args("blocking_runner_helper")
 }

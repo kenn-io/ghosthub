@@ -39,5 +39,11 @@ windows-sys = { version = "=0.61.2", features = [
 ghosthub-contracts.workspace = true
 portable-pty.workspace = true
 
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "=0.61.2", features = [
+    "Win32_System_Console",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
 [lints]
 workspace = true

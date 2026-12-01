@@ -35,6 +35,9 @@ docs-only changes are left out.
   `mouse-hide-while-typing`, `copy-on-select`, and `shell-integration` once,
   inside Ghosthub's managed block, instead of also repeating them above it.
   Existing files keep their settings as written.
+- Rust port: Windows release builds no longer open an extra console window when
+  launched from the Start Menu or Explorer, and background WSL, SSH, and KWT
+  discovery commands run without flashing console windows or stealing focus.
 - Rust port: local tmux discovery on Linux and WSL now waits for its temporary
   probe server to exit before restarting it. Previously, startup could fail
   when `tmux kill-server` returned before the server finished shutting down.
