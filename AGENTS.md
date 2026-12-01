@@ -242,7 +242,9 @@ picks the version in `RELEASE_VERSION` (see [docs/release.md](docs/release.md)).
 So:
 
 - A `feat`, `fix`, or `perf` PR adds its own plain-language entry under
-  `## [Unreleased]` in `website/docs/content/changelog.md`. Without it, the
+  `## [Unreleased]` in `website/docs/content/changelog.md` (or under
+  `## Rust port (in development)` for unshipped `rust-port` changes, so
+  `## [Unreleased]` stays scoped to the next macOS release). Without it, the
   change is missing from the release notes.
 - The type tells the release maintainer how large the version bump should be:
   a breaking change, then `feat`, then `fix`.
