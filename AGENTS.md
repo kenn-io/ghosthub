@@ -194,8 +194,8 @@ before changing stored state.
   bootstrap logic, `make build` must pass before ending the turn.
 - If a turn changes kwt inventory, host resolution, tmux/Herdr/Zellij
   discovery, or native session attachment, run `make test-essential-workflows`.
-- If a turn touches release packaging, signing, notarization, or
-  `.github/workflows/release.yml`, update `docs/release.md` in the same turn.
+- If a turn touches release packaging, signing, or notarization, update
+  `docs/release.md` in the same turn.
 - `RELEASE_VERSION` is the single source of the current release version outside
   dated entries in `website/docs/content/changelog.md` and published tags.
   Preparing a release updates only `RELEASE_VERSION` and that changelog;

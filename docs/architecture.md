@@ -322,18 +322,17 @@ quit-confirmation prompt (cleared on abort/error, kept armed across Sparkle's
 post-relaunch cycle callback). Normal **Cmd-Q**, logout, restart, and shutdown
 still use the user's quit-confirmation setting.
 
-Release workflows generate appcasts only after the DMG is Developer ID signed,
-notarized, stapled, and checksummed. Because stock Sparkle accepts either a
-valid Ed25519 chain or a matching Apple signing identity (Ghosthub disables
-signed-feed expiration and does not use key rotation), stable-feed routing and
-separate publication authority are what keep unattended nightly credentials
-from reaching stable users, with distinct Sparkle keys as defense in depth.
-Private keys live only in 1Password and their GitHub environments
-(approval-gated `release-signing` vs. `main`-restricted `nightly-signing`,
-which mints a short-lived `kenn-dist-update-bot` token scoped only to
-`kenn-io/ghosthub-nightly`). For first-time manual nightly installs (which
-bypass Sparkle), operators must verify Gatekeeper acceptance and Kenn
-Software's Apple Team ID on both the DMG and app.
+External release automation generates appcasts only after the DMG is Developer
+ID signed, notarized, stapled, and checksummed. Because stock Sparkle accepts
+either a valid Ed25519 chain or a matching Apple signing identity (Ghosthub
+disables signed-feed expiration and does not use key rotation), stable-feed
+routing and separate publication authority are what keep unattended nightly
+credentials from reaching stable users, with distinct Sparkle keys as defense in
+depth. Stable and nightly publication use isolated signing environments and
+separate publication credentials, with nightly publication scoped only to
+`kenn-io/ghosthub-nightly`. For first-time manual nightly installs (which bypass
+Sparkle), operators must verify Gatekeeper acceptance and Kenn Software's Apple
+Team ID on both the DMG and app.
 
 ### Anonymous usage telemetry
 
