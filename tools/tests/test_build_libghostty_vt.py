@@ -188,3 +188,44 @@ def test_main_installs_zig_and_rebuilds_when_cached_build_is_stale(
     assert github_path.read_text().strip() == str(fake_zig.parent)
     assert (prefix / "lib/libghostty-vt.a").read_bytes() == b"fresh"
     assert capsys.readouterr().out.strip() == str(prefix)
+
+
+@pytest.mark.parametrize(
+    ("system", "machine", "filename", "binary"),
+    [
+        ("Darwin", "arm64", "zig-aarch64-macos-{v}.tar.xz", "zig"),
+        ("Linux", "x86_64", "zig-x86_64-linux-{v}.tar.xz", "zig"),
+        ("Linux", "aarch64", "zig-aarch64-linux-{v}.tar.xz", "zig"),
+        ("Windows", "AMD64", "zig-x86_64-windows-{v}.zip", "zig.exe"),
+        ("Windows", "ARM64", "zig-aarch64-windows-{v}.zip", "zig.exe"),
+    ],
+)
+def test_install_zig_resolves_pinned_host_archives(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    system: str,
+    machine: str,
+    filename: str,
+    binary: str,
+) -> None:
+    pin = json.loads(build.PIN.read_text())
+    version = pin["zig"]
+    expected_name = filename.format(v=version)
+    fetched: list[tuple[str, str, Path]] = []
+
+    def fake_fetch_archive(url: str, checksum: str, cache: Path) -> Path:
+        fetched.append((url, checksum, cache))
+        return cache / expected_name.removesuffix(".tar.xz").removesuffix(".zip")
+
+    monkeypatch.setattr(build.platform, "system", lambda: system)
+    monkeypatch.setattr(build.platform, "machine", lambda: machine)
+    monkeypatch.setattr(build, "fetch_archive", fake_fetch_archive)
+
+    zig_path = build.install_zig(tmp_path / "zig", version)
+
+    assert len(fetched) == 1
+    url, checksum, cache = fetched[0]
+    assert url == f"https://ziglang.org/download/{version}/{expected_name}"
+    assert len(checksum) == 64 and all(c in "0123456789abcdef" for c in checksum)
+    assert cache == tmp_path / "zig"
+    assert zig_path.name == binary
