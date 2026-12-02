@@ -75,6 +75,55 @@ impl fmt::Debug for KwtBundle {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum KwtProjectPathIssue {
+    Missing,
+    Unavailable,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum KwtConfigTrust {
+    Trusted,
+    Untrusted,
+    Unsafe,
+}
+
+impl KwtConfigTrust {
+    #[must_use]
+    pub const fn is_ignored(self) -> bool {
+        !matches!(self, Self::Trusted)
+    }
+}
+
+fn deserialize_optional_path_issue<'de, D>(
+    deserializer: D,
+) -> Result<Option<KwtProjectPathIssue>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = Option::<String>::deserialize(deserializer)?;
+    Ok(match value.as_deref() {
+        Some("missing") => Some(KwtProjectPathIssue::Missing),
+        Some("unavailable") => Some(KwtProjectPathIssue::Unavailable),
+        _ => None,
+    })
+}
+
+fn deserialize_optional_config_trust<'de, D>(
+    deserializer: D,
+) -> Result<Option<KwtConfigTrust>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = Option::<String>::deserialize(deserializer)?;
+    Ok(match value.as_deref() {
+        Some("trusted") => Some(KwtConfigTrust::Trusted),
+        Some("untrusted") => Some(KwtConfigTrust::Untrusted),
+        Some("unsafe") => Some(KwtConfigTrust::Unsafe),
+        _ => None,
+    })
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct KwtProject {
@@ -84,6 +133,10 @@ pub struct KwtProject {
     last_touched: Option<String>,
     #[serde(deserialize_with = "deserialize_nonempty_string")]
     registration_fingerprint: String,
+    #[serde(default, deserialize_with = "deserialize_optional_path_issue")]
+    path_issue: Option<KwtProjectPathIssue>,
+    #[serde(default, deserialize_with = "deserialize_optional_config_trust")]
+    config_trust: Option<KwtConfigTrust>,
 }
 
 fn deserialize_nonempty_string<'de, D>(deserializer: D) -> Result<String, D::Error>
@@ -159,6 +212,14 @@ impl KwtProject {
     #[must_use]
     pub fn registration_fingerprint(&self) -> &str {
         &self.registration_fingerprint
+    }
+    #[must_use]
+    pub const fn path_issue(&self) -> Option<KwtProjectPathIssue> {
+        self.path_issue
+    }
+    #[must_use]
+    pub const fn config_trust(&self) -> Option<KwtConfigTrust> {
+        self.config_trust
     }
 }
 
@@ -769,6 +830,8 @@ pub struct KwtDirectoryWorkspace {
     session_live: bool,
     tmux_socket_name: Option<String>,
     tmux_attach_mode: KwtTmuxAttachMode,
+    #[serde(default, deserialize_with = "deserialize_optional_config_trust")]
+    config_trust: Option<KwtConfigTrust>,
 }
 
 impl KwtDirectoryWorkspace {
@@ -795,6 +858,10 @@ impl KwtDirectoryWorkspace {
     #[must_use]
     pub const fn tmux_attach_mode(&self) -> KwtTmuxAttachMode {
         self.tmux_attach_mode
+    }
+    #[must_use]
+    pub const fn config_trust(&self) -> Option<KwtConfigTrust> {
+        self.config_trust
     }
 }
 
@@ -870,8 +937,9 @@ impl KwtInventory {
 #[cfg(test)]
 mod tests {
     use super::{
-        KwtBundle, KwtInventory, KwtTmuxAttachMode, parse_command_failure, parse_project_mutation,
-        parse_pull_request_import, parse_pull_requests,
+        KwtBundle, KwtConfigTrust, KwtInventory, KwtProjectPathIssue, KwtTmuxAttachMode,
+        parse_command_failure, parse_project_mutation, parse_pull_request_import,
+        parse_pull_requests,
     };
 
     #[test]
@@ -917,6 +985,66 @@ mod tests {
             b"[]",
         );
         assert!(error.is_err());
+    }
+
+    #[test]
+    fn inventory_decodes_config_trust_and_path_issue_with_unknown_values_as_none() {
+        let inventory = KwtInventory::parse(
+            br#"[
+                {"repository":"one","name":"One","path":"/r/one","last_touched":null,"registration_fingerprint":"fp-1","config_trust":"untrusted","path_issue":"missing"},
+                {"repository":"two","name":"Two","path":"/r/two","last_touched":null,"registration_fingerprint":"fp-2","config_trust":"trusted","path_issue":"unavailable"},
+                {"repository":"three","name":"Three","path":"/r/three","last_touched":null,"registration_fingerprint":"fp-3","config_trust":"future_state","path_issue":"future_issue"}
+            ]"#,
+            b"[]",
+            br#"[
+                {"name":"dir-a","path":"/d/a","session_name":"dir-a","session_live":false,"tmux_socket_name":null,"tmux_attach_mode":"direct","config_trust":"unsafe"},
+                {"name":"dir-b","path":"/d/b","session_name":"dir-b","session_live":true,"tmux_socket_name":"kwt","tmux_attach_mode":"direct","config_trust":"unknown"}
+            ]"#,
+        )
+        .expect("pinned kwt config_trust and path_issue fields must decode");
+
+        assert_eq!(
+            inventory.projects()[0].project().config_trust(),
+            Some(KwtConfigTrust::Untrusted)
+        );
+        assert!(
+            inventory.projects()[0]
+                .project()
+                .config_trust()
+                .is_some_and(KwtConfigTrust::is_ignored)
+        );
+        assert_eq!(
+            inventory.projects()[0].project().path_issue(),
+            Some(KwtProjectPathIssue::Missing)
+        );
+        assert_eq!(
+            inventory.projects()[1].project().config_trust(),
+            Some(KwtConfigTrust::Trusted)
+        );
+        assert!(
+            !inventory.projects()[1]
+                .project()
+                .config_trust()
+                .is_some_and(KwtConfigTrust::is_ignored)
+        );
+        assert_eq!(
+            inventory.projects()[1].project().path_issue(),
+            Some(KwtProjectPathIssue::Unavailable)
+        );
+        assert_eq!(inventory.projects()[2].project().config_trust(), None);
+        assert_eq!(inventory.projects()[2].project().path_issue(), None);
+        assert_eq!(
+            inventory.directory_workspaces()[0].config_trust(),
+            Some(KwtConfigTrust::Unsafe)
+        );
+        assert_eq!(inventory.directory_workspaces()[1].config_trust(), None);
+
+        let registered = parse_project_mutation(
+            br#"{"status":"registered","project":{"repository":"github.com/acme/widget","name":"widget","path":"/code/widget","last_touched":null,"registration_fingerprint":"fp","config_trust":"untrusted"}}"#,
+            "registered",
+        )
+        .expect("project registration accepts config_trust");
+        assert_eq!(registered.config_trust(), Some(KwtConfigTrust::Untrusted));
     }
 
     #[test]

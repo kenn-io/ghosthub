@@ -706,6 +706,9 @@ from source; not yet packaged as public releases).
 
 ### Fixed
 
+- KWT project and directory inventory in the Rust app now decodes `config_trust`
+  and `path_issue` fields emitted by the pinned kwt helper instead of failing
+  inventory parsing on hosts with a `.kwt.toml` or missing project path.
 - Windows release builds no longer open an extra console window when launched
   from the Start Menu or Explorer, and background WSL, SSH, and KWT discovery
   commands run without flashing console windows or stealing focus.
