@@ -43,10 +43,32 @@ ghosthub-ui = { path = "ui", version = "=0.0.0" }
 ghosthub-web = { path = "web", version = "=0.0.0" }
 getrandom = "=0.3.4"
 hex = "=0.4.3"
+http = "=1.5.0"
+http-body-util = "=0.1.4"
+hyper = { version = "=1.11.0", default-features = false, features = [
+    "client",
+    "http1",
+] }
+hyper-rustls = { version = "=0.27.9", default-features = false, features = [
+    "http1",
+    "native-tokio",
+    "ring",
+    "tls12",
+] }
+hyper-util = { version = "=0.1.20", default-features = false, features = [
+    "client-legacy",
+    "http1",
+    "tokio",
+] }
 ghosthub-workspace = { path = "workspace", version = "=0.0.0" }
 gpui = { version = "=0.2.2", default-features = false }
 libc = "=0.2.189"
 portable-pty = "=0.9.0"
+rustls = { version = "=0.23.46", default-features = false, features = [
+    "ring",
+    "std",
+    "tls12",
+] }
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.151"
 sha2 = "=0.10.9"
@@ -62,6 +84,7 @@ tokio = { version = "=1.53.3", default-features = false, features = [
 toml = "=1.1.4"
 tungstenite = "=0.30.0"
 unicode-segmentation = "=1.13.3"
+url = "=2.5.9"
 
 [workspace.lints.rust]
 unsafe_code = "deny"

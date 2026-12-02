@@ -179,8 +179,9 @@ impl RootView {
         {
             return;
         }
+        let about_actions = self.about_action_count();
         if let Some(dialog) = &mut self.settings_dialog {
-            advance_settings_focus(dialog, reverse);
+            advance_settings_focus(dialog, reverse, about_actions);
             cx.notify();
         }
     }
@@ -198,7 +199,7 @@ impl RootView {
             if dialog.host_editor.is_none() {
                 dialog.selected_host_id.is_some()
                     && (dialog.sidebar_focus.is_none()
-                        || (!reverse && dialog.sidebar_focus == Some(SettingsPane::Hosts)))
+                        || (!reverse && dialog.sidebar_focus == Some(SettingsPane::About)))
             } else {
                 dialog.sidebar_focus.is_none()
                     && !reverse
@@ -269,7 +270,7 @@ impl RootView {
                         None
                     } else {
                         Some(if reverse {
-                            SettingsPane::Hosts
+                            SettingsPane::About
                         } else {
                             SettingsPane::Appearance
                         })

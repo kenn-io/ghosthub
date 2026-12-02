@@ -8,6 +8,7 @@ enum Action {
     RestartHerdr(SessionSelection),
     Worktree(WorktreeOpenTarget),
     Settings(SettingsPane),
+    CheckForUpdates,
     ToggleSidebar,
     Rex(u64, rex_window::PaneAction),
 }
@@ -140,6 +141,11 @@ fn entries(
             action: Action::Settings(pane),
         });
     }
+    rows.push(Entry {
+        title: "Check for Updates".into(),
+        subtitle: "About".into(),
+        action: Action::CheckForUpdates,
+    });
     rows.push(Entry {
         title: format!("{} Sidebar", if sidebar_visible { "Hide" } else { "Show" }),
         subtitle: "View".into(),
@@ -312,6 +318,14 @@ impl RootView {
                 let dialog = self.settings_dialog.as_mut().unwrap();
                 dialog.pane = *pane;
                 dialog.sidebar_focus = Some(*pane);
+            }
+            Action::CheckForUpdates => {
+                self.open_settings(window, cx);
+                let dialog = self.settings_dialog.as_mut().unwrap();
+                dialog.pane = SettingsPane::About;
+                dialog.sidebar_focus = Some(SettingsPane::About);
+                self.workspace.check_for_updates();
+                cx.notify();
             }
             Action::ToggleSidebar => self.toggle_sidebar(window, cx),
             Action::Rex(presentation, action) => {

@@ -132,6 +132,10 @@ fn main() {
         "GHOSTHUB_KWT_CONTROLLER_BUNDLE",
         "GHOSTHUB_REQUIRE_KWT_BUNDLE",
         "GHOSTHUB_KWT_VARIANTS_DIR",
+        "GHOSTHUB_BUILD_VERSION",
+        "GHOSTHUB_BUILD_COMMIT",
+        "GHOSTHUB_BUILD_CHANNEL",
+        "GHOSTHUB_UPDATE_INDEX_URL",
     ] {
         println!("cargo:rerun-if-env-changed={variable}");
     }
@@ -141,6 +145,15 @@ fn main() {
         .parent()
         .and_then(Path::parent)
         .expect("app crate is nested under rust/");
+    let target_os = env::var("CARGO_CFG_TARGET_OS").expect("target OS");
+    let target_arch = env::var("CARGO_CFG_TARGET_ARCH").expect("target architecture");
+    let architecture = match target_arch.as_str() {
+        "aarch64" => Some("arm64"),
+        "x86_64" => Some("amd64"),
+        _ => None,
+    };
+    emit_build_identity(repo, &target_os, architecture.unwrap_or(&target_arch));
+
     let revision_path = repo.join("KWT_REVISION");
     println!("cargo:rerun-if-changed={}", revision_path.display());
     let revision = fs::read_to_string(&revision_path)
@@ -154,14 +167,6 @@ fn main() {
                 .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()),
         "KWT_REVISION must contain one 40-character Git revision"
     );
-
-    let target_os = env::var("CARGO_CFG_TARGET_OS").expect("target OS");
-    let target_arch = env::var("CARGO_CFG_TARGET_ARCH").expect("target architecture");
-    let architecture = match target_arch.as_str() {
-        "aarch64" => Some("arm64"),
-        "x86_64" => Some("amd64"),
-        _ => None,
-    };
     let linux_configured = env::var_os("GHOSTHUB_KWT_BUNDLE").map(PathBuf::from);
     let variants = env::var_os("GHOSTHUB_KWT_VARIANTS_DIR")
         .map_or_else(|| repo.join(".build/kwt/variants"), PathBuf::from);
@@ -267,4 +272,107 @@ fn stage_remote_bundles(variants: &Path, out: &Path, revision: &str, release: bo
         remote_available || !(release || env::var_os("GHOSTHUB_REQUIRE_KWT_BUNDLE").is_some()),
         "pinned remote KWT helpers are required; run make bootstrap-kwt-variants or tools/build_rust_kwt.ps1"
     );
+}
+
+fn read_git_head_commit(repo: &Path) -> Option<String> {
+    let git_entry = repo.join(".git");
+    let git_dir = if git_entry.is_dir() {
+        git_entry
+    } else if git_entry.is_file() {
+        let pointer = fs::read_to_string(&git_entry).ok()?;
+        let rel = pointer.trim().strip_prefix("gitdir:")?.trim();
+        let path = PathBuf::from(rel);
+        if path.is_absolute() {
+            path
+        } else {
+            repo.join(path)
+        }
+    } else {
+        return None;
+    };
+    let head_file = git_dir.join("HEAD");
+    println!("cargo:rerun-if-changed={}", head_file.display());
+    let head = fs::read_to_string(&head_file).ok()?;
+    let head = head.trim();
+    if let Some(reference) = head.strip_prefix("ref:") {
+        let reference = reference.trim();
+        let ref_path = git_dir.join(reference);
+        if ref_path.is_file() {
+            println!("cargo:rerun-if-changed={}", ref_path.display());
+            if let Ok(commit) = fs::read_to_string(&ref_path) {
+                let commit = commit.trim();
+                if commit.len() >= 7 && commit.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                    return Some(commit.to_owned());
+                }
+            }
+        }
+        let packed_refs = git_dir.join("packed-refs");
+        if let Ok(contents) = fs::read_to_string(&packed_refs) {
+            for line in contents.lines() {
+                let line = line.trim();
+                if line.is_empty() || line.starts_with('#') || line.starts_with('^') {
+                    continue;
+                }
+                if let Some((sha, name)) = line.split_once(' ')
+                    && name.trim() == reference
+                    && sha.len() >= 7
+                    && sha.bytes().all(|byte| byte.is_ascii_hexdigit())
+                {
+                    return Some(sha.to_owned());
+                }
+            }
+        }
+        return None;
+    }
+    if head.len() >= 7 && head.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Some(head.to_owned());
+    }
+    None
+}
+
+fn non_empty_env(name: &str) -> Option<String> {
+    env::var(name)
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+}
+
+fn emit_build_identity(repo: &Path, target_os: &str, target_arch: &str) {
+    let release_version_path = repo.join("RELEASE_VERSION");
+    println!("cargo:rerun-if-changed={}", release_version_path.display());
+    let release_version = fs::read_to_string(&release_version_path)
+        .expect("read RELEASE_VERSION")
+        .trim()
+        .to_owned();
+    assert!(
+        !release_version.is_empty(),
+        "RELEASE_VERSION must not be empty"
+    );
+
+    let explicit_version = non_empty_env("GHOSTHUB_BUILD_VERSION");
+    let version = explicit_version
+        .clone()
+        .unwrap_or_else(|| format!("{release_version}-dev"));
+    let commit = non_empty_env("GHOSTHUB_BUILD_COMMIT")
+        .or_else(|| read_git_head_commit(repo))
+        .unwrap_or_default();
+    let channel = non_empty_env("GHOSTHUB_BUILD_CHANNEL").unwrap_or_else(|| {
+        if let Some(explicit) = explicit_version.as_deref() {
+            if explicit.contains('-') {
+                "unstable".to_owned()
+            } else {
+                "stable".to_owned()
+            }
+        } else {
+            "dev".to_owned()
+        }
+    });
+    let update_index_url = non_empty_env("GHOSTHUB_UPDATE_INDEX_URL").unwrap_or_default();
+
+    println!("cargo:rustc-env=GHOSTHUB_BUILD_VERSION={version}");
+    println!("cargo:rustc-env=GHOSTHUB_BUILD_COMMIT={commit}");
+    println!("cargo:rustc-env=GHOSTHUB_BUILD_CHANNEL={channel}");
+    println!("cargo:rustc-env=GHOSTHUB_BUILD_OS={target_os}");
+    println!("cargo:rustc-env=GHOSTHUB_BUILD_ARCH={target_arch}");
+    println!("cargo:rustc-env=GHOSTHUB_UPDATE_INDEX_URL={update_index_url}");
 }

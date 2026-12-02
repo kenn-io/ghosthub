@@ -21,6 +21,7 @@ mod remote;
 mod rename;
 pub mod rex;
 mod ssh;
+pub mod update;
 #[cfg(windows)]
 mod windows_system;
 mod zellij;

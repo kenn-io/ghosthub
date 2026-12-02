@@ -694,6 +694,12 @@ from source; not yet packaged as public releases).
 
 ### Added
 
+- Embedded build version, commit, channel, and target identity in the Rust app,
+  visible under **Settings → About**, with non-blocking update checks and
+  SHA-256 verified downloads (launching the Windows MSI upgrade directly or
+  saving and verifying the Linux `.tar.gz` / Windows ZIP archive with a
+  copyable extract command), plus a **Check for Updates** Command Palette
+  action and a titlebar **Update** badge when a newer build is available.
 - Windows builds now connect to remote SSH hosts natively through Windows
   OpenSSH Client (`C:\Windows\System32\OpenSSH\ssh.exe`) instead of requiring
   WSL 2. WSL 2 stays optional for local Linux multiplexer sessions. Native

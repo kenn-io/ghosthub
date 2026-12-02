@@ -16,6 +16,10 @@ pub(crate) fn wsl_executable() -> io::Result<OsString> {
     system_executable("wsl.exe")
 }
 
+pub(crate) fn msiexec_executable() -> io::Result<OsString> {
+    system_executable("msiexec.exe")
+}
+
 pub(crate) fn ssh_executable() -> io::Result<OsString> {
     let mut path = PathBuf::from(system_directory()?);
     path.push("OpenSSH");
