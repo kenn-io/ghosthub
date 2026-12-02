@@ -63,7 +63,7 @@ struct BackendTerminalInventoryClient: Sendable {
     ) async -> [BackendTerminalKind: BackendTerminalDiscoveryResult] {
         guard Self.supports(host) else { return [:] }
         do {
-            return try await commandLease.withConnection(on: host) { connection in
+            return try await commandLease.withReconnectingConnection(on: host) { connection in
                 let results = await BlockingTask.run {
                     Dictionary(uniqueKeysWithValues: BackendTerminalKind.allCases.map {
                         ($0, discover($0, on: host, sshConnectionArguments: connection?.arguments))

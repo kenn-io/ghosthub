@@ -48,6 +48,7 @@ final class KwtSSHConnection: @unchecked Sendable {
     private let lock = NSLock()
     private var releaseTask: Task<Void, Error>?
     private var released = false
+    private var invalidated = false
     private var sessionReservation: SSHSessionReservation?
 
     fileprivate init(
@@ -165,7 +166,14 @@ final class KwtSSHConnection: @unchecked Sendable {
     /// Reports that commands using these arguments can no longer reach the
     /// daemon-owned master. The pool re-leases the route on its next use.
     func invalidate() async {
+        lock.withLock { invalidated = true }
         await invalidateAction()
+    }
+
+    /// True once a caller reported that these arguments can no longer reach
+    /// the daemon-owned master.
+    var isInvalidated: Bool {
+        lock.withLock { invalidated }
     }
 
     /// Keeps this owner alive until another caller owns the same pooled lease.

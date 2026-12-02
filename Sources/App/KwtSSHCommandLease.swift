@@ -57,20 +57,67 @@ struct KwtSSHCommandLease: Sendable {
         on host: CommandHost,
         operation: @escaping @Sendable (KwtSSHConnection?) async throws -> Value
     ) async throws -> Value {
+        try await withConnection(
+            on: host,
+            retryingDeadMaster: false,
+            operation: operation
+        )
+    }
+
+    /// Runs a read-only operation and, when it finds the borrowed master
+    /// dead, runs it once more on a fresh lease. kwt checks and restarts the
+    /// master when it hands out that lease, so a master that died while the
+    /// Mac slept does not fail the first refresh after wake. Only pass
+    /// operations that are safe to repeat.
+    func withReconnectingConnection<Value: Sendable>(
+        on host: CommandHost,
+        operation: @escaping @Sendable (KwtSSHConnection?) async throws -> Value
+    ) async throws -> Value {
+        try await withConnection(
+            on: host,
+            retryingDeadMaster: true,
+            operation: operation
+        )
+    }
+
+    private func withConnection<Value: Sendable>(
+        on host: CommandHost,
+        retryingDeadMaster: Bool,
+        operation: @escaping @Sendable (KwtSSHConnection?) async throws -> Value
+    ) async throws -> Value {
         guard case let .ssh(info) = host else {
             return try await operation(nil)
         }
 
-        let connection = try await acquire(info)
-        let value: Value
-        do {
-            value = try await operation(connection)
-        } catch {
-            try? await connection.release()
-            throw error
+        var canRetry = retryingDeadMaster
+        while true {
+            let connection = try await acquire(info)
+            let value: Value
+            do {
+                value = try await operation(connection)
+            } catch {
+                try? await connection.release()
+                guard canRetry, connection.isInvalidated,
+                      !(error is CancellationError)
+                else { throw error }
+                canRetry = false
+                Self.logRetry(info)
+                try Task.checkCancellation()
+                continue
+            }
+            try await connection.release()
+            guard canRetry, connection.isInvalidated else { return value }
+            canRetry = false
+            Self.logRetry(info)
+            try Task.checkCancellation()
         }
-        try await connection.release()
-        return value
+    }
+
+    private static func logRetry(_ host: SSHHostInfo) {
+        AppLogger.shared.info(
+            "SSH connection to \(host.displayName) was closed; "
+                + "retrying on a new connection"
+        )
     }
 
     /// Runs one blocking remote command off the cooperative pool with the

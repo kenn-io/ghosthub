@@ -157,6 +157,7 @@ final class WorkspaceInventoryStore {
     private let kwtProvisioner: KwtProvisioner
     private let tmuxLoader: TmuxLoader
     private let sleep: Sleep
+    private let transportRetryDelays: [Duration]
     private let mutationCoordinator: WorktreeMutationCoordinator
     private var mutationCancellable: AnyCancellable?
     private var appDidBecomeActiveCancellable: AnyCancellable?
@@ -167,6 +168,8 @@ final class WorkspaceInventoryStore {
     private var tmuxTasks: [CommandHost: Task<Void, Never>] = [:]
     private var kwtGenerations: [CommandHost: UInt64] = [:]
     private var tmuxGenerations: [CommandHost: UInt64] = [:]
+    private var kwtFailingHosts: Set<CommandHost> = []
+    private var tmuxFailingHosts: Set<CommandHost> = []
     private var fenceGenerationsByHostID: [UUID: UInt64] = [:]
     private var kwtMutationEpochsByHost: [CommandHost: UInt64] = [:]
     private var satisfiedFenceGenerationsByHostID: [UUID: UInt64] = [:]
@@ -193,6 +196,7 @@ final class WorkspaceInventoryStore {
         sleep: @escaping Sleep = {
             try await Task.sleep(for: $0)
         },
+        transportRetryDelays: [Duration] = [.seconds(5), .seconds(15)],
         mutationCoordinator: WorktreeMutationCoordinator = .shared
     ) {
         self.refreshInterval = refreshInterval
@@ -200,6 +204,7 @@ final class WorkspaceInventoryStore {
         self.kwtProvisioner = kwtProvisioner
         self.tmuxLoader = tmuxLoader
         self.sleep = sleep
+        self.transportRetryDelays = transportRetryDelays
         self.mutationCoordinator = mutationCoordinator
         mutationCancellable = mutationCoordinator.events.sink {
             [weak self] event in
@@ -447,6 +452,12 @@ final class WorkspaceInventoryStore {
         snapshot.kwtByHost[host] = entry
         let loader = kwtLoader
         let provisioner = kwtProvisioner
+        let retryDelays = transportRetrySchedule(
+            for: host,
+            cachedRows: entry.inventory,
+            failing: kwtFailingHosts
+        )
+        let sleep = sleep
         kwtTasks[host] = Task { [weak self] in
             if let provisioningHost {
                 do {
@@ -467,8 +478,26 @@ final class WorkspaceInventoryStore {
                 else { return }
             }
             do {
-                let inventory = try await Self.runDetached {
-                    try await loader(host)
+                var delays = retryDelays[...]
+                let inventory: KwtHostInventory
+                while true {
+                    do {
+                        inventory = try await Self.runDetached {
+                            try await loader(host)
+                        }
+                        break
+                    } catch {
+                        guard Self.isTransientTransportFailure(error),
+                              let delay = delays.popFirst()
+                        else { throw error }
+                        Self.logRemoteFailure(
+                            "kwt inventory",
+                            host: host,
+                            detail: error.localizedDescription,
+                            retrying: true
+                        )
+                        try await sleep(delay)
+                    }
                 }
                 guard let self, !Task.isCancelled,
                       kwtGenerations[host, default: 0] == generation
@@ -501,9 +530,34 @@ final class WorkspaceInventoryStore {
         entry.state = .loading
         snapshot.tmuxByHost[host] = entry
         let loader = tmuxLoader
+        let retryDelays = transportRetrySchedule(
+            for: host,
+            cachedRows: entry.sessions,
+            failing: tmuxFailingHosts
+        )
+        let sleep = sleep
         tmuxTasks[host] = Task { [weak self] in
-            let result = await Self.runDetached {
+            var delays = retryDelays[...]
+            var result = await Self.runDetached {
                 await loader(host)
+            }
+            while case let .failure(.sshConnectionFailed(_, classification)) = result,
+                  classification.kind == .transport,
+                  let delay = delays.popFirst() {
+                Self.logRemoteFailure(
+                    "tmux discovery",
+                    host: host,
+                    detail: classification.diagnostic.summary,
+                    retrying: true
+                )
+                do {
+                    try await sleep(delay)
+                } catch {
+                    break
+                }
+                result = await Self.runDetached {
+                    await loader(host)
+                }
             }
             guard let self, !Task.isCancelled,
                   tmuxGenerations[host, default: 0] == generation
@@ -571,6 +625,9 @@ final class WorkspaceInventoryStore {
         entry.inventory = reconciled
         entry.inventoryRevision = revision
         if recordsSuccessfulLoad {
+            if kwtFailingHosts.remove(host) != nil {
+                Self.logRemoteRecovery("kwt inventory", host: host)
+            }
             entry.observationRevision = revision
             entry.state = .loaded
             entry.isFresh = true
@@ -660,10 +717,65 @@ final class WorkspaceInventoryStore {
         )
     }
 
+    /// Delays before retrying a transport failure. Only a remote host whose
+    /// last load succeeded gets them: it answered a moment ago, so the
+    /// failure is usually brief, as on the first refresh after the Mac
+    /// wakes. Its rows stay visible while it retries. A host that never
+    /// loaded, or is already failing, reports at once.
+    private func transportRetrySchedule<Rows>(
+        for host: CommandHost,
+        cachedRows: Rows?,
+        failing: Set<CommandHost>
+    ) -> [Duration] {
+        guard case .ssh = host, cachedRows != nil, !failing.contains(host)
+        else { return [] }
+        return transportRetryDelays
+    }
+
+    static func isTransientTransportFailure(_ error: any Error) -> Bool {
+        if SSHConnectionFailure.retryableTransportFailure(error) != nil {
+            return true
+        }
+        // The lease was already established, so OpenSSH's own exit status
+        // means the connection dropped rather than a rejected login.
+        if case let .commandFailed(_, status) = error as? KwtInventoryError {
+            return status == 255
+        }
+        return false
+    }
+
+    /// Records when a remote host starts failing and recovers, so the app
+    /// log shows why a host warning appeared.
+    private static func logRemoteFailure(
+        _ lane: String,
+        host: CommandHost,
+        detail: String,
+        retrying: Bool
+    ) {
+        guard case let .ssh(info) = host else { return }
+        AppLogger.shared.warn(
+            "\(lane) on \(info.displayName) failed: \(detail)"
+                + (retrying ? " Retrying." : "")
+        )
+    }
+
+    private static func logRemoteRecovery(_ lane: String, host: CommandHost) {
+        guard case let .ssh(info) = host else { return }
+        AppLogger.shared.info("\(lane) on \(info.displayName) recovered.")
+    }
+
     private func recordKwtFailure(
         _ error: any Error,
         host: CommandHost
     ) {
+        if kwtFailingHosts.insert(host).inserted {
+            Self.logRemoteFailure(
+                "kwt inventory",
+                host: host,
+                detail: error.localizedDescription,
+                retrying: false
+            )
+        }
         revision &+= 1
         var entry = snapshot.kwtByHost[host] ?? .empty
         entry.observationRevision = revision
@@ -685,6 +797,9 @@ final class WorkspaceInventoryStore {
         _ sessions: [DiscoveredTmuxSession],
         host: CommandHost
     ) {
+        if tmuxFailingHosts.remove(host) != nil {
+            Self.logRemoteRecovery("tmux discovery", host: host)
+        }
         revision &+= 1
         var entry = snapshot.tmuxByHost[host] ?? .empty
         entry.sessions = sessions
@@ -700,6 +815,14 @@ final class WorkspaceInventoryStore {
         _ error: TmuxBinaryError,
         host: CommandHost
     ) {
+        if tmuxFailingHosts.insert(host).inserted {
+            Self.logRemoteFailure(
+                "tmux discovery",
+                host: host,
+                detail: error.localizedDescription,
+                retrying: false
+            )
+        }
         revision &+= 1
         var entry = snapshot.tmuxByHost[host] ?? .empty
         if case let .kwtDiscoveryFailed(sessions, status) = error {

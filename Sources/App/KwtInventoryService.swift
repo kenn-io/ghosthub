@@ -109,7 +109,7 @@ struct KwtInventoryService: Sendable {
         return try await KwtInventoryLoadCoordinator.shared.withExclusiveLoad(
             host: info
         ) {
-            try await lease.withConnection(on: host) { connection in
+            try await lease.withReconnectingConnection(on: host) { connection in
                 guard let connection else {
                     throw KwtInventoryError.sshLeaseRequired(
                         host: info.displayName

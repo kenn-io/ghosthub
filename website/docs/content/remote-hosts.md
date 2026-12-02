@@ -138,6 +138,12 @@ If a host shows a warning icon in the sidebar, click it to review its host key,
 sign in, or retry. Signing in to refresh a host's session list updates the
 sidebar without opening a session by itself.
 
+When a host that was working drops its connection, for example while your Mac
+sleeps, Ghosthub keeps its sidebar rows and retries for about 20 seconds before
+showing a warning. Login and host-key problems show right away. The
+[application log](troubleshooting.md#find-the-application-log) records when a
+host starts failing and when it recovers.
+
 ### Tailscale browser checks
 
 When Tailscale SSH asks for a browser check, click **Open Authentication Page**

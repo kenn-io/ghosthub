@@ -1422,6 +1422,203 @@ struct WorkspaceInventoryStoreTests {
         #expect(entry.isFresh == false)
     }
 
+    @Test("a remote host keeps its rows while a dropped connection retries")
+    func droppedConnectionRetriesQuietly() async {
+        let loads = LockedValue(0)
+        let failures = LockedValue(0)
+        let store = Self.remoteRetryStore(kwtLoader: { _ in
+            let attempt = loads.load()
+            loads.withLock { $0 += 1 }
+            if attempt == 1 {
+                throw KwtInventoryError.commandFailed(
+                    host: "remote",
+                    status: 255
+                )
+            }
+            return KwtHostInventory(projects: [])
+        })
+        let observer = store.snapshotPublisher.sink { snapshot in
+            if case .failed = snapshot.kwtByHost[Self.remoteHost]?.state {
+                failures.withLock { $0 += 1 }
+            }
+        }
+        let subscriberID = Self.subscribeRemote(store, kwt: true)
+        defer {
+            observer.cancel()
+            store.removeSubscriber(id: subscriberID)
+        }
+        await waitUntilMainActor {
+            store.snapshot.kwtByHost[Self.remoteHost]?.isFresh == true
+        }
+
+        store.refreshKwt(for: subscriberID)
+
+        await waitUntilMainActor {
+            loads.load() == 3
+                && store.snapshot.kwtByHost[Self.remoteHost]?.isFresh == true
+        }
+        #expect(failures.load() == 0)
+    }
+
+    @Test("a remote host that never loaded reports a dropped connection at once")
+    func neverLoadedHostReportsWithoutRetry() async {
+        let loads = LockedValue(0)
+        let store = Self.remoteRetryStore(kwtLoader: { _ in
+            loads.withLock { $0 += 1 }
+            throw KwtInventoryError.commandFailed(host: "remote", status: 255)
+        })
+        let subscriberID = Self.subscribeRemote(store, kwt: true)
+        defer { store.removeSubscriber(id: subscriberID) }
+
+        await waitUntilMainActor {
+            Self.isFailed(store.snapshot.kwtByHost[Self.remoteHost]?.state)
+        }
+        #expect(loads.load() == 1)
+    }
+
+    @Test("a remote host that is already failing reports again without retrying")
+    func failingHostReportsWithoutRetry() async {
+        let loads = LockedValue(0)
+        let store = Self.remoteRetryStore(kwtLoader: { _ in
+            let attempt = loads.load()
+            loads.withLock { $0 += 1 }
+            if attempt == 0 {
+                return KwtHostInventory(projects: [])
+            }
+            throw KwtInventoryError.commandFailed(host: "remote", status: 255)
+        })
+        let subscriberID = Self.subscribeRemote(store, kwt: true)
+        defer { store.removeSubscriber(id: subscriberID) }
+        await waitUntilMainActor {
+            store.snapshot.kwtByHost[Self.remoteHost]?.isFresh == true
+        }
+        store.refreshKwt(for: subscriberID)
+        await waitUntilMainActor {
+            Self.isFailed(store.snapshot.kwtByHost[Self.remoteHost]?.state)
+        }
+        #expect(loads.load() == 4)
+
+        store.refreshKwt(for: subscriberID)
+
+        await waitUntilMainActor {
+            loads.load() == 5
+                && Self.isFailed(
+                    store.snapshot.kwtByHost[Self.remoteHost]?.state
+                )
+        }
+        #expect(store.snapshot.kwtByHost[Self.remoteHost]?.inventory != nil)
+    }
+
+    @Test(
+        "tmux discovery retries dropped connections but reports login failures",
+        arguments: [
+            ("Connection closed by UNKNOWN port 65535", 3, false),
+            ("Permission denied (publickey).", 2, true),
+        ]
+    )
+    func tmuxRetriesOnlyTransportFailures(
+        output: String,
+        expectedLoads: Int,
+        expectsFailure: Bool
+    ) async {
+        let loads = LockedValue(0)
+        let store = Self.remoteRetryStore(tmuxLoader: { _ in
+            let attempt = loads.load()
+            loads.withLock { $0 += 1 }
+            if attempt == 1 {
+                return .failure(.sshConnectionFailed(
+                    host: "remote",
+                    classification: SSHConnectionFailure.classify(
+                        status: 255,
+                        output: output
+                    )
+                ))
+            }
+            return .success([])
+        })
+        let subscriberID = Self.subscribeRemote(store, kwt: false)
+        defer { store.removeSubscriber(id: subscriberID) }
+        await waitUntilMainActor {
+            store.snapshot.tmuxByHost[Self.remoteHost]?.isFresh == true
+        }
+
+        store.refreshTmux(for: subscriberID)
+
+        await waitUntilMainActor {
+            guard loads.load() == expectedLoads,
+                  let entry = store.snapshot.tmuxByHost[Self.remoteHost]
+            else { return false }
+            if case .failed = entry.state {
+                return true
+            }
+            return entry.isFresh
+        }
+        guard case .failed = store.snapshot.tmuxByHost[Self.remoteHost]?.state
+        else {
+            #expect(!expectsFailure)
+            return
+        }
+        #expect(expectsFailure)
+    }
+
+    private static let remoteHost = CommandHost.ssh(.init(
+        user: "test",
+        hostname: "example.invalid",
+        port: nil,
+        platform: .posix
+    ))
+
+    /// A store whose transport retries run at once while its 30-second
+    /// cadence never fires, so only explicit refreshes load.
+    private static func remoteRetryStore(
+        kwtLoader: @escaping WorkspaceInventoryStore.KwtLoader = { _ in
+            KwtHostInventory(projects: [])
+        },
+        tmuxLoader: @escaping WorkspaceInventoryStore.TmuxLoader = { _ in
+            .success([])
+        }
+    ) -> WorkspaceInventoryStore {
+        WorkspaceInventoryStore(
+            kwtLoader: kwtLoader,
+            kwtProvisioner: { _ in },
+            tmuxLoader: tmuxLoader,
+            sleep: { duration in
+                if duration >= .seconds(30) {
+                    try await Task.sleep(for: .seconds(3_600))
+                }
+            },
+            transportRetryDelays: [.zero, .zero],
+            mutationCoordinator: WorktreeMutationCoordinator()
+        )
+    }
+
+    private static func subscribeRemote(
+        _ store: WorkspaceInventoryStore,
+        kwt: Bool
+    ) -> UUID {
+        let subscriberID = UUID()
+        store.updateSubscriber(
+            id: subscriberID,
+            registrations: [.init(
+                hostID: UUID(),
+                commandHost: remoteHost,
+                provisioningHost: nil
+            )],
+            wantsKwt: kwt,
+            wantsTmux: !kwt
+        )
+        return subscriberID
+    }
+
+    private static func isFailed(
+        _ state: WorkspaceInventoryStore.KwtLoadState?
+    ) -> Bool {
+        if case .failed = state {
+            return true
+        }
+        return false
+    }
+
     @Test("stale scene probe publication yields to a newer shared refresh")
     func staleProbePublicationYieldsToNewerRefresh() async throws {
         let firstLoad = AsyncGate()
