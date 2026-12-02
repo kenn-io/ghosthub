@@ -50,9 +50,11 @@ mod runtime;
 mod scene;
 mod session_rename;
 mod sidebar;
+mod update;
 
 pub use session_rename::{SessionRenameRequest, can_rename_session};
 pub use sidebar::session_order_id;
+pub use update::{AppUpdateState, UpdateOffer};
 
 pub use config::{BackendLabel, SidebarPreferences, SidebarRowHeight, SidebarSort};
 
@@ -4267,6 +4269,7 @@ impl Workspace {
                     inventory_cadence_started: AtomicBool::new(false),
                     attention_polls: Mutex::new(remote_attention::Polls::default()),
                     agent_hooks: Mutex::new(agent_hooks::State::default()),
+                    app_update: Mutex::new(update::State::default()),
                     kwt_cadence_started: AtomicBool::new(false),
                     kwt_refresh_generation: AtomicU64::new(0),
                     kwt_discovery_cancel: Mutex::new(None),
@@ -4465,6 +4468,7 @@ impl Workspace {
                 inventory_cadence_started: AtomicBool::new(false),
                 attention_polls: Mutex::new(remote_attention::Polls::default()),
                 agent_hooks: Mutex::new(agent_hooks::State::default()),
+                app_update: Mutex::new(update::State::default()),
                 kwt_cadence_started: AtomicBool::new(false),
                 kwt_refresh_generation: AtomicU64::new(0),
                 kwt_discovery_cancel: Mutex::new(None),
@@ -4528,6 +4532,7 @@ impl Workspace {
                     inventory_cadence_started: AtomicBool::new(false),
                     attention_polls: Mutex::new(remote_attention::Polls::default()),
                     agent_hooks: Mutex::new(agent_hooks::State::default()),
+                    app_update: Mutex::new(update::State::default()),
                     kwt_cadence_started: AtomicBool::new(false),
                     kwt_refresh_generation: AtomicU64::new(0),
                     kwt_discovery_cancel: Mutex::new(None),

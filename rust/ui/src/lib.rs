@@ -4,6 +4,7 @@
 #[allow(unsafe_code)]
 mod windows_key;
 
+mod about_settings;
 mod agent_hooks_settings;
 mod command_palette;
 mod keyboard_settings;
@@ -507,16 +508,18 @@ enum SettingsPane {
     Keyboard,
     Worktrees,
     Hosts,
+    About,
 }
 
 impl SettingsPane {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Appearance,
         Self::Sidebar,
         Self::Terminal,
         Self::Keyboard,
         Self::Worktrees,
         Self::Hosts,
+        Self::About,
     ];
 
     const fn title(self) -> &'static str {
@@ -527,13 +530,14 @@ impl SettingsPane {
             Self::Keyboard => "Keyboard",
             Self::Worktrees => "Worktrees",
             Self::Hosts => "Hosts",
+            Self::About => "About",
         }
     }
 
     const fn subtitle(self) -> &'static str {
         match self {
             Self::Appearance => "Choose a terminal theme and installed monospace font.",
-            Self::Sidebar | Self::Keyboard | Self::Worktrees | Self::Hosts => "",
+            Self::Sidebar | Self::Keyboard | Self::Worktrees | Self::Hosts | Self::About => "",
             Self::Terminal => "Control cursor, pointer, and remote clipboard behavior.",
         }
     }
@@ -544,8 +548,9 @@ impl SettingsPane {
             (Self::Appearance, false) | (Self::Terminal, true) => Some(Self::Sidebar),
             (Self::Keyboard, false) | (Self::Hosts, true) => Some(Self::Worktrees),
             (Self::Terminal, false) | (Self::Worktrees, true) => Some(Self::Keyboard),
-            (Self::Worktrees, false) => Some(Self::Hosts),
-            (Self::Hosts, false) | (Self::Appearance, true) => None,
+            (Self::Worktrees, false) | (Self::About, true) => Some(Self::Hosts),
+            (Self::Hosts, false) => Some(Self::About),
+            (Self::About, false) | (Self::Appearance, true) => None,
             (Self::Sidebar, true) => Some(Self::Appearance),
         }
     }
@@ -784,12 +789,13 @@ fn focus_settings_detail(dialog: &mut SettingsDialog, reverse: bool) -> bool {
             };
             true
         }
+        SettingsPane::About => false,
     }
 }
 
 fn advance_settings_focus(dialog: &mut SettingsDialog, reverse: bool) {
     let edge = Some(if reverse {
-        SettingsPane::Hosts
+        SettingsPane::About
     } else {
         SettingsPane::Appearance
     });
@@ -886,6 +892,7 @@ fn advance_settings_focus(dialog: &mut SettingsDialog, reverse: bool) {
             }
             editor.error = None;
         }
+        SettingsPane::About => dialog.sidebar_focus = edge,
     }
 }
 
@@ -1866,6 +1873,7 @@ impl RootView {
             if let Err(error) = view.workspace.start_inventory_cadence() {
                 view.diagnostic = Some(error.to_string());
             }
+            view.workspace.maybe_start_startup_update_check();
             cx.notify();
         });
 
@@ -2573,7 +2581,7 @@ impl RootView {
             self.edit_appearance_field(event, window, cx);
             return;
         }
-        if pane == SettingsPane::Terminal {
+        if pane == SettingsPane::Terminal || pane == SettingsPane::About {
             cx.stop_propagation();
             return;
         }
@@ -4864,6 +4872,34 @@ impl RootView {
                     .overflow_hidden()
                     .child(div().truncate().child(title)),
             )
+            .when(
+                self.workspace.update_state().has_actionable_update(),
+                |element| {
+                    element.child(
+                        div()
+                            .id("open-update-notice")
+                            .flex_none()
+                            .px_2()
+                            .py(px(3.0))
+                            .mx_1()
+                            .rounded_sm()
+                            .bg(rgb(0x1d_5f9a))
+                            .text_xs()
+                            .text_color(rgb(0xf0_f4fa))
+                            .cursor_pointer()
+                            .hover(|style| style.bg(rgb(0x25_6fb0)))
+                            .child("Update")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_settings(window, cx);
+                                if let Some(dialog) = &mut this.settings_dialog {
+                                    dialog.pane = SettingsPane::About;
+                                    dialog.sidebar_focus = Some(SettingsPane::About);
+                                }
+                                cx.notify();
+                            })),
+                    )
+                },
+            )
             .child(
                 div()
                     .id("open-command-palette")
@@ -6854,6 +6890,7 @@ impl RootView {
                     },
                 )
                 .into_any_element(),
+            SettingsPane::About => self.settings_about_editor(cx),
         };
         let pane_header = div()
             .px_6()
@@ -10062,6 +10099,7 @@ mod tests {
                 SettingsPane::Keyboard,
                 SettingsPane::Worktrees,
                 SettingsPane::Hosts,
+                SettingsPane::About,
             ]
         );
         assert_eq!(dialog.pane, SettingsPane::Appearance);
@@ -10106,6 +10144,8 @@ mod tests {
         advance_settings_focus(&mut dialog, false);
         assert_eq!(dialog.sidebar_focus, Some(SettingsPane::Hosts));
         advance_settings_focus(&mut dialog, false);
+        assert_eq!(dialog.sidebar_focus, Some(SettingsPane::About));
+        advance_settings_focus(&mut dialog, false);
         assert_eq!(dialog.sidebar_focus, None);
         assert_eq!(dialog.terminal_editor.field, TerminalField::CursorStyle);
         assert_eq!(
@@ -10128,7 +10168,7 @@ mod tests {
             TerminalField::RemoteClipboardWrite
         );
         dialog.pane = SettingsPane::Keyboard;
-        dialog.sidebar_focus = Some(SettingsPane::Hosts);
+        dialog.sidebar_focus = Some(SettingsPane::About);
         advance_settings_focus(&mut dialog, false);
         assert_eq!(dialog.keyboard_editor.focus, 0);
         assert_eq!(
@@ -10168,7 +10208,7 @@ mod tests {
             Vec::new(),
         );
         dialog.pane = SettingsPane::Worktrees;
-        dialog.sidebar_focus = Some(SettingsPane::Hosts);
+        dialog.sidebar_focus = Some(SettingsPane::About);
         advance_settings_focus(&mut dialog, false);
         assert_eq!(
             focused_settings_detail(&dialog),
@@ -10188,7 +10228,7 @@ mod tests {
         advance_settings_focus(&mut dialog, true);
         assert!(!dialog.worktrees_editor.clear_focused);
         advance_settings_focus(&mut dialog, true);
-        assert_eq!(dialog.sidebar_focus, Some(SettingsPane::Hosts));
+        assert_eq!(dialog.sidebar_focus, Some(SettingsPane::About));
     }
 
     #[test]

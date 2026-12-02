@@ -198,7 +198,7 @@ impl RootView {
             if dialog.host_editor.is_none() {
                 dialog.selected_host_id.is_some()
                     && (dialog.sidebar_focus.is_none()
-                        || (!reverse && dialog.sidebar_focus == Some(SettingsPane::Hosts)))
+                        || (!reverse && dialog.sidebar_focus == Some(SettingsPane::About)))
             } else {
                 dialog.sidebar_focus.is_none()
                     && !reverse
@@ -269,7 +269,7 @@ impl RootView {
                         None
                     } else {
                         Some(if reverse {
-                            SettingsPane::Hosts
+                            SettingsPane::About
                         } else {
                             SettingsPane::Appearance
                         })

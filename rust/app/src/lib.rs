@@ -1,8 +1,7 @@
 //! Composition root for the Rust Ghosthub application.
 
 use host::{RemoteTmuxConfig, SshExecutable, SshTarget};
-use model::DiagnosticKind;
-use model::PortStatus;
+use model::{BuildInfo, DiagnosticKind, PortStatus, UpdateChannel};
 use workspace::{LocalHostSpec, RemoteHostSpec, Workspace};
 
 #[cfg(all(test, target_os = "linux"))]
@@ -18,12 +17,33 @@ const PLATFORM_NAME: &str = "Linux";
 #[cfg(target_os = "windows")]
 const PLATFORM_NAME: &str = "Windows";
 
+fn optional_build_field(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
 #[must_use]
-pub const fn bootstrap_status() -> PortStatus {
-    PortStatus::new(PLATFORM_NAME)
+pub fn build_info() -> BuildInfo {
+    let channel =
+        UpdateChannel::parse(env!("GHOSTHUB_BUILD_CHANNEL")).unwrap_or(UpdateChannel::Development);
+    BuildInfo::new(
+        env!("GHOSTHUB_BUILD_VERSION"),
+        optional_build_field(env!("GHOSTHUB_BUILD_COMMIT")),
+        channel,
+        env!("GHOSTHUB_BUILD_OS"),
+        env!("GHOSTHUB_BUILD_ARCH"),
+        optional_build_field(env!("GHOSTHUB_KWT_REVISION")),
+        optional_build_field(env!("GHOSTHUB_UPDATE_INDEX_URL")),
+    )
+}
+
+#[must_use]
+pub fn bootstrap_status() -> PortStatus {
+    PortStatus::with_build(PLATFORM_NAME, build_info())
 }
 
 pub fn run() {
+    let build = build_info();
     let workspace = match config::ApplicationConfig::current_roots() {
         Ok(roots) => match config::ApplicationConfig::load(&roots) {
             Ok(settings) => match workspace_for(&settings, roots, &host::SystemWslPresence) {
@@ -43,7 +63,8 @@ pub fn run() {
             format!("Configuration error: {error}"),
         ),
     };
-    ui::run(bootstrap_status(), workspace);
+    workspace.set_build_info(build.clone());
+    ui::run(PortStatus::with_build(PLATFORM_NAME, build), workspace);
 }
 
 fn workspace_for(
@@ -387,6 +408,15 @@ mod tests {
         if root.exists() {
             std::fs::remove_dir_all(root).expect("remove app SSH test roots");
         }
+    }
+
+    #[test]
+    fn build_info_embeds_nonempty_version_target_and_kwt_revision() {
+        let info = super::build_info();
+        assert!(!info.version().is_empty());
+        assert!(matches!(info.target_os(), "linux" | "windows"));
+        assert!(matches!(info.target_arch(), "amd64" | "arm64"));
+        assert_eq!(info.kwt_revision().map(str::len), Some(40));
     }
 
     #[test]

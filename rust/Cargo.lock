@@ -2129,11 +2129,18 @@ dependencies = [
  "ghosthub-model",
  "ghosthub-session",
  "hex",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-rustls",
+ "hyper-util",
  "libc",
  "portable-pty",
+ "rustls",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tokio",
  "windows-sys 0.61.2",
 ]
 
