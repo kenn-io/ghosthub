@@ -1,5 +1,6 @@
 import hashlib
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -81,3 +82,77 @@ def test_rejects_a_dmg_without_a_notarization_ticket(tmp_path):
 
     assert result.returncode == 1
     assert "FAIL: the DMG has no valid notarization ticket" in result.stderr
+
+
+def test_pins_both_developer_id_teams_and_fails_closed_on_mismatch(
+    tmp_path: Path,
+) -> None:
+    artifacts = tmp_path / "artifacts"
+    artifacts.mkdir()
+    write_artifacts(artifacts, hashlib.sha256(PAYLOAD).hexdigest())
+
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    codesign_args_log = tmp_path / "codesign_args.txt"
+    kwt_ran_marker = tmp_path / "kwt_ran"
+    quoted_log = shlex.quote(str(codesign_args_log))
+    quoted_marker = shlex.quote(str(kwt_ran_marker))
+
+    stubs = {
+        "xcrun": "#!/bin/sh\nexit 0\n",
+        "xattr": "#!/bin/sh\nexit 0\n",
+        "spctl": "#!/bin/sh\necho 'source=Notarized Developer ID'\n",
+        "hdiutil": (
+            "#!/bin/sh\n"
+            'if [ "$1" = "attach" ]; then\n'
+            '    while [ "$#" -gt 0 ]; do\n'
+            '        if [ "$1" = "-mountpoint" ]; then\n'
+            '            mountpoint="$2"\n'
+            "            break\n"
+            "        fi\n"
+            "        shift\n"
+            "    done\n"
+            '    mkdir -p "$mountpoint/Ghosthub.app/Contents/Helpers"\n'
+            f'    printf "#!/bin/sh\\ntouch %s\\n" {quoted_marker} '
+            '> "$mountpoint/Ghosthub.app/Contents/Helpers/kwt"\n'
+            '    chmod +x "$mountpoint/Ghosthub.app/Contents/Helpers/kwt"\n'
+            'elif [ "$1" = "detach" ]; then\n'
+            '    rm -rf "$3/Ghosthub.app"\n'
+            "fi\n"
+        ),
+        "codesign": (
+            "#!/bin/sh\n"
+            'for arg in "$@"; do\n'
+            '    case "$arg" in\n'
+            "        -R=*)\n"
+            f'            printf "%s\\n" "$@" > {quoted_log}\n'
+            "            exit 1\n"
+            "            ;;\n"
+            "    esac\n"
+            "done\n"
+            "exit 0\n"
+        ),
+    }
+    for name, content in stubs.items():
+        script = tools / name
+        script.write_text(content, encoding="utf-8")
+        script.chmod(0o755)
+
+    env = {**os.environ, "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}"}
+    result = run(artifacts, env=env)
+
+    assert result.returncode == 1
+    assert (
+        "FAIL: Ghosthub.app is not com.ghosthub signed by Developer ID team "
+        "2YMZH84KR8 or F5VF635APT"
+    ) in result.stderr
+    logged_args = codesign_args_log.read_text(encoding="utf-8").splitlines()
+    assert len(logged_args) == 3
+    assert logged_args[0] == "--verify"
+    assert logged_args[1] == (
+        '-R=anchor apple generic and identifier "com.ghosthub" '
+        'and (certificate leaf[subject.OU] = "2YMZH84KR8" '
+        'or certificate leaf[subject.OU] = "F5VF635APT")'
+    )
+    assert logged_args[2].endswith("/Ghosthub.app")
+    assert not kwt_ran_marker.exists()
