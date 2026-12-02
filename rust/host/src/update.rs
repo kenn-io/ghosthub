@@ -180,6 +180,8 @@ pub enum UpdateCheckResult {
 #[derive(Debug, Deserialize)]
 struct ManifestDocument {
     #[serde(default)]
+    channel: Option<String>,
+    #[serde(default)]
     packages: Vec<ManifestPackage>,
 }
 
@@ -206,14 +208,11 @@ pub fn index_url_for(build: &BuildInfo) -> &str {
     }
 }
 
-fn expected_channel_for(build: &BuildInfo) -> Option<&'static str> {
-    if build.update_index_url().is_some() {
-        return None;
-    }
-    Some(match build.channel() {
+fn expected_channel_for(build: &BuildInfo) -> &'static str {
+    match build.channel() {
         UpdateChannel::Stable => "stable",
         UpdateChannel::Preview | UpdateChannel::Development => "unstable",
-    })
+    }
 }
 
 fn is_valid_sha256(value: &str) -> bool {
@@ -322,6 +321,13 @@ pub fn parse_and_verify_manifest(
 
     let manifest: ManifestDocument = serde_json::from_slice(bytes)
         .map_err(|error| UpdateError::new(format!("Invalid update manifest JSON: {error}")))?;
+    if let Some(manifest_channel) = manifest.channel.as_deref()
+        && manifest_channel != channel
+    {
+        return Err(UpdateError::new(format!(
+            "Update manifest channel {manifest_channel} does not match expected channel {channel}"
+        )));
+    }
 
     let mut windows_msi = None;
     let mut windows_zip = None;
@@ -749,9 +755,8 @@ fn check_for_updates_with_options(
         allow_http_loopback,
     )?;
     let index = parse_install_index(&index_bytes)?;
-    if let Some(expected_channel) = expected_channel_for(build)
-        && index.channel != expected_channel
-    {
+    let expected_channel = expected_channel_for(build);
+    if index.channel != expected_channel {
         return Err(UpdateError::new(format!(
             "Update index channel {} does not match expected channel {expected_channel}",
             index.channel
@@ -1640,5 +1645,143 @@ mod tests {
         assert_eq!(fs::read(&decoy).unwrap(), b"keep");
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn overridden_index_url_rejects_unstable_index_for_stable_build() {
+        let manifest_sha = "b".repeat(64);
+        let unstable_index = format!(
+            "kenn-installer-index-v1\n\
+             channel\tunstable\n\
+             generation\t624\n\
+             version\tv0.14.0-nightly.1\n\
+             manifest_url\thttp://127.0.0.1/manifest.json\n\
+             manifest_sha256\t{manifest_sha}\n"
+        );
+        let (unstable_h, unstable_b) = ok_response(unstable_index.into_bytes());
+        let (unstable_base, unstable_server) =
+            spawn_http_server(vec![("/index".to_owned(), unstable_h, unstable_b)]);
+        let stable_overridden = BuildInfo::new(
+            "0.14.0",
+            None,
+            UpdateChannel::Stable,
+            "linux",
+            "amd64",
+            None,
+            Some(format!("{unstable_base}/index")),
+        );
+        let err =
+            check_for_updates_from_url(&stable_overridden, index_url_for(&stable_overridden), true)
+                .expect_err("stable build must reject unstable index even with overridden URL");
+        assert!(
+            err.message()
+                .contains("does not match expected channel stable"),
+            "unexpected error: {}",
+            err.message()
+        );
+        unstable_server.join().expect("unstable server finished");
+    }
+
+    #[test]
+    fn overridden_index_url_accepts_matching_stable_channel_and_rejects_preview() {
+        let pkg_sha = "a".repeat(64);
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind stable server");
+        let addr = listener.local_addr().expect("stable server addr");
+        let stable_base = format!("http://{addr}");
+        let stable_manifest = format!(
+            r#"{{"channel":"stable","packages":[{{"component":"ghosthub","version":"v0.14.1","os":"linux","arch":"amd64","format":"tar.gz","size":128,"sha256":"{pkg_sha}","url":"{stable_base}/ghosthub.tar.gz"}}]}}"#
+        );
+        let stable_manifest_sha = hex::encode(Sha256::digest(stable_manifest.as_bytes()));
+        let stable_index = format!(
+            "kenn-installer-index-v1\n\
+             channel\tstable\n\
+             generation\t96\n\
+             version\tv0.14.1\n\
+             manifest_url\t{stable_base}/manifest.json\n\
+             manifest_sha256\t{stable_manifest_sha}\n"
+        );
+        let (stable_idx_h, stable_idx_b) = ok_response(stable_index.into_bytes());
+        let (stable_man_h, stable_man_b) = ok_response(stable_manifest.into_bytes());
+        let stable_server = thread::spawn(move || {
+            for _ in 0..3 {
+                let (mut stream, _) = listener.accept().expect("accept");
+                let mut req = [0_u8; 4096];
+                let n = stream.read(&mut req).expect("read");
+                let path = std::str::from_utf8(&req[..n])
+                    .unwrap_or("")
+                    .lines()
+                    .next()
+                    .and_then(|line| line.split_whitespace().nth(1))
+                    .unwrap_or("");
+                let (headers, body) = match path {
+                    "/index" => (stable_idx_h.as_str(), stable_idx_b.as_slice()),
+                    "/manifest.json" => (stable_man_h.as_str(), stable_man_b.as_slice()),
+                    other => panic!("unexpected path: {other}"),
+                };
+                stream.write_all(headers.as_bytes()).expect("headers");
+                stream.write_all(body).expect("body");
+            }
+        });
+
+        let preview_overridden = BuildInfo::new(
+            "0.14.0-nightly.1",
+            None,
+            UpdateChannel::Preview,
+            "linux",
+            "amd64",
+            None,
+            Some(format!("{stable_base}/index")),
+        );
+        let err = check_for_updates_from_url(
+            &preview_overridden,
+            index_url_for(&preview_overridden),
+            true,
+        )
+        .expect_err("preview build must reject stable index even with overridden URL");
+        assert!(
+            err.message()
+                .contains("does not match expected channel unstable"),
+            "unexpected error: {}",
+            err.message()
+        );
+
+        let matching_stable = BuildInfo::new(
+            "0.14.0",
+            None,
+            UpdateChannel::Stable,
+            "linux",
+            "amd64",
+            None,
+            Some(format!("{stable_base}/index")),
+        );
+        let result =
+            check_for_updates_from_url(&matching_stable, index_url_for(&matching_stable), true)
+                .expect("stable build accepts matching overridden stable index");
+        let UpdateCheckResult::Available(package) = result else {
+            panic!("expected available update, got {result:?}");
+        };
+        assert_eq!(package.channel, "stable");
+        assert_eq!(package.version, "v0.14.1");
+        stable_server.join().expect("stable server finished");
+    }
+
+    #[test]
+    fn parse_and_verify_manifest_rejects_mismatched_manifest_channel() {
+        let sha = "1".repeat(64);
+        let manifest = format!(
+            r#"{{"channel":"unstable","packages":[{{"component":"ghosthub","version":"v0.14.1","os":"linux","arch":"amd64","format":"tar.gz","size":40,"sha256":"{sha}","url":"https://example.com/ghosthub.tar.gz"}}]}}"#
+        );
+        let manifest_sha = hex::encode(Sha256::digest(manifest.as_bytes()));
+        let err = parse_and_verify_manifest(
+            manifest.as_bytes(),
+            &manifest_sha,
+            "stable",
+            96,
+            "linux",
+            "amd64",
+            WindowsInstallKind::PortableZip,
+        )
+        .expect_err("manifest with mismatched channel must be rejected");
+        assert!(err.message().contains("does not match expected channel"));
     }
 }
