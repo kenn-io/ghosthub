@@ -187,6 +187,7 @@ public struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var draft: SettingsViewDraft
+    @State private var tmuxPassthroughMode: TmuxPassthroughMode = .inherit
     @State private var hostProbeResult: HostProbeSummary?
     @State private var hostProbeErrorMessage: String?
     @State private var isProbingHost = false
@@ -481,6 +482,25 @@ public struct SettingsView: View {
                 Text(
                     "These settings stay in Ghosthub’s managed terminal block inside ghostty.conf. Built-in themes and font overrides are handled separately in Appearance."
                 )
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+
+            settingsSection("Tmux Panes") {
+                Picker("Terminal passthrough", selection: $tmuxPassthroughMode) {
+                    ForEach(TmuxPassthroughMode.allCases, id: \.self) { mode in
+                        Text(mode.title).tag(mode)
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(
+                        "For new tmux panes Ghosthub creates locally or over SSH."
+                            + " Apps use passthrough to draw images and send other terminal commands."
+                    )
+                    Text(tmuxPassthroughMode.explanation)
+                }
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -1010,4 +1030,26 @@ public struct SettingsView: View {
         actions.cancelExeAccountRefresh(exeAccountRefreshID)
     }
 
+}
+
+private enum TmuxPassthroughMode: CaseIterable {
+    case inherit, off, on, all
+
+    var title: String {
+        switch self {
+        case .inherit: "Use tmux setting"
+        case .off: "Off"
+        case .on: "Visible panes only"
+        case .all: "Visible and hidden panes"
+        }
+    }
+
+    var explanation: String {
+        switch self {
+        case .inherit: "Each new pane inherits the setting on its host."
+        case .off: "Apps in these panes cannot send passthrough commands."
+        case .on: "Apps can send passthrough commands while their pane is visible."
+        case .all: "Different models need specific modes for image previews and other terminal commands."
+        }
+    }
 }

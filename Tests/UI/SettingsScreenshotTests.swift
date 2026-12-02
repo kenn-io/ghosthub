@@ -12,13 +12,15 @@ import Testing
 struct SettingsScreenshotTests {
     @MainActor
     @Test("exports Settings with synthetic details", arguments: [
-        SettingsDomain.hosts, .keyboard, .privacy, .sidebar,
+        SettingsDomain.hosts, .keyboard, .privacy, .sidebar, .terminal,
     ])
     func settings(domain: SettingsDomain) throws {
         guard let directory = ProcessInfo.processInfo
             .environment["GHOSTHUB_SETTINGS_SCREENSHOT_DIR"] else { return }
+        // The website already uses guide-terminal.png for the Appearance sheet.
+        let name = domain == .terminal ? "terminal-settings" : domain.rawValue
         let path = URL(fileURLWithPath: directory)
-            .appendingPathComponent("guide-\(domain.rawValue).png").path
+            .appendingPathComponent("guide-\(name).png").path
         let configDirectory = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(
