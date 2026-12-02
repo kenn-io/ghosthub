@@ -78,6 +78,21 @@ Ghosthub clears launcher-terminal `EDITOR` and `VISUAL` variables so launching
 Ghosthub from another terminal does not flip zsh into unexpected keymaps. It
 sets `TERM_PROGRAM` to `ghosthub`.
 
+## Images in tmux panes
+
+Open **Settings → Terminal → Tmux Panes → Terminal passthrough**. **Use tmux
+setting** inherits the host’s configuration. **Off** blocks passthrough, **Visible
+panes only** allows it while a pane is visible, and **Visible and hidden panes**
+allows it even from a hidden pane. Apps can use passthrough for images and
+other terminal commands.
+
+Ghosthub applies the choice to the first pane of a new standalone tmux session
+and to panes created with **Split Right** or **Split Down**, locally or over SSH
+on macOS and Linux. Reattaching preserves existing pane settings. Panes created
+by tmux key bindings or by kwt itself follow the host’s configuration. On older
+tmux versions, Ghosthub uses the host setting when the requested mode is
+unavailable. App support determines which images appear and how large they are.
+
 ## Session previews
 
 Open **Settings → Terminal → Session previews** to turn on still or live tmux

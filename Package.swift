@@ -164,6 +164,7 @@ targets.append(
     .target(
         name: "GhosthubTmux",
         dependencies: [
+            "GhosthubWorkspace",
             "GhosthubTransport",
         ],
         path: "Sources/Tmux"

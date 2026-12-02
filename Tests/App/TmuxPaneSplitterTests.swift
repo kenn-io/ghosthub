@@ -3,6 +3,7 @@ import GhosthubTerminalSupport
 import GhosthubTestSupport
 import GhosthubTmux
 import GhosthubTransport
+import GhosthubWorkspace
 import Testing
 @testable import GhosthubApp
 
@@ -81,23 +82,36 @@ final class TestTmuxClient {
         sessionName: String,
         clientToken: String,
         clientTTYDirectory: URL? = nil,
+        sshShim: URL? = nil,
+        launchMode: TmuxAttachmentLaunchMode = .attachOnly,
+        passthroughMode: TmuxPassthroughMode = .inherit,
+        initialCommand: String? = nil,
         ignoresClientSize: Bool = false
     ) throws {
         tokenPath = try testClientTokenPath(
             clientToken,
             directory: clientTTYDirectory
         )
-        let command = TmuxAttachmentInfo(
+        var command = TmuxAttachmentInfo(
             sessionName: sessionName,
-            host: .local,
+            host: sshShim == nil ? .local : .ssh(SSHHostInfo(
+                user: nil,
+                hostname: "fixture.invalid",
+                port: nil
+            )),
             socketName: socketName,
-            launchMode: .attachOnly,
+            passthroughMode: passthroughMode,
+            launchMode: launchMode,
+            initialCommand: initialCommand,
             ignoresClientSize: ignoresClientSize
         ).attachCommand(
             tmuxPath: tmuxPath,
             clientTTYToken: clientToken,
             localClientTTYDirectory: clientTTYDirectory?.path
         )
+        if let sshShim {
+            command = command.replacingOccurrences(of: "/usr/bin/ssh", with: sshShim.path)
+        }
         process.executableURL = URL(fileURLWithPath: "/usr/bin/script")
         process.arguments = [
             "-q", "/dev/null", "/bin/sh", "-c", command,
@@ -283,6 +297,159 @@ struct TmuxPaneSplitterTests {
                 platform: .windows
             ))
         ))
+    }
+
+    @Test(
+        "a new profile sees passthrough on startup and create-or-attach preserves an existing pane"
+    )
+    func passthroughOnCreation() async throws {
+        guard case let .success(tmuxPath) = TmuxBinaryResolver().resolveTmuxPath(),
+              nativePaneSplitsAreAvailable(tmuxPath) else { return }
+        let server = try makeTestTmuxServer(
+            tmuxPath: tmuxPath,
+            purpose: "passthrough-create",
+            sessions: []
+        )
+        defer { server.stop() }
+        let name = "reviewer's notes, set #1}"
+        let recordMode = ([tmuxPath] + server.connectionArguments
+            + ["set-option", "-pF", "@startup-mode", "#{allow-passthrough}"])
+            .map(shellQuotedCommandArgument).joined(separator: " ") + "; exec sleep 60"
+        let first = try TestTmuxClient(
+            tmuxPath: tmuxPath, socketName: server.socketName, sessionName: name,
+            clientToken: UUID().uuidString, launchMode: .create,
+            passthroughMode: .all, initialCommand: recordMode
+        )
+        defer { first.stop() }
+        @Sendable func observed() -> String {
+            AccountCommandRunner.runProcess(
+                executable: tmuxPath,
+                arguments: server.connectionArguments + [
+                    "display-message", "-p", "-t", "=\(name):",
+                    "#{@startup-mode}/#{allow-passthrough}",
+                ],
+                timeout: 5
+            ).stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        await waitUntil { observed() == "all/all" }
+        try #require(observed() == "all/all")
+        let token = UUID().uuidString
+        let second = try TestTmuxClient(
+            tmuxPath: tmuxPath, socketName: server.socketName, sessionName: name,
+            clientToken: token, launchMode: .create, passthroughMode: .off
+        )
+        defer { second.stop() }
+        _ = try await second.publishedTTY()
+        let target = TmuxPaneSplitTarget(
+            host: .local, tmuxPath: tmuxPath, sessionName: name, socketName: server.socketName,
+            sshConnectionArguments: [], clientToken: token
+        )
+        _ = try await TmuxPaneSplitter().clientIdentity(target: target).get()
+        #expect(observed() == "all/all")
+    }
+
+    @Test("the POSIX SSH create phase applies passthrough only to a new session")
+    func passthroughOnRemoteCreation() async throws {
+        guard case let .success(tmuxPath) = TmuxBinaryResolver().resolveTmuxPath(),
+              nativePaneSplitsAreAvailable(tmuxPath) else { return }
+        let server = try makeTestTmuxServer(
+            tmuxPath: tmuxPath,
+            purpose: "passthrough-ssh",
+            sessions: ["neighbor"]
+        )
+        defer { server.stop() }
+        // Run the SSH payload against the private server, with no network or SSH credentials.
+        let ssh = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try "#!/bin/sh\nwhile [ \"$#\" -gt 1 ]; do shift; done\nexec /bin/sh -c \"$1\"\n"
+            .write(to: ssh, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: ssh) }
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: ssh.path)
+        for mode in [TmuxPassthroughMode.all, .off] {
+            let token = UUID().uuidString
+            let client = try TestTmuxClient(
+                tmuxPath: tmuxPath, socketName: server.socketName, sessionName: "remote",
+                clientToken: token, sshShim: ssh, launchMode: .create, passthroughMode: mode
+            )
+            defer { client.stop() }
+            _ = try await client.publishedTTY()
+            let target = TmuxPaneSplitTarget(
+                host: .local,
+                tmuxPath: tmuxPath,
+                sessionName: "remote",
+                socketName: server.socketName,
+                sshConnectionArguments: [],
+                clientToken: token
+            )
+            _ = try await TmuxPaneSplitter().clientIdentity(target: target).get()
+            let panes = AccountCommandRunner.runProcess(
+                executable: tmuxPath,
+                arguments: server.connectionArguments + [
+                    "list-panes", "-a", "-F", "#{session_name}:#{allow-passthrough}",
+                ],
+                timeout: 5
+            )
+            #expect(Set(panes.stdout.split(whereSeparator: \.isNewline)) == [
+                "neighbor:off",
+                "remote:all",
+            ])
+        }
+    }
+
+    @Test("each split applies only its selected pane override")
+    func passthroughOnSplit() async throws {
+        guard case let .success(tmuxPath) = TmuxBinaryResolver().resolveTmuxPath(),
+              nativePaneSplitsAreAvailable(tmuxPath) else { return }
+        let server = try makeTestTmuxServer(
+            tmuxPath: tmuxPath,
+            purpose: "passthrough-split",
+            sessions: ["desk"]
+        )
+        defer { server.stop() }
+        func tmux(_ args: [String]) -> String {
+            AccountCommandRunner
+                .runProcess(
+                    executable: tmuxPath,
+                    arguments: server.connectionArguments + args,
+                    timeout: 5
+                ).stdout
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        _ = tmux(["set-option", "-gw", "allow-passthrough", "on"])
+        let token = UUID().uuidString
+        let client = try TestTmuxClient(
+            tmuxPath: tmuxPath,
+            socketName: server.socketName,
+            sessionName: "desk",
+            clientToken: token
+        )
+        defer { client.stop() }
+        _ = try await client.publishedTTY()
+        let splitter = TmuxPaneSplitter()
+        var target = TmuxPaneSplitTarget(
+            host: .local,
+            tmuxPath: tmuxPath,
+            sessionName: "desk",
+            socketName: server.socketName,
+            sshConnectionArguments: [],
+            clientToken: token
+        )
+        for mode in [TmuxPassthroughMode.all, .off, .on, .inherit] {
+            let identity = try await splitter.clientIdentity(target: target).get()
+            target.expectedClient = identity
+            target.passthroughMode = mode
+            try #require(await splitter.split(.down, target: target) == nil)
+            let newPane = tmux(["display-message", "-p", "-t", "=desk:", "#{pane_id}"])
+            #expect(newPane != identity.paneID)
+            #expect(tmux(["display-message", "-p", "-t", newPane, "#{allow-passthrough}"])
+                == (mode == .inherit ? "on" : mode.rawValue))
+            #expect(tmux(["show-options", "-pqv", "-t", newPane, "allow-passthrough"])
+                == (mode == .inherit ? "" : mode.rawValue))
+            #expect(
+                tmux(["display-message", "-p", "-t", identity.paneID, "#{allow-passthrough}"]) ==
+                    "on"
+            )
+            _ = tmux(["kill-pane", "-t", newPane])
+        }
     }
 
     @Test("custom prefix and key bindings do not affect semantic splits")

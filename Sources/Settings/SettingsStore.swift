@@ -41,6 +41,7 @@ public final class SettingsStore: ObservableObject {
             "ghosthub.settings.terminalAppearance.fontFamily"
         static let terminalFontSize =
             "ghosthub.settings.terminalAppearance.fontSize"
+        static let tmuxPassthroughMode = "ghosthub.settings.terminal.tmuxPassthroughMode"
         static let sessionPreviewMode =
             "ghosthub.settings.terminal.sessionPreviewMode"
         static let sidebarSessionSort =
@@ -105,6 +106,7 @@ public final class SettingsStore: ObservableObject {
         set
     ) var terminalAppearancePreferences: TerminalAppearancePreferences
     @Published public private(set) var terminalPreferences: TerminalPreferences
+    @Published public private(set) var tmuxPassthroughMode: TmuxPassthroughMode
     @Published public private(set) var sessionPreviewMode: SessionPreviewMode
     @Published public private(set) var sidebarPreferences: SidebarPreferences
     @Published public private(set) var worktreePreferences: WorktreePreferences
@@ -196,6 +198,7 @@ public final class SettingsStore: ObservableObject {
         notificationConfiguration = loadedNotifications
         terminalAppearancePreferences = loadedTerminalAppearance
         terminalPreferences = loadedTerminal
+        tmuxPassthroughMode = Self.loadTmuxPassthroughMode(using: userDefaults)
         sessionPreviewMode = loadedSessionPreviewMode
         sidebarPreferences = loadedSidebar
         worktreePreferences = loadedWorktrees
@@ -238,6 +241,7 @@ public final class SettingsStore: ObservableObject {
         terminalPreferences = Self.loadTerminalPreferences(
             using: configPipeline
         )
+        tmuxPassthroughMode = Self.loadTmuxPassthroughMode(using: userDefaults)
         sessionPreviewMode = Self.loadSessionPreviewMode(
             using: userDefaults
         )
@@ -332,6 +336,11 @@ public final class SettingsStore: ObservableObject {
             enabled,
             forKey: DefaultsKey.shareAnonymousUsageData
         )
+    }
+
+    public func setTmuxPassthroughMode(_ mode: TmuxPassthroughMode) {
+        tmuxPassthroughMode = mode
+        userDefaults.set(mode.rawValue, forKey: DefaultsKey.tmuxPassthroughMode)
     }
 
     public func setSessionPreviewMode(_ mode: SessionPreviewMode) {
@@ -837,6 +846,12 @@ public final class SettingsStore: ObservableObject {
             ).flatMap(SidebarRowHeight.init(rawValue:))
                 ?? defaults.rowHeight
         )
+    }
+
+    private static func loadTmuxPassthroughMode(using defaults: UserDefaults)
+        -> TmuxPassthroughMode {
+        defaults.string(forKey: DefaultsKey.tmuxPassthroughMode)
+            .flatMap(TmuxPassthroughMode.init(rawValue:)) ?? .inherit
     }
 
     private static func loadSessionPreviewMode(

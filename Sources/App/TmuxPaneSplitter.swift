@@ -2,6 +2,7 @@ import Foundation
 import GhosthubTerminalSupport
 import GhosthubTmux
 import GhosthubTransport
+import GhosthubWorkspace
 
 struct TmuxPaneSplitTarget: Sendable {
     var host: CommandHost
@@ -13,6 +14,7 @@ struct TmuxPaneSplitTarget: Sendable {
     var clientToken: String?
     var clientTTYDirectory: String?
     var expectedClient: TmuxAttachedClientIdentity?
+    var passthroughMode: TmuxPassthroughMode = .inherit
 }
 
 struct TmuxPaneSplitFailure: Error, Equatable, LocalizedError, Sendable {
@@ -117,6 +119,7 @@ struct TmuxPaneSplitter: Sendable {
             tmuxPath: target.tmuxPath,
             socketName: target.socketName,
             shortcut: shortcut,
+            passthroughMode: target.passthroughMode,
             expectedClient: expectedClient,
             mismatchMarker: mismatchMarker,
             hookIndex: hookIndex
@@ -377,15 +380,20 @@ struct TmuxPaneSplitter: Sendable {
         tmuxPath: String,
         socketName: String?,
         shortcut: TerminalPaneSplitShortcut,
+        passthroughMode: TmuxPassthroughMode = .inherit,
         expectedClient: TmuxAttachedClientIdentity,
         mismatchMarker: String,
         hookIndex: Int
     ) -> String {
-        let mutation = [
+        var mutation = [
             "split-window",
             shortcut == .right ? "-h" : "-v",
             "-t", expectedClient.paneID,
         ].map(shellQuotedCommandArgument).joined(separator: " ")
+        if passthroughMode != .inherit {
+            // split-window makes the new pane the target of the next command in this queue.
+            mutation += " ; set-option -pq allow-passthrough " + passthroughMode.rawValue
+        }
         return TmuxAttachedClientGuard.command(
             tmuxPath: tmuxPath,
             socketName: socketName,

@@ -135,6 +135,18 @@ final class SettingsStoreTests {
 
     // MARK: - Tests
 
+    @Test("tmux passthrough inherits by default and restores each saved choice")
+    func passthroughModePersistence() {
+        let store = makeSUT()
+        #expect(store.tmuxPassthroughMode == .inherit)
+        for choice in TmuxPassthroughMode.allCases {
+            store.setTmuxPassthroughMode(choice)
+            #expect(makeSUT().tmuxPassthroughMode == choice)
+        }
+        defaults.set("unknown", forKey: "ghosthub.settings.terminal.tmuxPassthroughMode")
+        #expect(makeSUT().tmuxPassthroughMode == .inherit)
+    }
+
     @Test("session previews default to off and persist stable raw values")
     func sessionPreviewModePersistence() {
         let store = makeSUT()

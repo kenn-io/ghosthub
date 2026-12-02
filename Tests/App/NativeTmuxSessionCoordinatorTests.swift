@@ -1200,6 +1200,7 @@ struct NativeTmuxSessionCoordinatorTests {
     @Test("split shortcuts use the attachment's fixed remote route")
     func splitShortcutUsesAttachmentRoute() async throws {
         let calls = LockedValue<[(CommandHost, [String], String)]>([])
+        let passthrough = LockedValue(TmuxPassthroughMode.inherit)
         let resolutionArguments = LockedValue<[String]?>(nil)
         let routeProviderCalls = LockedValue(0)
         let routeArguments = LockedValue([
@@ -1226,6 +1227,7 @@ struct NativeTmuxSessionCoordinatorTests {
                     arguments: routeArguments.load()
                 )
             },
+            passthroughModeProvider: { passthrough.load() },
             paneSplitter: supportedPaneSplitter { host, arguments, command in
                 if command.contains("GHOSTHUB_TMUX_SPLIT_CLIENT_IDENTITY") {
                     return (0, coordinatorSplitClientOutput)
@@ -1254,6 +1256,7 @@ struct NativeTmuxSessionCoordinatorTests {
         _ = coordinator.surface(handle: handle)
         await waitUntilMainActor { readyCount == 2 }
         let handler = try #require(store.surface.paneSplitShortcutHandler)
+        passthrough.store(.all)
         handler(.down)
         await waitUntilMainActor { calls.load().count == 1 }
         await waitUntilMainActor {
@@ -1272,6 +1275,7 @@ struct NativeTmuxSessionCoordinatorTests {
         #expect(!call.2.contains("'list-clients' '-F'"))
         #expect(call.2.contains("'refresh-client' '-t' '/dev/ttys001'"))
         #expect(call.2.contains("split-window"))
+        #expect(call.2.contains("set-option -pq allow-passthrough all"))
         #expect(call.2.contains("-v"))
         #expect(!call.2.contains("=release-work:"))
         #expect(store.surface.terminalOperationErrorMessage?.contains(

@@ -187,7 +187,6 @@ public struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var draft: SettingsViewDraft
-    @State private var tmuxPassthroughMode: TmuxPassthroughMode = .inherit
     @State private var hostProbeResult: HostProbeSummary?
     @State private var hostProbeErrorMessage: String?
     @State private var isProbingHost = false
@@ -488,7 +487,10 @@ public struct SettingsView: View {
             }
 
             settingsSection("Tmux Panes") {
-                Picker("Terminal passthrough", selection: $tmuxPassthroughMode) {
+                Picker("Terminal passthrough", selection: Binding(
+                    get: { store.tmuxPassthroughMode },
+                    set: { store.setTmuxPassthroughMode($0) }
+                )) {
                     ForEach(TmuxPassthroughMode.allCases, id: \.self) { mode in
                         Text(mode.title).tag(mode)
                     }
@@ -499,7 +501,7 @@ public struct SettingsView: View {
                         "For new tmux panes Ghosthub creates locally or over SSH."
                             + " Apps use passthrough to draw images and send other terminal commands."
                     )
-                    Text(tmuxPassthroughMode.explanation)
+                    Text(store.tmuxPassthroughMode.explanation)
                 }
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)
@@ -1032,9 +1034,7 @@ public struct SettingsView: View {
 
 }
 
-private enum TmuxPassthroughMode: CaseIterable {
-    case inherit, off, on, all
-
+private extension TmuxPassthroughMode {
     var title: String {
         switch self {
         case .inherit: "Use tmux setting"

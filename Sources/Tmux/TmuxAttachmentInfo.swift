@@ -1,5 +1,6 @@
 import Foundation
 import GhosthubTransport
+import GhosthubWorkspace
 
 public enum TmuxAttachmentLaunchMode: String, Codable, Equatable, Sendable {
     case attach
@@ -106,6 +107,7 @@ public struct TmuxAttachmentInfo: Equatable, Sendable {
     public let protectedWorkspacePath: String?
     public let expectedAttachIdentity: TmuxSessionIdentity?
     public let presentationStyle: TmuxPresentationStyle?
+    public let passthroughMode: TmuxPassthroughMode
     public var launchMode: TmuxAttachmentLaunchMode
     public let initialCommand: String?
     public let ignoresClientSize: Bool
@@ -123,6 +125,7 @@ public struct TmuxAttachmentInfo: Equatable, Sendable {
         protectedWorkspacePath: String? = nil,
         expectedAttachIdentity: TmuxSessionIdentity? = nil,
         presentationStyle: TmuxPresentationStyle? = nil,
+        passthroughMode: TmuxPassthroughMode = .inherit,
         launchMode: TmuxAttachmentLaunchMode = .attach,
         initialCommand: String? = nil,
         ignoresClientSize: Bool = false,
@@ -138,6 +141,7 @@ public struct TmuxAttachmentInfo: Equatable, Sendable {
         self.protectedWorkspacePath = protectedWorkspacePath
         self.expectedAttachIdentity = expectedAttachIdentity
         self.presentationStyle = presentationStyle
+        self.passthroughMode = passthroughMode
         self.launchMode = launchMode
         self.initialCommand = initialCommand
         self.ignoresClientSize = ignoresClientSize
@@ -201,7 +205,6 @@ public struct TmuxAttachmentInfo: Equatable, Sendable {
                         info: info,
                         tmuxPath: tmuxPath,
                         workingDirectory: workingDirectory,
-                        initialCommand: initialCommand,
                         sshConnectionArguments: sshConnectionArguments,
                         clientTTYToken: clientTTYToken
                     )
@@ -361,7 +364,7 @@ public struct TmuxAttachmentInfo: Equatable, Sendable {
                 commands.append("exec \(attach)")
             }
         case .create:
-            let createAndAttach = localCreateAndAttachCommand(
+            let createAndAttach = createAndAttachCommand(
                 tmuxPath: tmuxPath,
                 workingDirectory: workingDirectory
             )
@@ -376,16 +379,32 @@ public struct TmuxAttachmentInfo: Equatable, Sendable {
     /// local session. Keeping new-session and attachment together prevents a
     /// server with destroy-unattached enabled from removing a detached
     /// session in the gap before Ghosthub attaches.
-    private func localCreateAndAttachCommand(
+    private func createAndAttachCommand(
         tmuxPath: String,
         workingDirectory: String?
     ) -> String {
-        var arguments = tmuxArguments(
-            tmuxPath,
-            "new-session", "-A", "-E", "-s", sessionName
-        ) + (workingDirectory.map { ["-c", $0] } ?? [])
+        var create = ["new-session", "-E", "-s", sessionName]
+            + (workingDirectory.map { ["-c", $0] } ?? [])
         if let initialCommand, !initialCommand.isEmpty {
-            arguments.append(initialCommand)
+            create.append(initialCommand)
+        }
+        var arguments: [String]
+        if passthroughMode == .inherit {
+            create.insert("-A", at: 1)
+            arguments = tmuxArguments(tmuxPath, create)
+        } else {
+            // Decide inside the server's command queue. Only a newly created pane
+            // receives the option, even when another client requests the same name.
+            let name = sessionName.replacingOccurrences(of: "#", with: "##")
+                .replacingOccurrences(of: "}", with: "#}")
+                .replacingOccurrences(of: ",", with: "#,")
+            let attach = ["attach-session", "-E", "-t", "=\(sessionName)"]
+                .map(shellQuotedCommandArgument).joined(separator: " ")
+            let createPane = create.map(shellQuotedCommandArgument).joined(separator: " ")
+                + " ; set-option -pq allow-passthrough " + passthroughMode.rawValue
+            arguments = tmuxArguments(tmuxPath, [
+                "start-server", ";", "if-shell", "-F", "#{N/s:\(name)}", attach, createPane,
+            ])
         }
         arguments = appendingMouseOption(to: arguments)
         if let presentationCommand {
@@ -884,24 +903,12 @@ public struct TmuxAttachmentInfo: Equatable, Sendable {
         info: SSHHostInfo,
         tmuxPath: String,
         workingDirectory: String?,
-        initialCommand: String,
         sshConnectionArguments: [String],
         clientTTYToken: String?
     ) -> String {
-        var createArguments = tmuxArguments(
-            tmuxPath,
-            "new-session", "-A", "-E", "-s", sessionName
-        ) + (workingDirectory.map { ["-c", $0] } ?? [])
-        createArguments.append(initialCommand)
-        createArguments = appendingMouseOption(to: createArguments)
-        if let presentationCommand {
-            createArguments = presentationCommand.appendingOptions(
-                to: createArguments
-            )
-        }
-        let createAndAttach = createArguments
-            .map(shellQuotedCommandArgument)
-            .joined(separator: " ")
+        let createAndAttach = createAndAttachCommand(
+            tmuxPath: tmuxPath, workingDirectory: workingDirectory
+        )
         let initialBody = recordedClientTTYBody(
             "unset TMUX TMUX_PANE; exec \(createAndAttach)",
             token: clientTTYToken
@@ -925,11 +932,17 @@ public struct TmuxAttachmentInfo: Equatable, Sendable {
             tmuxPath,
             "has-session", "-t", target
         ).map(shellQuotedCommandArgument).joined(separator: " ")
-        let createSession = (tmuxArguments(
+        var createArguments = tmuxArguments(
             tmuxPath,
             "new-session", "-d", "-E", "-s", sessionName
-        ) + (workingDirectory.map { ["-c", $0] } ?? []))
-            .map(shellQuotedCommandArgument).joined(separator: " ")
+        ) + (workingDirectory.map { ["-c", $0] } ?? [])
+        if passthroughMode != .inherit {
+            createArguments += [
+                ";", "set-option", "-pq", "-t", exactSessionTarget,
+                "allow-passthrough", passthroughMode.rawValue,
+            ]
+        }
+        let createSession = createArguments.map(shellQuotedCommandArgument).joined(separator: " ")
         return "\(hasSession) 2>/dev/null || "
             + "\(createSession) || \(hasSession)"
     }

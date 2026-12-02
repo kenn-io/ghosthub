@@ -14,6 +14,8 @@ Windows packages ship.
 
 ### Added
 
+- Choose **Settings → Terminal → Terminal passthrough** to let apps draw images
+  in new tmux panes on your Mac or a POSIX SSH host.
 - The sidebar marks a project or directory whose `.kwt.toml` kwt ignored
   because you haven't trusted it yet. Click the shield to copy the
   `kwt config trust` command to run on that host.

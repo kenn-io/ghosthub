@@ -200,6 +200,7 @@ final class NativeTmuxSessionCoordinator {
     private let presentationStyleProvider: () -> TmuxPresentationStyle?
     private let appliesPresentationStyleToExistingSessionsProvider:
         () -> Bool
+    private let passthroughModeProvider: () -> TmuxPassthroughMode
     private let paneSplitter: TmuxPaneSplitter
     private let paneFinder: TmuxPaneFinder
     private let imagePaster: TmuxImagePaster
@@ -280,6 +281,7 @@ final class NativeTmuxSessionCoordinator {
             -> KwtSSHConnection = { _, _ in
                 throw KwtSSHLeaseError.helperUnavailable
             },
+        passthroughModeProvider: @escaping () -> TmuxPassthroughMode = { .inherit },
         paneSplitter: TmuxPaneSplitter = TmuxPaneSplitter(),
         paneFinder: TmuxPaneFinder = TmuxPaneFinder(),
         imagePaster: TmuxImagePaster = TmuxImagePaster(),
@@ -308,6 +310,7 @@ final class NativeTmuxSessionCoordinator {
             appliesPresentationStyleToExistingSessionsProvider
         self.remoteTmuxPathProvider = remoteTmuxPathProvider
         self.remoteConnectionProvider = remoteConnectionProvider
+        self.passthroughModeProvider = passthroughModeProvider
         self.paneSplitter = paneSplitter
         self.paneFinder = paneFinder
         self.imagePaster = imagePaster
@@ -1128,6 +1131,7 @@ final class NativeTmuxSessionCoordinator {
                 protectedWorkspacePath: attachment.protectedWorkspacePath,
                 expectedAttachIdentity: attachment.expectedAttachIdentity,
                 presentationStyle: presentationStyle,
+                passthroughMode: passthroughModeProvider().supported(by: attachment.tmuxVersion),
                 launchMode: attachment.launchMode,
                 initialCommand: attachment.initialCommand,
                 ignoresClientSize: attachment.ignoresClientSize,
@@ -1282,6 +1286,7 @@ final class NativeTmuxSessionCoordinator {
         }
         var target = target
         target.expectedClient = client
+        target.passthroughMode = passthroughModeProvider()
         paneSplitRequests[handle.id, default: []].append(PaneSplitRequest(
             shortcut: shortcut,
             target: target,

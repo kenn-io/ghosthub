@@ -1255,6 +1255,7 @@ final class WorkspaceSceneModel: ObservableObject {
                     SettingsStore.shared.terminalAppearancePreferences
                         .appliesThemeToTmuxSessions
                 },
+                tmuxPassthroughModeProvider: { SettingsStore.shared.tmuxPassthroughMode },
                 tmuxSessionActivityController:
                 boot.tmuxSessionActivityController,
                 localHostID: boot.localHostID,
@@ -1310,6 +1311,7 @@ final class WorkspaceSceneModel: ObservableObject {
         @escaping (UInt?) -> TmuxPresentationStyle? = { _ in nil },
         appliesTmuxPresentationStyleToExistingSessionsProvider:
         @escaping () -> Bool = { false },
+        tmuxPassthroughModeProvider: @escaping () -> TmuxPassthroughMode = { .inherit },
         activeDisplayCount: @escaping @Sendable () -> Int = {
             DisplayAvailability.activeCount()
         },
@@ -1933,6 +1935,7 @@ final class WorkspaceSceneModel: ObservableObject {
                     info: info
                 )
             },
+            passthroughModeProvider: tmuxPassthroughModeProvider,
             paneSplitter: nativeTmuxPaneSplitter
         )
         nativeTmuxSessionCoordinatorBacking?.onStateChanged = {

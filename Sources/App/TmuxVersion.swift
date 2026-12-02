@@ -1,4 +1,13 @@
 import Foundation
+import GhosthubWorkspace
+
+extension TmuxPassthroughMode {
+    /// tmux 3.3 introduced the pane option and 3.4 added its all value.
+    func supported(by version: TmuxVersion) -> Self {
+        let minimum = TmuxVersion(major: 3, minor: self == .all ? 4 : 3)
+        return version >= minimum ? self : .inherit
+    }
+}
 
 struct TmuxVersion: Comparable, Equatable, Sendable {
     static let minimumSupported = Self(major: 3, minor: 2)
