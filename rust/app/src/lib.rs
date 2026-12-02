@@ -117,7 +117,11 @@ fn workspace_for(
                 configured.tmux_binary(),
                 configured.socket_directory().map(str::to_owned),
             )
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| error.to_string())?
+            .with_route_options(host::SshRouteOptions::new(
+                Some(configured.compression()),
+                configured.forward_agent(),
+            ));
             let spec = match (&controller, &ssh) {
                 (Ok(Some(controller)), Ok(ssh)) => {
                     RemoteHostSpec::available(remote, controller.clone(), ssh.clone())
@@ -387,6 +391,7 @@ mod tests {
                     port: "2222".to_owned(),
                     tmux_binary: String::new(),
                     socket_directory: String::new(),
+                    ..workspace::SshHostDraft::default()
                 },
             )
             .expect("save SSH host without WSL");

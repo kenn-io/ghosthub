@@ -88,10 +88,7 @@ impl<R: CommandRunner + Clone> RemoteTmuxHost<R> {
             .lease()
             .ensure_live()
             .map_err(|e| RemoteTmuxError::ssh(&e))?;
-        let route =
-            crate::KwtSshResolver::with_command(self.controller.clone(), self.runner.clone())
-                .resolve(self.config.target(), cancellation)
-                .map_err(|e| RemoteTmuxError::ssh(&e))?;
+        let route = self.resolve_route(cancellation)?;
         if route.route_identity() != snapshot.route_identity() {
             return Err(RemoteTmuxError::new(
                 DiagnosticKind::Transport,
