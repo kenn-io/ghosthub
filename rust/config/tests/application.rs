@@ -154,7 +154,9 @@ fn ssh_hosts_round_trip_through_the_application_config() {
         "/opt/homebrew/bin/tmux",
         Some("/run/user/501/tmux".to_owned()),
     )
-    .expect("valid SSH host");
+    .expect("valid SSH host")
+    .with_forward_agent(Some(true))
+    .with_compression(false);
 
     config
         .replace_ssh_hosts(&roots, vec![host])
@@ -169,6 +171,8 @@ fn ssh_hosts_round_trip_through_the_application_config() {
     assert_eq!(loaded.port(), Some(2222));
     assert_eq!(loaded.tmux_binary(), "/opt/homebrew/bin/tmux");
     assert_eq!(loaded.socket_directory(), Some("/run/user/501/tmux"));
+    assert_eq!(loaded.forward_agent(), Some(true));
+    assert!(!loaded.compression());
     fs::remove_dir_all(root).expect("remove temporary config root");
 }
 
@@ -184,6 +188,8 @@ fn ssh_hosts_discover_tmux_automatically_by_default() {
     .expect("parse automatic SSH host");
 
     assert_eq!(parsed.ssh_hosts()[0].tmux_binary(), "");
+    assert_eq!(parsed.ssh_hosts()[0].forward_agent(), None);
+    assert!(parsed.ssh_hosts()[0].compression());
 
     let explicit = ApplicationConfig::from_toml(
         r#"
@@ -191,11 +197,15 @@ fn ssh_hosts_discover_tmux_automatically_by_default() {
             name = "Studio"
             hostname = "studio.example"
             tmux-binary = "/usr/bin/tmux"
+            forward-agent = false
+            compression = false
         "#,
     )
     .expect("parse explicit Linux path");
 
     assert_eq!(explicit.ssh_hosts()[0].tmux_binary(), "/usr/bin/tmux");
+    assert_eq!(explicit.ssh_hosts()[0].forward_agent(), Some(false));
+    assert!(!explicit.ssh_hosts()[0].compression());
 }
 
 #[test]

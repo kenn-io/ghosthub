@@ -100,6 +100,8 @@ pub struct SshHostSettings {
     port: Option<u16>,
     tmux_binary: String,
     socket_directory: Option<String>,
+    forward_agent: Option<bool>,
+    compression: bool,
 }
 
 impl SshHostSettings {
@@ -125,9 +127,23 @@ impl SshHostSettings {
             port,
             tmux_binary: tmux_binary.trim().to_owned(),
             socket_directory,
+            forward_agent: None,
+            compression: true,
         };
         host.validate("ssh-host")?;
         Ok(host)
+    }
+
+    #[must_use]
+    pub const fn with_forward_agent(mut self, forward_agent: Option<bool>) -> Self {
+        self.forward_agent = forward_agent;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_compression(mut self, compression: bool) -> Self {
+        self.compression = compression;
+        self
     }
 
     fn validate(&self, prefix: &str) -> Result<(), ConfigError> {
@@ -185,6 +201,16 @@ impl SshHostSettings {
     #[must_use]
     pub fn socket_directory(&self) -> Option<&str> {
         self.socket_directory.as_deref()
+    }
+
+    #[must_use]
+    pub const fn forward_agent(&self) -> Option<bool> {
+        self.forward_agent
+    }
+
+    #[must_use]
+    pub const fn compression(&self) -> bool {
+        self.compression
     }
 }
 
@@ -457,6 +483,8 @@ struct SshHostFile {
     port: Option<u16>,
     tmux_binary: Option<String>,
     socket_directory: Option<String>,
+    forward_agent: Option<bool>,
+    compression: Option<bool>,
 }
 
 impl TryFrom<ConfigFile> for ApplicationConfig {
@@ -495,6 +523,8 @@ impl TryFrom<ConfigFile> for ApplicationConfig {
                         .trim()
                         .to_owned(),
                     socket_directory: host.socket_directory,
+                    forward_agent: host.forward_agent,
+                    compression: host.compression.unwrap_or(true),
                 };
                 host.validate(&format!("ssh-host[{index}]"))?;
                 Ok(host)
@@ -615,6 +645,8 @@ impl From<&ApplicationConfig> for ConfigFile {
                     port: host.port,
                     tmux_binary: (!host.tmux_binary.is_empty()).then(|| host.tmux_binary.clone()),
                     socket_directory: host.socket_directory.clone(),
+                    forward_agent: host.forward_agent,
+                    compression: Some(host.compression),
                 })
                 .collect(),
         }

@@ -694,6 +694,9 @@ from source; not yet packaged as public releases).
 
 ### Added
 
+- Configure per-host **Agent forwarding** (**SSH configuration**, **On**, or
+  **Off**) and **SSH compression** (on by default) under **Settings → Hosts**
+  in the Rust app, applied across SSH route resolution, leases, and Rex lanes.
 - Embedded build version, commit, channel, and target identity in the Rust app,
   visible under **Settings → About**, with non-blocking update checks and
   SHA-256 verified downloads (launching the Windows MSI upgrade directly or
@@ -712,6 +715,9 @@ from source; not yet packaged as public releases).
 
 ### Fixed
 
+- SSH route resolution in the Rust app now decodes per-target `forward_agent`
+  fields emitted by kwt when OpenSSH configuration enables `ForwardAgent`,
+  instead of rejecting the route snapshot.
 - KWT project and directory inventory in the Rust app now decodes `config_trust`
   and `path_issue` fields emitted by the pinned kwt helper instead of failing
   inventory parsing on hosts with a `.kwt.toml` or missing project path.

@@ -271,6 +271,32 @@ impl fmt::Debug for SshExecutionProjection {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct SshRouteOptions {
+    compression: Option<bool>,
+    forward_agent: Option<bool>,
+}
+
+impl SshRouteOptions {
+    #[must_use]
+    pub const fn new(compression: Option<bool>, forward_agent: Option<bool>) -> Self {
+        Self {
+            compression,
+            forward_agent,
+        }
+    }
+
+    #[must_use]
+    pub const fn compression(self) -> Option<bool> {
+        self.compression
+    }
+
+    #[must_use]
+    pub const fn forward_agent(self) -> Option<bool> {
+        self.forward_agent
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct SshResolvedTarget {
@@ -279,6 +305,8 @@ pub struct SshResolvedTarget {
     display_target: String,
     host_key_alias: Option<String>,
     strict_host_key_checking: Option<String>,
+    #[serde(default)]
+    forward_agent: Option<bool>,
     projection: SshExecutionProjection,
 }
 
@@ -296,6 +324,11 @@ impl SshResolvedTarget {
     #[must_use]
     pub fn display_target(&self) -> &str {
         &self.display_target
+    }
+
+    #[must_use]
+    pub const fn forward_agent(&self) -> Option<bool> {
+        self.forward_agent
     }
 
     #[must_use]
@@ -321,6 +354,10 @@ impl SshResolvedTarget {
 #[serde(deny_unknown_fields)]
 pub struct SshRouteSnapshot {
     logical_target: SshTarget,
+    #[serde(default)]
+    compression: Option<bool>,
+    #[serde(default)]
+    forward_agent: Option<bool>,
     targets: Vec<SshResolvedTarget>,
     route_identity: String,
     projection_policy: String,
@@ -335,15 +372,41 @@ impl SshRouteSnapshot {
     /// Returns an error for schema drift, unsupported projection policy, or a
     /// snapshot that does not describe the requested logical target.
     pub fn parse(bytes: &[u8], requested: &SshTarget) -> Result<Self, SshError> {
+        Self::parse_with_options(bytes, requested, SshRouteOptions::default())
+    }
+
+    /// Decode and validate KWT's native-consumer route contract for explicit
+    /// per-host SSH route overrides.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for schema drift, unsupported projection policy,
+    /// mismatched route overrides, or a snapshot that does not describe the
+    /// requested logical target.
+    pub fn parse_with_options(
+        bytes: &[u8],
+        requested: &SshTarget,
+        options: SshRouteOptions,
+    ) -> Result<Self, SshError> {
         let snapshot: Self = serde_json::from_slice(bytes)
             .map_err(|error| SshError::malformed(format!("decode SSH route: {error}")))?;
-        snapshot.validate(requested)?;
+        snapshot.validate(requested, options)?;
         Ok(snapshot)
     }
 
     #[must_use]
     pub const fn logical_target(&self) -> &SshTarget {
         &self.logical_target
+    }
+
+    #[must_use]
+    pub const fn compression(&self) -> Option<bool> {
+        self.compression
+    }
+
+    #[must_use]
+    pub const fn forward_agent(&self) -> Option<bool> {
+        self.forward_agent
     }
 
     #[must_use]
@@ -361,12 +424,22 @@ impl SshRouteSnapshot {
         &self.projection_policy
     }
 
-    fn validate(&self, requested: &SshTarget) -> Result<(), SshError> {
+    fn validate(&self, requested: &SshTarget, options: SshRouteOptions) -> Result<(), SshError> {
         requested.validate()?;
         self.logical_target.validate()?;
         if &self.logical_target != requested {
             return Err(SshError::malformed(
                 "SSH route logical target does not match the request",
+            ));
+        }
+        if self.compression != options.compression {
+            return Err(SshError::malformed(
+                "SSH route compression setting does not match the request",
+            ));
+        }
+        if self.forward_agent != options.forward_agent {
+            return Err(SshError::malformed(
+                "SSH route agent-forwarding setting does not match the request",
             ));
         }
         if self.projection_policy != PROJECTION_POLICY_V2 {
@@ -400,6 +473,8 @@ impl fmt::Debug for SshRouteSnapshot {
         formatter
             .debug_struct("SshRouteSnapshot")
             .field("logical_target", &self.logical_target)
+            .field("compression", &self.compression)
+            .field("forward_agent", &self.forward_agent)
             .field("targets", &self.targets)
             .field("route_identity", &self.route_identity)
             .field("projection_policy", &self.projection_policy)
@@ -438,8 +513,25 @@ impl<R: CommandRunner> KwtSshResolver<R> {
         target: &SshTarget,
         cancellation: &CancellationToken,
     ) -> Result<SshRouteSnapshot, SshError> {
+        self.resolve_with_options(target, SshRouteOptions::default(), cancellation)
+    }
+
+    /// Resolve one logical target with explicit per-host SSH route options
+    /// without connecting or prompting.
+    ///
+    /// # Errors
+    ///
+    /// Returns a classified KWT command or route-contract failure.
+    pub fn resolve_with_options(
+        &self,
+        target: &SshTarget,
+        options: SshRouteOptions,
+        cancellation: &CancellationToken,
+    ) -> Result<SshRouteSnapshot, SshError> {
         target.validate()?;
-        let args = self.command.with_arguments(resolve_arguments(target));
+        let args = self
+            .command
+            .with_arguments(resolve_arguments(target, options));
         let output = self
             .runner
             .run_with_env(
@@ -457,12 +549,24 @@ impl<R: CommandRunner> KwtSshResolver<R> {
                 "resolve SSH route",
             ));
         }
-        SshRouteSnapshot::parse(&output.stdout, target)
+        SshRouteSnapshot::parse_with_options(&output.stdout, target, options)
     }
 }
 
-fn resolve_arguments(target: &SshTarget) -> Vec<OsString> {
+fn resolve_arguments(target: &SshTarget, options: SshRouteOptions) -> Vec<OsString> {
     let mut args = vec!["ssh".into(), "resolve".into(), "--json".into()];
+    if let Some(compression) = options.compression() {
+        args.extend([
+            "--compression".into(),
+            if compression { "yes" } else { "no" }.into(),
+        ]);
+    }
+    if let Some(forward_agent) = options.forward_agent() {
+        args.extend([
+            "--forward-agent".into(),
+            if forward_agent { "yes" } else { "no" }.into(),
+        ]);
+    }
     if let Some(user) = target.user() {
         args.extend(["--user".into(), user.into()]);
     }
@@ -1321,6 +1425,18 @@ fn lease_arguments(route: &SshRouteSnapshot, connection: u8) -> Vec<OsString> {
     ];
     if connection != 0 {
         args.extend(["--connection".into(), connection.to_string().into()]);
+    }
+    if let Some(compression) = route.compression() {
+        args.extend([
+            "--compression".into(),
+            if compression { "yes" } else { "no" }.into(),
+        ]);
+    }
+    if let Some(forward_agent) = route.forward_agent() {
+        args.extend([
+            "--forward-agent".into(),
+            if forward_agent { "yes" } else { "no" }.into(),
+        ]);
     }
     if let Some(user) = route.logical_target().user() {
         args.extend(["--user".into(), user.into()]);
@@ -2364,6 +2480,140 @@ mod tests {
             ]
             .map(OsString::from)
         );
+    }
+
+    #[test]
+    fn route_options_flow_into_resolve_and_lease_arguments() {
+        let target = SshTarget::new("final.example", Some("deploy".to_owned()), Some(2200))
+            .expect("valid target");
+        let options = SshRouteOptions::new(Some(false), Some(true));
+        assert_eq!(
+            resolve_arguments(&target, options),
+            [
+                "ssh",
+                "resolve",
+                "--json",
+                "--compression",
+                "no",
+                "--forward-agent",
+                "yes",
+                "--user",
+                "deploy",
+                "--port",
+                "2200",
+                "--",
+                "final.example",
+            ]
+            .map(OsString::from)
+        );
+
+        let route_with_options_json = br#"{
+          "logical_target":{"hostname":"final.example","user":"deploy","port":2200},
+          "compression":false,
+          "forward_agent":true,
+          "targets":[
+            {
+              "logical_target":{"hostname":"final.example","user":"deploy","port":2200},
+              "effective_target":{"hostname":"final.example","user":"deploy","port":2200},
+              "display_target":"deploy@final.example:2200",
+              "forward_agent":true,
+              "projection":{"arguments":["-o","Compression=no","-o","ForwardAgent=yes"],"private_config":[]}
+            }
+          ],
+          "route_identity":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "projection_policy":"kwt.openssh.projection.v2",
+          "observed_at":"2026-08-15T12:00:00Z"
+        }"#;
+        let parsed =
+            SshRouteSnapshot::parse_with_options(route_with_options_json, &target, options)
+                .expect("route snapshot with matching overrides");
+        assert_eq!(parsed.compression(), Some(false));
+        assert_eq!(parsed.forward_agent(), Some(true));
+        assert_eq!(parsed.targets()[0].forward_agent(), Some(true));
+        assert_eq!(
+            lease_arguments(&parsed, 0),
+            [
+                "ssh",
+                "lease",
+                "--json",
+                "--route-identity",
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "--projection-policy",
+                "kwt.openssh.projection.v2",
+                "--host-key-policy",
+                "review",
+                "--compression",
+                "no",
+                "--forward-agent",
+                "yes",
+                "--user",
+                "deploy",
+                "--port",
+                "2200",
+                "--",
+                "final.example",
+            ]
+            .map(OsString::from)
+        );
+    }
+
+    #[test]
+    fn route_snapshot_rejects_mismatched_options_and_decodes_target_forward_agent() {
+        let target = SshTarget::new("final.example", Some("deploy".to_owned()), Some(2200))
+            .expect("valid target");
+        let route_with_options_json = br#"{
+          "logical_target":{"hostname":"final.example","user":"deploy","port":2200},
+          "compression":false,
+          "forward_agent":true,
+          "targets":[
+            {
+              "logical_target":{"hostname":"final.example","user":"deploy","port":2200},
+              "effective_target":{"hostname":"final.example","user":"deploy","port":2200},
+              "display_target":"deploy@final.example:2200",
+              "forward_agent":true,
+              "projection":{"arguments":["-o","Compression=no","-o","ForwardAgent=yes"],"private_config":[]}
+            }
+          ],
+          "route_identity":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "projection_policy":"kwt.openssh.projection.v2",
+          "observed_at":"2026-08-15T12:00:00Z"
+        }"#;
+        let wrong_compression = SshRouteSnapshot::parse_with_options(
+            route_with_options_json,
+            &target,
+            SshRouteOptions::new(Some(true), Some(true)),
+        )
+        .expect_err("mismatched compression must fail");
+        assert_eq!(wrong_compression.kind(), DiagnosticKind::MalformedOutput);
+
+        let wrong_forward_agent = SshRouteSnapshot::parse_with_options(
+            route_with_options_json,
+            &target,
+            SshRouteOptions::new(Some(false), Some(false)),
+        )
+        .expect_err("mismatched agent forwarding must fail");
+        assert_eq!(wrong_forward_agent.kind(), DiagnosticKind::MalformedOutput);
+
+        // Without CLI overrides, a target-level forward_agent from ~/.ssh/config must still decode.
+        let ssh_config_forward_agent_json = br#"{
+          "logical_target":{"hostname":"final.example","user":"deploy","port":2200},
+          "targets":[
+            {
+              "logical_target":{"hostname":"final.example","user":"deploy","port":2200},
+              "effective_target":{"hostname":"final.example","user":"deploy","port":2200},
+              "display_target":"deploy@final.example:2200",
+              "forward_agent":true,
+              "projection":{"arguments":["-o","ForwardAgent=yes"],"private_config":[]}
+            }
+          ],
+          "route_identity":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "projection_policy":"kwt.openssh.projection.v2",
+          "observed_at":"2026-08-15T12:00:00Z"
+        }"#;
+        let from_ssh_config = SshRouteSnapshot::parse(ssh_config_forward_agent_json, &target)
+            .expect("target-level forward_agent from OpenSSH config must decode");
+        assert_eq!(from_ssh_config.forward_agent(), None);
+        assert_eq!(from_ssh_config.targets()[0].forward_agent(), Some(true));
     }
 
     #[test]

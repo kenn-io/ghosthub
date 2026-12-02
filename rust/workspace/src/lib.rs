@@ -1366,7 +1366,7 @@ pub struct ClipboardRead {
     worker_generation: u64,
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SshHostDraft {
     pub name: String,
     pub hostname: String,
@@ -1374,6 +1374,23 @@ pub struct SshHostDraft {
     pub port: String,
     pub tmux_binary: String,
     pub socket_directory: String,
+    pub forward_agent: Option<bool>,
+    pub compression: bool,
+}
+
+impl Default for SshHostDraft {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            hostname: String::new(),
+            user: String::new(),
+            port: String::new(),
+            tmux_binary: String::new(),
+            socket_directory: String::new(),
+            forward_agent: None,
+            compression: true,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -1405,6 +1422,8 @@ impl From<&SshHostSettings> for SshHostDraft {
                 .map_or_else(String::new, |port| port.to_string()),
             tmux_binary: host.tmux_binary().to_owned(),
             socket_directory: host.socket_directory().unwrap_or_default().to_owned(),
+            forward_agent: host.forward_agent(),
+            compression: host.compression(),
         }
     }
 }
@@ -4142,12 +4161,19 @@ fn remote_config(settings: &SshHostSettings) -> Result<RemoteTmuxConfig, Workspa
         settings.tmux_binary(),
         settings.socket_directory().map(str::to_owned),
     )
+    .map(|config| {
+        config.with_route_options(host::SshRouteOptions::new(
+            Some(settings.compression()),
+            settings.forward_agent(),
+        ))
+    })
     .map_err(|error| WorkspaceError::new(error.to_string()))
 }
 
 fn remote_connection_matches(left: &RemoteTmuxConfig, right: &RemoteTmuxConfig) -> bool {
     left.id() == right.id()
         && left.target() == right.target()
+        && left.route_options() == right.route_options()
         && left.tmux_binary() == right.tmux_binary()
         && left.socket_directory() == right.socket_directory()
 }
@@ -4833,7 +4859,9 @@ impl Workspace {
             draft.tmux_binary.trim(),
             optional_trimmed(&draft.socket_directory),
         )
-        .map_err(|error| WorkspaceError::new(error.to_string()))?;
+        .map_err(|error| WorkspaceError::new(error.to_string()))?
+        .with_forward_agent(draft.forward_agent)
+        .with_compression(draft.compression);
         let id = host.id();
         let ssh_kwt_home = {
             let mut settings = self

@@ -45,8 +45,8 @@ pub use remote::{
 pub use ssh::{
     KwtSshExecutable, KwtSshLeaseClient, KwtSshResolver, SshError, SshExecutionProjection,
     SshHostKeyDetails, SshLease, SshLeaseEvent, SshLeaseMode, SshLeasePrompt, SshLeaseResult,
-    SshPromptDetails, SshPromptKind, SshResolvedTarget, SshRouteSnapshot, SshTarget,
-    mux_session_refused,
+    SshPromptDetails, SshPromptKind, SshResolvedTarget, SshRouteOptions, SshRouteSnapshot,
+    SshTarget, mux_session_refused,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]

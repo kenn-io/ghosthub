@@ -8553,7 +8553,8 @@ fn display_only_ssh_host_edits_preserve_runtime_and_selection() {
         "",
         None,
     )
-    .expect("valid remote host");
+    .expect("valid remote host")
+    .with_route_options(host::SshRouteOptions::new(Some(true), None));
     let workspace = Workspace::preview(WorkspaceSnapshot::shell(
         Appearance::default(),
         vec![HostItem::ssh(
@@ -8634,6 +8635,104 @@ fn display_only_ssh_host_edits_preserve_runtime_and_selection() {
     assert_eq!(snapshot.hosts()[0].name(), "Build Mac");
     assert_eq!(snapshot.hosts()[0].connection(), HostConnectionState::Ready);
     assert_eq!(snapshot.hosts()[0].sessions()[0].name(), "work");
+}
+
+#[test]
+fn ssh_route_option_edits_rebuild_runtime_instead_of_reusing_old_lease() {
+    let config = RemoteTmuxConfig::new(
+        "ssh:deploy@studio.example:22",
+        "Studio",
+        SshTarget::new("studio.example", Some("deploy".to_owned()), Some(22))
+            .expect("valid target"),
+        "",
+        None,
+    )
+    .expect("valid remote host")
+    .with_route_options(host::SshRouteOptions::new(Some(true), None));
+    let workspace = Workspace::preview(WorkspaceSnapshot::shell(
+        Appearance::default(),
+        vec![HostItem::ssh(
+            config.id(),
+            config.name(),
+            config.endpoint(),
+            HostConnectionState::Ready,
+            vec![SessionItem::new("work", 0)],
+            None,
+        )],
+    ));
+    let cancellation = CancellationToken::new();
+    workspace
+        .scene
+        .runtime
+        .remote_hosts
+        .lock()
+        .expect("remote hosts")
+        .insert(
+            config.id().to_owned(),
+            RemoteEntry {
+                reconnect: remote_recovery::retry::Retry::default(),
+                kwt: remote_kwt::State::default(),
+                rex_refresh: None,
+                config: config.clone(),
+                native_host: None,
+                context: None,
+                cancellation: Some(cancellation.clone()),
+                constructive_cancellation: None,
+                attachment_attempts: Vec::new(),
+                renames: Vec::new(),
+                session_recoveries: Vec::new(),
+                generation: 7,
+            },
+        );
+    let edited = SshHostSettings::new(
+        "Studio",
+        "studio.example",
+        Some("deploy".to_owned()),
+        Some(22),
+        "",
+        None,
+    )
+    .expect("valid settings")
+    .with_forward_agent(Some(true))
+    .with_compression(false);
+
+    let navigation = lock_live_navigation(&workspace.scene).expect("scene is live");
+    workspace
+        .publish_saved_ssh_host(
+            &navigation,
+            Some(config.id()),
+            &edited,
+            &std::env::temp_dir(),
+        )
+        .expect("publish route option edit");
+    drop(navigation);
+
+    assert!(
+        cancellation.is_cancelled(),
+        "changing SSH route options must tear down the previous runtime"
+    );
+    assert!(
+        workspace
+            .scene
+            .runtime
+            .remote_hosts
+            .lock()
+            .expect("remote hosts")
+            .is_empty(),
+        "preview runtime must drop the old entry instead of preserving its lease"
+    );
+    assert_eq!(
+        remote_config(&edited)
+            .expect("remote config")
+            .route_options(),
+        host::SshRouteOptions::new(Some(false), Some(true))
+    );
+    let snapshot = workspace.snapshot();
+    assert_eq!(snapshot.selected_host(), Some(config.id()));
+    assert_eq!(
+        snapshot.hosts()[0].connection(),
+        HostConnectionState::Unavailable
+    );
 }
 
 #[test]
@@ -13343,6 +13442,7 @@ fn settings_mutations_refuse_a_closed_scene() {
                 port: String::new(),
                 tmux_binary: "tmux".to_owned(),
                 socket_directory: String::new(),
+                ..SshHostDraft::default()
             },
         )
         .expect_err("a closed scene saves no SSH host");

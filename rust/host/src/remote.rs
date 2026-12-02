@@ -96,6 +96,7 @@ pub struct RemoteTmuxConfig {
     id: String,
     name: String,
     target: SshTarget,
+    route_options: crate::SshRouteOptions,
     tmux_binary: String,
     socket_directory: Option<String>,
     kwt_bundles: Vec<(RemoteKwtTarget, crate::KwtBundle)>,
@@ -118,6 +119,7 @@ impl RemoteTmuxConfig {
             id: id.into(),
             name: name.into(),
             target,
+            route_options: crate::SshRouteOptions::default(),
             tmux_binary: tmux_binary.into(),
             socket_directory,
             kwt_bundles: Vec::new(),
@@ -131,6 +133,17 @@ impl RemoteTmuxConfig {
             require_absolute("remote tmux socket directory", path)?;
         }
         Ok(config)
+    }
+
+    #[must_use]
+    pub const fn with_route_options(mut self, options: crate::SshRouteOptions) -> Self {
+        self.route_options = options;
+        self
+    }
+
+    #[must_use]
+    pub const fn route_options(&self) -> crate::SshRouteOptions {
+        self.route_options
     }
 
     #[must_use]
@@ -185,6 +198,7 @@ impl Default for RemoteTmuxConfig {
             id: "ssh:example".to_owned(),
             name: "Remote host".to_owned(),
             target: SshTarget::new("example.invalid", None, None).expect("static SSH target"),
+            route_options: crate::SshRouteOptions::default(),
             tmux_binary: String::new(),
             socket_directory: None,
             kwt_bundles: Vec::new(),
@@ -478,7 +492,11 @@ impl<R: CommandRunner + Clone> RemoteTmuxHost<R> {
         cancellation: &CancellationToken,
     ) -> Result<crate::SshRouteSnapshot, RemoteTmuxError> {
         KwtSshResolver::with_command(self.controller.clone(), self.runner.clone())
-            .resolve(self.config.target(), cancellation)
+            .resolve_with_options(
+                self.config.target(),
+                self.config.route_options(),
+                cancellation,
+            )
             .map_err(|error| RemoteTmuxError::ssh(&error))
     }
 

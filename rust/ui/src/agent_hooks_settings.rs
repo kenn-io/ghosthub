@@ -47,6 +47,39 @@ enum Action {
     Install,
 }
 
+fn should_tab_to_agent_hooks(dialog: &SettingsDialog, reverse: bool) -> bool {
+    if reverse && dialog.sidebar_focus == Some(SettingsPane::Appearance) {
+        return true;
+    }
+    if dialog.host_editor.is_none() {
+        dialog.selected_host_id.is_some()
+            && (dialog.sidebar_focus.is_none()
+                || (!reverse && dialog.sidebar_focus == Some(SettingsPane::About)))
+    } else {
+        dialog.sidebar_focus.is_none()
+            && !reverse
+            && dialog
+                .host_editor
+                .as_ref()
+                .is_some_and(|editor| editor.field == SshField::Compression)
+    }
+}
+
+fn leave_agent_hooks(dialog: &mut SettingsDialog, reverse: bool) {
+    dialog.sidebar_focus = if reverse && dialog.host_editor.is_some() {
+        None
+    } else {
+        Some(if reverse {
+            SettingsPane::About
+        } else {
+            SettingsPane::Appearance
+        })
+    };
+    if let Some(editor) = &mut dialog.host_editor {
+        editor.field = SshField::Compression;
+    }
+}
+
 impl RootView {
     fn hook_host(&self) -> Option<workspace::HostItem> {
         let dialog = self.settings_dialog.as_ref()?;
@@ -192,23 +225,10 @@ impl RootView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let enter_hooks = self.settings_dialog.as_ref().is_some_and(|dialog| {
-            if reverse && dialog.sidebar_focus == Some(SettingsPane::Appearance) {
-                return true;
-            }
-            if dialog.host_editor.is_none() {
-                dialog.selected_host_id.is_some()
-                    && (dialog.sidebar_focus.is_none()
-                        || (!reverse && dialog.sidebar_focus == Some(SettingsPane::About)))
-            } else {
-                dialog.sidebar_focus.is_none()
-                    && !reverse
-                    && dialog
-                        .host_editor
-                        .as_ref()
-                        .is_some_and(|editor| editor.field == SshField::SocketDirectory)
-            }
-        });
+        let enter_hooks = self
+            .settings_dialog
+            .as_ref()
+            .is_some_and(|dialog| should_tab_to_agent_hooks(dialog, reverse));
         enter_hooks && self.focus_agent_hooks(reverse, window, cx)
     }
 
@@ -266,18 +286,7 @@ impl RootView {
             "tab" => {
                 let reverse = event.keystroke.modifiers.shift;
                 if (reverse && focus == 0) || (!reverse && focus + 1 >= count) {
-                    dialog.sidebar_focus = if reverse && dialog.host_editor.is_some() {
-                        None
-                    } else {
-                        Some(if reverse {
-                            SettingsPane::About
-                        } else {
-                            SettingsPane::Appearance
-                        })
-                    };
-                    if let Some(editor) = &mut dialog.host_editor {
-                        editor.field = SshField::SocketDirectory;
-                    }
+                    leave_agent_hooks(dialog, reverse);
                     if reverse && dialog.host_editor.is_some() {
                         self.host_settings_scroll
                             .set_offset(gpui::point(px(0.0), px(0.0)));
@@ -508,5 +517,69 @@ mod tests {
         panel.finish(13, Err("Could not read hooks".to_owned()));
         assert_eq!(panel.error.as_deref(), Some("Could not read hooks"));
         assert!(panel.statuses[0].current);
+    }
+
+    #[test]
+    fn agent_hooks_tab_navigation_traverses_forward_agent_and_compression() {
+        let mut dialog = SettingsDialog::new(
+            &[],
+            super::super::AppearanceSettingsDraft {
+                theme: super::super::TerminalTheme::ClearDark,
+                font_family: "Cascadia Mono".into(),
+                font_size: "14".into(),
+                background: "#212734".into(),
+                foreground: "#e6e6e6".into(),
+            },
+            super::super::TerminalSettingsDraft {
+                cursor_style: super::super::CursorStyle::Bar,
+                allow_shell_integration_cursor: false,
+                hide_mouse_while_typing: true,
+                copy_on_select: false,
+                allow_remote_clipboard_write: true,
+            },
+            Vec::new(),
+        );
+        dialog.pane = SettingsPane::Hosts;
+        dialog.sidebar_focus = None;
+        dialog.selected_host_id = Some("ssh:@studio.example:".to_owned());
+        dialog.host_editor = Some(super::super::SshHostEditor {
+            original_id: Some("ssh:@studio.example:".to_owned()),
+            draft: workspace::SshHostDraft::default(),
+            field: SshField::SocketDirectory,
+            error: None,
+        });
+
+        // Forward Tab from SocketDirectory visits ForwardAgent, then Compression, before hooks.
+        assert!(!should_tab_to_agent_hooks(&dialog, false));
+        super::super::advance_settings_focus(&mut dialog, false, 1);
+        assert_eq!(
+            dialog.host_editor.as_ref().map(|editor| editor.field),
+            Some(SshField::ForwardAgent)
+        );
+        assert!(!should_tab_to_agent_hooks(&dialog, false));
+        super::super::advance_settings_focus(&mut dialog, false, 1);
+        assert_eq!(
+            dialog.host_editor.as_ref().map(|editor| editor.field),
+            Some(SshField::Compression)
+        );
+        assert!(should_tab_to_agent_hooks(&dialog, false));
+
+        // Shift+Tab from Agent Hooks returns to Compression, then ForwardAgent, then SocketDirectory.
+        leave_agent_hooks(&mut dialog, true);
+        assert_eq!(dialog.sidebar_focus, None);
+        assert_eq!(
+            dialog.host_editor.as_ref().map(|editor| editor.field),
+            Some(SshField::Compression)
+        );
+        super::super::advance_settings_focus(&mut dialog, true, 1);
+        assert_eq!(
+            dialog.host_editor.as_ref().map(|editor| editor.field),
+            Some(SshField::ForwardAgent)
+        );
+        super::super::advance_settings_focus(&mut dialog, true, 1);
+        assert_eq!(
+            dialog.host_editor.as_ref().map(|editor| editor.field),
+            Some(SshField::SocketDirectory)
+        );
     }
 }

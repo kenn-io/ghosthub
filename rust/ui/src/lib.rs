@@ -474,18 +474,22 @@ enum SshField {
     Port,
     TmuxBinary,
     SocketDirectory,
+    ForwardAgent,
+    Compression,
 }
 
 impl SshField {
     const fn adjacent(self, backwards: bool) -> Self {
         if backwards {
             match self {
-                Self::Name => Self::SocketDirectory,
+                Self::Name => Self::Compression,
                 Self::Hostname => Self::Name,
                 Self::User => Self::Hostname,
                 Self::Port => Self::User,
                 Self::TmuxBinary => Self::Port,
                 Self::SocketDirectory => Self::TmuxBinary,
+                Self::ForwardAgent => Self::SocketDirectory,
+                Self::Compression => Self::ForwardAgent,
             }
         } else {
             match self {
@@ -494,9 +498,19 @@ impl SshField {
                 Self::User => Self::Port,
                 Self::Port => Self::TmuxBinary,
                 Self::TmuxBinary => Self::SocketDirectory,
-                Self::SocketDirectory => Self::Name,
+                Self::SocketDirectory => Self::ForwardAgent,
+                Self::ForwardAgent => Self::Compression,
+                Self::Compression => Self::Name,
             }
         }
+    }
+}
+
+const fn cycle_ssh_forward_agent(current: Option<bool>, reverse: bool) -> Option<bool> {
+    match (current, reverse) {
+        (None, false) | (Some(false), true) => Some(true),
+        (Some(true), false) | (None, true) => Some(false),
+        (Some(false), false) | (Some(true), true) => None,
     }
 }
 
@@ -785,7 +799,7 @@ fn focus_settings_detail(dialog: &mut SettingsDialog, reverse: bool, about_actio
                 return false;
             };
             editor.field = if reverse {
-                SshField::SocketDirectory
+                SshField::Compression
             } else {
                 SshField::Name
             };
@@ -892,7 +906,7 @@ fn advance_settings_focus(dialog: &mut SettingsDialog, reverse: bool, about_acti
             let at_edge = if reverse {
                 editor.field == SshField::Name
             } else {
-                editor.field == SshField::SocketDirectory
+                editor.field == SshField::Compression
             };
             if at_edge {
                 dialog.sidebar_focus = edge;
@@ -942,14 +956,15 @@ struct SshPromptDialog {
     value: String,
 }
 
-fn ssh_draft_field_mut(draft: &mut SshHostDraft, field: SshField) -> &mut String {
+fn ssh_draft_field_mut(draft: &mut SshHostDraft, field: SshField) -> Option<&mut String> {
     match field {
-        SshField::Name => &mut draft.name,
-        SshField::Hostname => &mut draft.hostname,
-        SshField::User => &mut draft.user,
-        SshField::Port => &mut draft.port,
-        SshField::TmuxBinary => &mut draft.tmux_binary,
-        SshField::SocketDirectory => &mut draft.socket_directory,
+        SshField::Name => Some(&mut draft.name),
+        SshField::Hostname => Some(&mut draft.hostname),
+        SshField::User => Some(&mut draft.user),
+        SshField::Port => Some(&mut draft.port),
+        SshField::TmuxBinary => Some(&mut draft.tmux_binary),
+        SshField::SocketDirectory => Some(&mut draft.socket_directory),
+        SshField::ForwardAgent | SshField::Compression => None,
     }
 }
 
@@ -1029,14 +1044,15 @@ fn terminal_font_families(cx: &Context<RootView>, configured: &str) -> Vec<Strin
     families
 }
 
-fn ssh_draft_field(draft: &SshHostDraft, field: SshField) -> &str {
+fn ssh_draft_field(draft: &SshHostDraft, field: SshField) -> Option<&str> {
     match field {
-        SshField::Name => &draft.name,
-        SshField::Hostname => &draft.hostname,
-        SshField::User => &draft.user,
-        SshField::Port => &draft.port,
-        SshField::TmuxBinary => &draft.tmux_binary,
-        SshField::SocketDirectory => &draft.socket_directory,
+        SshField::Name => Some(&draft.name),
+        SshField::Hostname => Some(&draft.hostname),
+        SshField::User => Some(&draft.user),
+        SshField::Port => Some(&draft.port),
+        SshField::TmuxBinary => Some(&draft.tmux_binary),
+        SshField::SocketDirectory => Some(&draft.socket_directory),
+        SshField::ForwardAgent | SshField::Compression => None,
     }
 }
 
@@ -2624,18 +2640,42 @@ impl RootView {
         else {
             return;
         };
-        let value = ssh_draft_field_mut(&mut editor.draft, editor.field);
         editor.error = None;
-        if is_paste_shortcut(&event.keystroke) {
-            if !event.is_held
-                && let Some(text) = cx.read_from_clipboard().and_then(|item| item.text())
-            {
-                append_non_control_characters(value, &text, SETTINGS_FIELD_CHARACTER_LIMIT);
+        match editor.field {
+            SshField::ForwardAgent => {
+                if !event.is_held {
+                    if matches!(key.as_str(), "left" | "up") {
+                        editor.draft.forward_agent =
+                            cycle_ssh_forward_agent(editor.draft.forward_agent, true);
+                    } else if matches!(key.as_str(), "right" | "down" | "space") {
+                        editor.draft.forward_agent =
+                            cycle_ssh_forward_agent(editor.draft.forward_agent, false);
+                    }
+                }
             }
-        } else if key == "backspace" {
-            value.pop();
-        } else if let Some(text) = dialog_text(&event.keystroke) {
-            append_non_control_characters(value, text, SETTINGS_FIELD_CHARACTER_LIMIT);
+            SshField::Compression => {
+                if !event.is_held
+                    && matches!(key.as_str(), "space" | "left" | "right" | "up" | "down")
+                {
+                    editor.draft.compression = !editor.draft.compression;
+                }
+            }
+            field => {
+                let Some(value) = ssh_draft_field_mut(&mut editor.draft, field) else {
+                    return;
+                };
+                if is_paste_shortcut(&event.keystroke) {
+                    if !event.is_held
+                        && let Some(text) = cx.read_from_clipboard().and_then(|item| item.text())
+                    {
+                        append_non_control_characters(value, &text, SETTINGS_FIELD_CHARACTER_LIMIT);
+                    }
+                } else if key == "backspace" {
+                    value.pop();
+                } else if let Some(text) = dialog_text(&event.keystroke) {
+                    append_non_control_characters(value, text, SETTINGS_FIELD_CHARACTER_LIMIT);
+                }
+            }
         }
         cx.notify();
         cx.stop_propagation();
@@ -5626,11 +5666,15 @@ impl RootView {
             .filter(|dialog| dialog.sidebar_focus.is_none())
             .and_then(|dialog| dialog.host_editor.as_ref())
             .is_some_and(|editor| editor.field == field);
-        let value = ssh_draft_field(draft, field);
+        let value = ssh_draft_field(draft, field).unwrap_or_default();
         let placeholder = match field {
             SshField::Name => "Display name",
             SshField::Hostname => "Hostname or SSH alias",
-            SshField::User | SshField::Port | SshField::SocketDirectory => "Optional",
+            SshField::User
+            | SshField::Port
+            | SshField::SocketDirectory
+            | SshField::ForwardAgent
+            | SshField::Compression => "Optional",
             SshField::TmuxBinary => "Automatic",
         };
         let display = if value.is_empty() {
@@ -5675,6 +5719,165 @@ impl RootView {
                         cx.notify();
                     })),
             )
+            .into_any_element()
+    }
+
+    fn ssh_forward_agent_row(
+        &self,
+        draft: &SshHostDraft,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let keyboard_focused = self
+            .settings_dialog
+            .as_ref()
+            .filter(|dialog| dialog.sidebar_focus.is_none())
+            .and_then(|dialog| dialog.host_editor.as_ref())
+            .is_some_and(|editor| editor.field == SshField::ForwardAgent);
+        let options = [
+            ("SSH configuration", None),
+            ("On", Some(true)),
+            ("Off", Some(false)),
+        ];
+        let mut picker = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .p_1()
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(if keyboard_focused {
+                0x4a_8f_cf
+            } else {
+                0x34_3a46
+            }))
+            .bg(rgb(0x0f_1218));
+        for (index, (label, choice)) in options.into_iter().enumerate() {
+            let active = draft.forward_agent == choice;
+            picker = picker.child(
+                div()
+                    .id(("ssh-forward-agent-option", index))
+                    .px_3()
+                    .py_1()
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .text_xs()
+                    .bg(rgb(if active { 0x1d_5f9a } else { 0x0f_1218 }))
+                    .text_color(rgb(if active { 0xf4_f7fb } else { 0xa9_b0bd }))
+                    .hover(|style| style.bg(rgb(if active { 0x24_6db0 } else { 0x1d_222c })))
+                    .child(label)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if let Some(dialog) = &mut this.settings_dialog {
+                            dialog.sidebar_focus = None;
+                            if let Some(editor) = &mut dialog.host_editor {
+                                editor.field = SshField::ForwardAgent;
+                                editor.draft.forward_agent = choice;
+                                editor.error = None;
+                            }
+                        }
+                        window.focus(&this.settings_focus);
+                        cx.notify();
+                    })),
+            );
+        }
+        div()
+            .px_3()
+            .py_2()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_4()
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(if keyboard_focused {
+                0x4a_8f_cf
+            } else {
+                0x34_3a46
+            }))
+            .bg(rgb(0x11_141a))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(div().text_sm().child("Agent forwarding"))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(0x8f_96_a3))
+                            .child("Allow remote sessions to use your local SSH agent."),
+                    ),
+            )
+            .child(picker)
+            .into_any_element()
+    }
+
+    fn ssh_compression_row(
+        &self,
+        draft: &SshHostDraft,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let keyboard_focused = self
+            .settings_dialog
+            .as_ref()
+            .filter(|dialog| dialog.sidebar_focus.is_none())
+            .and_then(|dialog| dialog.host_editor.as_ref())
+            .is_some_and(|editor| editor.field == SshField::Compression);
+        let enabled = draft.compression;
+        div()
+            .id("ssh-compression-toggle")
+            .min_h(px(62.0))
+            .px_3()
+            .py_2()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_4()
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(if keyboard_focused {
+                0x4a_8f_cf
+            } else {
+                0x34_3a46
+            }))
+            .bg(rgb(0x11_141a))
+            .cursor_pointer()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(div().text_sm().child("SSH compression"))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(0x8f_96_a3))
+                            .child("Reduce network traffic on slow or congested links."),
+                    ),
+            )
+            .child(
+                div()
+                    .w(px(38.0))
+                    .h(px(22.0))
+                    .p(px(3.0))
+                    .flex()
+                    .justify_end()
+                    .when(!enabled, gpui::Styled::justify_start)
+                    .rounded_full()
+                    .bg(rgb(if enabled { 0x2b_72aa } else { 0x3a_404c }))
+                    .child(div().size(px(16.0)).rounded_full().bg(rgb(0xf1_f4f8))),
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                if let Some(dialog) = &mut this.settings_dialog {
+                    dialog.sidebar_focus = None;
+                    if let Some(editor) = &mut dialog.host_editor {
+                        editor.field = SshField::Compression;
+                        editor.draft.compression = !editor.draft.compression;
+                        editor.error = None;
+                    }
+                }
+                window.focus(&this.settings_focus);
+                cx.notify();
+            }))
             .into_any_element()
     }
 
@@ -6690,6 +6893,7 @@ impl RootView {
             .into_any_element()
     }
 
+    #[allow(clippy::too_many_lines)] // Declarative GPUI form for SSH host settings.
     fn settings_host_editor(&self, window: &Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let Some(editor) = self
             .settings_dialog
@@ -6756,7 +6960,9 @@ impl RootView {
                 SshField::SocketDirectory,
                 &editor.draft,
                 cx,
-            ));
+            ))
+            .child(self.ssh_forward_agent_row(&editor.draft, cx))
+            .child(self.ssh_compression_row(&editor.draft, cx));
         if let Some(error) = &editor.error {
             form = form.child(
                 div()
@@ -10355,6 +10561,8 @@ mod tests {
             SshField::Port,
             SshField::TmuxBinary,
             SshField::SocketDirectory,
+            SshField::ForwardAgent,
+            SshField::Compression,
         ];
 
         for (index, field) in fields.iter().copied().enumerate() {
@@ -10364,6 +10572,19 @@ mod tests {
                 fields[(index + fields.len() - 1) % fields.len()]
             );
         }
+
+        assert_eq!(super::cycle_ssh_forward_agent(None, false), Some(true));
+        assert_eq!(
+            super::cycle_ssh_forward_agent(Some(true), false),
+            Some(false)
+        );
+        assert_eq!(super::cycle_ssh_forward_agent(Some(false), false), None);
+        assert_eq!(super::cycle_ssh_forward_agent(None, true), Some(false));
+        assert_eq!(
+            super::cycle_ssh_forward_agent(Some(false), true),
+            Some(true)
+        );
+        assert_eq!(super::cycle_ssh_forward_agent(Some(true), true), None);
     }
 
     #[test]

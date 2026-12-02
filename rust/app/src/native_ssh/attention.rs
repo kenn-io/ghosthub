@@ -20,7 +20,11 @@ fn ssh_only_workspace() -> Workspace {
         configured.tmux_binary(),
         configured.socket_directory().map(str::to_owned),
     )
-    .unwrap();
+    .unwrap()
+    .with_route_options(host::SshRouteOptions::new(
+        Some(configured.compression()),
+        configured.forward_agent(),
+    ));
     Workspace::application_with_remote_hosts(
         settings.terminal().clone(),
         None,
