@@ -656,9 +656,13 @@ publishes with a classified diagnostic. Linux never publishes a WSL host.
 #### Process containment and exact command shape
 
 Every host command runs inside a disposable descendant container: a
-kill-on-close Job Object on Windows (started suspended, assigned to the Job
-Object, then resumed to close the post-spawn race) and a dedicated process
-group on Unix. Stdout and stderr flow through a bounded fixed-chunk channel
+kill-on-close Job Object on Windows (started suspended and windowless, assigned
+to the Job Object, then resumed to close the post-spawn race) and a dedicated
+process group on Unix. Background Windows commands (`wsl.exe`, `ssh.exe`, and
+the KWT helper) run with `CREATE_NO_WINDOW`, and release Windows binaries use
+the GUI subsystem (`windows_subsystem = "windows"`), so launching Ghosthub or
+running background discovery does not open console windows or steal keyboard
+focus. Stdout and stderr flow through a bounded fixed-chunk channel
 into capped buffers. On exit, timeout, cancellation, or capture failure,
 Ghosthub kills the entire container before a bounded output drain so leaked
 child pipes cannot hang discovery or pile up threads.

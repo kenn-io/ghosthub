@@ -706,6 +706,9 @@ from source; not yet packaged as public releases).
 
 ### Fixed
 
+- Windows release builds no longer open an extra console window when launched
+  from the Start Menu or Explorer, and background WSL, SSH, and KWT discovery
+  commands run without flashing console windows or stealing focus.
 - Local tmux discovery on Linux and WSL now waits for its temporary probe
   server to exit before restarting it. Previously, startup could fail when
   `tmux kill-server` returned before the server finished shutting down.

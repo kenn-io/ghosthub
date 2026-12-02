@@ -18,11 +18,11 @@ mod platform {
         SetInformationJobObject, TerminateJobObject,
     };
     use windows_sys::Win32::System::Threading::{
-        CREATE_SUSPENDED, OpenThread, ResumeThread, THREAD_SUSPEND_RESUME,
+        CREATE_NO_WINDOW, CREATE_SUSPENDED, OpenThread, ResumeThread, THREAD_SUSPEND_RESUME,
     };
 
     pub fn prepare(command: &mut Command) {
-        command.creation_flags(CREATE_SUSPENDED);
+        command.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
     }
 
     pub struct CommandContainment {
