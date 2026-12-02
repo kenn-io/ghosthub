@@ -26,10 +26,11 @@ mod windows_system;
 mod zellij;
 
 pub use kwt::{
-    KwtBranchCandidate, KwtBundle, KwtDirectoryWorkspace, KwtDirectoryWorkspaceOpen, KwtInventory,
-    KwtProject, KwtProjectInventory, KwtProtectedWorktreeOpen, KwtPullRequest,
-    KwtPullRequestImport, KwtPullRequestImportRequest, KwtTmuxAttachMode, KwtWorktree,
-    KwtWorktreeCreate, KwtWorktreeOpen, kwt_command_failure_message,
+    KwtBranchCandidate, KwtBundle, KwtConfigTrust, KwtDirectoryWorkspace,
+    KwtDirectoryWorkspaceOpen, KwtInventory, KwtProject, KwtProjectInventory, KwtProjectPathIssue,
+    KwtProtectedWorktreeOpen, KwtPullRequest, KwtPullRequestImport, KwtPullRequestImportRequest,
+    KwtTmuxAttachMode, KwtWorktree, KwtWorktreeCreate, KwtWorktreeOpen,
+    kwt_command_failure_message,
 };
 pub use local::{
     AdmissionAttacher, AttachTerm, CreationReceipt, HerdrInventory, HostError, HostSnapshot,
