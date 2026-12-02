@@ -307,6 +307,12 @@ the checklist when closing a child.
 - Tests that start a real tmux server must use `TestTmuxServer` and run under
   `tools/run_swift_tests.sh` (command-construction-only and Zellij tests do not
   need it).
+- Never run a kwt command that can create a tmux session (such as `kwt open`)
+  by hand, even with a scratch `KWT_HOME` and `TMUX_TMPDIR`. kwt always runs its
+  `kwt` tmux server under `/tmp` and ignores `TMUX_TMPDIR`, so the session lands
+  on the user's real server. Write a contract test and run it with
+  `make test-kwt-contract`; its `tmux` wrapper keeps kwt's server in the
+  private test directory.
 - Tests creating a `TerminalSurfaceView` (directly or via a coordinator) must
   own it through teardown and await `shutdown()` before exiting; never rely on
   `deinit` or process exit to stop its shell.
