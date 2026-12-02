@@ -715,6 +715,10 @@ from source; not yet packaged as public releases).
 
 ### Fixed
 
+- Opening Settings in the Rust app no longer scans every installed system font
+  up front on the UI thread; monospace font discovery now runs lazily when you
+  interact with the **Font family** control in **Settings → Appearance** and is
+  cached for subsequent opens.
 - SSH route resolution in the Rust app now decodes per-target `forward_agent`
   fields emitted by kwt when OpenSSH configuration enables `ForwardAgent`,
   instead of rejecting the route snapshot.
