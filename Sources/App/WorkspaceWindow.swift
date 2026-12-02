@@ -1224,6 +1224,11 @@ struct WorkspaceWindow: View {
                 recoverProject: { [sceneModel] host, project, path in
                     await sceneModel.recoverProject(project, to: path, on: host)
                 },
+                kwtConfigTrustCommand: { [sceneModel] hostID, path in
+                    sceneModel.snapshot.host(id: hostID).map {
+                        KwtBinaryLocator.configTrustCommand(host: $0, path: path)
+                    }
+                },
                 prepareProjectRemoval: { [sceneModel] project, host in
                     try await sceneModel.prepareProjectRemoval(
                         project,

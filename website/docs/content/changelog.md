@@ -6,23 +6,17 @@ icon: lucide/history
 # Changelog
 
 User-facing changes to Ghosthub are listed here. Internal build, test, and
-docs-only changes are left out.
+docs-only changes are left out. In-development Rust port changes are listed
+under [Rust port (in development)](#rust-port-in-development) until Linux and
+Windows packages ship.
 
 ## [Unreleased]
 
 ### Added
 
-- Rust port (in development, not yet packaged): Windows builds now connect to
-  remote SSH hosts natively through Windows OpenSSH Client
-  (`C:\Windows\System32\OpenSSH\ssh.exe`) instead of requiring WSL 2. WSL 2
-  stays optional for local Linux multiplexer sessions. Native Windows SSH
-  supports SSH keys, Windows `ssh-agent` (or another compatible Windows SSH
-  agent), and non-interactive Tailscale SSH, with host-key review prompts on
-  first connection; password logins, uncached key passphrases, and `ProxyJump`
-  are not supported yet.
-- Rust port (in development, not yet packaged): open remote Rex windows over
-  SSH, including over Tailscale. Split, focus, zoom, resize, and close panes;
-  detaching leaves your programs running.
+- The sidebar marks a project or directory whose `.kwt.toml` kwt ignored
+  because you haven't trusted it yet. Click the shield to copy the
+  `kwt config trust` command to run on that host.
 
 ### Fixed
 
@@ -35,15 +29,6 @@ docs-only changes are left out.
   `mouse-hide-while-typing`, `copy-on-select`, and `shell-integration` once,
   inside Ghosthub's managed block, instead of also repeating them above it.
   Existing files keep their settings as written.
-- Rust port: Windows release builds no longer open an extra console window when
-  launched from the Start Menu or Explorer, and background WSL, SSH, and KWT
-  discovery commands run without flashing console windows or stealing focus.
-- Rust port: local tmux discovery on Linux and WSL now waits for its temporary
-  probe server to exit before restarting it. Previously, startup could fail
-  when `tmux kill-server` returned before the server finished shutting down.
-- Rust port: the web terminal now reliably shows why a session ended, such as an
-  expired session. Previously, if the browser was still sending data when the
-  server closed the connection, the connection could reset and hide the reason.
 
 ## [0.14.0] - 2026-11-30
 
@@ -701,6 +686,35 @@ projects on local or remote hosts.
 - First release: manage local and remote tmux sessions in a native Mac app,
   reconnect automatically after dropped connections, and work with kwt projects
   and worktrees.
+
+## Rust port (in development)
+
+These changes apply to the in-development Linux and Windows Rust port (built
+from source; not yet packaged as public releases).
+
+### Added
+
+- Windows builds now connect to remote SSH hosts natively through Windows
+  OpenSSH Client (`C:\Windows\System32\OpenSSH\ssh.exe`) instead of requiring
+  WSL 2. WSL 2 stays optional for local Linux multiplexer sessions. Native
+  Windows SSH supports SSH keys, Windows `ssh-agent` (or another compatible
+  Windows SSH agent), and non-interactive Tailscale SSH, with host-key review
+  prompts on first connection; password logins, uncached key passphrases, and
+  `ProxyJump` are not supported yet.
+- Open remote Rex windows over SSH, including over Tailscale. Split, focus,
+  zoom, resize, and close panes; detaching leaves your programs running.
+
+### Fixed
+
+- Windows release builds no longer open an extra console window when launched
+  from the Start Menu or Explorer, and background WSL, SSH, and KWT discovery
+  commands run without flashing console windows or stealing focus.
+- Local tmux discovery on Linux and WSL now waits for its temporary probe
+  server to exit before restarting it. Previously, startup could fail when
+  `tmux kill-server` returned before the server finished shutting down.
+- The web terminal now reliably shows why a session ended, such as an expired
+  session. Previously, if the browser was still sending data when the server
+  closed the connection, the connection could reset and hide the reason.
 
 [Unreleased]: https://github.com/kenn-io/ghosthub/compare/v0.14.0...HEAD
 [0.14.0]: https://github.com/kenn-io/ghosthub/compare/v0.13.1...v0.14.0

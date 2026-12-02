@@ -140,6 +140,22 @@ for repositories.
 
 Adding projects is not supported on native Windows hosts yet.
 
+## A project's `.kwt.toml` settings do not apply
+
+kwt applies a repository's `.kwt.toml` only after you trust that exact file.
+Until then, Ghosthub still opens the project, but kwt ignores the file. An
+orange shield beside the project or directory in the sidebar marks this. Click
+it for the command to run in a terminal on that host, for example:
+
+```sh
+kwt config trust /path/to/project
+```
+
+kwt shows the file for review before it records your trust. Editing the file
+later makes it untrusted again. If the shield says kwt ignored the file because
+it is a symlink or not a regular file, replace it with a regular file; kwt
+never applies those.
+
 ## Pull-request import fails
 
 Run these checks on the machine where the repository lives:

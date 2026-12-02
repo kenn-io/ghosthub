@@ -555,6 +555,8 @@ public struct InteractionHandlers {
         ((HostSummary, String) async -> Result<DirectoryListing, HostProbeError>)?
     public let recoverProject:
         ((HostSummary, ProjectSummary, String) async -> Result<String, HostProbeError>)?
+    /// The kwt command that trusts the `.kwt.toml` at a path on a host.
+    public let kwtConfigTrustCommand: ((UUID, String) -> String?)?
     public let prepareProjectRemoval:
         ((ProjectSummary, HostSummary) async throws
             -> ProjectRemovalRequest)?
@@ -674,6 +676,7 @@ public struct InteractionHandlers {
         ((HostSummary, String) async -> Result<DirectoryListing, HostProbeError>)? = nil,
         recoverProject:
         ((HostSummary, ProjectSummary, String) async -> Result<String, HostProbeError>)? = nil,
+        kwtConfigTrustCommand: ((UUID, String) -> String?)? = nil,
         prepareProjectRemoval:
         ((ProjectSummary, HostSummary) async throws
             -> ProjectRemovalRequest)? = nil,
@@ -754,6 +757,7 @@ public struct InteractionHandlers {
         self.prepareDirectoryRemoval = prepareDirectoryRemoval
         self.browseDirectory = browseDirectory
         self.recoverProject = recoverProject
+        self.kwtConfigTrustCommand = kwtConfigTrustCommand
         self.prepareProjectRemoval = prepareProjectRemoval
         self.unregisterProject = unregisterProject
         self.openProjectWorktreesAsTabs = openProjectWorktreesAsTabs
