@@ -52,6 +52,7 @@ mod session_rename;
 mod sidebar;
 mod update;
 
+pub use host::update::{UpdatePackage, UpdatePackageFormat};
 pub use session_rename::{SessionRenameRequest, can_rename_session};
 pub use sidebar::session_order_id;
 pub use update::{AppUpdateState, UpdateOffer};

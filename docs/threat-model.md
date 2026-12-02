@@ -323,6 +323,25 @@ than a client-contained failure.
   components; suspected disclosure requires incident response rather than silent
   key rotation.
 
+#### Windows and Linux preview updater (Rust port)
+
+Packaged Windows and Linux preview builds check the public HTTPS channel index
+at `https://dl.kenn.sh/channels/<channel>/install-index-v1` (no separate client
+signature sidecar is published on this channel today). The updater enforces
+HTTPS, verifies that the index channel matches the build's channel, validates
+the canonical same-origin `manifest.json` URL and its `manifest_sha256` before
+parsing JSON, restricts package downloads and redirects to the same HTTPS origin
+without HTTP downgrades, and verifies both byte size and SHA-256 while streaming
+into a private user-owned updates directory (refusing symlinks, shared
+group/world-writable directories, or fallback to `/tmp`).
+
+Because the preview channel relies on HTTPS authentication to `dl.kenn.sh`
+rather than an offline client-verified signature key, and preview Windows MSIs
+are currently unsigned, a compromise of `dl.kenn.sh` hosting is **not**
+contained by the preview updater. Independent offline signature verification
+and Authenticode signing remain required before promoting Windows and Linux
+packages to stable release status.
+
 ## In-scope failures
 
 Prioritize defects that cross a trust boundary without first compromising a

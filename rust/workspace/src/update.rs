@@ -69,6 +69,9 @@ pub enum AppUpdateState {
     UpToDate {
         channel: String,
     },
+    UnavailableForPlatform {
+        channel: String,
+    },
     Available(UpdateOffer),
     Downloading(UpdateOffer),
     Downloaded {
@@ -105,7 +108,10 @@ impl AppUpdateState {
             | Self::Downloaded { offer, .. }
             | Self::InstallerLaunched { offer, .. } => Some(offer),
             Self::Failed { offer, .. } => offer.as_ref(),
-            Self::Idle | Self::Checking | Self::UpToDate { .. } => None,
+            Self::Idle
+            | Self::Checking
+            | Self::UpToDate { .. }
+            | Self::UnavailableForPlatform { .. } => None,
         }
     }
 }
@@ -169,16 +175,14 @@ fn publish_state(runtime: &Runtime, next: AppUpdateState) {
     }
 }
 
-fn updates_directory(runtime: &Runtime) -> PathBuf {
+fn updates_directory(runtime: &Runtime) -> Option<PathBuf> {
     let settings = runtime
         .settings
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(state) = settings.as_ref() {
-        Path::new(&state.roots.state).join("updates")
-    } else {
-        std::env::temp_dir().join("ghosthub-updates")
-    }
+    settings
+        .as_ref()
+        .map(|state| Path::new(&state.roots.state).join("updates"))
 }
 
 impl Workspace {
@@ -272,6 +276,9 @@ impl Workspace {
                     Ok(UpdateCheckResult::UpToDate { channel, .. }) => {
                         AppUpdateState::UpToDate { channel }
                     }
+                    Ok(UpdateCheckResult::NoPackageForPlatform { channel }) => {
+                        AppUpdateState::UnavailableForPlatform { channel }
+                    }
                     Err(error) if silent_on_error => {
                         let _ = error;
                         AppUpdateState::Idle
@@ -298,10 +305,10 @@ impl Workspace {
         }
     }
 
-    /// Download and verify the currently offered update package. On Windows MSI
-    /// packages, launches the verified installer via `msiexec /i`. On Linux and
-    /// portable ZIP archives, leaves the verified file on disk with an extract
-    /// command.
+    /// Download and verify the currently offered update package into Ghosthub's
+    /// private state directory. On Windows MSI packages, launches the verified
+    /// installer via `msiexec /i`. On Linux and portable ZIP archives, leaves
+    /// the verified file on disk with an extract command.
     pub fn download_and_apply_update(&self) {
         let (offer, backend) = {
             let mut guard = self
@@ -323,7 +330,18 @@ impl Workspace {
             bump_scene_revision(&scene);
         }
 
-        let updates_dir = updates_directory(&self.scene.runtime);
+        let Some(updates_dir) = updates_directory(&self.scene.runtime) else {
+            publish_state(
+                &self.scene.runtime,
+                AppUpdateState::Failed {
+                    message: "Downloads require a valid private Ghosthub state directory. Fix configuration errors or use Open Download."
+                        .to_owned(),
+                    offer: Some(offer),
+                },
+            );
+            return;
+        };
+
         let runtime = Arc::clone(&self.scene.runtime);
         let fallback_offer = offer.clone();
         if let Err(error) = self.scene.runtime.refresh_runtime.spawn(
@@ -380,7 +398,7 @@ mod tests {
     use model::{BuildInfo, UpdateChannel};
 
     use super::*;
-    use crate::Workspace;
+    use crate::{SettingsState, Workspace};
 
     struct FakeUpdateBackend {
         checks: AtomicUsize,
@@ -421,6 +439,20 @@ mod tests {
         panic!("timed out waiting for update state to settle");
     }
 
+    fn attach_private_roots(workspace: &Workspace) {
+        let root =
+            std::env::temp_dir().join(format!("ghosthub-ws-update-roots-{}", std::process::id()));
+        *workspace.scene.runtime.settings.lock().unwrap() = Some(SettingsState {
+            config: config::ApplicationConfig::default(),
+            roots: config::Roots {
+                ghosthub_home: root.display().to_string(),
+                config: root.join("config").display().to_string(),
+                state: root.join("state").display().to_string(),
+                helpers: root.join("helpers").display().to_string(),
+            },
+        });
+    }
+
     fn linux_offer() -> UpdatePackage {
         UpdatePackage {
             version: "v0.0.0-20261201190000-6b5140c12345".to_owned(),
@@ -457,6 +489,7 @@ mod tests {
             None,
         ));
         workspace.maybe_start_startup_update_check();
+        let _ = wait_until_idle(&workspace);
         assert_eq!(backend.checks.load(Ordering::Acquire), 0);
         assert_eq!(workspace.update_state(), AppUpdateState::Idle);
 
@@ -474,48 +507,72 @@ mod tests {
         assert!(matches!(state, AppUpdateState::Available(_)));
         assert_eq!(backend.checks.load(Ordering::Acquire), 1);
 
-        // Second startup call is a no-op.
+        // Second startup call must not transition back to Checking or spawn a second check.
         workspace.maybe_start_startup_update_check();
+        assert!(!workspace.update_state().is_busy());
+        let after_second = wait_until_idle(&workspace);
+        assert!(matches!(after_second, AppUpdateState::Available(_)));
         assert_eq!(backend.checks.load(Ordering::Acquire), 1);
     }
 
     #[test]
-    fn check_download_and_retry_after_failure_preserve_offer() {
+    fn missing_platform_package_surfaces_distinct_state_not_up_to_date() {
+        let workspace = Workspace::startup_error(config::TerminalAppearance::default(), "idle");
+        let backend = Arc::new(FakeUpdateBackend {
+            checks: AtomicUsize::new(0),
+            check_result: Ok(UpdateCheckResult::NoPackageForPlatform {
+                channel: "stable".to_owned(),
+            }),
+            download_result: Err(UpdateError::new("unused")),
+            msi_launches: AtomicUsize::new(0),
+        });
+        workspace.scene.runtime.app_update.lock().unwrap().backend = backend;
+
+        workspace.check_for_updates();
+        let state = wait_until_idle(&workspace);
+        assert_eq!(
+            state,
+            AppUpdateState::UnavailableForPlatform {
+                channel: "stable".to_owned()
+            }
+        );
+    }
+
+    #[test]
+    fn download_refuses_missing_private_state_dir_and_succeeds_with_configured_roots() {
         let workspace = Workspace::startup_error(config::TerminalAppearance::default(), "idle");
         let backend = Arc::new(FakeUpdateBackend {
             checks: AtomicUsize::new(0),
             check_result: Ok(UpdateCheckResult::Available(linux_offer())),
-            download_result: Err(UpdateError::new("SHA-256 verification failed")),
+            download_result: Ok(PathBuf::from("/private/state/updates/ghosthub.tar.gz")),
             msi_launches: AtomicUsize::new(0),
         });
-        workspace.scene.runtime.app_update.lock().unwrap().backend =
-            Arc::clone(&backend) as Arc<dyn UpdateBackend>;
+        workspace.scene.runtime.app_update.lock().unwrap().backend = backend;
 
         workspace.check_for_updates();
-        let state = wait_until_idle(&workspace);
-        assert!(matches!(state, AppUpdateState::Available(_)));
-
-        workspace.download_and_apply_update();
-        let failed = wait_until_idle(&workspace);
         assert!(matches!(
-            failed,
-            AppUpdateState::Failed { offer: Some(_), .. }
+            wait_until_idle(&workspace),
+            AppUpdateState::Available(_)
         ));
 
-        // Swap in a succeeding download and retry directly from Failed state.
-        let ok_backend = Arc::new(FakeUpdateBackend {
-            checks: AtomicUsize::new(0),
-            check_result: Ok(UpdateCheckResult::Available(linux_offer())),
-            download_result: Ok(PathBuf::from("/tmp/updates/ghosthub.tar.gz")),
-            msi_launches: AtomicUsize::new(0),
-        });
-        workspace.scene.runtime.app_update.lock().unwrap().backend = ok_backend;
+        // Without configured state roots, downloading fails closed instead of using /tmp.
+        workspace.download_and_apply_update();
+        let failed = wait_until_idle(&workspace);
+        match &failed {
+            AppUpdateState::Failed { message, offer } => {
+                assert!(message.contains("private Ghosthub state directory"));
+                assert!(offer.is_some());
+            }
+            other => panic!("expected Failed without state roots, got {other:?}"),
+        }
 
+        // Once private roots exist, retrying succeeds and surfaces the extract command.
+        attach_private_roots(&workspace);
         workspace.download_and_apply_update();
         let downloaded = wait_until_idle(&workspace);
         match downloaded {
             AppUpdateState::Downloaded { path, command, .. } => {
-                assert_eq!(path, "/tmp/updates/ghosthub.tar.gz");
+                assert_eq!(path, "/private/state/updates/ghosthub.tar.gz");
                 assert!(command.contains("tar -xzf"));
             }
             other => panic!("expected Downloaded state, got {other:?}"),

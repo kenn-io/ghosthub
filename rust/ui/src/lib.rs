@@ -701,6 +701,7 @@ struct SettingsDialog {
     pane: SettingsPane,
     sidebar_focus: Option<SettingsPane>,
     sidebar_field: usize,
+    about_focus: usize,
     appearance_editor: AppearanceEditor,
     terminal_editor: TerminalEditor,
     worktrees_editor: worktrees_settings::Editor,
@@ -724,6 +725,7 @@ impl SettingsDialog {
             pane: SettingsPane::Appearance,
             sidebar_focus: Some(SettingsPane::Appearance),
             sidebar_field: 0,
+            about_focus: 0,
             appearance_editor: AppearanceEditor::new(appearance, font_families),
             terminal_editor: TerminalEditor::new(terminal),
             worktrees_editor: worktrees_settings::Editor::default(),
@@ -737,7 +739,7 @@ impl SettingsDialog {
     }
 }
 
-fn focus_settings_detail(dialog: &mut SettingsDialog, reverse: bool) -> bool {
+fn focus_settings_detail(dialog: &mut SettingsDialog, reverse: bool, about_actions: usize) -> bool {
     match dialog.pane {
         SettingsPane::Keyboard => {
             dialog.keyboard_editor.focus = if reverse {
@@ -789,11 +791,18 @@ fn focus_settings_detail(dialog: &mut SettingsDialog, reverse: bool) -> bool {
             };
             true
         }
-        SettingsPane::About => false,
+        SettingsPane::About => {
+            if about_actions == 0 {
+                return false;
+            }
+            dialog.about_focus = if reverse { about_actions - 1 } else { 0 };
+            true
+        }
     }
 }
 
-fn advance_settings_focus(dialog: &mut SettingsDialog, reverse: bool) {
+#[allow(clippy::too_many_lines)] // Tab-order dispatch across all seven Settings panes.
+fn advance_settings_focus(dialog: &mut SettingsDialog, reverse: bool, about_actions: usize) {
     let edge = Some(if reverse {
         SettingsPane::About
     } else {
@@ -802,7 +811,7 @@ fn advance_settings_focus(dialog: &mut SettingsDialog, reverse: bool) {
     if let Some(pane) = dialog.sidebar_focus {
         if let Some(next) = pane.adjacent(reverse) {
             dialog.sidebar_focus = Some(next);
-        } else if focus_settings_detail(dialog, reverse) {
+        } else if focus_settings_detail(dialog, reverse, about_actions) {
             dialog.sidebar_focus = None;
         } else {
             dialog.sidebar_focus = edge;
@@ -892,7 +901,20 @@ fn advance_settings_focus(dialog: &mut SettingsDialog, reverse: bool) {
             }
             editor.error = None;
         }
-        SettingsPane::About => dialog.sidebar_focus = edge,
+        SettingsPane::About => {
+            if about_actions == 0 {
+                dialog.sidebar_focus = edge;
+                return;
+            }
+            let current = dialog.about_focus.min(about_actions - 1);
+            if (reverse && current == 0) || (!reverse && current + 1 >= about_actions) {
+                dialog.sidebar_focus = edge;
+            } else if reverse {
+                dialog.about_focus = current - 1;
+            } else {
+                dialog.about_focus = current + 1;
+            }
+        }
     }
 }
 
@@ -2480,6 +2502,7 @@ impl RootView {
         }
     }
 
+    #[allow(clippy::too_many_lines)] // Keyboard dispatch across all seven Settings panes.
     fn on_settings_key_down(
         &mut self,
         event: &KeyDownEvent,
@@ -2537,6 +2560,10 @@ impl RootView {
         }
         if detail_pane == Some(SettingsPane::Sidebar) && key != "tab" {
             self.edit_sidebar_setting(event, cx);
+            return;
+        }
+        if detail_pane == Some(SettingsPane::About) && key != "tab" {
+            self.edit_about_setting(event, cx);
             return;
         }
         if detail_pane == Some(SettingsPane::Terminal)
@@ -10129,23 +10156,23 @@ mod tests {
         let mut dialog =
             SettingsDialog::new(&[], appearance, terminal, vec!["Cascadia Mono".to_owned()]);
 
-        advance_settings_focus(&mut dialog, false);
+        advance_settings_focus(&mut dialog, false, 1);
         assert_eq!(dialog.sidebar_focus, Some(SettingsPane::Sidebar));
-        advance_settings_focus(&mut dialog, false);
+        advance_settings_focus(&mut dialog, false, 1);
         assert_eq!(dialog.sidebar_focus, Some(SettingsPane::Terminal));
         assert!(activate_settings_sidebar_pane(&mut dialog));
         assert_eq!(dialog.pane, SettingsPane::Terminal);
         assert_eq!(focused_settings_detail(&dialog), None);
 
-        advance_settings_focus(&mut dialog, false);
+        advance_settings_focus(&mut dialog, false, 1);
         assert_eq!(dialog.sidebar_focus, Some(SettingsPane::Keyboard));
-        advance_settings_focus(&mut dialog, false);
+        advance_settings_focus(&mut dialog, false, 1);
         assert_eq!(dialog.sidebar_focus, Some(SettingsPane::Worktrees));
-        advance_settings_focus(&mut dialog, false);
+        advance_settings_focus(&mut dialog, false, 1);
         assert_eq!(dialog.sidebar_focus, Some(SettingsPane::Hosts));
-        advance_settings_focus(&mut dialog, false);
+        advance_settings_focus(&mut dialog, false, 1);
         assert_eq!(dialog.sidebar_focus, Some(SettingsPane::About));
-        advance_settings_focus(&mut dialog, false);
+        advance_settings_focus(&mut dialog, false, 1);
         assert_eq!(dialog.sidebar_focus, None);
         assert_eq!(dialog.terminal_editor.field, TerminalField::CursorStyle);
         assert_eq!(
@@ -10153,15 +10180,15 @@ mod tests {
             Some(SettingsPane::Terminal)
         );
 
-        advance_settings_focus(&mut dialog, false);
-        advance_settings_focus(&mut dialog, false);
-        advance_settings_focus(&mut dialog, false);
+        advance_settings_focus(&mut dialog, false, 1);
+        advance_settings_focus(&mut dialog, false, 1);
+        advance_settings_focus(&mut dialog, false, 1);
         assert_eq!(dialog.terminal_editor.field, TerminalField::CopyOnSelect);
-        advance_settings_focus(&mut dialog, false);
-        advance_settings_focus(&mut dialog, false);
+        advance_settings_focus(&mut dialog, false, 1);
+        advance_settings_focus(&mut dialog, false, 1);
         assert_eq!(dialog.sidebar_focus, Some(SettingsPane::Appearance));
 
-        advance_settings_focus(&mut dialog, true);
+        advance_settings_focus(&mut dialog, true, 1);
         assert_eq!(dialog.sidebar_focus, None);
         assert_eq!(
             dialog.terminal_editor.field,
@@ -10169,22 +10196,41 @@ mod tests {
         );
         dialog.pane = SettingsPane::Keyboard;
         dialog.sidebar_focus = Some(SettingsPane::About);
-        advance_settings_focus(&mut dialog, false);
+        advance_settings_focus(&mut dialog, false, 1);
         assert_eq!(dialog.keyboard_editor.focus, 0);
         assert_eq!(
             focused_settings_detail(&dialog),
             Some(SettingsPane::Keyboard)
         );
         for _ in 0..21 {
-            advance_settings_focus(&mut dialog, false);
+            advance_settings_focus(&mut dialog, false, 1);
         }
         assert_eq!(dialog.sidebar_focus, Some(SettingsPane::Appearance));
-        advance_settings_focus(&mut dialog, true);
+        advance_settings_focus(&mut dialog, true, 1);
         assert_eq!(dialog.keyboard_editor.focus, 20);
         assert_eq!(
             focused_settings_detail(&dialog),
             Some(SettingsPane::Keyboard)
         );
+
+        // About pane cycles through its active controls and skips detail focus when busy (0 actions).
+        dialog.pane = SettingsPane::About;
+        dialog.sidebar_focus = Some(SettingsPane::About);
+        advance_settings_focus(&mut dialog, false, 3);
+        assert_eq!(focused_settings_detail(&dialog), Some(SettingsPane::About));
+        assert_eq!(dialog.about_focus, 0);
+        advance_settings_focus(&mut dialog, false, 3);
+        assert_eq!(dialog.about_focus, 1);
+        advance_settings_focus(&mut dialog, false, 3);
+        assert_eq!(dialog.about_focus, 2);
+        advance_settings_focus(&mut dialog, false, 3);
+        assert_eq!(dialog.sidebar_focus, Some(SettingsPane::Appearance));
+        advance_settings_focus(&mut dialog, true, 3);
+        assert_eq!(focused_settings_detail(&dialog), Some(SettingsPane::About));
+        assert_eq!(dialog.about_focus, 2);
+        dialog.sidebar_focus = Some(SettingsPane::About);
+        advance_settings_focus(&mut dialog, false, 0);
+        assert_eq!(dialog.sidebar_focus, Some(SettingsPane::Appearance));
     }
 
     #[test]
@@ -10209,25 +10255,25 @@ mod tests {
         );
         dialog.pane = SettingsPane::Worktrees;
         dialog.sidebar_focus = Some(SettingsPane::About);
-        advance_settings_focus(&mut dialog, false);
+        advance_settings_focus(&mut dialog, false, 1);
         assert_eq!(
             focused_settings_detail(&dialog),
             Some(SettingsPane::Worktrees)
         );
         assert!(!dialog.worktrees_editor.clear_focused);
-        advance_settings_focus(&mut dialog, false);
+        advance_settings_focus(&mut dialog, false, 1);
         assert!(dialog.worktrees_editor.clear_focused);
-        advance_settings_focus(&mut dialog, false);
+        advance_settings_focus(&mut dialog, false, 1);
         assert_eq!(dialog.sidebar_focus, Some(SettingsPane::Appearance));
-        advance_settings_focus(&mut dialog, true);
+        advance_settings_focus(&mut dialog, true, 1);
         assert_eq!(
             focused_settings_detail(&dialog),
             Some(SettingsPane::Worktrees)
         );
         assert!(dialog.worktrees_editor.clear_focused);
-        advance_settings_focus(&mut dialog, true);
+        advance_settings_focus(&mut dialog, true, 1);
         assert!(!dialog.worktrees_editor.clear_focused);
-        advance_settings_focus(&mut dialog, true);
+        advance_settings_focus(&mut dialog, true, 1);
         assert_eq!(dialog.sidebar_focus, Some(SettingsPane::About));
     }
 

@@ -179,8 +179,9 @@ impl RootView {
         {
             return;
         }
+        let about_actions = self.about_action_count();
         if let Some(dialog) = &mut self.settings_dialog {
-            advance_settings_focus(dialog, reverse);
+            advance_settings_focus(dialog, reverse, about_actions);
             cx.notify();
         }
     }

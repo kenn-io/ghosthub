@@ -1,7 +1,8 @@
 //! Public channel update checking, SHA-256 verified downloads, and Windows MSI launch.
 
+use std::cmp::Ordering;
 use std::fmt;
-use std::fs::{self, File};
+use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Once;
@@ -17,6 +18,7 @@ use hyper_util::rt::TokioExecutor;
 use model::{BuildInfo, UpdateChannel};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
+use url::Url;
 
 /// Public preview (unstable) release index.
 pub const DEFAULT_UNSTABLE_INDEX_URL: &str =
@@ -105,6 +107,44 @@ impl UpdatePackageFormat {
     }
 }
 
+/// Whether the running Windows executable came from the per-user MSI installer
+/// or a portable ZIP extraction.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WindowsInstallKind {
+    InstalledMsi,
+    PortableZip,
+}
+
+impl WindowsInstallKind {
+    #[must_use]
+    pub fn current() -> Self {
+        let exe = std::env::current_exe().ok();
+        let local_app_data = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+        Self::detect_from_paths(exe.as_deref(), local_app_data.as_deref())
+    }
+
+    #[must_use]
+    pub fn detect_from_paths(exe_path: Option<&Path>, local_app_data: Option<&Path>) -> Self {
+        let (Some(exe), Some(local_root)) = (exe_path, local_app_data) else {
+            return Self::PortableZip;
+        };
+        let normalized_exe = normalize_windows_path(exe);
+        let msi_root = normalize_windows_path(&local_root.join("Programs").join("Ghosthub"));
+        let prefix = format!("{msi_root}/");
+        if normalized_exe.starts_with(&prefix) {
+            Self::InstalledMsi
+        } else {
+            Self::PortableZip
+        }
+    }
+}
+
+fn normalize_windows_path(path: &Path) -> String {
+    let raw = path.to_string_lossy().replace('\\', "/");
+    let stripped = raw.strip_prefix("//?/").unwrap_or(&raw);
+    stripped.trim_end_matches('/').to_ascii_lowercase()
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct UpdatePackage {
     pub version: String,
@@ -129,7 +169,10 @@ impl UpdatePackage {
 pub enum UpdateCheckResult {
     UpToDate {
         channel: String,
-        latest: Option<UpdatePackage>,
+        latest: UpdatePackage,
+    },
+    NoPackageForPlatform {
+        channel: String,
     },
     Available(UpdatePackage),
 }
@@ -163,6 +206,16 @@ pub fn index_url_for(build: &BuildInfo) -> &str {
     }
 }
 
+fn expected_channel_for(build: &BuildInfo) -> Option<&'static str> {
+    if build.update_index_url().is_some() {
+        return None;
+    }
+    Some(match build.channel() {
+        UpdateChannel::Stable => "stable",
+        UpdateChannel::Preview | UpdateChannel::Development => "unstable",
+    })
+}
+
 fn is_valid_sha256(value: &str) -> bool {
     value.len() == 64
         && value
@@ -186,7 +239,7 @@ pub fn parse_install_index(bytes: &[u8]) -> Result<InstallIndex, UpdateError> {
         .ok_or_else(|| UpdateError::new("Update index is empty"))?;
     if header != INDEX_HEADER {
         return Err(UpdateError::new(format!(
-            "Unsupported update index format: {header}"
+            "Unsupported update index header: {header}"
         )));
     }
 
@@ -242,7 +295,7 @@ pub fn parse_install_index(bytes: &[u8]) -> Result<InstallIndex, UpdateError> {
 }
 
 /// Verify the raw manifest bytes against `expected_sha256` and select the best
-/// Ghosthub package for `(target_os, target_arch)`.
+/// Ghosthub package for `(target_os, target_arch)` and `install_kind`.
 ///
 /// # Errors
 ///
@@ -255,6 +308,7 @@ pub fn parse_and_verify_manifest(
     generation: u64,
     target_os: &str,
     target_arch: &str,
+    install_kind: WindowsInstallKind,
 ) -> Result<Option<UpdatePackage>, UpdateError> {
     if !is_valid_sha256(expected_sha256) {
         return Err(UpdateError::new("Expected manifest SHA-256 is invalid"));
@@ -269,8 +323,8 @@ pub fn parse_and_verify_manifest(
     let manifest: ManifestDocument = serde_json::from_slice(bytes)
         .map_err(|error| UpdateError::new(format!("Invalid update manifest JSON: {error}")))?;
 
-    let mut preferred_msi = None;
-    let mut fallback_zip = None;
+    let mut windows_msi = None;
+    let mut windows_zip = None;
     let mut linux_tar = None;
 
     for pkg in manifest.packages {
@@ -304,15 +358,18 @@ pub fn parse_and_verify_manifest(
             generation,
         };
         match (target_os, format) {
-            ("windows", UpdatePackageFormat::Msi) => preferred_msi = Some(candidate),
-            ("windows", UpdatePackageFormat::Zip) => fallback_zip = Some(candidate),
+            ("windows", UpdatePackageFormat::Msi) => windows_msi = Some(candidate),
+            ("windows", UpdatePackageFormat::Zip) => windows_zip = Some(candidate),
             ("linux", UpdatePackageFormat::TarGz) => linux_tar = Some(candidate),
             _ => {}
         }
     }
 
     Ok(match target_os {
-        "windows" => preferred_msi.or(fallback_zip),
+        "windows" => match install_kind {
+            WindowsInstallKind::InstalledMsi => windows_msi.or(windows_zip),
+            WindowsInstallKind::PortableZip => windows_zip.or(windows_msi),
+        },
         "linux" => linux_tar,
         _ => None,
     })
@@ -339,12 +396,56 @@ fn parse_pseudo_version(raw: &str) -> Option<PseudoVersion<'_>> {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum PrereleaseIdent {
+    Numeric(u128),
+    Alphanumeric(String),
+}
+
+impl Ord for PrereleaseIdent {
+    fn cmp(&self, other: &Self) -> Ordering {
+        match (self, other) {
+            (Self::Numeric(a), Self::Numeric(b)) => a.cmp(b),
+            (Self::Numeric(_), Self::Alphanumeric(_)) => Ordering::Less,
+            (Self::Alphanumeric(_), Self::Numeric(_)) => Ordering::Greater,
+            (Self::Alphanumeric(a), Self::Alphanumeric(b)) => a.cmp(b),
+        }
+    }
+}
+
+impl PartialOrd for PrereleaseIdent {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 struct Semver {
     major: u64,
     minor: u64,
     patch: u64,
-    prerelease: bool,
+    prerelease: Vec<PrereleaseIdent>,
+}
+
+impl Ord for Semver {
+    fn cmp(&self, other: &Self) -> Ordering {
+        (self.major, self.minor, self.patch)
+            .cmp(&(other.major, other.minor, other.patch))
+            .then_with(
+                || match (self.prerelease.is_empty(), other.prerelease.is_empty()) {
+                    (true, true) => Ordering::Equal,
+                    (true, false) => Ordering::Greater,
+                    (false, true) => Ordering::Less,
+                    (false, false) => self.prerelease.cmp(&other.prerelease),
+                },
+            )
+    }
+}
+
+impl PartialOrd for Semver {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
 }
 
 fn parse_semver(raw: &str) -> Option<Semver> {
@@ -352,9 +453,12 @@ fn parse_semver(raw: &str) -> Option<Semver> {
         return None;
     }
     let trimmed = raw.trim().strip_prefix('v').unwrap_or(raw.trim());
-    let (core, prerelease) = match trimmed.split_once('-') {
-        Some((core, pre)) if !pre.is_empty() => (core, true),
-        _ => (trimmed, false),
+    // Strip optional build metadata (+...) per SemVer 2.0.0 §10.
+    let without_build = trimmed.split_once('+').map_or(trimmed, |(left, _)| left);
+    let (core, pre_str) = match without_build.split_once('-') {
+        Some((core, pre)) if !pre.is_empty() => (core, Some(pre)),
+        Some(_) => return None,
+        None => (without_build, None),
     };
     let mut parts = core.split('.');
     let major = parts.next()?.parse().ok()?;
@@ -362,6 +466,19 @@ fn parse_semver(raw: &str) -> Option<Semver> {
     let patch = parts.next()?.parse().ok()?;
     if parts.next().is_some() {
         return None;
+    }
+    let mut prerelease = Vec::new();
+    if let Some(pre) = pre_str {
+        for segment in pre.split('.') {
+            if segment.is_empty() {
+                return None;
+            }
+            if segment.bytes().all(|byte| byte.is_ascii_digit()) {
+                prerelease.push(PrereleaseIdent::Numeric(segment.parse().ok()?));
+            } else {
+                prerelease.push(PrereleaseIdent::Alphanumeric(segment.to_owned()));
+            }
+        }
     }
     Some(Semver {
         major,
@@ -403,12 +520,8 @@ pub fn is_update_available(installed: &BuildInfo, candidate: &UpdatePackage) -> 
     let installed_semver = parse_semver(installed.version());
     let candidate_semver = parse_semver(&candidate.version);
 
-    if let (Some(a), Some(b)) = (installed_semver, candidate_semver) {
-        return match (b.major, b.minor, b.patch).cmp(&(a.major, a.minor, a.patch)) {
-            std::cmp::Ordering::Greater => true,
-            std::cmp::Ordering::Less => false,
-            std::cmp::Ordering::Equal => a.prerelease && !b.prerelease,
-        };
+    if let (Some(a), Some(b)) = (&installed_semver, &candidate_semver) {
+        return b > a;
     }
 
     if installed_pseudo.is_some() && candidate_semver.is_some() {
@@ -418,19 +531,15 @@ pub fn is_update_available(installed: &BuildInfo, candidate: &UpdatePackage) -> 
     installed.version().trim() != candidate.version.trim()
 }
 
-fn validate_url(url: &str, allow_http_loopback: bool) -> Result<Uri, UpdateError> {
-    let uri: Uri = url
-        .parse()
-        .map_err(|_| UpdateError::new(format!("Invalid update URL: {url}")))?;
-    let scheme = uri
-        .scheme_str()
-        .ok_or_else(|| UpdateError::new(format!("Update URL is missing scheme: {url}")))?;
-    let host = uri
-        .host()
+fn parse_validated_url(url: &str, allow_http_loopback: bool) -> Result<Url, UpdateError> {
+    let parsed =
+        Url::parse(url).map_err(|_| UpdateError::new(format!("Invalid update URL: {url}")))?;
+    let host = parsed
+        .host_str()
         .ok_or_else(|| UpdateError::new(format!("Update URL is missing host: {url}")))?;
-    match scheme {
-        "https" => Ok(uri),
-        "http" if allow_http_loopback && is_loopback_host(host) => Ok(uri),
+    match parsed.scheme() {
+        "https" => Ok(parsed),
+        "http" if allow_http_loopback && is_loopback_host(host) => Ok(parsed),
         "http" => Err(UpdateError::new(
             "Refusing insecure HTTP update URL; HTTPS is required",
         )),
@@ -444,21 +553,16 @@ fn is_loopback_host(host: &str) -> bool {
     matches!(host, "127.0.0.1" | "localhost" | "[::1]" | "::1")
 }
 
-fn resolve_redirect(current: &Uri, location: &str) -> Result<String, UpdateError> {
-    if location.starts_with("http://") || location.starts_with("https://") {
-        return Ok(location.to_owned());
-    }
-    let scheme = current
-        .scheme_str()
-        .ok_or_else(|| UpdateError::new("Redirect source URL is missing scheme"))?;
-    let authority = current
-        .authority()
-        .ok_or_else(|| UpdateError::new("Redirect source URL is missing authority"))?;
-    if location.starts_with('/') {
-        Ok(format!("{scheme}://{authority}{location}"))
-    } else {
-        Ok(format!("{scheme}://{authority}/{location}"))
-    }
+fn origins_match(left: &Url, right: &Url) -> bool {
+    left.scheme() == right.scheme()
+        && left.host_str() == right.host_str()
+        && left.port_or_known_default() == right.port_or_known_default()
+}
+
+fn resolve_redirect(current: &Url, location: &str) -> Result<Url, UpdateError> {
+    current
+        .join(location)
+        .map_err(|_| UpdateError::new(format!("Invalid redirect target: {location}")))
 }
 
 fn ensure_rustls_provider() {
@@ -492,15 +596,20 @@ fn build_http_client(
 
 async fn send_get_following_redirects(
     url: &str,
+    expected_origin: &Url,
     allow_http_loopback: bool,
 ) -> Result<hyper::Response<hyper::body::Incoming>, UpdateError> {
     let client = build_http_client(allow_http_loopback)?;
-    let mut current_url = url.to_owned();
-    let mut saw_https = false;
+    let mut current = parse_validated_url(url, allow_http_loopback)?;
+    let mut saw_https = current.scheme() == "https";
 
     for _ in 0..=MAX_REDIRECTS {
-        let uri = validate_url(&current_url, allow_http_loopback)?;
-        let is_https = uri.scheme_str() == Some("https");
+        if !origins_match(&current, expected_origin) {
+            return Err(UpdateError::new(
+                "Refusing cross-origin update request or redirect",
+            ));
+        }
+        let is_https = current.scheme() == "https";
         if saw_https && !is_https {
             return Err(UpdateError::new(
                 "Refusing redirect that downgrades HTTPS to HTTP",
@@ -508,6 +617,10 @@ async fn send_get_following_redirects(
         }
         saw_https |= is_https;
 
+        let uri: Uri = current
+            .as_str()
+            .parse()
+            .map_err(|_| UpdateError::new(format!("Invalid update URI: {current}")))?;
         let request = http::Request::builder()
             .method(http::Method::GET)
             .uri(&uri)
@@ -533,7 +646,8 @@ async fn send_get_following_redirects(
                 .get(LOCATION)
                 .and_then(|value| value.to_str().ok())
                 .ok_or_else(|| UpdateError::new("Redirect response is missing Location header"))?;
-            current_url = resolve_redirect(&uri, location)?;
+            let resolved = resolve_redirect(&current, location)?;
+            current = parse_validated_url(resolved.as_str(), allow_http_loopback)?;
             continue;
         }
         if !status.is_success() {
@@ -550,6 +664,7 @@ async fn send_get_following_redirects(
 
 fn fetch_bytes_with_policy(
     url: &str,
+    expected_origin: &Url,
     max_bytes: u64,
     timeout: Duration,
     allow_http_loopback: bool,
@@ -560,7 +675,8 @@ fn fetch_bytes_with_policy(
         .map_err(|error| UpdateError::new(format!("Failed to start update runtime: {error}")))?;
     runtime.block_on(async move {
         tokio::time::timeout(timeout, async move {
-            let mut response = send_get_following_redirects(url, allow_http_loopback).await?;
+            let mut response =
+                send_get_following_redirects(url, expected_origin, allow_http_loopback).await?;
             let mut out = Vec::new();
             while let Some(frame) = response.body_mut().frame().await {
                 let frame = frame.map_err(|error| {
@@ -590,7 +706,12 @@ fn fetch_bytes_with_policy(
 /// Returns an error on network failure, invalid index/manifest data, or
 /// manifest SHA-256 mismatch.
 pub fn check_for_updates(build: &BuildInfo) -> Result<UpdateCheckResult, UpdateError> {
-    check_for_updates_from_url(build, index_url_for(build), false)
+    check_for_updates_with_options(
+        build,
+        index_url_for(build),
+        WindowsInstallKind::current(),
+        false,
+    )
 }
 
 /// Check one specific index URL for updates. Production callers must pass
@@ -605,15 +726,58 @@ pub fn check_for_updates_from_url(
     index_url: &str,
     allow_http_loopback: bool,
 ) -> Result<UpdateCheckResult, UpdateError> {
+    check_for_updates_with_options(
+        build,
+        index_url,
+        WindowsInstallKind::current(),
+        allow_http_loopback,
+    )
+}
+
+fn check_for_updates_with_options(
+    build: &BuildInfo,
+    index_url: &str,
+    install_kind: WindowsInstallKind,
+    allow_http_loopback: bool,
+) -> Result<UpdateCheckResult, UpdateError> {
+    let origin = parse_validated_url(index_url, allow_http_loopback)?;
     let index_bytes = fetch_bytes_with_policy(
         index_url,
+        &origin,
         MAX_METADATA_BYTES,
         METADATA_TIMEOUT,
         allow_http_loopback,
     )?;
     let index = parse_install_index(&index_bytes)?;
+    if let Some(expected_channel) = expected_channel_for(build)
+        && index.channel != expected_channel
+    {
+        return Err(UpdateError::new(format!(
+            "Update index channel {} does not match expected channel {expected_channel}",
+            index.channel
+        )));
+    }
+    let manifest_url = parse_validated_url(&index.manifest_url, allow_http_loopback)?;
+    if !origins_match(&manifest_url, &origin) {
+        return Err(UpdateError::new(
+            "Refusing update manifest from a different origin than the channel index",
+        ));
+    }
+    if origin.host_str() == Some("dl.kenn.sh") {
+        let expected_path = format!(
+            "/channels/by-generation/{}/{}/manifest.json",
+            index.channel, index.generation
+        );
+        if manifest_url.path() != expected_path {
+            return Err(UpdateError::new(
+                "Update manifest URL is not canonical for this channel generation",
+            ));
+        }
+    }
+
     let manifest_bytes = fetch_bytes_with_policy(
-        &index.manifest_url,
+        manifest_url.as_str(),
+        &origin,
         MAX_METADATA_BYTES,
         METADATA_TIMEOUT,
         allow_http_loopback,
@@ -625,15 +789,34 @@ pub fn check_for_updates_from_url(
         index.generation,
         build.target_os(),
         build.target_arch(),
+        install_kind,
     )?;
-    match candidate {
-        Some(package) if is_update_available(build, &package) => {
-            Ok(UpdateCheckResult::Available(package))
-        }
-        other => Ok(UpdateCheckResult::UpToDate {
+    let Some(package) = candidate else {
+        return Ok(UpdateCheckResult::NoPackageForPlatform {
             channel: index.channel,
-            latest: other,
-        }),
+        });
+    };
+    let package_url = parse_validated_url(&package.url, allow_http_loopback)?;
+    if !origins_match(&package_url, &origin) {
+        return Err(UpdateError::new(
+            "Refusing update package from a different origin than the channel index",
+        ));
+    }
+    if origin.host_str() == Some("dl.kenn.sh") {
+        let expected_prefix = format!("/objects/sha256/{}/", package.sha256);
+        if !package_url.path().starts_with(&expected_prefix) {
+            return Err(UpdateError::new(
+                "Update package URL does not match its content-addressed SHA-256 path",
+            ));
+        }
+    }
+    if is_update_available(build, &package) {
+        Ok(UpdateCheckResult::Available(package))
+    } else {
+        Ok(UpdateCheckResult::UpToDate {
+            channel: index.channel,
+            latest: package,
+        })
     }
 }
 
@@ -658,11 +841,59 @@ fn sanitized_package_filename(package: &UpdatePackage) -> String {
     )
 }
 
+fn ensure_private_updates_dir(updates_dir: &Path) -> Result<(), UpdateError> {
+    if !updates_dir.is_absolute() {
+        return Err(UpdateError::new(
+            "Updates directory must be an absolute path",
+        ));
+    }
+    let mut builder = DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(updates_dir).map_err(|error| {
+        UpdateError::new(format!("Failed to create updates directory: {error}"))
+    })?;
+
+    let metadata = fs::symlink_metadata(updates_dir).map_err(|error| {
+        UpdateError::new(format!("Failed to inspect updates directory: {error}"))
+    })?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err(UpdateError::new(
+            "Refusing to download updates into a symbolic link or non-directory",
+        ));
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let mode = metadata.mode() & 0o777;
+        if mode & 0o022 != 0 {
+            return Err(UpdateError::new(
+                "Refusing to download updates into a group- or world-writable directory",
+            ));
+        }
+        // SAFETY: `geteuid` has no preconditions and returns the effective UID of this process.
+        #[allow(unsafe_code)]
+        let current_uid = unsafe { libc::geteuid() };
+        if metadata.uid() != current_uid {
+            return Err(UpdateError::new(
+                "Refusing to download updates into a directory owned by another user",
+            ));
+        }
+    }
+
+    Ok(())
+}
+
 fn file_matches_package(path: &Path, package: &UpdatePackage) -> bool {
-    let Ok(metadata) = fs::metadata(path) else {
+    let Ok(metadata) = fs::symlink_metadata(path) else {
         return false;
     };
-    if !metadata.is_file() || metadata.len() != package.size {
+    if metadata.file_type().is_symlink() || !metadata.is_file() || metadata.len() != package.size {
         return false;
     }
     let Ok(mut file) = File::open(path) else {
@@ -680,13 +911,35 @@ fn file_matches_package(path: &Path, package: &UpdatePackage) -> bool {
     hex::encode(hasher.finalize()) == package.sha256
 }
 
-/// Download `package` into `updates_dir` and verify both its byte size and
-/// SHA-256 digest before publishing the destination file.
+fn create_exclusive_part_file(
+    updates_dir: &Path,
+    filename: &str,
+) -> Result<(PathBuf, File), UpdateError> {
+    let mut random = [0_u8; 16];
+    getrandom::fill(&mut random).map_err(|error| {
+        UpdateError::new(format!("Failed to generate temporary suffix: {error}"))
+    })?;
+    let part_path = updates_dir.join(format!("{filename}.part.{}", hex::encode(random)));
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = options
+        .open(&part_path)
+        .map_err(|error| UpdateError::new(format!("Failed to create download file: {error}")))?;
+    Ok((part_path, file))
+}
+
+/// Download `package` into a verified private `updates_dir` and check both its
+/// byte size and SHA-256 digest before publishing the destination file.
 ///
 /// # Errors
 ///
-/// Returns an error if the download fails, exceeds `package.size`, or fails
-/// SHA-256 verification.
+/// Returns an error if the directory is unsafe, the download fails, exceeds
+/// `package.size`, or fails SHA-256 verification.
 pub fn download_verified_package(
     package: &UpdatePackage,
     updates_dir: &Path,
@@ -698,8 +951,8 @@ pub fn download_verified_package(
 ///
 /// # Errors
 ///
-/// Returns an error if the download fails, exceeds `package.size`, or fails
-/// SHA-256 verification.
+/// Returns an error if the directory is unsafe, the download fails, exceeds
+/// `package.size`, or fails SHA-256 verification.
 pub fn download_verified_package_with_policy(
     package: &UpdatePackage,
     updates_dir: &Path,
@@ -708,21 +961,28 @@ pub fn download_verified_package_with_policy(
     if !is_valid_sha256(&package.sha256) || package.size == 0 || package.size > MAX_PACKAGE_BYTES {
         return Err(UpdateError::new("Invalid update package metadata"));
     }
-    fs::create_dir_all(updates_dir).map_err(|error| {
-        UpdateError::new(format!("Failed to create updates directory: {error}"))
-    })?;
+    ensure_private_updates_dir(updates_dir)?;
     let filename = sanitized_package_filename(package);
     let destination = updates_dir.join(&filename);
+    if let Ok(meta) = fs::symlink_metadata(&destination)
+        && meta.file_type().is_symlink()
+    {
+        return Err(UpdateError::new(
+            "Refusing to write update over a symbolic link",
+        ));
+    }
     if file_matches_package(&destination, package) {
         return Ok(destination);
     }
 
-    let part_path = updates_dir.join(format!("{filename}.part.{}", std::process::id()));
+    let origin = parse_validated_url(&package.url, allow_http_loopback)?;
+    let (part_path, file) = create_exclusive_part_file(updates_dir, &filename)?;
     let result = stream_download_and_verify(
         &package.url,
+        &origin,
         package.size,
         &package.sha256,
-        &part_path,
+        file,
         allow_http_loopback,
     );
     if let Err(error) = result {
@@ -730,7 +990,13 @@ pub fn download_verified_package_with_policy(
         return Err(error);
     }
 
-    if destination.exists() {
+    if let Ok(meta) = fs::symlink_metadata(&destination) {
+        if meta.file_type().is_symlink() {
+            let _ = fs::remove_file(&part_path);
+            return Err(UpdateError::new(
+                "Refusing to replace a symbolic link with an update package",
+            ));
+        }
         let _ = fs::remove_file(&destination);
     }
     fs::rename(&part_path, &destination).map_err(|error| {
@@ -742,9 +1008,10 @@ pub fn download_verified_package_with_policy(
 
 fn stream_download_and_verify(
     url: &str,
+    expected_origin: &Url,
     expected_size: u64,
     expected_sha256: &str,
-    part_path: &Path,
+    mut file: File,
     allow_http_loopback: bool,
 ) -> Result<(), UpdateError> {
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -754,10 +1021,8 @@ fn stream_download_and_verify(
 
     runtime.block_on(async move {
         tokio::time::timeout(DOWNLOAD_TIMEOUT, async move {
-            let mut response = send_get_following_redirects(url, allow_http_loopback).await?;
-            let mut file = File::create(part_path).map_err(|error| {
-                UpdateError::new(format!("Failed to create download file: {error}"))
-            })?;
+            let mut response =
+                send_get_following_redirects(url, expected_origin, allow_http_loopback).await?;
             let mut hasher = Sha256::new();
             let mut written: u64 = 0;
 
@@ -820,7 +1085,9 @@ pub fn launch_windows_msi(msi_path: &Path) -> Result<(), UpdateError> {
     }
     #[cfg(windows)]
     {
-        let msiexec = crate::windows_system::system_directory().join("msiexec.exe");
+        let msiexec = crate::windows_system::msiexec_executable().map_err(|error| {
+            UpdateError::new(format!("Failed to locate Windows Installer: {error}"))
+        })?;
         std::process::Command::new(&msiexec)
             .arg("/i")
             .arg(msi_path)
@@ -828,7 +1095,7 @@ pub fn launch_windows_msi(msi_path: &Path) -> Result<(), UpdateError> {
             .map_err(|error| {
                 UpdateError::new(format!(
                     "Failed to launch Windows Installer ({}): {error}",
-                    msiexec.display()
+                    Path::new(&msiexec).display()
                 ))
             })?;
         Ok(())
@@ -842,14 +1109,16 @@ pub fn launch_windows_msi(msi_path: &Path) -> Result<(), UpdateError> {
     }
 }
 
-/// Format a safe shell command for extracting a verified downloaded archive.
+/// Format a safe shell command for extracting a verified downloaded archive
+/// into a fresh staging folder so the user can replace the installation after
+/// quitting Ghosthub.
 #[must_use]
 pub fn manual_upgrade_command(package: &UpdatePackage, archive_path: &Path) -> String {
     let raw = archive_path.display().to_string();
     match package.format {
         UpdatePackageFormat::TarGz => {
             let quoted = raw.replace('\'', "'\\''");
-            format!("tar -xzf '{quoted}'")
+            format!("mkdir -p ghosthub-update && tar -xzf '{quoted}' -C ghosthub-update")
         }
         UpdatePackageFormat::Zip => {
             let quoted = raw.replace('\'', "''");
@@ -919,17 +1188,17 @@ mod tests {
         assert_eq!(parsed.manifest_sha256, sha);
         assert!(parsed.manifest_url.ends_with("/623/manifest.json"));
 
-        assert!(parse_install_index(b"wrong-header\nchannel\tunstable\n").is_err());
-        assert!(
-            parse_install_index(
-                b"kenn-installer-index-v1\nchannel\tunstable\ngeneration\t1\nmanifest_url\thttps://example.com/m.json\nmanifest_sha256\tnot-a-hash\n"
-            )
-            .is_err()
-        );
+        // Mutate only the header so the assertion specifically proves header validation.
+        let bad_header = raw.replacen("kenn-installer-index-v1", "wrong-header", 1);
+        let header_err = parse_install_index(bad_header.as_bytes()).expect_err("bad header");
+        assert!(header_err.message().contains("header"));
+
+        let bad_digest = raw.replacen(sha, "not-a-hash", 1);
+        assert!(parse_install_index(bad_digest.as_bytes()).is_err());
     }
 
     #[test]
-    fn parse_and_verify_manifest_checks_digest_and_selects_platform_format() {
+    fn parse_and_verify_manifest_checks_digest_and_respects_install_kind() {
         let sha_a = "1".repeat(64);
         let sha_b = "2".repeat(64);
         let sha_c = "3".repeat(64);
@@ -952,23 +1221,39 @@ mod tests {
                 "unstable",
                 623,
                 "windows",
-                "arm64"
+                "arm64",
+                WindowsInstallKind::InstalledMsi,
             )
             .is_err()
         );
 
-        let win = parse_and_verify_manifest(
+        let installed = parse_and_verify_manifest(
             manifest.as_bytes(),
             &manifest_sha,
             "unstable",
             623,
             "windows",
             "arm64",
+            WindowsInstallKind::InstalledMsi,
         )
         .expect("valid manifest")
-        .expect("windows package");
-        assert_eq!(win.format, UpdatePackageFormat::Msi);
-        assert_eq!(win.sha256, sha_b);
+        .expect("installed windows package");
+        assert_eq!(installed.format, UpdatePackageFormat::Msi);
+        assert_eq!(installed.sha256, sha_b);
+
+        let portable = parse_and_verify_manifest(
+            manifest.as_bytes(),
+            &manifest_sha,
+            "unstable",
+            623,
+            "windows",
+            "arm64",
+            WindowsInstallKind::PortableZip,
+        )
+        .expect("valid manifest")
+        .expect("portable windows package");
+        assert_eq!(portable.format, UpdatePackageFormat::Zip);
+        assert_eq!(portable.sha256, sha_a);
 
         let linux = parse_and_verify_manifest(
             manifest.as_bytes(),
@@ -977,6 +1262,7 @@ mod tests {
             623,
             "linux",
             "amd64",
+            WindowsInstallKind::PortableZip,
         )
         .expect("valid manifest")
         .expect("linux package");
@@ -991,6 +1277,7 @@ mod tests {
                 623,
                 "linux",
                 "arm64",
+                WindowsInstallKind::PortableZip,
             )
             .expect("valid manifest")
             .is_none()
@@ -998,7 +1285,28 @@ mod tests {
     }
 
     #[test]
-    fn version_comparison_handles_commits_pseudo_versions_and_semver() {
+    fn windows_install_kind_distinguishes_per_user_msi_folder_from_portable_paths() {
+        let local = Path::new(r"C:\Users\alice\AppData\Local");
+        assert_eq!(
+            WindowsInstallKind::detect_from_paths(
+                Some(Path::new(
+                    r"C:\Users\alice\AppData\Local\Programs\Ghosthub\ghosthub.exe"
+                )),
+                Some(local),
+            ),
+            WindowsInstallKind::InstalledMsi
+        );
+        assert_eq!(
+            WindowsInstallKind::detect_from_paths(
+                Some(Path::new(r"C:\Users\alice\Downloads\ghosthub\ghosthub.exe")),
+                Some(local),
+            ),
+            WindowsInstallKind::PortableZip
+        );
+    }
+
+    #[test]
+    fn version_comparison_handles_commits_pseudo_versions_and_semver_prereleases() {
         let older_preview = sample_build(
             "v0.0.0-20261124031047-ae8cf34d0d84",
             Some("ae8cf34d0d84e153b2ad19d4c557e14af0b76e83"),
@@ -1006,23 +1314,27 @@ mod tests {
             "windows",
             "arm64",
         );
-        let same_commit = sample_package(
-            "v0.0.0-20261124031047-ae8cf34d0d84",
-            UpdatePackageFormat::Msi,
-        );
-        assert!(!is_update_available(&older_preview, &same_commit));
-
-        let newer_preview = sample_package(
-            "v0.0.0-20261201190000-6b5140c12345",
-            UpdatePackageFormat::Msi,
-        );
-        assert!(is_update_available(&older_preview, &newer_preview));
-
-        let older_candidate = sample_package(
-            "v0.0.0-20261120010000-111111122222",
-            UpdatePackageFormat::Msi,
-        );
-        assert!(!is_update_available(&older_preview, &older_candidate));
+        assert!(!is_update_available(
+            &older_preview,
+            &sample_package(
+                "v0.0.0-20261124031047-ae8cf34d0d84",
+                UpdatePackageFormat::Msi,
+            )
+        ));
+        assert!(is_update_available(
+            &older_preview,
+            &sample_package(
+                "v0.0.0-20261201190000-6b5140c12345",
+                UpdatePackageFormat::Msi,
+            )
+        ));
+        assert!(!is_update_available(
+            &older_preview,
+            &sample_package(
+                "v0.0.0-20261120010000-111111122222",
+                UpdatePackageFormat::Msi,
+            )
+        ));
 
         let stable_14 = sample_build("0.14.0", None, UpdateChannel::Stable, "linux", "amd64");
         assert!(!is_update_available(
@@ -1037,6 +1349,61 @@ mod tests {
             &stable_14,
             &sample_package("v0.13.9", UpdatePackageFormat::TarGz)
         ));
+    }
+
+    #[test]
+    fn version_comparison_follows_semver_prerelease_precedence() {
+        let nightly_1 = sample_build(
+            "0.14.0-nightly.1",
+            None,
+            UpdateChannel::Preview,
+            "linux",
+            "amd64",
+        );
+        assert!(is_update_available(
+            &nightly_1,
+            &sample_package("0.14.0-nightly.2", UpdatePackageFormat::TarGz)
+        ));
+        assert!(is_update_available(
+            &sample_build(
+                "0.14.0-nightly.9",
+                None,
+                UpdateChannel::Preview,
+                "linux",
+                "amd64"
+            ),
+            &sample_package("0.14.0-nightly.10", UpdatePackageFormat::TarGz)
+        ));
+        assert!(!is_update_available(
+            &sample_build(
+                "0.14.0-nightly.2",
+                None,
+                UpdateChannel::Preview,
+                "linux",
+                "amd64"
+            ),
+            &sample_package("0.14.0-nightly.1", UpdatePackageFormat::TarGz)
+        ));
+        assert!(is_update_available(
+            &sample_build(
+                "0.14.0-rc.1",
+                None,
+                UpdateChannel::Preview,
+                "linux",
+                "amd64"
+            ),
+            &sample_package("0.14.0-rc.2", UpdatePackageFormat::TarGz)
+        ));
+        assert!(is_update_available(
+            &sample_build(
+                "0.14.0-rc.2",
+                None,
+                UpdateChannel::Preview,
+                "linux",
+                "amd64"
+            ),
+            &sample_package("0.14.0", UpdatePackageFormat::TarGz)
+        ));
 
         let dev_same_commit = sample_build(
             "0.14.0-dev",
@@ -1045,11 +1412,45 @@ mod tests {
             "linux",
             "amd64",
         );
-        assert!(!is_update_available(&dev_same_commit, &newer_preview));
-        assert!(is_update_available(
+        assert!(!is_update_available(
             &dev_same_commit,
-            &sample_package("v0.14.0", UpdatePackageFormat::TarGz)
+            &sample_package(
+                "v0.0.0-20261201190000-6b5140c12345",
+                UpdatePackageFormat::TarGz,
+            )
         ));
+    }
+
+    #[test]
+    fn redirect_resolution_follows_rfc3986_and_enforces_same_origin() {
+        let base = Url::parse("https://dl.kenn.sh/channels/unstable/install-index-v1").unwrap();
+        assert_eq!(
+            resolve_redirect(&base, "manifest.json").unwrap().as_str(),
+            "https://dl.kenn.sh/channels/unstable/manifest.json"
+        );
+        assert_eq!(
+            resolve_redirect(&base, "../stable/install-index-v1")
+                .unwrap()
+                .as_str(),
+            "https://dl.kenn.sh/channels/stable/install-index-v1"
+        );
+        assert_eq!(
+            resolve_redirect(&base, "?gen=2").unwrap().as_str(),
+            "https://dl.kenn.sh/channels/unstable/install-index-v1?gen=2"
+        );
+        let scheme_relative = resolve_redirect(&base, "//evil.example/pkg.msi").unwrap();
+        assert_eq!(scheme_relative.host_str(), Some("evil.example"));
+        assert!(!origins_match(&scheme_relative, &base));
+    }
+
+    fn ok_response(body: Vec<u8>) -> (String, Vec<u8>) {
+        (
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            ),
+            body,
+        )
     }
 
     fn spawn_http_server(
@@ -1090,23 +1491,13 @@ mod tests {
         (format!("http://{addr}"), handle)
     }
 
-    fn ok_response(body: Vec<u8>) -> (String, Vec<u8>) {
-        (
-            format!(
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                body.len()
-            ),
-            body,
-        )
-    }
-
     fn spawn_update_fixture_server(payload: &[u8]) -> (String, thread::JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind server");
         let addr = listener.local_addr().expect("addr");
         let base = format!("http://{addr}");
         let payload_sha = hex::encode(Sha256::digest(payload));
         let manifest = format!(
-            r#"{{"packages":[{{"component":"ghosthub","version":"v0.0.0-20261201190000-6b5140c12345","os":"linux","arch":"amd64","format":"tar.gz","size":{},"sha256":"{payload_sha}","url":"{base}/redirect-pkg"}}]}}"#,
+            r#"{{"packages":[{{"component":"ghosthub","version":"v0.0.0-20261201190000-6b5140c12345","os":"linux","arch":"amd64","format":"tar.gz","size":{},"sha256":"{payload_sha}","url":"{base}/downloads/redirect-pkg"}}]}}"#,
             payload.len()
         );
         let manifest_sha = hex::encode(Sha256::digest(manifest.as_bytes()));
@@ -1120,14 +1511,13 @@ mod tests {
             ("/index".to_owned(), index_h, index_b),
             ("/manifest.json".to_owned(), manifest_h, manifest_b),
             (
-                "/redirect-pkg".to_owned(),
-                format!(
-                    "HTTP/1.1 302 Found\r\nLocation: {base}/ghosthub_update_linux_amd64.tar.gz\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                ),
+                "/downloads/redirect-pkg".to_owned(),
+                "HTTP/1.1 302 Found\r\nLocation: ghosthub_update_linux_amd64.tar.gz\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .to_owned(),
                 Vec::new(),
             ),
             (
-                "/ghosthub_update_linux_amd64.tar.gz".to_owned(),
+                "/downloads/ghosthub_update_linux_amd64.tar.gz".to_owned(),
                 pkg_h,
                 pkg_b,
             ),
@@ -1211,5 +1601,44 @@ mod tests {
         bad_server.join().expect("bad server finished");
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn download_rejects_symlinks_and_group_writable_update_directories() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let root =
+            std::env::temp_dir().join(format!("ghosthub-update-perm-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+
+        let pkg = sample_package("v0.14.1", UpdatePackageFormat::TarGz);
+        let open_dir = root.join("world-writable");
+        fs::create_dir(&open_dir).unwrap();
+        fs::set_permissions(&open_dir, fs::Permissions::from_mode(0o777)).unwrap();
+        let err = download_verified_package_with_policy(&pkg, &open_dir, true)
+            .expect_err("world-writable directory must be rejected");
+        assert!(err.message().contains("writable"));
+
+        let link_dir = root.join("link-dir");
+        let target_dir = root.join("real-dir");
+        fs::create_dir(&target_dir).unwrap();
+        fs::set_permissions(&target_dir, fs::Permissions::from_mode(0o700)).unwrap();
+        symlink(&target_dir, &link_dir).unwrap();
+        let err = download_verified_package_with_policy(&pkg, &link_dir, true)
+            .expect_err("symlink directory must be rejected");
+        assert!(err.message().contains("symbolic link"));
+
+        let dest_link = target_dir.join(sanitized_package_filename(&pkg));
+        let decoy = root.join("decoy");
+        fs::write(&decoy, b"keep").unwrap();
+        symlink(&decoy, &dest_link).unwrap();
+        let err = download_verified_package_with_policy(&pkg, &target_dir, true)
+            .expect_err("symlink destination must be rejected");
+        assert!(err.message().contains("symbolic link"));
+        assert_eq!(fs::read(&decoy).unwrap(), b"keep");
+
+        let _ = fs::remove_dir_all(&root);
     }
 }
