@@ -1127,7 +1127,7 @@ impl<R: CommandRunner + Clone> RemoteTmuxHost<R> {
         // Cancellation can remove the staging file mid-write. A failed receipt
         // must not make run-shell cover a shared pane with its error output.
         let report = format!(
-            "/bin/sh -c 'test \"$9\" = 1 || exit; umask 077; set -C; printf \"%s|%s|%s|%s|%s|%s|!\" \"$1\" \"$2\" \"$3\" \"$4\" \"$5\" \"$6\" > \"$7\" && mv -f \"$7\" \"$8\"' ghosthub-receipt '#{{pid}}' '#{{session_id}}' '#{{session_created}}' '#{{client_pid}}' '#{{client_created}}' '#{{client_tty}}' '{}' '{}' '#{{!=:#{{client_session}},}}' || :",
+            "/bin/sh -c 'test \"$9\" = 1 || exit; umask 077; set -C; printf \"%s|%s|%s|%s|%s|%s|%s|!\" \"$1\" \"$2\" \"$3\" \"$4\" \"$5\" \"$6\" \"${{10}}\" > \"$7\" && mv -f \"$7\" \"$8\"' ghosthub-receipt '#{{pid}}' '#{{session_id}}' '#{{session_created}}' '#{{client_pid}}' '#{{client_created}}' '#{{client_tty}}' '{}' '{}' '#{{!=:#{{client_session}},}}' '#{{version}}' || :",
             receipt.staging_path, receipt.path
         );
         let identity = session.identity();
@@ -1335,7 +1335,7 @@ impl<R: CommandRunner + Clone> RemoteTmuxHost<R> {
         // Use POSIX tools on both Linux and macOS; these paths contain only a
         // fixed prefix and a random hexadecimal nonce.
         let report = format!(
-            "/bin/sh -c 'umask 077; set -C; printf \"%s|%s|%s|%s|%s|%s|!\" \"$1\" \"$2\" \"$3\" \"$4\" \"$5\" \"$6\" > \"$7\" && mv -f \"$7\" \"$8\"' ghosthub-receipt '#{{pid}}' '#{{session_id}}' '#{{session_created}}' '#{{client_pid}}' '#{{client_created}}' '#{{client_tty}}' '{}' '{}'",
+            "/bin/sh -c 'umask 077; set -C; printf \"%s|%s|%s|%s|%s|%s|%s|!\" \"$1\" \"$2\" \"$3\" \"$4\" \"$5\" \"$6\" \"$9\" > \"$7\" && mv -f \"$7\" \"$8\"' ghosthub-receipt '#{{pid}}' '#{{session_id}}' '#{{session_created}}' '#{{client_pid}}' '#{{client_created}}' '#{{client_tty}}' '{}' '{}' '#{{version}}'",
             receipt.staging_path, receipt.path
         );
         let mut command = tmux_command(

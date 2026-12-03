@@ -213,6 +213,13 @@ impl Drop for Fixture {
 }
 
 fn verify_tmux_pane_splits(fixture: &Fixture) {
+    // tmux 3.2/3.3 cannot verify the exact attached client, so the split
+    // shortcut stays with the terminal there.
+    let version = fixture.text(&["-V"]);
+    if version.starts_with("tmux 3.2") || version.starts_with("tmux 3.3") {
+        assert!(!fixture.workspace.snapshot().supports_pane_split());
+        return;
+    }
     assert!(fixture.workspace.snapshot().supports_pane_split());
     fixture
         .workspace

@@ -113,7 +113,7 @@ pub(crate) fn confirm_restoration(
     if cancellation.is_cancelled() {
         return;
     }
-    crate::scene::set_remote_tmux_client(scene, presentation_id, attached.client().clone());
+    crate::scene::set_remote_tmux_client(scene, presentation_id, attached.client().cloned());
     if scene.navigation_generation.load(Ordering::Acquire) != navigation_generation {
         return;
     }

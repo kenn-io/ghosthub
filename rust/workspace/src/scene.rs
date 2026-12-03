@@ -5490,7 +5490,7 @@ pub(crate) fn run_remote_tmux_create(
                 next_presentation_id(&scene.runtime),
                 term,
                 None,
-                Some(tmux_client),
+                tmux_client,
                 Some(&RemotePublicationFence {
                     host_id: &request.host_id,
                     connection_generation: request.connection_generation,
@@ -5777,7 +5777,7 @@ pub(crate) fn create_remote_tmux_fresh(
         TerminalWorker,
         RemoteSessionInventory,
         session::DiscoveredSession,
-        session::TmuxClientIdentity,
+        Option<session::TmuxClientIdentity>,
         TerminalGeometry,
         AttachTerm,
     ),
@@ -6813,7 +6813,7 @@ pub(crate) fn run_attach(
 pub(crate) fn set_remote_tmux_client(
     scene: &Scene,
     presentation_id: u64,
-    client: session::TmuxClientIdentity,
+    client: Option<session::TmuxClientIdentity>,
 ) {
     let mut remote_active = scene
         .remote_active
@@ -6823,7 +6823,7 @@ pub(crate) fn set_remote_tmux_client(
         .as_mut()
         .filter(|active| active.presentation_id == presentation_id)
     {
-        active.attached_tmux_client = Some(client);
+        active.attached_tmux_client = client;
         return;
     }
     drop(remote_active);
@@ -6836,7 +6836,7 @@ pub(crate) fn set_remote_tmux_client(
         .iter_mut()
         .find(|entry| entry.active.presentation_id == presentation_id)
     {
-        entry.active.attached_tmux_client = Some(client);
+        entry.active.attached_tmux_client = client;
     }
 }
 

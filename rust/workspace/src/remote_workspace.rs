@@ -741,7 +741,7 @@ fn run(
             next_presentation_id(&scene.runtime),
             term,
             None,
-            Some(tmux_client),
+            tmux_client,
             Some(&RemotePublicationFence {
                 host_id: &host_id,
                 connection_generation: request.connection_generation,

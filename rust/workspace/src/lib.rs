@@ -1261,6 +1261,9 @@ pub struct WorkspaceSnapshot {
     active_selection: Option<SessionSelection>,
     retained_selections: Vec<SessionSelection>,
     rex_window: Option<RexWindowSnapshot>,
+    /// The active tmux attachment can verify its exact client, so
+    /// client-guarded commands such as pane splits are available.
+    tmux_client_guard: bool,
 }
 
 impl WorkspaceSnapshot {
@@ -1283,6 +1286,7 @@ impl WorkspaceSnapshot {
             active_selection: None,
             retained_selections: Vec::new(),
             rex_window: None,
+            tmux_client_guard: false,
         }
     }
 
@@ -1299,6 +1303,7 @@ impl WorkspaceSnapshot {
             active_selection: None,
             retained_selections: Vec::new(),
             rex_window: None,
+            tmux_client_guard: false,
         }
     }
 
@@ -4256,6 +4261,7 @@ impl Workspace {
             active_selection: None,
             retained_selections: Vec::new(),
             rex_window: None,
+            tmux_client_guard: false,
         })
     }
 
@@ -6224,6 +6230,42 @@ impl Workspace {
         Err(first)
     }
 
+    /// The active presentation's selection, and whether its tmux attachment
+    /// can verify its exact client for client-guarded commands.
+    fn active_presentation(&self) -> (Option<SessionSelection>, bool) {
+        let remote = self
+            .scene
+            .remote_active
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .map(|active| {
+                (
+                    active.selection.clone(),
+                    active.attached_tmux_client.is_some(),
+                )
+            });
+        remote
+            .or_else(|| {
+                self.scene
+                    .attachment
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .active()
+                    .map(|active| {
+                        (
+                            active.request.selection(),
+                            active
+                                .request
+                                .attached_tmux_client
+                                .as_ref()
+                                .is_some_and(|attached| attached.client().is_some()),
+                        )
+                    })
+            })
+            .map_or((None, false), |(selection, guard)| (Some(selection), guard))
+    }
+
     #[must_use]
     pub fn snapshot(&self) -> WorkspaceSnapshot {
         read_scene_revision_consistent(&self.scene.runtime, &self.scene, |revision| {
@@ -6278,23 +6320,7 @@ impl Workspace {
                     .clone()
             }
             .or_else(|| remote_recovery::notice(&self.scene));
-            let active_selection = {
-                let remote = self
-                    .scene
-                    .remote_active
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .as_ref()
-                    .map(|active| active.selection.clone());
-                remote.or_else(|| {
-                    self.scene
-                        .attachment
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .active()
-                        .map(|active| active.request.selection())
-                })
-            };
+            let (active_selection, tmux_client_guard) = self.active_presentation();
             let retained_selections = {
                 let mut selections = self
                     .scene
@@ -6327,6 +6353,7 @@ impl Workspace {
                 active_selection,
                 retained_selections,
                 rex_window,
+                tmux_client_guard,
             }
         })
     }

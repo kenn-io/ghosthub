@@ -55,7 +55,7 @@ impl CommandRunner for KwtRunner {
                 } else {
                     (
                         0,
-                        b"8|40|$1|90|95|/dev/pts/1\n7|42|$3|99|101|/dev/pts/2\n".as_slice(),
+                        b"8|40|$1|90|95|/dev/pts/1|3.6\n7|42|$3|99|101|/dev/pts/2|3.6\n".as_slice(),
                         b"".as_slice(),
                     )
                 }

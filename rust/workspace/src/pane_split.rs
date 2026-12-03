@@ -80,13 +80,17 @@ impl WorkspaceSnapshot {
         if let Some(rex) = self.rex_window() {
             return rex.error.is_none() && rex.panes.iter().any(|pane| pane.focused);
         }
-        matches!(
-            self.content(),
+        match self.content() {
             WorkspaceContent::Terminal {
-                kind: SessionKind::Tmux | SessionKind::Herdr,
+                kind: SessionKind::Herdr,
                 ..
-            }
-        )
+            } => true,
+            WorkspaceContent::Terminal {
+                kind: SessionKind::Tmux,
+                ..
+            } => self.tmux_client_guard,
+            _ => false,
+        }
     }
 }
 
@@ -255,6 +259,10 @@ impl Workspace {
     }
 }
 
+fn unsupported_tmux() -> WorkspaceError {
+    WorkspaceError::new("Split Right and Split Down need tmux 3.4 or newer on this host.")
+}
+
 fn local_split_target_from_request(request: AttachRequest) -> Result<SplitTarget, WorkspaceError> {
     let missing_identity = || {
         WorkspaceError::new(
@@ -275,7 +283,7 @@ fn local_split_target_from_request(request: AttachRequest) -> Result<SplitTarget
                 socket_name: None,
                 session_name: request.name,
                 identity: session,
-                client,
+                client: client.ok_or_else(unsupported_tmux)?,
             })
         }
         AttachTarget::DiscoveredWorktree {
@@ -295,7 +303,7 @@ fn local_split_target_from_request(request: AttachRequest) -> Result<SplitTarget
                 socket_name: None,
                 session_name,
                 identity: session,
-                client,
+                client: client.ok_or_else(unsupported_tmux)?,
             })
         }
         AttachTarget::Worktree {
@@ -319,7 +327,7 @@ fn local_split_target_from_request(request: AttachRequest) -> Result<SplitTarget
                 socket_name: tmux_socket_name,
                 session_name,
                 identity,
-                client,
+                client: client.ok_or_else(unsupported_tmux)?,
             })
         }
         AttachTarget::ProtectedWorktree {
@@ -338,7 +346,7 @@ fn local_split_target_from_request(request: AttachRequest) -> Result<SplitTarget
                 socket_name: Some(tmux_socket_name),
                 session_name,
                 identity,
-                client,
+                client: client.ok_or_else(unsupported_tmux)?,
             })
         }
         AttachTarget::Herdr {
@@ -683,6 +691,13 @@ mod tests {
                 .expect("unknown client identity must fail closed");
             assert!(err.to_string().contains("identity is unavailable"));
 
+            let pre_guard = session::AttachedTmuxClient::without_client_guard(identity.clone());
+            let err =
+                local_split_target_from_request(local_request(target.clone(), Some(pre_guard)))
+                    .err()
+                    .expect("tmux without exact client guards must fail closed");
+            assert!(err.to_string().contains("tmux 3.4 or newer"));
+
             let resolved =
                 local_split_target_from_request(local_request(target, Some(attached.clone())))
                     .expect("captured identity resolves split target");
@@ -695,7 +710,7 @@ mod tests {
                 } => {
                     assert_eq!(socket_name.as_deref(), Some(expected_socket));
                     assert_eq!(resolved_identity, identity);
-                    assert_eq!(resolved_client, *attached.client());
+                    assert_eq!(resolved_client, *attached.client().expect("exact client"));
                 }
                 _ => panic!("expected LocalTmux split target"),
             }
@@ -916,7 +931,7 @@ mod tests {
             } => {
                 assert_eq!(socket_name.as_deref(), Some("kwt"));
                 assert_eq!(identity, new_identity);
-                assert_eq!(client, *new_attached.client());
+                assert_eq!(client, *new_attached.client().expect("exact client"));
             }
             _ => panic!("expected LocalTmux split target"),
         }

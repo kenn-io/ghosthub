@@ -94,83 +94,71 @@ pub(crate) fn parse_attached_client_pane(
             "tmux client probe was not valid UTF-8",
         )
     })?;
+    let expected_pid = expected_client.client_pid().to_string();
+    let expected_created_at = expected_client.client_created_at().to_string();
     let mut matched: Option<(SessionIdentity, String)> = None;
     for line in text.lines() {
         if line.is_empty() {
             continue;
         }
-        let mut fields = line.split('|');
-        let Some(server_pid) = fields
-            .next()
-            .and_then(|v| v.parse::<u32>().ok())
-            .filter(|pid| *pid > 0)
+        let fields: Vec<&str> = line.split('|').collect();
+        let [
+            server_pid,
+            client_pid,
+            client_created_at,
+            client_tty,
+            session_id,
+            session_created_at,
+            pane_id,
+        ] = fields[..]
         else {
+            return Err(HostError::new(
+                DiagnosticKind::MalformedOutput,
+                "tmux client probe had the wrong number of fields",
+            ));
+        };
+        // Other programs' connections (for example control-mode clients over
+        // pipes, which have no terminal device) are not Ghosthub's to judge.
+        if client_pid != expected_pid
+            || client_created_at != expected_created_at
+            || client_tty != expected_client.client_tty()
+        {
+            continue;
+        }
+        if matched.is_some() {
+            return Err(HostError::new(
+                DiagnosticKind::MalformedOutput,
+                "tmux client probe was ambiguous",
+            ));
+        }
+        let Some(server_pid) = server_pid.parse::<u32>().ok().filter(|pid| *pid > 0) else {
             return Err(HostError::new(
                 DiagnosticKind::MalformedOutput,
                 "tmux client probe had an invalid server PID",
             ));
         };
-        let Some(client_pid) = fields
-            .next()
-            .and_then(|v| v.parse::<u32>().ok())
-            .filter(|pid| *pid > 0)
-        else {
-            return Err(HostError::new(
-                DiagnosticKind::MalformedOutput,
-                "tmux client probe had an invalid client PID",
-            ));
-        };
-        let Some(client_created_at) = fields.next().and_then(|v| v.parse::<u64>().ok()) else {
-            return Err(HostError::new(
-                DiagnosticKind::MalformedOutput,
-                "tmux client probe had an invalid client creation time",
-            ));
-        };
-        let Some(client_tty) = fields.next().filter(|tty| is_valid_tmux_client_tty(tty)) else {
-            return Err(HostError::new(
-                DiagnosticKind::MalformedOutput,
-                "tmux client probe had an invalid client TTY",
-            ));
-        };
-        let Some(session_id) = fields.next().filter(|id| is_valid_tmux_session_id(id)) else {
+        if !is_valid_tmux_session_id(session_id) {
             return Err(HostError::new(
                 DiagnosticKind::MalformedOutput,
                 "tmux client probe had an invalid session ID",
             ));
-        };
-        let Some(session_created_at) = fields.next().and_then(|v| v.parse::<u64>().ok()) else {
+        }
+        let Ok(session_created_at) = session_created_at.parse::<u64>() else {
             return Err(HostError::new(
                 DiagnosticKind::MalformedOutput,
                 "tmux client probe had an invalid session creation time",
             ));
         };
-        let Some(pane_id) = fields.next().filter(|id| is_valid_tmux_pane_id(id)) else {
+        if !is_valid_tmux_pane_id(pane_id) {
             return Err(HostError::new(
                 DiagnosticKind::MalformedOutput,
                 "tmux client probe had an invalid pane ID",
             ));
-        };
-        if fields.next().is_some() {
-            return Err(HostError::new(
-                DiagnosticKind::MalformedOutput,
-                "tmux client probe had extra fields",
-            ));
         }
-        if client_pid == expected_client.client_pid()
-            && client_created_at == expected_client.client_created_at()
-            && client_tty == expected_client.client_tty()
-        {
-            if matched.is_some() {
-                return Err(HostError::new(
-                    DiagnosticKind::MalformedOutput,
-                    "tmux client probe was ambiguous",
-                ));
-            }
-            matched = Some((
-                SessionIdentity::new(server_pid, session_id, session_created_at),
-                pane_id.to_owned(),
-            ));
-        }
+        matched = Some((
+            SessionIdentity::new(server_pid, session_id, session_created_at),
+            pane_id.to_owned(),
+        ));
     }
     let Some((live_session, pane_id)) = matched else {
         return Err(HostError::new(
@@ -230,8 +218,12 @@ pub(crate) fn guarded_split_arguments(
     hook_index: u32,
 ) -> Vec<String> {
     let hook_name = format!("after-refresh-client[{hook_index}]");
+    // Nested conditionals expand `client_tty` only for the client whose PID
+    // and creation time already match. tmux does not short-circuit `&&`, and
+    // reading `client_tty` from a connection that has not identified itself
+    // yet (such as a concurrent `tmux list-sessions`) crashes the server.
     let client_condition = format!(
-        "#{{&&:#{{==:#{{client_pid}},{}}},#{{&&:#{{==:#{{client_created}},{}}},#{{==:#{{client_tty}},{}}}}}}}",
+        "#{{?#{{==:#{{client_pid}},{}}},#{{?#{{==:#{{client_created}},{}}},#{{==:#{{client_tty}},{}}},}},}}",
         expected_client.client_pid(),
         expected_client.client_created_at(),
         expected_client.client_tty(),
@@ -352,6 +344,22 @@ mod tests {
         let different_client = b"42|100|1700000002|/dev/pts/8|$1|1700000000|%5\n";
         let err = parse_attached_client_pane(different_client, &session_a, &client).unwrap_err();
         assert!(err.to_string().contains("client is unavailable"));
+    }
+
+    #[test]
+    fn parse_attached_client_pane_ignores_unrelated_clients_without_a_terminal() {
+        let session = SessionIdentity::new(42, "$1", 1_700_000_000);
+        let client = TmuxClientIdentity::new(99, 1_700_000_001, "/dev/pts/7");
+        let probe = b"42|300|1700000009||$4|1700000008|%20\n\
+42|99|1700000001|/dev/pts/7|$1|1700000000|%5\n";
+        assert_eq!(
+            parse_attached_client_pane(probe, &session, &client).unwrap(),
+            "%5"
+        );
+
+        let malformed_match = b"42|99|1700000001|/dev/pts/7|$1|1700000000|5\n";
+        let err = parse_attached_client_pane(malformed_match, &session, &client).unwrap_err();
+        assert!(err.to_string().contains("invalid pane ID"));
     }
 
     #[test]

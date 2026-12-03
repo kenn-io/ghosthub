@@ -49,8 +49,7 @@ const UNCERTAIN_CLEANUP_SETTLE: Duration = Duration::from_secs(2);
 // tmux replaces tabs with underscores in the C locale.
 pub(crate) const INVENTORY_FORMAT: &str =
     "#{pid}|#{session_id}|#{session_created}|#{session_attached}|#{n:session_name}|#{session_name}";
-pub(crate) const CLIENT_READINESS_FORMAT: &str =
-    "#{client_pid}|#{pid}|#{session_id}|#{session_created}|#{client_created}|#{client_tty}";
+pub(crate) const CLIENT_READINESS_FORMAT: &str = "#{client_pid}|#{pid}|#{session_id}|#{session_created}|#{client_created}|#{client_tty}|#{version}";
 const ADMISSION_IDENTITY_FORMAT: &str = "#{pid}|#{session_id}|#{n:session_name}|#{session_name}";
 const KILL_IDENTITY_MISMATCH_MARKER: &str = "__ghosthub_kill_identity_mismatch_v1__";
 const LINUX_RUNTIME_GUARD_SCRIPT: &str = r#"
@@ -5120,14 +5119,14 @@ pub(crate) fn creation_identity_receipt() -> Result<CreationReceipt, HostError> 
 
 fn creation_receipt_command(receipt: &CreationReceipt) -> String {
     format!(
-        "/bin/sh -c 'umask 077; set -C; /usr/bin/printf \"%s|%s|%s|%s|%s|%s|!\" \"$1\" \"$2\" \"$3\" \"$4\" \"$5\" \"$6\" > \"$7\" && /usr/bin/mv -T -- \"$7\" \"$8\"' ghosthub-receipt '#{{pid}}' '#{{session_id}}' '#{{session_created}}' '#{{client_pid}}' '#{{client_created}}' '#{{client_tty}}' '{}' '{}'",
+        "/bin/sh -c 'umask 077; set -C; /usr/bin/printf \"%s|%s|%s|%s|%s|%s|%s|!\" \"$1\" \"$2\" \"$3\" \"$4\" \"$5\" \"$6\" \"$9\" > \"$7\" && /usr/bin/mv -T -- \"$7\" \"$8\"' ghosthub-receipt '#{{pid}}' '#{{session_id}}' '#{{session_created}}' '#{{client_pid}}' '#{{client_created}}' '#{{client_tty}}' '{}' '{}' '#{{version}}'",
         receipt.staging_path, receipt.path
     )
 }
 
 fn attach_receipt_command(receipt: &CreationReceipt) -> String {
     format!(
-        "/bin/sh -c 'test \"$9\" = 1 || exit; umask 077; set -C; /usr/bin/printf \"%s|%s|%s|%s|%s|%s|!\" \"$1\" \"$2\" \"$3\" \"$4\" \"$5\" \"$6\" > \"$7\" && /usr/bin/mv -T -- \"$7\" \"$8\"' ghosthub-receipt '#{{pid}}' '#{{session_id}}' '#{{session_created}}' '#{{client_pid}}' '#{{client_created}}' '#{{client_tty}}' '{}' '{}' '#{{!=:#{{client_session}},}}' || :",
+        "/bin/sh -c 'test \"$9\" = 1 || exit; umask 077; set -C; /usr/bin/printf \"%s|%s|%s|%s|%s|%s|%s|!\" \"$1\" \"$2\" \"$3\" \"$4\" \"$5\" \"$6\" \"${{10}}\" > \"$7\" && /usr/bin/mv -T -- \"$7\" \"$8\"' ghosthub-receipt '#{{pid}}' '#{{session_id}}' '#{{session_created}}' '#{{client_pid}}' '#{{client_created}}' '#{{client_tty}}' '{}' '{}' '#{{!=:#{{client_session}},}}' '#{{version}}' || :",
         receipt.staging_path, receipt.path
     )
 }
@@ -5199,16 +5198,36 @@ pub(crate) fn parse_creation_receipt(
                 "tmux creation identity had an invalid client TTY",
             )
         })?;
+    let version = fields.next().ok_or_else(|| {
+        HostError::new(
+            DiagnosticKind::MalformedOutput,
+            "tmux creation identity had no tmux version",
+        )
+    })?;
     if fields.next().is_some() {
         return Err(HostError::new(
             DiagnosticKind::MalformedOutput,
             "tmux creation identity had extra fields",
         ));
     }
-    Ok(session::AttachedTmuxClient::new(
+    Ok(attached_tmux_client(
         SessionIdentity::new(server_pid, session_id, created_at),
         session::TmuxClientIdentity::new(client_pid, client_created_at, client_tty),
+        version,
     ))
+}
+
+/// Keep the exact client identity only where the server can verify it.
+fn attached_tmux_client(
+    session: SessionIdentity,
+    client: session::TmuxClientIdentity,
+    version: &str,
+) -> session::AttachedTmuxClient {
+    if session::tmux_supports_exact_client_guard(version) {
+        session::AttachedTmuxClient::new(session, client)
+    } else {
+        session::AttachedTmuxClient::without_client_guard(session)
+    }
 }
 
 fn is_missing_creation_receipt(stderr: &[u8]) -> bool {
@@ -5353,15 +5372,22 @@ pub(crate) fn parse_kwt_client_identity(
                     "KWT tmux client readiness had an invalid client TTY",
                 )
             })?;
+        let version = fields.next().ok_or_else(|| {
+            HostError::new(
+                DiagnosticKind::MalformedOutput,
+                "KWT tmux client readiness had no tmux version",
+            )
+        })?;
         if fields.next().is_some() || matched.is_some() {
             return Err(HostError::new(
                 DiagnosticKind::MalformedOutput,
                 "KWT tmux client readiness was ambiguous",
             ));
         }
-        matched = Some(session::AttachedTmuxClient::new(
+        matched = Some(attached_tmux_client(
             SessionIdentity::new(server_pid, session_id, created_at),
             session::TmuxClientIdentity::new(client_pid, client_created_at, client_tty),
+            version,
         ));
     }
     Ok(matched)
@@ -6777,18 +6803,25 @@ mod tests {
 
     #[test]
     fn kwt_client_readiness_matches_only_the_recorded_process() {
-        let attached =
-            parse_kwt_client_identity(b"8|40|$1|90|95|/dev/pts/1\n7|42|$3|99|101|/dev/pts/2\n", 7)
-                .expect("valid readiness inventory")
-                .expect("recorded client is attached");
+        let attached = parse_kwt_client_identity(
+            b"8|40|$1|90|95|/dev/pts/1|3.6\n7|42|$3|99|101|/dev/pts/2|3.6\n",
+            7,
+        )
+        .expect("valid readiness inventory")
+        .expect("recorded client is attached");
 
         assert_eq!(attached.session(), &SessionIdentity::new(42, "$3", 99));
         assert_eq!(
             attached.client(),
-            &session::TmuxClientIdentity::new(7, 101, "/dev/pts/2")
+            Some(&session::TmuxClientIdentity::new(7, 101, "/dev/pts/2"))
         );
+        let pre_guard = parse_kwt_client_identity(b"7|42|$3|99|101|/dev/pts/2|3.3a\n", 7)
+            .expect("valid readiness inventory")
+            .expect("recorded client is attached");
+        assert_eq!(pre_guard.session(), &SessionIdentity::new(42, "$3", 99));
+        assert_eq!(pre_guard.client(), None);
         assert!(
-            parse_kwt_client_identity(b"8|40|$1|90|95|/dev/pts/1\n", 7)
+            parse_kwt_client_identity(b"8|40|$1|90|95|/dev/pts/1|3.6\n", 7)
                 .expect("unrelated clients are valid")
                 .is_none()
         );
@@ -6830,8 +6863,9 @@ mod tests {
                         .take()
                         .unwrap_or(CommandOutput {
                             status: 0,
-                            stdout: b"8|40|$1|90|95|/dev/pts/1\n7|42|$3|99|101|/dev/pts/2\n"
-                                .to_vec(),
+                            stdout:
+                                b"8|40|$1|90|95|/dev/pts/1|3.6\n7|42|$3|99|101|/dev/pts/2|3.6\n"
+                                    .to_vec(),
                             stderr: Vec::new(),
                         }));
                 }
@@ -7340,7 +7374,7 @@ mod tests {
             .into_iter()
             .map(OsString::from)
             .chain([OsString::from(format!(
-                "/bin/sh -c 'umask 077; set -C; /usr/bin/printf \"%s|%s|%s|%s|%s|%s|!\" \"$1\" \"$2\" \"$3\" \"$4\" \"$5\" \"$6\" > \"$7\" && /usr/bin/mv -T -- \"$7\" \"$8\"' ghosthub-receipt '#{{pid}}' '#{{session_id}}' '#{{session_created}}' '#{{client_pid}}' '#{{client_created}}' '#{{client_tty}}' '{}' '{}'",
+                "/bin/sh -c 'umask 077; set -C; /usr/bin/printf \"%s|%s|%s|%s|%s|%s|%s|!\" \"$1\" \"$2\" \"$3\" \"$4\" \"$5\" \"$6\" \"$9\" > \"$7\" && /usr/bin/mv -T -- \"$7\" \"$8\"' ghosthub-receipt '#{{pid}}' '#{{session_id}}' '#{{session_created}}' '#{{client_pid}}' '#{{client_created}}' '#{{client_tty}}' '{}' '{}' '#{{version}}'",
                 receipt.staging_path, receipt.path
             ))])
             .collect::<Vec<_>>()

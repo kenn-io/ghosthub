@@ -3062,6 +3062,7 @@ fn terminfo_retry_unpublishes_terminal_and_preserves_session_kind() {
         active_selection: None,
         retained_selections: Vec::new(),
         rex_window: None,
+        tmux_client_guard: false,
     });
     *workspace.scene.pending_paste.lock().expect("pending paste") = Some(PendingPaste {
         id: 1,
@@ -7204,6 +7205,7 @@ fn legacy_inventory_publication_still_updates_top_level_content() {
         active_selection: None,
         retained_selections: Vec::new(),
         rex_window: None,
+        tmux_client_guard: false,
     });
 
     set_inventory_state(
