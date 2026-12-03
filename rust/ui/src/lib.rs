@@ -413,6 +413,7 @@ pub struct RootView {
     renaming_session: Option<session_rename::Draft>,
     project_dialog: Option<ProjectDialog>,
     settings_dialog: Option<SettingsDialog>,
+    cached_monospace_fonts: Option<Vec<String>>,
     ssh_prompts: VecDeque<SshPromptDialog>,
     pending_worktree_navigation: Option<u64>,
     session_action_menu: Option<SessionActionMenu>,
@@ -676,16 +677,19 @@ struct AppearanceEditor {
     field: AppearanceField,
     open_picker: Option<AppearancePicker>,
     font_families: Vec<String>,
+    font_families_loaded: bool,
     error: Option<String>,
 }
 
 impl AppearanceEditor {
     fn new(draft: AppearanceSettingsDraft, font_families: Vec<String>) -> Self {
+        let font_families_loaded = !font_families.is_empty();
         Self {
             draft,
             field: AppearanceField::Theme,
             open_picker: None,
             font_families,
+            font_families_loaded,
             error: None,
         }
     }
@@ -1017,7 +1021,32 @@ fn chrome_palette_for_terminal_theme(_theme: TerminalTheme) -> (u32, u32) {
     (APP_CHROME_BACKGROUND, APP_CHROME_FOREGROUND)
 }
 
-fn terminal_font_families(cx: &Context<RootView>, configured: &str) -> Vec<String> {
+fn is_monospace_advance_set(mut probe: impl FnMut(char) -> Option<f32>) -> bool {
+    let Some(first) = probe('i') else {
+        return false;
+    };
+    if first <= 0.0 {
+        return false;
+    }
+    let mut minimum = first;
+    let mut maximum = first;
+    for character in ['W', '0', 'm', ' '] {
+        let Some(width) = probe(character) else {
+            return false;
+        };
+        if width <= 0.0 {
+            return false;
+        }
+        minimum = minimum.min(width);
+        maximum = maximum.max(width);
+        if maximum - minimum >= 0.1 {
+            return false;
+        }
+    }
+    true
+}
+
+fn discover_monospace_font_families(cx: &Context<RootView>) -> Vec<String> {
     let text_system = cx.text_system();
     let mut families = text_system
         .all_font_names()
@@ -1025,17 +1054,21 @@ fn terminal_font_families(cx: &Context<RootView>, configured: &str) -> Vec<Strin
         .filter(|family| !family.starts_with('.'))
         .filter(|family| {
             let font_id = text_system.resolve_font(&font(family.clone()));
-            let advances = ['i', 'W', '0', 'm', ' '].map(|character| {
+            is_monospace_advance_set(|character| {
                 text_system
                     .advance(font_id, px(14.0), character)
+                    .ok()
                     .map(|advance| f32::from(advance.width))
-                    .unwrap_or_default()
-            });
-            let minimum = advances.iter().copied().fold(f32::INFINITY, f32::min);
-            let maximum = advances.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-            minimum > 0.0 && maximum - minimum < 0.1
+            })
         })
         .collect::<Vec<_>>();
+    families.sort_by_key(|family| family.to_ascii_lowercase());
+    families.dedup_by(|left, right| left.eq_ignore_ascii_case(right));
+    families
+}
+
+fn merge_configured_font_family(discovered: &[String], configured: &str) -> Vec<String> {
+    let mut families = discovered.to_vec();
     if !configured.trim().is_empty() && !families.iter().any(|family| family == configured) {
         families.push(configured.to_owned());
     }
@@ -1963,6 +1996,7 @@ impl RootView {
             renaming_session: None,
             project_dialog: None,
             settings_dialog: None,
+            cached_monospace_fonts: None,
             ssh_prompts: VecDeque::new(),
             pending_worktree_navigation: None,
             session_action_menu: None,
@@ -2144,11 +2178,30 @@ impl RootView {
         cx.notify();
     }
 
+    fn ensure_appearance_font_families(&mut self, cx: &Context<Self>) {
+        let Some(dialog) = &mut self.settings_dialog else {
+            return;
+        };
+        if dialog.appearance_editor.font_families_loaded {
+            return;
+        }
+        let discovered = self
+            .cached_monospace_fonts
+            .get_or_insert_with(|| discover_monospace_font_families(cx));
+        dialog.appearance_editor.font_families =
+            merge_configured_font_family(discovered, &dialog.appearance_editor.draft.font_family);
+        dialog.appearance_editor.font_families_loaded = true;
+    }
+
     fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let hosts = self.workspace.configured_ssh_hosts();
         let appearance = self.workspace.configured_appearance();
         let terminal = self.workspace.configured_terminal_settings();
-        let font_families = terminal_font_families(cx, &appearance.font_family);
+        let font_families = self
+            .cached_monospace_fonts
+            .as_deref()
+            .map(|discovered| merge_configured_font_family(discovered, &appearance.font_family))
+            .unwrap_or_default();
         self.settings_dialog = Some(SettingsDialog::new(
             &hosts,
             appearance,
@@ -2300,6 +2353,14 @@ impl RootView {
         cx: &mut Context<Self>,
     ) {
         let key = event.keystroke.key.to_ascii_lowercase();
+        let needs_fonts = !event.is_held
+            && matches!(key.as_str(), "up" | "down" | "left" | "right")
+            && self.settings_dialog.as_ref().is_some_and(|dialog| {
+                dialog.appearance_editor.field == AppearanceField::FontFamily
+            });
+        if needs_fonts {
+            self.ensure_appearance_font_families(cx);
+        }
         let Some(editor) = self
             .settings_dialog
             .as_mut()
@@ -5987,6 +6048,14 @@ impl RootView {
                     .child(value)
                     .child(if open { "▴" } else { "▾" })
                     .on_click(cx.listener(move |this, _, window, cx| {
+                        let opening_font_picker =
+                            this.settings_dialog.as_ref().is_some_and(|dialog| {
+                                picker == AppearancePicker::FontFamily
+                                    && dialog.appearance_editor.open_picker != Some(picker)
+                            });
+                        if opening_font_picker {
+                            this.ensure_appearance_font_families(cx);
+                        }
                         if let Some(dialog) = &mut this.settings_dialog {
                             dialog.sidebar_focus = None;
                             let editor = &mut dialog.appearance_editor;
@@ -10528,6 +10597,54 @@ mod tests {
                 (super::APP_CHROME_BACKGROUND, super::APP_CHROME_FOREGROUND)
             );
         }
+    }
+
+    #[test]
+    fn monospace_advance_probe_short_circuits_proportional_fonts() {
+        let mut mono_probes = 0;
+        assert!(super::is_monospace_advance_set(|_| {
+            mono_probes += 1;
+            Some(8.4)
+        }));
+        assert_eq!(mono_probes, 5);
+
+        let mut proportional_probes = 0;
+        assert!(!super::is_monospace_advance_set(|character| {
+            proportional_probes += 1;
+            Some(if character == 'i' { 4.0 } else { 12.0 })
+        }));
+        assert_eq!(
+            proportional_probes, 2,
+            "proportional fonts should reject on 'i' vs 'W' without probing remaining glyphs"
+        );
+
+        let mut missing_probes = 0;
+        assert!(!super::is_monospace_advance_set(|_| {
+            missing_probes += 1;
+            None
+        }));
+        assert_eq!(missing_probes, 1);
+    }
+
+    #[test]
+    fn merge_configured_font_family_preserves_custom_entry_and_deduplicates() {
+        let discovered = vec!["JetBrains Mono".to_owned(), "Cascadia Mono".to_owned()];
+        assert_eq!(
+            super::merge_configured_font_family(&discovered, "Berkeley Mono"),
+            vec![
+                "Berkeley Mono".to_owned(),
+                "Cascadia Mono".to_owned(),
+                "JetBrains Mono".to_owned(),
+            ]
+        );
+        assert_eq!(
+            super::merge_configured_font_family(&discovered, "cascadia mono"),
+            vec!["Cascadia Mono".to_owned(), "JetBrains Mono".to_owned()]
+        );
+        assert_eq!(
+            super::merge_configured_font_family(&discovered, "   "),
+            vec!["Cascadia Mono".to_owned(), "JetBrains Mono".to_owned()]
+        );
     }
 
     #[test]
