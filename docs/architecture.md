@@ -388,9 +388,11 @@ projections.
   disconnects forwarded-agent masters. A shared lease is marked unusable (no
   new joiners, released when the last owner drops it) on terminal helper
   failure, OpenSSH exit 255, or fallback to the lease's fail-closed proxy.
-  Read-only discovery (kwt inventory and tmux, Herdr, Zellij, and backend
-  terminal lists) then reruns once on a fresh lease, which kwt checks and
-  restarts first. Commands that can change the host never rerun. Failed lease
+  Read-only discovery (the remote helper's ready check, kwt inventory, and
+  tmux, Herdr, Zellij, and backend terminal lists) then reruns once on a fresh
+  lease, which kwt checks and restarts first. A release that reports the old
+  helper already ended does not stop that rerun. Commands that can change the
+  host never rerun. Failed lease
   cleanup quarantines the route with bounded cleanup retries on later
   acquisitions.
 - **Per-master session budgeting (`MaxSessions`, default 10):** Ghosthub tracks
@@ -800,8 +802,9 @@ None of those paths runs `kill-session`.
   refreshes every 30s while active and immediately on reactivation, keeping
   cached rows with host warnings on failure. When a remote host whose last
   load succeeded hits a transport failure (not a login, host-key, or SSH
-  configuration failure), its kwt and tmux lanes retry after 5s and 15s
-  before reporting, so the first refresh after wake does not flash a warning.
+  configuration failure), its kwt lane (the helper check and the load share
+  one budget) and tmux lane retry after 5s and 15s before reporting, so the
+  first refresh after wake does not flash a warning.
   A host that never loaded, or is already failing, reports at once. The app
   log records when a host starts failing and when it recovers. Worktree
   mutations capture a

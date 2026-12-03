@@ -459,17 +459,26 @@ final class WorkspaceInventoryStore {
         )
         let sleep = sleep
         kwtTasks[host] = Task { [weak self] in
+            // The helper check and the load share one retry budget.
+            var delays = retryDelays[...]
             if let provisioningHost {
                 do {
-                    try await Self.runDetached {
-                        try await provisioner(provisioningHost)
+                    try await Self.retryingTransientFailures(
+                        "kwt helper check",
+                        host: host,
+                        delays: &delays,
+                        sleep: sleep
+                    ) {
+                        try await Self.runDetached {
+                            try await provisioner(provisioningHost)
+                        }
                     }
                 } catch {
                     guard let self, !Task.isCancelled,
                           kwtGenerations[host, default: 0]
                           == generation else { return }
                     kwtTasks[host] = nil
-                    recordKwtProvisioningFailure(host: host)
+                    recordKwtProvisioningFailure(error, host: host)
                     return
                 }
                 // Invalidation during provisioning makes the load pointless.
@@ -478,25 +487,14 @@ final class WorkspaceInventoryStore {
                 else { return }
             }
             do {
-                var delays = retryDelays[...]
-                let inventory: KwtHostInventory
-                while true {
-                    do {
-                        inventory = try await Self.runDetached {
-                            try await loader(host)
-                        }
-                        break
-                    } catch {
-                        guard Self.isTransientTransportFailure(error),
-                              let delay = delays.popFirst()
-                        else { throw error }
-                        Self.logRemoteFailure(
-                            "kwt inventory",
-                            host: host,
-                            detail: error.localizedDescription,
-                            retrying: true
-                        )
-                        try await sleep(delay)
+                let inventory = try await Self.retryingTransientFailures(
+                    "kwt inventory",
+                    host: host,
+                    delays: &delays,
+                    sleep: sleep
+                ) {
+                    try await Self.runDetached {
+                        try await loader(host)
                     }
                 }
                 guard let self, !Task.isCancelled,
@@ -732,6 +730,31 @@ final class WorkspaceInventoryStore {
         return transportRetryDelays
     }
 
+    private static func retryingTransientFailures<Value: Sendable>(
+        _ lane: String,
+        host: CommandHost,
+        delays: inout ArraySlice<Duration>,
+        sleep: Sleep,
+        attempt: () async throws -> Value
+    ) async throws -> Value {
+        while true {
+            do {
+                return try await attempt()
+            } catch {
+                guard isTransientTransportFailure(error),
+                      let delay = delays.popFirst()
+                else { throw error }
+                logRemoteFailure(
+                    lane,
+                    host: host,
+                    detail: error.localizedDescription,
+                    retrying: true
+                )
+                try await sleep(delay)
+            }
+        }
+    }
+
     static func isTransientTransportFailure(_ error: any Error) -> Bool {
         if SSHConnectionFailure.retryableTransportFailure(error) != nil {
             return true
@@ -741,7 +764,13 @@ final class WorkspaceInventoryStore {
         if case let .commandFailed(_, status) = error as? KwtInventoryError {
             return status == 255
         }
-        return false
+        switch error as? KwtRemoteInstallError {
+        case let .targetProbeFailed(status), let .prepareFailed(status),
+             let .installFailed(status):
+            return status == 255
+        default:
+            return false
+        }
     }
 
     /// Records when a remote host starts failing and recovers, so the app
@@ -784,7 +813,18 @@ final class WorkspaceInventoryStore {
         snapshot.kwtByHost[host] = entry
     }
 
-    private func recordKwtProvisioningFailure(host: CommandHost) {
+    private func recordKwtProvisioningFailure(
+        _ error: any Error,
+        host: CommandHost
+    ) {
+        if kwtFailingHosts.insert(host).inserted {
+            Self.logRemoteFailure(
+                "kwt helper check",
+                host: host,
+                detail: error.localizedDescription,
+                retrying: false
+            )
+        }
         revision &+= 1
         var entry = snapshot.kwtByHost[host] ?? .empty
         entry.observationRevision = revision

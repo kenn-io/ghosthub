@@ -1460,6 +1460,59 @@ struct WorkspaceInventoryStoreTests {
         #expect(failures.load() == 0)
     }
 
+    @Test("a configured host retries a helper check that lost its connection")
+    func helperCheckRetriesDroppedConnection() async {
+        let checks = LockedValue(0)
+        let loads = LockedValue(0)
+        let failures = LockedValue(0)
+        let store = Self.remoteRetryStore(
+            kwtLoader: { _ in
+                loads.withLock { $0 += 1 }
+                return KwtHostInventory(projects: [])
+            },
+            kwtProvisioner: { _ in
+                let attempt = checks.load()
+                checks.withLock { $0 += 1 }
+                if attempt == 1 {
+                    throw KwtRemoteInstallError.targetProbeFailed(status: 255)
+                }
+            }
+        )
+        let observer = store.snapshotPublisher.sink { snapshot in
+            switch snapshot.kwtByHost[Self.remoteHost]?.state {
+            case .failed, .provisioningFailed:
+                failures.withLock { $0 += 1 }
+            default:
+                break
+            }
+        }
+        let subscriberID = Self.subscribeRemote(
+            store,
+            kwt: true,
+            provisioningHost: SSHHost(
+                configKey: "test-linux",
+                name: "Test Linux",
+                platform: .linux,
+                sshDestination: "test@example.invalid"
+            )
+        )
+        defer {
+            observer.cancel()
+            store.removeSubscriber(id: subscriberID)
+        }
+        await waitUntilMainActor {
+            store.snapshot.kwtByHost[Self.remoteHost]?.isFresh == true
+        }
+
+        store.refreshKwt(for: subscriberID)
+
+        await waitUntilMainActor {
+            checks.load() == 3 && loads.load() == 2
+                && store.snapshot.kwtByHost[Self.remoteHost]?.isFresh == true
+        }
+        #expect(failures.load() == 0)
+    }
+
     @Test("a remote host that never loaded reports a dropped connection at once")
     func neverLoadedHostReportsWithoutRetry() async {
         let loads = LockedValue(0)
@@ -1574,13 +1627,16 @@ struct WorkspaceInventoryStoreTests {
         kwtLoader: @escaping WorkspaceInventoryStore.KwtLoader = { _ in
             KwtHostInventory(projects: [])
         },
+        kwtProvisioner: @escaping WorkspaceInventoryStore.KwtProvisioner = {
+            _ in
+        },
         tmuxLoader: @escaping WorkspaceInventoryStore.TmuxLoader = { _ in
             .success([])
         }
     ) -> WorkspaceInventoryStore {
         WorkspaceInventoryStore(
             kwtLoader: kwtLoader,
-            kwtProvisioner: { _ in },
+            kwtProvisioner: kwtProvisioner,
             tmuxLoader: tmuxLoader,
             sleep: { duration in
                 if duration >= .seconds(30) {
@@ -1594,7 +1650,8 @@ struct WorkspaceInventoryStoreTests {
 
     private static func subscribeRemote(
         _ store: WorkspaceInventoryStore,
-        kwt: Bool
+        kwt: Bool,
+        provisioningHost: SSHHost? = nil
     ) -> UUID {
         let subscriberID = UUID()
         store.updateSubscriber(
@@ -1602,7 +1659,7 @@ struct WorkspaceInventoryStoreTests {
             registrations: [.init(
                 hostID: UUID(),
                 commandHost: remoteHost,
-                provisioningHost: nil
+                provisioningHost: provisioningHost
             )],
             wantsKwt: kwt,
             wantsTmux: !kwt

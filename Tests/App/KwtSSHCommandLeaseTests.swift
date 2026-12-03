@@ -229,6 +229,43 @@ struct KwtSSHCommandLeaseTests {
         #expect(leases.releases.load() == 2)
     }
 
+    @Test(
+        "an ended helper does not stop the rerun, but a failed cleanup does",
+        arguments: [
+            (KwtSSHLeaseError.commandFailed(status: 255), true),
+            (KwtSSHLeaseError.releaseTimedOut, false),
+        ]
+    )
+    func releaseFailureBeforeRerun(
+        releaseError: KwtSSHLeaseError,
+        reruns: Bool
+    ) async throws {
+        let leases = DeadMasterLeases(
+            deadGenerations: [1],
+            releaseError: releaseError
+        )
+
+        let refresh = {
+            try await leases.lease.withReconnectingConnection(
+                on: .ssh(Self.host)
+            ) { connection in
+                if let connection, leases.isDead(connection.arguments) {
+                    await connection.invalidate()
+                }
+                return connection?.generation
+            }
+        }
+
+        if reruns {
+            #expect(try await refresh() == 2)
+        } else {
+            await #expect(throws: KwtSSHLeaseError.releaseTimedOut) {
+                try await refresh()
+            }
+        }
+        #expect(leases.acquisitions.load() == (reruns ? 2 : 1))
+    }
+
     @Test("command groups that may change the host never rerun")
     func commandGroupsDoNotRetryDeadMaster() async throws {
         let leases = DeadMasterLeases(deadGenerations: [1])
@@ -250,9 +287,15 @@ struct KwtSSHCommandLeaseTests {
         let acquisitions = LockedValue(0)
         let releases = LockedValue(0)
         let deadGenerations: Set<Int>
+        /// Thrown by releasing a dead generation, as an ended helper does.
+        let releaseError: KwtSSHLeaseError?
 
-        init(deadGenerations: Set<Int>) {
+        init(
+            deadGenerations: Set<Int>,
+            releaseError: KwtSSHLeaseError? = nil
+        ) {
             self.deadGenerations = deadGenerations
+            self.releaseError = releaseError
         }
 
         var lease: KwtSSHCommandLease {
@@ -262,7 +305,13 @@ struct KwtSSHCommandLeaseTests {
                     arguments: ["-S", "/tmp/master-\(generation)"],
                     routeIdentity: "sha256:route",
                     generation: UInt64(generation),
-                    release: { self.releases.withLock { $0 += 1 } }
+                    release: {
+                        self.releases.withLock { $0 += 1 }
+                        if let error = self.releaseError,
+                           self.deadGenerations.contains(generation) {
+                            throw error
+                        }
+                    }
                 )
             }
         }

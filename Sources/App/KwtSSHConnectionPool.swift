@@ -798,7 +798,9 @@ actor KwtSSHConnectionPool {
             && lhs.targets == rhs.targets
     }
 
-    private static func isTerminalReleaseFailure(_ error: Error) -> Bool {
+    /// True when the lease helper had already ended, so its entry is gone
+    /// and nothing is left to clean up.
+    static func isTerminalReleaseFailure(_ error: Error) -> Bool {
         guard let error = error as? KwtSSHLeaseError else { return false }
         switch error {
         case .commandFailed, .operationFailed, .malformedEvent:

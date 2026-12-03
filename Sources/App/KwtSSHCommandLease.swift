@@ -105,8 +105,15 @@ struct KwtSSHCommandLease: Sendable {
                 try Task.checkCancellation()
                 continue
             }
-            try await connection.release()
-            guard canRetry, connection.isInvalidated else { return value }
+            guard canRetry, connection.isInvalidated else {
+                try await connection.release()
+                return value
+            }
+            // A helper that ended with its master reports that from release;
+            // only a failed cleanup of a live helper stops the retry.
+            do {
+                try await connection.release()
+            } catch where KwtSSHConnectionPool.isTerminalReleaseFailure(error) {}
             canRetry = false
             Self.logRetry(info)
             try Task.checkCancellation()

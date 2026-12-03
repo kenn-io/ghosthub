@@ -113,6 +113,58 @@ struct KwtRemoteInstallerTests {
         #expect(recorder.destination == nil)
     }
 
+    @Test("a helper check on a dead master rechecks on a fresh lease")
+    func deadMasterHelperCheckRetriesBeforeInstalling() async throws {
+        let revision = String(repeating: "e", count: 40)
+        let recorder = KwtInstallRecorder()
+        let acquisitions = LockedValue(0)
+        let lease = KwtSSHCommandLease { _ in
+            acquisitions.withLock { $0 += 1 }
+            return KwtSSHConnection(
+                arguments: ["-S", "/tmp/master-\(acquisitions.load())"],
+                routeIdentity: "sha256:route",
+                generation: UInt64(acquisitions.load())
+            )
+        }
+        let installer = KwtRemoteInstaller(
+            revision: revision,
+            remoteRunner: { _, arguments, command in
+                recorder.record(command: command)
+                if arguments.contains("/tmp/master-1") {
+                    return installOutput(
+                        255,
+                        stderr: "Connection closed by UNKNOWN port 65535\r\n"
+                    )
+                }
+                return installOutput(0, "GHOSTHUB_KWT_READY\n")
+            },
+            uploadRunner: { host, source, destination, _ in
+                recorder.record(
+                    host: host,
+                    source: source,
+                    destination: destination
+                )
+                return installOutput(0)
+            },
+            resourceProvider: { _ in nil },
+            commandLease: lease
+        )
+
+        try await installer.ensureInstalled(on: SSHHost(
+            configKey: "mac-build",
+            name: "macOS Build Host",
+            platform: .macOS,
+            sshDestination: "operator@mac-build.example.test"
+        ))
+
+        let readyProbe = KwtRemoteInstaller.readyProbeCommand(
+            revision: revision
+        )
+        #expect(recorder.commands == [readyProbe, readyProbe])
+        #expect(recorder.destination == nil)
+        #expect(acquisitions.load() == 2)
+    }
+
     @Test("explicit coordinator install replaces an exact helper")
     func coordinatorPreservesForcedInstall() async throws {
         let revision = String(repeating: "8", count: 40)
