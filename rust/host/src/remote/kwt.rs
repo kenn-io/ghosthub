@@ -1,3 +1,5 @@
+use std::sync::{Condvar, Mutex};
+
 use super::{
     CancellationToken, CommandRunner, DiagnosticKind, Duration, RemoteCommandLocale,
     RemoteTmuxError, RemoteTmuxHost, RemoteTmuxSnapshot, SshLease, account_login_shell_command,
@@ -12,6 +14,57 @@ use crate::{CommandOutput, KwtBundle, KwtInventory, KwtProject};
 mod tests;
 
 const MUTATION_TIMEOUT: Duration = Duration::from_mins(5);
+const PROVISIONING_WAIT_POLL: Duration = Duration::from_millis(20);
+
+#[derive(Default)]
+pub(super) struct ProvisioningGate {
+    busy: Mutex<bool>,
+    wake: Condvar,
+}
+
+struct ProvisioningGuard<'a> {
+    gate: &'a ProvisioningGate,
+}
+
+impl ProvisioningGate {
+    fn acquire<'a>(
+        &'a self,
+        cancellation: &CancellationToken,
+    ) -> Result<ProvisioningGuard<'a>, RemoteTmuxError> {
+        let mut busy = self
+            .busy
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        loop {
+            if cancellation.is_cancelled() {
+                return Err(RemoteTmuxError::new(
+                    DiagnosticKind::Transport,
+                    "command cancelled",
+                ));
+            }
+            if !*busy {
+                *busy = true;
+                return Ok(ProvisioningGuard { gate: self });
+            }
+            let (guard, _) = self
+                .wake
+                .wait_timeout(busy, PROVISIONING_WAIT_POLL)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            busy = guard;
+        }
+    }
+}
+
+impl Drop for ProvisioningGuard<'_> {
+    fn drop(&mut self) {
+        *self
+            .gate
+            .busy
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = false;
+        self.gate.wake.notify_all();
+    }
+}
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum CommandKind {
@@ -869,6 +922,7 @@ impl<R: CommandRunner + Clone> RemoteTmuxHost<R> {
         lease: &SshLease,
         cancellation: &CancellationToken,
     ) -> Result<String, RemoteTmuxError> {
+        let _guard = self.kwt_provisioning.acquire(cancellation)?;
         let probe = self.run_framed_remote_shell(
             lease,
             "uname -s && uname -m && printf '%s\\n' \"$HOME\"",
@@ -932,11 +986,7 @@ impl<R: CommandRunner + Clone> RemoteTmuxHost<R> {
             .and_then(|()| {
                 self.run_framed_remote_shell(
                     lease,
-                    &format!(
-                        "mv -f -- {} {}",
-                        shell_quoted_argument(&incoming),
-                        shell_quoted_argument(&path)
-                    ),
+                    &activate_helper_command(&incoming, &path, target, bundle),
                     "GHOSTHUB_KWT_ACTIVATE_",
                     cancellation,
                 )
@@ -1054,6 +1104,20 @@ impl<R: CommandRunner + Clone> RemoteTmuxHost<R> {
             require_kwt_output(&output)?;
         }
     }
+}
+
+fn activate_helper_command(
+    incoming: &str,
+    path: &str,
+    target: RemoteKwtTarget,
+    bundle: &KwtBundle,
+) -> String {
+    format!(
+        "if {ready}; then rm -f -- {incoming}; else mv -f -- {incoming} {path}; fi",
+        ready = helper_matches(path, target, bundle),
+        incoming = shell_quoted_argument(incoming),
+        path = shell_quoted_argument(path),
+    )
 }
 
 fn helper_matches(path: &str, target: RemoteKwtTarget, bundle: &KwtBundle) -> String {

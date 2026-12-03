@@ -719,6 +719,9 @@ from source; not yet packaged as public releases).
 
 ### Fixed
 
+- Connecting to a new SSH host in the Rust app now serializes remote kwt helper
+  installation per host so concurrent KWT and Rex discovery tasks upload and
+  activate the helper once.
 - Opening Settings in the Rust app no longer scans every installed system font
   up front on the UI thread; monospace font discovery now runs lazily when you
   interact with the **Font family** control in **Settings → Appearance** and is

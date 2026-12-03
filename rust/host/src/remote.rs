@@ -3,6 +3,7 @@
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use model::DiagnosticKind;
@@ -435,6 +436,7 @@ pub struct RemoteTmuxHost<R> {
     controller: CommandPrefix,
     ssh: CommandPrefix,
     runner: R,
+    kwt_provisioning: Arc<kwt::ProvisioningGate>,
 }
 
 impl<R> RemoteTmuxHost<R> {
@@ -453,10 +455,11 @@ impl<R> RemoteTmuxHost<R> {
                 .with_env("KWT_HOME", kwt_home.as_os_str().to_os_string()),
             ssh: CommandPrefix::native(ssh.as_os_str().to_os_string()),
             runner,
+            kwt_provisioning: Arc::new(kwt::ProvisioningGate::default()),
         }
     }
 
-    pub(crate) const fn with_commands(
+    pub(crate) fn with_commands(
         config: RemoteTmuxConfig,
         controller: CommandPrefix,
         ssh: CommandPrefix,
@@ -467,6 +470,7 @@ impl<R> RemoteTmuxHost<R> {
             controller,
             ssh,
             runner,
+            kwt_provisioning: Arc::new(kwt::ProvisioningGate::default()),
         }
     }
 
