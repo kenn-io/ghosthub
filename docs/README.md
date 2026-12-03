@@ -17,7 +17,29 @@ root README introduces Ghosthub and links to both.
 Give each topic one owning page. Keep exact steps and limits there and link to
 it from summaries. The [public docs index](../website/docs/content/index.md)
 routes users to tasks; the [engineering index](index.md) routes maintainers to
-references. Follow the [writing guidance](../AGENTS.md#documentation).
+references. Follow the [writing guidance](#writing-guidance) below.
+
+## Writing guidance
+
+- Write for the person using or maintaining Ghosthub. Lead with the outcome,
+  name who does what, use short sentences, and explain unfamiliar terms.
+- Organize around reader questions. Put purpose and current behavior first;
+  keep limits and future work separate. Include only sections the topic needs.
+- Give each bullet one main idea. Use numbered steps for sequences, paragraphs
+  for rationale, and tables or diagrams for comparisons and flows.
+- State rules directly. Keep exact commands, field names, authorization checks,
+  limits, and failure behavior intact when simplifying prose.
+- Give each fact one owning page and link to it elsewhere. Update that section
+  instead of appending a history of recent changes. Indexes should route
+  readers, not repeat implementation status.
+- Separate current behavior from approved unbuilt work, proposals, and old
+  decisions. Keep rationale, approvals, and active exceptions with their
+  removal conditions. Label superseded designs and keep them out of main nav.
+- Keep the website, its Markdown companions, README, and engineering docs in
+  sync. Distinguish the latest release from newer `main` behavior.
+- Write changelogs and release notes in plain language: lead with what users
+  can do or what works better, and include implementation details only when
+  they explain a constraint or required user action.
 
 ## How public pages are published
 
@@ -78,10 +100,15 @@ Google Fonts loading off (`font = false`). To run the check locally, set up a
 
 ## Refreshing screenshots and deploying
 
-Follow [website/README.md](../website/README.md). Use synthetic demo data,
-inspect every outgoing image at full resolution, and keep screenshot binaries
-on `website-assets`. Refresh screenshots only after a feature is accepted.
-Pushing `website-assets` alone does not deploy the site.
+Update the public user guides (`website/docs/content/`) whenever a user-facing
+workflow changes. For screenshots, follow [website/README.md](../website/README.md):
+use deterministic demo fixtures with synthetic data (never expose real account,
+host, project, or session data), inspect every outgoing image at full
+resolution, and publish screenshot binaries to the orphan `website-assets`
+branch. Regenerate screenshots only at feature acceptance and PR time, and only
+when accepted visuals actually changed (copy, accessibility, and non-visual
+changes do not need new captures). Pushing `website-assets` alone does not
+deploy the site.
 
 ## Design documents
 

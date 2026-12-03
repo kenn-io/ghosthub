@@ -81,8 +81,10 @@ processes and sockets without touching any active test run.
 
 ## Python tooling
 
-The main Python tool is `tools/bootstrap_libghostty.py`. Run all Python tests
-through `uv`-managed pytest:
+The main Python tool is `tools/bootstrap_libghostty.py`. Always run Python
+tooling and tests through `uv` (never bare `python`, `pip`, or ad hoc
+virtualenvs). Keep all Python tests in `tools/tests/` using `pytest` and
+Makefile targets (`Tests/` is Swift-only):
 
 ```bash
 make python-test
@@ -93,6 +95,35 @@ Run just the libghostty bootstrap tests:
 ```bash
 make test-libghostty-bootstrap
 ```
+
+## Test suite policy
+
+- Test observable behavior and real security or operational contracts. Never
+  assert that source files contain specific strings or ordering just to restate
+  the implementation.
+- Use Swift Testing (`import Testing`, `@Suite`, `@Test`, `#expect`) for new
+  Swift tests. Keep XCTest only where the harness genuinely needs it (AppKit,
+  SwiftUI host lifecycle, libghostty, and existing UI/smoke suites). Migrate
+  touched pure-logic and host tests to Swift Testing when practical, using
+  parameterized tests for repetitive cases.
+- Fix regressions with the narrowest test that catches the bug, and ship tests
+  alongside every new executable or library module. Prefer deterministic unit
+  tests for parsing and orchestration plus integration tests at subprocess and
+  filesystem boundaries.
+- Test lazy setup and idempotent bootstrap paths from a cold start under
+  overlapping callers when concurrent work can reach them.
+- Tests that start a real tmux server must use `TestTmuxServer` and run under
+  `tools/run_swift_tests.sh` (command-construction-only and Zellij tests do not
+  need it).
+- Never run a kwt command that can create a tmux session (such as `kwt open`)
+  by hand, even with a scratch `KWT_HOME` and `TMUX_TMPDIR`. kwt always runs
+  its `kwt` tmux server under `/tmp` and ignores `TMUX_TMPDIR`, so the session
+  lands on the user's real server. Write a contract test and run it with
+  `make test-kwt-contract`; its `tmux` wrapper keeps kwt's server in the
+  private test directory.
+- Tests creating a `TerminalSurfaceView` (directly or via a coordinator) must
+  own it through teardown and await `shutdown()` before exiting; never rely on
+  `deinit` or process exit to stop its shell.
 
 ## End-to-end tests
 
@@ -221,3 +252,11 @@ See [Release](release.md) for release inputs, packaging, and verification.
 - Never add database migrations before the first production release.
 - Keep [release.md](release.md) in sync with packaging, signing, and embedded
   kwt changes.
+- Before porting a workflow or helper between the macOS Swift app and the Rust
+  port, or between local and remote host implementations such as `LocalHost`
+  and `RemoteTmuxHost`, inspect the reference implementation's concurrency
+  guards (`actor`, `Mutex`, queues, fences, and cancellation handling) and
+  failure-recovery paths. Carry each invariant over, or explain in the PR
+  description why it does not apply.
+- When adding concurrent work on a shared handle, path, or remote host, check
+  that any mutating step it reaches serializes overlapping calls.
