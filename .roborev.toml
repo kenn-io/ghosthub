@@ -35,14 +35,11 @@ Session lifecycle:
   separate kill confirmation. A standalone Kill Session action should remain
   available for users who only want to end the session.
 
-Concurrency and cold-start testing:
-- Flag PRs that add a concurrent caller (background task, timer, or parallel
-  lane) on a shared or cloned handle when it can reach an unsynchronized
-  mutating helper (such as `ensure_*`, `install_*`, `write_*`, `mv`, or `rm`).
-- Flag PRs that test a lazy installer, cache populator, or idempotent
-  bootstrap path only with pre-warmed mocks that skip provisioning. Require a
-  cold-start test that overlaps at least two callers and asserts exact
-  side-effect counts.
+Concurrency:
+- When a PR adds concurrent work on a shared handle, path, or remote host,
+  check whether any mutating setup or provisioning step it reaches serializes
+  overlapping callers, and note if tests only cover an already-initialized
+  state.
 
 Disregard findings whose only substance is that the code does not compile or
 type-check. Ghosthub's required build and test gates are authoritative for

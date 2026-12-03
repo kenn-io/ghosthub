@@ -295,10 +295,8 @@ the checklist when closing a child.
 - Ship tests alongside every new executable or library module. Prefer
   deterministic unit tests for parsing, prompts, and orchestration, plus
   integration tests at subprocess and filesystem boundaries.
-- Add a cold-start unit test alongside warm-path tests for every lazy
-  installer, cache populator, or idempotent bootstrap path. Force at least two
-  callers to overlap, for example with a barrier or channel, and assert exact
-  side-effect counts such as one upload and one activation.
+- Test lazy setup and idempotent bootstrap paths from a cold start under
+  overlapping callers when concurrent work can reach them.
 
 ### Required checks
 
@@ -394,10 +392,8 @@ env, default shell integration loading user zsh startup files, and
   or between local and remote host implementations such as `LocalHost` and
   `RemoteTmuxHost`. Carry each invariant over, or explain in the PR description
   why it does not apply.
-- Whenever a change adds a background task, timer, or parallel lane that
-  touches a shared handle, filesystem path, or remote host, trace every
-  mutating callee (such as `ensure_*`, `install_*`, `write_*`, `mv`, or `rm`)
-  and confirm how overlapping calls serialize.
+- When adding concurrent work on a shared handle, path, or remote host, check
+  that any mutating step it reaches serializes overlapping calls.
 - Use non-interactive shell flags (`cp -f`, `mv -f`, `rm -f`, `rm -rf`) so
   commands never hang on prompts.
 
