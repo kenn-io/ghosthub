@@ -3868,6 +3868,13 @@ impl<T> RetainedPresentations<T> {
                 .name
                 .clone_into(&mut restart.attachment.request.name);
         }
+        if resolved_request.attached_tmux_identity.is_some() {
+            restart
+                .attachment
+                .request
+                .attached_tmux_identity
+                .clone_from(&resolved_request.attached_tmux_identity);
+        }
         self.insert(RetainedPresentation {
             key: restart.key,
             selection: restart.selection,

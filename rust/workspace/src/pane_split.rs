@@ -325,6 +325,20 @@ fn enqueue_pane_split(
     scene: &Arc<scene::Scene>,
     item: QueuedPaneSplit,
 ) -> Result<(), WorkspaceError> {
+    enqueue_pane_split_with_runner(scene, item, Arc::new(execute_split))
+}
+
+fn enqueue_pane_split_with_runner<F>(
+    scene: &Arc<scene::Scene>,
+    item: QueuedPaneSplit,
+    run: Arc<F>,
+) -> Result<(), WorkspaceError>
+where
+    F: Fn(SplitTarget, PaneSplitDirection, &CancellationToken) -> Result<(), String>
+        + Send
+        + Sync
+        + 'static,
+{
     let should_spawn = {
         let mut queue = scene
             .pane_splits
@@ -348,7 +362,11 @@ fn enqueue_pane_split(
     let task_scene = Arc::clone(scene);
     if let Err(error) = scene.runtime.refresh_runtime.spawn(
         "ghosthub-pane-split",
-        Box::new(move || drain_pane_split_queue(&task_scene, execute_split)),
+        Box::new(move || {
+            drain_pane_split_queue(&task_scene, |target, direction, cancellation| {
+                run(target, direction, cancellation)
+            });
+        }),
     ) {
         let mut queue = scene
             .pane_splits
@@ -472,10 +490,66 @@ fn execute_split(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::AtomicUsize;
     use std::sync::{Arc, Mutex, mpsc};
+    use std::time::Duration;
 
     use super::*;
-    use crate::{Appearance, HostItem, WorkspaceSnapshot};
+    use crate::{
+        ActiveAttachment, Appearance, AttachTerm, HostItem, PumpTask, RefreshRuntime, RefreshTask,
+        RetainedPresentation, RetainedPresentations, SystemLocalDiscovery, WorkspaceSnapshot,
+    };
+
+    struct CountingThreadRefreshRuntime {
+        spawns: AtomicUsize,
+        handles: Mutex<Vec<std::thread::JoinHandle<()>>>,
+    }
+
+    impl CountingThreadRefreshRuntime {
+        fn new() -> Self {
+            Self {
+                spawns: AtomicUsize::new(0),
+                handles: Mutex::new(Vec::new()),
+            }
+        }
+
+        fn join_all(&self) {
+            let handles = std::mem::take(&mut *self.handles.lock().unwrap());
+            for handle in handles {
+                handle.join().unwrap();
+            }
+        }
+    }
+
+    impl RefreshRuntime for CountingThreadRefreshRuntime {
+        fn spawn(&self, name: &str, task: RefreshTask) -> std::io::Result<()> {
+            self.spawns.fetch_add(1, Ordering::AcqRel);
+            let handle = std::thread::Builder::new()
+                .name(name.to_owned())
+                .spawn(task)?;
+            self.handles.lock().unwrap().push(handle);
+            Ok(())
+        }
+
+        fn spawn_after(
+            &self,
+            _name: &str,
+            _delay: Duration,
+            _cancellation: CancellationToken,
+            _task: RefreshTask,
+        ) -> std::io::Result<()> {
+            Ok(())
+        }
+
+        fn start_pump(
+            &self,
+            _name: &str,
+            _interval: Duration,
+            _tick: PumpTask,
+        ) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
 
     fn local_request(
         target: AttachTarget,
@@ -575,8 +649,13 @@ mod tests {
 
     #[test]
     fn pane_split_queue_runs_overlapping_requests_in_fifo_order_and_skips_stale_navigation() {
-        let workspace =
-            Workspace::preview(WorkspaceSnapshot::shell(Appearance::default(), Vec::new()));
+        let refresh = Arc::new(CountingThreadRefreshRuntime::new());
+        let workspace = Workspace::application_with_services(
+            config::TerminalAppearance::default(),
+            None,
+            Arc::new(SystemLocalDiscovery::new()),
+            Arc::clone(&refresh) as Arc<dyn RefreshRuntime>,
+        );
         let scene = Arc::clone(&workspace.scene);
         scene.navigation_generation.store(5, Ordering::Release);
 
@@ -595,57 +674,59 @@ mod tests {
             }
         };
 
-        {
-            let mut queue = scene.pane_splits.lock().unwrap();
-            queue.running = true;
-            queue
-                .pending
-                .push_back(make_item(5, PaneSplitDirection::Right));
-            queue
-                .pending
-                .push_back(make_item(4, PaneSplitDirection::Down)); // stale generation
-            queue
-                .pending
-                .push_back(make_item(5, PaneSplitDirection::Down));
-        }
-
         let (started_tx, started_rx) = mpsc::channel();
         let (release_tx, release_rx) = mpsc::channel();
+        let release_rx = Mutex::new(release_rx);
         let observed = Arc::new(Mutex::new(Vec::new()));
         let observed_worker = Arc::clone(&observed);
-        let worker_scene = Arc::clone(&scene);
-
-        let handle = std::thread::spawn(move || {
-            drain_pane_split_queue(&worker_scene, |_target, direction, _cancel| {
+        let runner = Arc::new(
+            move |_target: SplitTarget,
+                  direction: PaneSplitDirection,
+                  _cancel: &CancellationToken| {
                 started_tx.send(direction).unwrap();
                 if direction == PaneSplitDirection::Right {
-                    release_rx.recv().unwrap();
+                    release_rx.lock().unwrap().recv().unwrap();
                 }
                 observed_worker.lock().unwrap().push(direction);
                 Ok(())
-            });
-        });
-
-        assert_eq!(started_rx.recv().unwrap(), PaneSplitDirection::Right);
-        // Enqueue a third split while the first split is still blocked.
-        scene
-            .pane_splits
-            .lock()
-            .unwrap()
-            .pending
-            .push_back(make_item(5, PaneSplitDirection::Right));
-        // Second split must not begin until the first finishes.
-        assert!(
-            started_rx
-                .recv_timeout(std::time::Duration::from_millis(40))
-                .is_err()
+            },
         );
+
+        // First request spawns the single worker and blocks on the barrier.
+        enqueue_pane_split_with_runner(
+            &scene,
+            make_item(5, PaneSplitDirection::Right),
+            Arc::clone(&runner),
+        )
+        .expect("enqueue first split");
+        assert_eq!(started_rx.recv().unwrap(), PaneSplitDirection::Right);
+        assert_eq!(refresh.spawns.load(Ordering::Acquire), 1);
+
+        // Overlapping requests go through enqueue_pane_split_with_runner without spawning extra workers.
+        enqueue_pane_split_with_runner(
+            &scene,
+            make_item(5, PaneSplitDirection::Down),
+            Arc::clone(&runner),
+        )
+        .expect("enqueue second split");
+        enqueue_pane_split_with_runner(
+            &scene,
+            make_item(5, PaneSplitDirection::Right),
+            Arc::clone(&runner),
+        )
+        .expect("enqueue third split");
+        assert_eq!(
+            refresh.spawns.load(Ordering::Acquire),
+            1,
+            "overlapping splits must reuse the single running worker"
+        );
+        assert!(started_rx.recv_timeout(Duration::from_millis(40)).is_err());
 
         release_tx.send(()).unwrap();
         assert_eq!(started_rx.recv().unwrap(), PaneSplitDirection::Down);
         assert_eq!(started_rx.recv().unwrap(), PaneSplitDirection::Right);
         release_tx.send(()).unwrap();
-        handle.join().unwrap();
+        refresh.join_all();
 
         assert_eq!(
             *observed.lock().unwrap(),
@@ -656,5 +737,108 @@ mod tests {
             ]
         );
         assert!(!scene.pane_splits.lock().unwrap().running);
+
+        // Navigation invalidates queued splits from the previous generation without running them.
+        observed.lock().unwrap().clear();
+        enqueue_pane_split_with_runner(
+            &scene,
+            make_item(5, PaneSplitDirection::Right),
+            Arc::clone(&runner),
+        )
+        .expect("enqueue gen 5 split");
+        assert_eq!(started_rx.recv().unwrap(), PaneSplitDirection::Right);
+        enqueue_pane_split_with_runner(
+            &scene,
+            make_item(5, PaneSplitDirection::Down),
+            Arc::clone(&runner),
+        )
+        .expect("enqueue second gen 5 split");
+        scene.navigation_generation.store(6, Ordering::Release);
+        release_tx.send(()).unwrap();
+        refresh.join_all();
+
+        assert_eq!(*observed.lock().unwrap(), vec![PaneSplitDirection::Right]);
+        assert!(!scene.pane_splits.lock().unwrap().running);
+    }
+
+    #[test]
+    fn finish_restart_updates_retained_attached_tmux_identity_and_preserves_concurrent_renames() {
+        let old_identity = session::SessionIdentity::new(100, "$1", 1_700_000_000);
+        let new_identity = session::SessionIdentity::new(100, "$7", 1_700_000_999);
+        let target = AttachTarget::Worktree {
+            repository: "example.com/team/repo".to_owned(),
+            registration_fingerprint: "fp".to_owned(),
+            path: "/work/repo/topic".to_owned(),
+            generation: "gen-1".to_owned(),
+            session_name: "repo-topic".to_owned(),
+            tmux_socket_name: Some("kwt".to_owned()),
+        };
+
+        let mut initial = local_request(target.clone(), Some(old_identity));
+        initial.name = "repo-topic".to_owned();
+        let key = initial.presentation_key();
+        let mut retained = RetainedPresentations::new();
+        retained.insert(RetainedPresentation {
+            key: key.clone(),
+            selection: initial.selection(),
+            attachment: ActiveAttachment {
+                request: initial,
+                term: AttachTerm::Xterm256Color,
+                generation: 1,
+                fallback: None,
+            },
+            worker: (),
+            presentation_id: 1,
+        });
+
+        let terminfo_error = "open terminal failed: missing or unsuitable terminal: xterm-256color";
+        let mut emitted = Vec::new();
+        let mut retries = Vec::new();
+        retained.handle_exit(0, 1, terminfo_error, false, &mut emitted, &mut retries);
+        assert_eq!(retries.len(), 1);
+
+        // Simulate a concurrent rename while the fallback restart was in flight.
+        let mut renamed_restart = retained.fail_restart(&key).expect("restarting entry");
+        renamed_restart.attachment.request.name = "repo-topic-renamed".to_owned();
+        renamed_restart.attachment.term = AttachTerm::Xterm256Color;
+        let mut retained_renamed = RetainedPresentations::new();
+        retained_renamed.insert(RetainedPresentation {
+            key: key.clone(),
+            selection: renamed_restart.selection,
+            attachment: renamed_restart.attachment,
+            worker: (),
+            presentation_id: 1,
+        });
+        let mut retries_two = Vec::new();
+        retained_renamed.handle_exit(0, 1, terminfo_error, false, &mut emitted, &mut retries_two);
+        assert_eq!(retries_two.len(), 1);
+
+        let mut resolved = local_request(target, Some(new_identity.clone()));
+        resolved.name = "repo-topic".to_owned();
+        assert!(retained_renamed.finish_restart(&key, (), "repo-topic", &resolved));
+
+        let restored = retained_renamed.take(&key).expect("restored presentation");
+        assert_eq!(
+            restored.attachment.request.name, "repo-topic-renamed",
+            "concurrent rename stays intact"
+        );
+        assert_eq!(
+            restored.attachment.request.attached_tmux_identity,
+            Some(new_identity.clone()),
+            "newly captured session identity replaces stale pre-recovery identity"
+        );
+        let split_target = local_split_target_from_request(restored.attachment.request)
+            .expect("recovered worktree resolves split target");
+        match split_target {
+            SplitTarget::LocalTmux {
+                socket_name,
+                identity,
+                ..
+            } => {
+                assert_eq!(socket_name.as_deref(), Some("kwt"));
+                assert_eq!(identity, new_identity);
+            }
+            _ => panic!("expected LocalTmux split target"),
+        }
     }
 }
