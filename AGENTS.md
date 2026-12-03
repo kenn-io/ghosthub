@@ -384,6 +384,12 @@ env, default shell integration loading user zsh startup files, and
 - Keep execution logic, issue-tracker access, and prompt rendering separate,
   and favor small focused files.
 - Update `docs/architecture.md` whenever an architectural assumption changes.
+- Inspect the reference implementation's concurrency guards (`actor`, `Mutex`,
+  queues, fences, and cancellation handling) and failure-recovery paths before
+  porting a workflow or helper between the macOS Swift app and the Rust port,
+  or between local and remote host implementations such as `LocalHost` and
+  `RemoteTmuxHost`. Carry each invariant over, or explain in the PR description
+  why it does not apply.
 - Use non-interactive shell flags (`cp -f`, `mv -f`, `rm -f`, `rm -rf`) so
   commands never hang on prompts.
 
