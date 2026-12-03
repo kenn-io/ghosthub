@@ -87,6 +87,31 @@ Trusting a host does not waive local capability boundaries:
   unsafe unbracketed paste requires confirmation, and explicit Copy/Paste
   interactions disclose only the chosen content to the attached pane.
 
+### Embedded T3 Code webviews
+
+When a configured macOS or Linux host runs a T3 Code server, Ghosthub on macOS
+embeds T3 Code's own web UI in `WKWebView` panes pointed exclusively at
+loopback origins (`127.0.0.1`, `localhost`, or `::1`) — either the local Mac
+server or an OpenSSH ControlMaster loopback forward (`-F /dev/null -S <socket>
+-O forward`) to that configured trusted SSH host.
+
+- **Per-host cookie isolation:** Each host uses a disjoint key (`local` vs.
+  `ssh:<configKey>`), its own persistent `WKWebsiteDataStore(forIdentifier:)`
+  UUID, and its own entry in `StateHome.resolved()/t3-sessions.json` (created
+  exclusively at `0600` before writing bytes), preventing session-cookie
+  collision across hosts sharing loopback ports.
+- **Navigation and external-link boundary:** Same-origin navigations stay on
+  the prepared loopback origin; loopback subframes are restricted to the
+  prepared loopback origin so another local listener on `127.0.0.1` cannot
+  receive the host's T3 session cookie; external links and user-gesture
+  `window.open` popups (`javaScriptCanOpenWindowsAutomatically = false`) allow
+  only `http` and `https` URLs to open in the default browser and block non-web
+  schemes (`file://`, `ssh://`, etc.).
+- **Non-destructive Ghosthub lifecycle:** Watching, closing (`Cmd-W`), and
+  removing a thread from Ghosthub's sidebar (`Cmd-Shift-Delete` or `×`) mutate
+  only Ghosthub's local watchlist (`t3-watchlist.json`, `0600`) and never send
+  settle, archive, or delete commands to T3 Code.
+
 ### Windows WSL host
 
 An installed WSL environment and selected distro are local trusted peers under

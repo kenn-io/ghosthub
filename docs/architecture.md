@@ -795,9 +795,12 @@ None of those paths runs `kill-session`.
   branch flow before refreshing inventory; SSH worktree removal fences clean
   inspection, session kill, and generation-guarded deletion on the kwt and
   session lanes (dirty remote Rust worktrees require committing or stashing).
-- **Direct tmux / Herdr / Zellij discovery:** authoritative for standalone live
-  sessions. Exit 127 from Herdr or missing Zellij is silent; malformed output
-  or other errors emit a host-scoped warning without affecting other backends.
+- **Direct tmux / Herdr / Zellij / T3 Code discovery:** authoritative for
+  standalone live sessions. Exit 127 from Herdr, missing Zellij, or an
+  absent/stopped T3 Code server is silent; malformed output or other errors
+  emit a host-scoped warning (or log entry for T3 Code) without affecting other
+  backends. See [T3 Code threads](terminal-sessions.md#t3-code-threads) for the
+  macOS embedded webview, SSH port-forwarding, and watchlist design.
 - **macOS process-wide inventory cache:** owns kwt and tmux inventory keyed by
   resolved command host. Scenes subscribe by stable host ID; one cadence
   refreshes every 30s while active and immediately on reactivation, keeping

@@ -10,6 +10,7 @@ The Overview is a short visual tour, and the Docs below cover setup, daily use, 
 - [Getting started](https://ghosthub.ai/docs/getting-started.md): Requirements, installation, and opening your first session
 - [Changelog](https://ghosthub.ai/docs/changelog.md): User-facing changes in each Ghosthub release
 - [Sessions](https://ghosthub.ai/docs/sessions.md): Create, open, detach, rename, restore, and end sessions, including sessions started by agents
+- [T3 Code](https://ghosthub.ai/docs/t3-code.md): Watch local and remote T3 Code threads in embedded macOS web views, search across hosts, keep servers running, and configure appearance
 - [Launch profiles](https://ghosthub.ai/docs/launch-profiles.md): Save commands for new tmux sessions on macOS and Linux SSH hosts
 - [Remote hosts](https://ghosthub.ai/docs/remote-hosts.md): SSH and exe.dev setup, host-key trust, logins, reconnects, and supported hosts
 - [Projects and worktrees](https://ghosthub.ai/docs/projects-worktrees.md): Register repositories, create branch and pull-request worktrees, flag work, and inspect changed files

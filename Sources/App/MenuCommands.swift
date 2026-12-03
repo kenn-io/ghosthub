@@ -335,6 +335,26 @@ struct SessionMenuCommands: Commands {
 
             Divider()
 
+            Button("Find T3 Thread…") {
+                context.invoke(.findT3Thread)
+            }
+            .keyboardShortcut(context.shortcut(
+                .findT3Thread,
+                actionIsAvailable: focusedSceneModel?.isT3FinderAvailable == true
+            ))
+            .disabled(focusedSceneModel?.isT3FinderAvailable != true)
+
+            Button("Close T3 Thread") {
+                context.invoke(.closeT3Thread)
+            }
+            .keyboardShortcut(context.shortcut(
+                .closeT3Thread,
+                actionIsAvailable: focusedSceneModel?.canCloseActiveT3Thread == true
+            ))
+            .disabled(focusedSceneModel?.canCloseActiveT3Thread != true)
+
+            Divider()
+
             Button("Apply Theme to Current Session") {
                 NotificationCenter.default.post(
                     name: .ghosthubApplyThemeToCurrentSession,

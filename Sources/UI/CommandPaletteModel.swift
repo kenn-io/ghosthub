@@ -20,6 +20,7 @@ public enum WorkspaceCommandAction: Equatable, Sendable {
     case openTmuxSession(WorkspaceTmuxSessionSelection)
     case openHerdrSession(WorkspaceHerdrSessionSelection)
     case openBackendTerminal(WorkspaceBackendTerminalSelection)
+    case openT3Thread(WorkspaceT3ThreadSelection)
     case openZellijSession(WorkspaceZellijSessionSelection)
     case restartHerdrSession(WorkspaceHerdrSessionSelection)
     case stopHerdrSession(WorkspaceHerdrSessionSelection)
@@ -269,6 +270,24 @@ public enum CommandPaletteModel {
                 shortcut: shortcuts[.newRexWindow],
                 action: .applicationShortcut(.newRexWindow)
             ),
+            WorkspaceCommandItem(
+                id: "find-t3-thread",
+                title: "Find T3 Thread…",
+                subtitle: "Search T3 Code threads across hosts and watch one in the sidebar.",
+                keywords: ["t3", "t3code", "thread", "find", "search", "watch"],
+                shortcutAction: .findT3Thread,
+                shortcut: shortcuts[.findT3Thread],
+                action: .applicationShortcut(.findT3Thread)
+            ),
+            WorkspaceCommandItem(
+                id: "close-t3-thread",
+                title: "Close T3 Thread",
+                subtitle: "Close the active T3 Code thread view and remove it from the sidebar.",
+                keywords: ["t3", "t3code", "thread", "close", "unwatch", "remove"],
+                shortcutAction: .closeT3Thread,
+                shortcut: shortcuts[.closeT3Thread],
+                action: .applicationShortcut(.closeT3Thread)
+            ),
         ]
 
         commands.removeAll { command in
@@ -322,6 +341,13 @@ public enum CommandPaletteModel {
             pendingHerdrSessions: pendingHerdrSessions
         ))
         commands.append(contentsOf: backendTerminalCommands(
+            in: snapshot,
+            visibility: worktreeVisibility,
+            tmuxSessionVisibility: tmuxSessionVisibility,
+            worktreeOrderRawValue: worktreeOrderRawValue,
+            sessionOrderRawValue: sessionOrderRawValue
+        ))
+        commands.append(contentsOf: t3ThreadCommands(
             in: snapshot,
             visibility: worktreeVisibility,
             tmuxSessionVisibility: tmuxSessionVisibility,
@@ -948,6 +974,44 @@ public enum CommandPaletteModel {
                             row.title, address, section.host.name, section.row.title,
                         ],
                         action: .openBackendTerminal(terminal)
+                    )
+                }
+        }
+    }
+
+    private static func t3ThreadCommands(
+        in snapshot: WorkspaceSnapshot,
+        visibility: WorktreeVisibility,
+        tmuxSessionVisibility: TmuxSessionVisibility,
+        worktreeOrderRawValue: String,
+        sessionOrderRawValue: String
+    ) -> [WorkspaceCommandItem] {
+        WorkspaceSidebarModel.sections(
+            in: snapshot,
+            visibility: visibility,
+            tmuxSessionVisibility: tmuxSessionVisibility,
+            worktreeOrderRawValue: worktreeOrderRawValue,
+            sessionOrderRawValue: sessionOrderRawValue
+        ).flatMap { section in
+            section.sessionRows(for: .t3Thread)
+                .compactMap { row -> WorkspaceCommandItem? in
+                    guard case let .t3Thread(hostID, environmentID, threadID) = row.target else {
+                        return nil
+                    }
+                    let thread = WorkspaceT3ThreadSelection(
+                        hostID: hostID,
+                        environmentID: environmentID,
+                        threadID: threadID
+                    )
+                    return WorkspaceCommandItem(
+                        id: "open-t3-thread-\(thread.id)",
+                        title: "Open T3 thread: \(row.title)",
+                        subtitle: "\(row.subtitle ?? threadID) on \(section.host.name)",
+                        keywords: [
+                            "t3", "t3code", "thread", "open",
+                            row.title, threadID, section.host.name, section.row.title,
+                        ],
+                        action: .openT3Thread(thread)
                     )
                 }
         }

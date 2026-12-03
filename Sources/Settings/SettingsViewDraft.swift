@@ -29,6 +29,7 @@ public struct SettingsViewDraft: Equatable {
     public var usesCustomTerminalFont: Bool
     public var terminalFontFamily: String
     public var terminalFontSize: Double
+    public var t3Appearance: T3AppearancePreferences
     public var cursorStyle: CursorStyle
     public var allowShellIntegrationToControlCursor: Bool
     public var hideMouseWhileTyping: Bool
@@ -68,6 +69,7 @@ public struct SettingsViewDraft: Equatable {
         usesCustomTerminalFont = terminalAppearance.usesCustomFont
         terminalFontFamily = terminalAppearance.fontFamily
         terminalFontSize = terminalAppearance.fontSize
+        t3Appearance = store.t3AppearancePreferences
         cursorStyle = terminal.cursorStyle
         allowShellIntegrationToControlCursor =
             terminal.allowShellIntegrationToControlCursor
@@ -140,6 +142,7 @@ public struct SettingsViewDraft: Equatable {
         store.setUseCustomTerminalFont(usesCustomTerminalFont)
         store.setTerminalFontFamily(terminalFontFamily)
         store.setTerminalFontSize(terminalFontSize)
+        store.setT3AppearancePreferences(t3Appearance)
         store.setCursorStyle(cursorStyle)
         store.setAllowShellIntegrationToControlCursor(
             allowShellIntegrationToControlCursor

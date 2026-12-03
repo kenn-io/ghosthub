@@ -18,6 +18,8 @@ public enum ApplicationShortcutAction: String, CaseIterable, Sendable {
     case importPullRequest = "import-pull-request"
     case newTmuxSession = "new-tmux-session"
     case newHerdrSession = "new-herdr-session"
+    case findT3Thread = "find-t3-thread"
+    case closeT3Thread = "close-t3-thread"
     case find
     case findNext = "find-next"
     case findPrevious = "find-previous"
@@ -423,6 +425,8 @@ public enum ApplicationShortcutCatalog {
         definition(.importPullRequest, "Import Pull Request", .application, "cmd+shift+i"),
         definition(.newTmuxSession, "New tmux Session", .application, nil),
         definition(.newHerdrSession, "New Herdr TUI Session", .application, nil),
+        definition(.findT3Thread, "Find T3 Thread…", .application, "cmd+shift+t"),
+        definition(.closeT3Thread, "Close T3 Thread", .application, "cmd+shift+delete"),
         definition(.find, "Find…", .application, "cmd+f"),
         definition(.findNext, "Find Next", .application, "cmd+g", repeats: true),
         definition(

@@ -46,6 +46,11 @@ extension WorkspaceSidebarSessionBackend {
                 .init(srgbRed: 0.75, green: 0.18, blue: 0.55, alpha: 1),
                 .init(srgbRed: 0.95, green: 0.48, blue: 0.78, alpha: 1)
             )
+        case .t3Thread:
+            (
+                .init(srgbRed: 0.18, green: 0.46, blue: 0.68, alpha: 1),
+                .init(srgbRed: 0.44, green: 0.74, blue: 0.96, alpha: 1)
+            )
         }
         return NSColor(name: nil) { appearance in
             appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua

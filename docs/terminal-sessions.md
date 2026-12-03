@@ -228,6 +228,104 @@ SSH hosts, never `PATH`). kwt checks `REX_SERVER` or
   `make test-rex REX_BINARY=/absolute/path/to/rex` (on macOS,
   `~/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex`).
 
+### T3 Code threads
+
+Ghosthub on macOS hosts individual [T3 Code](https://github.com/pingdotgg/t3code)
+threads in embedded `WKWebView` panes, treating each Ghosthub host as an
+independent T3 Code backend (one `T3CodeHostEndpoint` per durable `hostKey`).
+
+- **Identity:** `(hostKey, environmentID, threadID)`. Display titles and
+  ephemeral tunnel ports are never identity.
+- **Discovery and SSH forwarding:** Probes
+  `${T3CODE_HOME:-$HOME/.t3}/userdata/server-runtime.json` on the local Mac or over
+  the host's existing kwt SSH lease, verifying that the recorded PID is alive.
+  For SSH hosts, `T3CodeSSHTunnel` borrows a kwt ControlMaster socket and
+  forwards a Unix socket in a `0700` user-private directory with
+  `ssh -S <socket> -O forward -L <private socket>:<loopback host>:<remote>`.
+  `<loopback host>` is the one the server advertises in its runtime origin
+  (`127.0.0.1`, `[::1]`, or `localhost`), so a server bound only to `::1` is
+  reachable. The tunnel cancels the same forward with `-O cancel` on teardown
+  or quit. Ghosthub checks liveness via `GET /.well-known/t3/environment`.
+  Missing or stopped servers are silent.
+- **Protocol version:** Ghosthub requires `orchestrationProtocolVersion == 2`
+  and reads an omitted version as 1, as T3 Code does. Discovery and the pane
+  load path both check the version before pairing, so Ghosthub never pairs
+  with a server it cannot use.
+- **Shared discovery:** `T3CodeHostEndpointManager` runs at most one discovery
+  per host at a time. Windows that ask while one is running share its result;
+  results are not cached between polls.
+- **Loopback listener:** The web view connects to an app-owned
+  `127.0.0.1:<port>` listener (`T3CodeLocalForwardListener`) that proxies to
+  the forwarded socket, or to the verified local server. One loop per listener
+  accepts connections and relays all of them with non-blocking I/O. It sleeps
+  in `poll()` until a socket is ready and is woken through a pipe on teardown.
+  The ownership checks and the upstream `connect()` run off the loop, before
+  any request byte is forwarded.
+- **Pairing and per-host WebKit isolation:** Each host gets a deterministic
+  `WKWebsiteDataStore(forIdentifier:)` UUID derived from `hostKey` so hosts
+  that emit identical cookie names cannot overwrite each other. Session
+  cookies persist in `0600` JSON under `StateHome.resolved()/t3-sessions.json`
+  and are reused across restarts and tunnel port changes. When pairing is
+  needed, Ghosthub resolves `t3` from the versioned runtime directory, Linux
+  `/proc/<pid>/exe`, or `PATH`, mints a 5-minute token via `t3 pair`, and
+  exchanges it at `POST /api/auth/browser-session`. Ghosthub discards a saved
+  cookie only when the server rejects it (HTTP 401 or 403, an expired cookie,
+  or `authenticated: false`). A timeout, another HTTP status, or an unreadable
+  answer fails that attempt and keeps the cookie.
+- **Explicit watchlist and cross-host Finder:** `GET /api/orchestration/shell`
+  populates each host's full non-deleted, non-archived thread catalog in
+  memory. The catalog follows T3 Code's own list rule: it leaves out subagent,
+  side-chat, and workflow-step threads and keeps forks. The host's environment
+  ID comes from the server, so it is known even when the catalog is empty. The
+  sidebar renders only explicitly watched threads persisted
+  in `StateHome.resolved()/t3-watchlist.json` (`0600`). Watched rows persist
+  across restarts, survive T3 auto-settlement, and remain dimmed (`offline`)
+  when a host is unavailable. The compact **T3** Finder popover
+  (++shift+cmd+t++ or Command Palette) merges all Ghosthub hosts, ranks instant
+  client-side title, project, branch, and host matches from cached snapshots,
+  and fans out debounced `orchestration.searchThreads` WebSocket RPC queries
+  (`ws://127.0.0.1:<port>/ws?orchestrationProtocol=2`) in parallel for
+  full-text message matches.
+- **Webview lifecycle, reuse, and reconnect:** Each Ghosthub window retains one
+  warm `WKWebView` per `hostKey` (`retainedT3WebViewModelsByHostKey`), keyed in
+  SwiftUI by `hostID`. Warm endpoints fast-path `prepareWebViewLoad` without
+  redundant SSH probes (`usedFastPath`, falling back to a full probe/repair
+  once on load failure). Switching between watched threads on the same host
+  navigates client-side via `history.pushState` (triggering TanStack Router's
+  push listener with zero document reload), and switching away to tmux or
+  another host hides the view without tearing down the SPA. The page hides T3's
+  left sidebar (`chat_thread_sidebar_open = false` plus hiding
+  sidebar/rail/trigger slots), watches KVO `url` changes (including SPA
+  `history.replaceState("/pair")`) to trigger automatic session repair,
+  follows in-page navigation to another thread in the same environment
+  (`/<environmentID>/<threadID>`) by selecting and watching that thread as if
+  it had been opened from the Finder, and
+  reloads automatically via `reconcileServerOrigin(_:)` if a remote host's SSH
+  tunnel reconnects on a new local port. Watchlist writes persist
+  asynchronously off the main thread. Removing a watched thread (`×`, context
+  menu, or ++shift+cmd+delete++) updates only Ghosthub's watchlist (disposing
+  the host's warm `WKWebView` only when no watched threads remain on that host)
+  and never settles, archives, or deletes threads in T3 Code.
+- **Appearance injection and live sync:** Because SSH-tunneled T3 hosts bind a
+  fresh ephemeral `http://127.0.0.1:<port>` origin on reconnect (resetting
+  origin-scoped `localStorage`), Ghosthub resolves allowlisted T3 appearance
+  keys centrally (`T3DesktopClientSettingsReader` reading local
+  `~/.t3/userdata/client-settings.json`, optionally overridden by
+  `SettingsStore.t3AppearancePreferences` under **Settings → Appearance → T3
+  Code**). `T3ThreadWebViewModel` injects `t3code:client-settings:v1` and
+  `t3code:theme-appearance-mode` at `.atDocumentStart` and live-applies setting
+  changes across open warm `WKWebView`s via `localStorage` + `StorageEvent`
+  dispatch without reloading the SPA.
+- **Key-equivalent routing (`T3ThreadWKWebView`):** Subclasses `WKWebView` and
+  overrides `performKeyEquivalent(with:)` using `T3WebViewKeyRoutingPolicy`
+  (mirroring `TerminalApplicationShortcut` for terminals) so Ghosthub's
+  menu-owned shortcuts (`toggleSidebar`, `commandPalette`, respecting custom
+  rebindings) and non-editing fixed window/tab shortcuts (`Cmd-N`, `Cmd-T`,
+  `Cmd-W`, `Cmd-,`, `Cmd-Shift-[/]`, `Cmd-1..9`, etc.) yield back to AppKit's
+  main menu instead of being consumed by T3 Code's JavaScript keydown handlers,
+  while standard editing (`Cmd-C/V/X/A/Z`) and T3-native shortcuts (`Cmd-D`,
+  `Cmd-J`, `Cmd-K`, `Cmd-F`, `Cmd-Enter`) stay inside the webview.
+
 ## Native Herdr attachment
 
 ### TUI sessions

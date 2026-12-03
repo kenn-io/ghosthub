@@ -97,6 +97,8 @@ enum WorkspaceAccessibilityModel {
                 : "Attach to this Herdr TUI session."
         case .zellijSession:
             hint = "Attach to this Zellij session."
+        case .t3Thread:
+            hint = "Open this T3 Code thread."
         }
         return WorkspaceAccessibilityDescriptor(
             label: row.title,
