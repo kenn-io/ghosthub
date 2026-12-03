@@ -295,6 +295,8 @@ the checklist when closing a child.
 - Ship tests alongside every new executable or library module. Prefer
   deterministic unit tests for parsing, prompts, and orchestration, plus
   integration tests at subprocess and filesystem boundaries.
+- Test lazy setup and idempotent bootstrap paths from a cold start under
+  overlapping callers when concurrent work can reach them.
 
 ### Required checks
 
@@ -390,6 +392,8 @@ env, default shell integration loading user zsh startup files, and
   or between local and remote host implementations such as `LocalHost` and
   `RemoteTmuxHost`. Carry each invariant over, or explain in the PR description
   why it does not apply.
+- When adding concurrent work on a shared handle, path, or remote host, check
+  that any mutating step it reaches serializes overlapping calls.
 - Use non-interactive shell flags (`cp -f`, `mv -f`, `rm -f`, `rm -rf`) so
   commands never hang on prompts.
 
