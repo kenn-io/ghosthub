@@ -967,17 +967,21 @@ impl<R: CommandRunner + Clone> RemoteTmuxHost<R> {
         Ok(())
     }
 
-    /// Split the active pane of one live remote tmux session.
+    /// Split the active pane of one live remote tmux session, atomically
+    /// verifying the attached client's stable identity, displayed session, and
+    /// active pane before mutating tmux.
     ///
     /// # Errors
-    /// Returns an error if the connection or session changed, or tmux refuses
-    /// the split.
+    /// Returns an error if the connection, client, session, or pane changed,
+    /// or if tmux refuses the split.
+    #[allow(clippy::too_many_arguments)]
     pub fn split_tmux_pane(
         &self,
         snapshot: &RemoteTmuxSnapshot,
         socket_name: Option<&str>,
         session_name: &str,
-        expected_identity: &SessionIdentity,
+        expected_session: &SessionIdentity,
+        expected_client: &session::TmuxClientIdentity,
         direction: crate::PaneSplitDirection,
         cancellation: &CancellationToken,
     ) -> Result<(), RemoteTmuxError> {
@@ -987,30 +991,68 @@ impl<R: CommandRunner + Clone> RemoteTmuxHost<R> {
                 "Invalid tmux session name for pane split",
             ));
         }
-        if !crate::split::is_valid_tmux_session_id(expected_identity.session_id()) {
-            return Err(RemoteTmuxError::new(
-                DiagnosticKind::MalformedOutput,
-                "Invalid tmux session identifier for pane split",
-            ));
+        crate::split::validate_split_identities(expected_session, expected_client)
+            .map_err(|error| RemoteTmuxError::from_host(&error))?;
+        let probe_command = self.kwt_tmux_probe(
+            snapshot,
+            socket_name,
+            &[
+                "-f",
+                "/dev/null",
+                "list-clients",
+                "-F",
+                crate::split::CLIENT_PROBE_FORMAT,
+            ],
+        )?;
+        let probe = self.run_framed_remote_shell(
+            snapshot.lease(),
+            &probe_command,
+            "GHOSTHUB_TMUX_SPLIT_PROBE_",
+            cancellation,
+        )?;
+        if probe.status != 0 {
+            return Err(command_failure(&probe, "Remote pane split probe failed"));
         }
-        let marker = identity_mismatch_marker()?;
-        let arguments = crate::split::tmux_arguments(expected_identity, direction, &marker);
+        let pane_id = crate::split::parse_attached_client_pane(
+            &probe.stdout,
+            expected_session,
+            expected_client,
+        )
+        .map_err(|error| RemoteTmuxError::from_host(&error))?;
+        let hook_index = crate::split::random_hook_index()
+            .map_err(|error| RemoteTmuxError::from_host(&error))?;
+        let marker = crate::split::random_mismatch_marker()
+            .map_err(|error| RemoteTmuxError::from_host(&error))?;
+        let arguments = crate::split::guarded_split_arguments(
+            expected_session,
+            expected_client,
+            &pane_id,
+            direction,
+            &marker,
+            hook_index,
+        );
         let args: Vec<_> = arguments.iter().map(String::as_str).collect();
-        let command = self.kwt_tmux_probe(snapshot, socket_name, &args)?;
+        let split_command = self.kwt_tmux_probe(snapshot, socket_name, &args)?;
+        let cleanup = crate::split::cleanup_hook_arguments(hook_index);
+        let cleanup_args: Vec<_> = cleanup.iter().map(String::as_str).collect();
+        let cleanup_command = self.kwt_tmux_probe(snapshot, socket_name, &cleanup_args)?;
+        let command = format!(
+            "{split_command}; ghosthub_status=$?; {cleanup_command} >/dev/null 2>&1; exit \"$ghosthub_status\""
+        );
         let output = self.run_framed_remote_shell(
             snapshot.lease(),
             &command,
             "GHOSTHUB_TMUX_SPLIT_",
             cancellation,
         )?;
-        if output.status != 0 {
-            return Err(command_failure(&output, "Remote pane split failed"));
-        }
-        if String::from_utf8_lossy(&output.stdout).contains(&marker) {
+        if crate::split::output_indicates_client_mismatch(&output.stdout, &output.stderr, &marker) {
             return Err(RemoteTmuxError::new(
                 DiagnosticKind::Transport,
-                "The session changed. Refresh the host and try again.",
+                "The attached tmux session changed.",
             ));
+        }
+        if output.status != 0 {
+            return Err(command_failure(&output, "Remote pane split failed"));
         }
         Ok(())
     }
@@ -1085,7 +1127,7 @@ impl<R: CommandRunner + Clone> RemoteTmuxHost<R> {
         // Cancellation can remove the staging file mid-write. A failed receipt
         // must not make run-shell cover a shared pane with its error output.
         let report = format!(
-            "/bin/sh -c 'test \"$6\" = 1 || exit; umask 077; set -C; printf \"%s|%s|%s|!\" \"$1\" \"$2\" \"$3\" > \"$4\" && mv -f \"$4\" \"$5\"' ghosthub-receipt '#{{pid}}' '#{{session_id}}' '#{{session_created}}' '{}' '{}' '#{{!=:#{{client_session}},}}' || :",
+            "/bin/sh -c 'test \"$9\" = 1 || exit; umask 077; set -C; printf \"%s|%s|%s|%s|%s|%s|!\" \"$1\" \"$2\" \"$3\" \"$4\" \"$5\" \"$6\" > \"$7\" && mv -f \"$7\" \"$8\"' ghosthub-receipt '#{{pid}}' '#{{session_id}}' '#{{session_created}}' '#{{client_pid}}' '#{{client_created}}' '#{{client_tty}}' '{}' '{}' '#{{!=:#{{client_session}},}}' || :",
             receipt.staging_path, receipt.path
         );
         let identity = session.identity();
@@ -1293,7 +1335,7 @@ impl<R: CommandRunner + Clone> RemoteTmuxHost<R> {
         // Use POSIX tools on both Linux and macOS; these paths contain only a
         // fixed prefix and a random hexadecimal nonce.
         let report = format!(
-            "/bin/sh -c 'umask 077; set -C; printf \"%s|%s|%s|!\" \"$1\" \"$2\" \"$3\" > \"$4\" && mv -f \"$4\" \"$5\"' ghosthub-receipt '#{{pid}}' '#{{session_id}}' '#{{session_created}}' '{}' '{}'",
+            "/bin/sh -c 'umask 077; set -C; printf \"%s|%s|%s|%s|%s|%s|!\" \"$1\" \"$2\" \"$3\" \"$4\" \"$5\" \"$6\" > \"$7\" && mv -f \"$7\" \"$8\"' ghosthub-receipt '#{{pid}}' '#{{session_id}}' '#{{session_created}}' '#{{client_pid}}' '#{{client_created}}' '#{{client_tty}}' '{}' '{}'",
             receipt.staging_path, receipt.path
         );
         let mut command = tmux_command(
@@ -1342,7 +1384,7 @@ impl<R: CommandRunner + Clone> RemoteTmuxHost<R> {
         receipt: &CreationReceipt,
         cancellation: &CancellationToken,
         timeout: Duration,
-    ) -> Result<SessionIdentity, RemoteTmuxError> {
+    ) -> Result<session::AttachedTmuxClient, RemoteTmuxError> {
         let deadline = Instant::now() + timeout;
         let command = format!(
             "if test -f {path}; then cat {path}; else exit 3; fi",

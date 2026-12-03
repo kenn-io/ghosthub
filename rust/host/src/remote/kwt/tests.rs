@@ -53,7 +53,11 @@ impl CommandRunner for KwtRunner {
                         self.mutation.stderr.as_slice(),
                     )
                 } else {
-                    (0, b"8|40|$1|90\n7|42|$3|99\n".as_slice(), b"".as_slice())
+                    (
+                        0,
+                        b"8|40|$1|90|95|/dev/pts/1\n7|42|$3|99|101|/dev/pts/2\n".as_slice(),
+                        b"".as_slice(),
+                    )
                 }
             }
         } else if marker.starts_with("GHOSTHUB_KWT_SESSION_") {
@@ -318,7 +322,10 @@ fn protected_client_readiness_waits_through_an_empty_server_exit() {
             assert!(first.unwrap().is_none(), "{diagnostic}");
             assert_eq!(
                 query().unwrap(),
-                Some(session::SessionIdentity::new(42, "$3", 99))
+                Some(session::AttachedTmuxClient::new(
+                    session::SessionIdentity::new(42, "$3", 99),
+                    session::TmuxClientIdentity::new(7, 101, "/dev/pts/2"),
+                ))
             );
         }
     }

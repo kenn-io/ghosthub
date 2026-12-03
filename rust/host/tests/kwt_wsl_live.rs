@@ -636,11 +636,11 @@ fn wait_for_exact_client(
 ) -> session::SessionIdentity {
     let deadline = Instant::now() + READY_TIMEOUT;
     loop {
-        if let Some(identity) = host
+        if let Some(attached) = host
             .kwt_client_session_identity(endpoint, runtime, readiness_path, cancellation)
             .expect("query exact KWT client readiness")
         {
-            return identity;
+            return attached.session().clone();
         }
         if Instant::now() >= deadline {
             let output = output.lock().expect("lock KWT client output").clone();
@@ -664,7 +664,7 @@ fn wait_for_exact_protected_client(
 ) -> session::SessionIdentity {
     let deadline = Instant::now() + READY_TIMEOUT;
     loop {
-        if let Some(identity) = host
+        if let Some(attached) = host
             .kwt_named_client_session_identity(
                 endpoint,
                 runtime,
@@ -674,7 +674,7 @@ fn wait_for_exact_protected_client(
             )
             .expect("query exact protected KWT client readiness")
         {
-            return identity;
+            return attached.session().clone();
         }
         if Instant::now() >= deadline {
             let output = output.lock().expect("lock protected client output").clone();

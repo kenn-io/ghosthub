@@ -212,31 +212,7 @@ impl Drop for Fixture {
     }
 }
 
-#[test]
-fn native_sessions_attach_resize_create_and_survive_detach_and_close() {
-    let Some(fixture) = Fixture::new(
-        "native_sessions_attach_resize_create_and_survive_detach_and_close",
-        "C",
-    ) else {
-        return;
-    };
-    let identity = fixture.identity("work");
-    let selection = fixture.selection("work");
-    fixture
-        .workspace
-        .attach(&selection)
-        .expect("attach discovered native session");
-    fixture.wait_terminal("work");
-    fixture.shell_probe("ready");
-    fixture.hyperlink_probe();
-    fixture
-        .workspace
-        .resize(91, 29)
-        .expect("resize native terminal");
-    fixture.wait(|| {
-        fixture.text(&["list-clients", "-F", "#{client_width}:#{client_height}"]) == "91:29"
-    });
-
+fn verify_tmux_pane_splits(fixture: &Fixture) {
     assert!(fixture.workspace.snapshot().supports_pane_split());
     fixture
         .workspace
@@ -281,6 +257,75 @@ fn native_sessions_attach_resize_create_and_survive_detach_and_close() {
     );
     fixture.run(&["kill-session", "-t", "=work:"]);
     fixture.run(&["rename-session", "-t", "=work-renamed:", "work"]);
+
+    // Switching the attached client to another session via `switch-client`
+    // must reject pane splits without modifying either the original hidden
+    // session or the newly displayed session.
+    fixture.run(&["new-session", "-d", "-s", "other", "/bin/sh"]);
+    let client_tty = fixture.text(&["list-clients", "-t", "=work:", "-F", "#{client_tty}"]);
+    assert!(!client_tty.is_empty(), "expected live tmux client tty");
+    fixture.run(&["switch-client", "-c", &client_tty, "-t", "=other:"]);
+    let _ = fixture.workspace.drain_events();
+    fixture
+        .workspace
+        .split_active_pane(workspace::PaneSplitDirection::Right)
+        .expect("enqueue split after switch-client");
+    fixture.wait(|| {
+        let (events, _) = fixture.workspace.drain_events();
+        events.iter().any(|event| {
+            matches!(
+                event,
+                workspace::WorkspaceEvent::Error(message)
+                    if message.contains("The attached tmux session changed.")
+            )
+        })
+    });
+    assert_eq!(
+        fixture
+            .text(&["list-panes", "-t", "=work:", "-F", "#{pane_id}"])
+            .lines()
+            .count(),
+        4,
+        "original hidden session must stay unchanged after switch-client"
+    );
+    assert_eq!(
+        fixture
+            .text(&["list-panes", "-t", "=other:", "-F", "#{pane_id}"])
+            .lines()
+            .count(),
+        1,
+        "switched-to session must stay unchanged after switch-client"
+    );
+    fixture.run(&["switch-client", "-c", &client_tty, "-t", "=work:"]);
+    fixture.run(&["kill-session", "-t", "=other:"]);
+}
+
+#[test]
+fn native_sessions_attach_resize_create_and_survive_detach_and_close() {
+    let Some(fixture) = Fixture::new(
+        "native_sessions_attach_resize_create_and_survive_detach_and_close",
+        "C",
+    ) else {
+        return;
+    };
+    let identity = fixture.identity("work");
+    let selection = fixture.selection("work");
+    fixture
+        .workspace
+        .attach(&selection)
+        .expect("attach discovered native session");
+    fixture.wait_terminal("work");
+    fixture.shell_probe("ready");
+    fixture.hyperlink_probe();
+    fixture
+        .workspace
+        .resize(91, 29)
+        .expect("resize native terminal");
+    fixture.wait(|| {
+        fixture.text(&["list-clients", "-F", "#{client_width}:#{client_height}"]) == "91:29"
+    });
+
+    verify_tmux_pane_splits(&fixture);
 
     fixture.workspace.detach();
     fixture.wait(|| {

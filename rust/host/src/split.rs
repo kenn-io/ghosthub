@@ -1,4 +1,9 @@
-use session::SessionIdentity;
+use session::{SessionIdentity, TmuxClientIdentity};
+
+use crate::HostError;
+use model::DiagnosticKind;
+
+pub(crate) const CLIENT_PROBE_FORMAT: &str = "#{pid}|#{client_pid}|#{client_created}|#{client_tty}|#{session_id}|#{session_created}|#{pane_id}";
 
 /// Direction for splitting the active pane of a tmux, Herdr, or Rex session.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -39,22 +44,254 @@ pub(crate) fn is_valid_tmux_session_id(session_id: &str) -> bool {
         .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
 }
 
-pub(crate) fn tmux_arguments(
-    expected_identity: &SessionIdentity,
+pub(crate) fn is_valid_tmux_pane_id(pane_id: &str) -> bool {
+    pane_id
+        .strip_prefix('%')
+        .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+}
+
+pub(crate) fn is_valid_tmux_client_tty(client_tty: &str) -> bool {
+    client_tty.starts_with('/')
+        && !client_tty.chars().any(|ch| {
+            ch.is_control()
+                || ch.is_whitespace()
+                || matches!(ch, ',' | '{' | '}' | '#' | '\'' | '"' | ';' | '|')
+        })
+}
+
+pub(crate) fn validate_split_identities(
+    expected_session: &SessionIdentity,
+    expected_client: &TmuxClientIdentity,
+) -> Result<(), HostError> {
+    if expected_session.server_pid() == 0
+        || !is_valid_tmux_session_id(expected_session.session_id())
+    {
+        return Err(HostError::new(
+            DiagnosticKind::MalformedOutput,
+            "Invalid tmux session identifier for pane split",
+        ));
+    }
+    if expected_client.client_pid() == 0 || !is_valid_tmux_client_tty(expected_client.client_tty())
+    {
+        return Err(HostError::new(
+            DiagnosticKind::MalformedOutput,
+            "Invalid tmux client identifier for pane split",
+        ));
+    }
+    Ok(())
+}
+
+/// Find the live active pane ID for the exact attached tmux client, rejecting
+/// missing, replaced, or switched-session clients.
+pub(crate) fn parse_attached_client_pane(
+    bytes: &[u8],
+    expected_session: &SessionIdentity,
+    expected_client: &TmuxClientIdentity,
+) -> Result<String, HostError> {
+    let text = std::str::from_utf8(bytes).map_err(|_| {
+        HostError::new(
+            DiagnosticKind::MalformedOutput,
+            "tmux client probe was not valid UTF-8",
+        )
+    })?;
+    let mut matched: Option<(SessionIdentity, String)> = None;
+    for line in text.lines() {
+        if line.is_empty() {
+            continue;
+        }
+        let mut fields = line.split('|');
+        let Some(server_pid) = fields
+            .next()
+            .and_then(|v| v.parse::<u32>().ok())
+            .filter(|pid| *pid > 0)
+        else {
+            return Err(HostError::new(
+                DiagnosticKind::MalformedOutput,
+                "tmux client probe had an invalid server PID",
+            ));
+        };
+        let Some(client_pid) = fields
+            .next()
+            .and_then(|v| v.parse::<u32>().ok())
+            .filter(|pid| *pid > 0)
+        else {
+            return Err(HostError::new(
+                DiagnosticKind::MalformedOutput,
+                "tmux client probe had an invalid client PID",
+            ));
+        };
+        let Some(client_created_at) = fields.next().and_then(|v| v.parse::<u64>().ok()) else {
+            return Err(HostError::new(
+                DiagnosticKind::MalformedOutput,
+                "tmux client probe had an invalid client creation time",
+            ));
+        };
+        let Some(client_tty) = fields.next().filter(|tty| is_valid_tmux_client_tty(tty)) else {
+            return Err(HostError::new(
+                DiagnosticKind::MalformedOutput,
+                "tmux client probe had an invalid client TTY",
+            ));
+        };
+        let Some(session_id) = fields.next().filter(|id| is_valid_tmux_session_id(id)) else {
+            return Err(HostError::new(
+                DiagnosticKind::MalformedOutput,
+                "tmux client probe had an invalid session ID",
+            ));
+        };
+        let Some(session_created_at) = fields.next().and_then(|v| v.parse::<u64>().ok()) else {
+            return Err(HostError::new(
+                DiagnosticKind::MalformedOutput,
+                "tmux client probe had an invalid session creation time",
+            ));
+        };
+        let Some(pane_id) = fields.next().filter(|id| is_valid_tmux_pane_id(id)) else {
+            return Err(HostError::new(
+                DiagnosticKind::MalformedOutput,
+                "tmux client probe had an invalid pane ID",
+            ));
+        };
+        if fields.next().is_some() {
+            return Err(HostError::new(
+                DiagnosticKind::MalformedOutput,
+                "tmux client probe had extra fields",
+            ));
+        }
+        if client_pid == expected_client.client_pid()
+            && client_created_at == expected_client.client_created_at()
+            && client_tty == expected_client.client_tty()
+        {
+            if matched.is_some() {
+                return Err(HostError::new(
+                    DiagnosticKind::MalformedOutput,
+                    "tmux client probe was ambiguous",
+                ));
+            }
+            matched = Some((
+                SessionIdentity::new(server_pid, session_id, session_created_at),
+                pane_id.to_owned(),
+            ));
+        }
+    }
+    let Some((live_session, pane_id)) = matched else {
+        return Err(HostError::new(
+            DiagnosticKind::Transport,
+            "The attached tmux client is unavailable.",
+        ));
+    };
+    if &live_session != expected_session {
+        return Err(HostError::new(
+            DiagnosticKind::Transport,
+            "The attached tmux session changed.",
+        ));
+    }
+    Ok(pane_id)
+}
+
+pub(crate) fn random_hook_index() -> Result<u32, HostError> {
+    let mut bytes = [0_u8; 4];
+    getrandom::fill(&mut bytes).map_err(|error| {
+        HostError::new(
+            DiagnosticKind::Transport,
+            format!("generate tmux split hook index: {error}"),
+        )
+    })?;
+    let span = 1_000_000_001_u32;
+    Ok(1_000_000_000 + (u32::from_ne_bytes(bytes) % span))
+}
+
+pub(crate) fn random_mismatch_marker() -> Result<String, HostError> {
+    let mut bytes = [0_u8; 16];
+    getrandom::fill(&mut bytes).map_err(|error| {
+        HostError::new(
+            DiagnosticKind::Transport,
+            format!("generate tmux split mismatch marker: {error}"),
+        )
+    })?;
+    Ok(format!(
+        "GHOSTHUB_TMUX_SPLIT_MISMATCH_{:032x}",
+        u128::from_ne_bytes(bytes)
+    ))
+}
+
+fn tmux_quote(argument: &str) -> String {
+    crate::remote::shell_quoted_argument(argument)
+}
+
+/// Build an atomic tmux command queue that verifies the attached client's
+/// stable identity, displayed session identity, and active pane in the
+/// client's own `after-refresh-client` hook context before running
+/// `split-window`.
+pub(crate) fn guarded_split_arguments(
+    expected_session: &SessionIdentity,
+    expected_client: &TmuxClientIdentity,
+    pane_id: &str,
     direction: PaneSplitDirection,
     marker: &str,
+    hook_index: u32,
 ) -> Vec<String> {
-    let flag = direction.tmux_flag();
-    let target = format!("={}:", expected_identity.session_id());
+    let hook_name = format!("after-refresh-client[{hook_index}]");
+    let client_condition = format!(
+        "#{{&&:#{{==:#{{client_pid}},{}}},#{{&&:#{{==:#{{client_created}},{}}},#{{==:#{{client_tty}},{}}}}}}}",
+        expected_client.client_pid(),
+        expected_client.client_created_at(),
+        expected_client.client_tty(),
+    );
+    let exact_client = format!("#{{==:#{{L:#{{?{client_condition},1,}}}},1}}");
+    let session_condition = crate::local::tmux_identity_condition(expected_session);
+    let condition = format!(
+        "#{{&&:{session_condition},#{{&&:{exact_client},#{{==:#{{pane_id}},{pane_id}}}}}}}"
+    );
+    let action = format!("split-window {} -t {pane_id}", direction.tmux_flag());
+    let mismatch_action = format!("display-message -p {marker}");
+    let guarded_action = format!(
+        "if-shell -F {} {} {}",
+        tmux_quote(&condition),
+        tmux_quote(&action),
+        tmux_quote(&mismatch_action),
+    );
+    let remove_hook = format!("set-hook -gu {hook_name}");
+    let marker_condition = format!("#{{==:#{{hook_argument_0}},{marker}}}");
+    let hook_body = format!(
+        "if-shell -F {} {} ''",
+        tmux_quote(&marker_condition),
+        tmux_quote(&format!("{remove_hook} ; {guarded_action}")),
+    );
     vec![
-        "if-shell".into(),
-        "-F".into(),
+        "set-hook".into(),
+        "-g".into(),
+        hook_name.clone(),
+        hook_body,
+        ";".into(),
+        "refresh-client".into(),
         "-t".into(),
-        target.clone(),
-        crate::local::tmux_identity_condition(expected_identity),
-        format!("split-window {flag} -t {target}"),
-        format!("display-message -p {marker}"),
+        expected_client.client_tty().to_owned(),
+        marker.into(),
+        ";".into(),
+        "set-hook".into(),
+        "-gu".into(),
+        hook_name,
     ]
+}
+
+pub(crate) fn cleanup_hook_arguments(hook_index: u32) -> [String; 3] {
+    [
+        "set-hook".into(),
+        "-gu".into(),
+        format!("after-refresh-client[{hook_index}]"),
+    ]
+}
+
+pub(crate) fn output_indicates_client_mismatch(stdout: &[u8], stderr: &[u8], marker: &str) -> bool {
+    let stdout_text = String::from_utf8_lossy(stdout);
+    if stdout_text.lines().any(|line| line.trim() == marker) {
+        return true;
+    }
+    let stderr_text = String::from_utf8_lossy(stderr);
+    stderr_text.lines().any(|line| line.trim() == marker)
+        || stderr_text
+            .trim()
+            .to_ascii_lowercase()
+            .starts_with("can't find client:")
 }
 
 pub(crate) const fn herdr_arguments(direction: PaneSplitDirection) -> [&'static str; 5] {
@@ -72,27 +309,61 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tmux_split_arguments_guard_identity_and_target_exact_session_id() {
-        let identity = SessionIdentity::new(42, "$3", 1_700_000_000);
-        let right = tmux_arguments(&identity, PaneSplitDirection::Right, "MISMATCH");
-        assert_eq!(right[0], "if-shell");
-        assert_eq!(right[3], "=$3:");
-        assert_eq!(right[5], "split-window -h -t =$3:");
-        assert_eq!(right[6], "display-message -p MISMATCH");
-
-        let down = tmux_arguments(&identity, PaneSplitDirection::Down, "MISMATCH");
-        assert_eq!(down[3], "=$3:");
-        assert_eq!(down[5], "split-window -v -t =$3:");
+    fn guarded_split_arguments_verify_client_session_and_pane_atomically() {
+        let session = SessionIdentity::new(42, "$3", 1_700_000_000);
+        let client = TmuxClientIdentity::new(99, 1_700_000_001, "/dev/pts/7");
+        let args = guarded_split_arguments(
+            &session,
+            &client,
+            "%12",
+            PaneSplitDirection::Right,
+            "MISMATCH_1",
+            1_234_567_890,
+        );
+        assert_eq!(args[0], "set-hook");
+        assert_eq!(args[2], "after-refresh-client[1234567890]");
+        assert!(args[3].contains("client_pid},99"));
+        assert!(args[3].contains("client_created},1700000001"));
+        assert!(args[3].contains("client_tty},/dev/pts/7"));
+        assert!(args[3].contains("session_id},$3"));
+        assert!(args[3].contains("pane_id},%12"));
+        assert!(args[3].contains("split-window -h -t %12"));
+        assert_eq!(args[5], "refresh-client");
+        assert_eq!(args[7], "/dev/pts/7");
+        assert_eq!(args[8], "MISMATCH_1");
+        assert_eq!(args[12], "after-refresh-client[1234567890]");
     }
 
     #[test]
-    fn tmux_session_id_validation_accepts_only_dollar_digits() {
+    fn parse_attached_client_pane_rejects_switched_session_and_missing_client() {
+        let session_a = SessionIdentity::new(42, "$1", 1_700_000_000);
+        let client = TmuxClientIdentity::new(99, 1_700_000_001, "/dev/pts/7");
+
+        let on_a = b"42|99|1700000001|/dev/pts/7|$1|1700000000|%5\n";
+        assert_eq!(
+            parse_attached_client_pane(on_a, &session_a, &client).unwrap(),
+            "%5"
+        );
+
+        let switched_to_b = b"42|99|1700000001|/dev/pts/7|$2|1700000050|%8\n";
+        let err = parse_attached_client_pane(switched_to_b, &session_a, &client).unwrap_err();
+        assert!(err.to_string().contains("session changed"));
+
+        let different_client = b"42|100|1700000002|/dev/pts/8|$1|1700000000|%5\n";
+        let err = parse_attached_client_pane(different_client, &session_a, &client).unwrap_err();
+        assert!(err.to_string().contains("client is unavailable"));
+    }
+
+    #[test]
+    fn tmux_identifier_validators_reject_injection_and_malformed_values() {
         assert!(is_valid_tmux_session_id("$0"));
-        assert!(is_valid_tmux_session_id("$42"));
-        assert!(!is_valid_tmux_session_id(""));
-        assert!(!is_valid_tmux_session_id("$"));
-        assert!(!is_valid_tmux_session_id("3"));
         assert!(!is_valid_tmux_session_id("$3; kill-server"));
+        assert!(is_valid_tmux_pane_id("%0"));
+        assert!(!is_valid_tmux_pane_id("%1; kill-server"));
+        assert!(is_valid_tmux_client_tty("/dev/pts/42"));
+        assert!(!is_valid_tmux_client_tty("pts/42"));
+        assert!(!is_valid_tmux_client_tty("/dev/pts/42,1}"));
+        assert!(!is_valid_tmux_client_tty("/dev/pts/42'"));
     }
 
     #[test]

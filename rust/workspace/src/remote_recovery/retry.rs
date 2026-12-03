@@ -87,16 +87,19 @@ pub(crate) fn confirm_restoration(
     scene: &Scene,
     request: &crate::RemoteTmuxAttachRequest,
     receipt: &host::CreationReceipt,
+    presentation_id: u64,
     navigation_generation: u64,
     cancellation: &CancellationToken,
 ) {
-    let identity = request.host.wait_for_creation_identity(
+    let Ok(attached) = request.host.wait_for_creation_identity(
         &request.snapshot,
         receipt,
         cancellation,
         Duration::from_secs(15),
-    );
-    if identity.as_ref().ok() != Some(request.session.identity()) {
+    ) else {
+        return;
+    };
+    if attached.session() != request.session.identity() {
         return;
     }
     let _publication = scene
@@ -107,9 +110,11 @@ pub(crate) fn confirm_restoration(
     let Ok(_navigation) = lock_live_navigation(scene) else {
         return;
     };
-    if cancellation.is_cancelled()
-        || scene.navigation_generation.load(Ordering::Acquire) != navigation_generation
-    {
+    if cancellation.is_cancelled() {
+        return;
+    }
+    crate::scene::set_remote_tmux_client(scene, presentation_id, attached.client().clone());
+    if scene.navigation_generation.load(Ordering::Acquire) != navigation_generation {
         return;
     }
     let mut entries = scene

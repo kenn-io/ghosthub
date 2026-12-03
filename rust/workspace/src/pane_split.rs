@@ -31,6 +31,7 @@ enum SplitTarget {
         socket_name: Option<String>,
         session_name: String,
         identity: session::SessionIdentity,
+        client: session::TmuxClientIdentity,
     },
     LocalHerdr {
         host: RuntimeHost,
@@ -45,6 +46,7 @@ enum SplitTarget {
         socket_name: Option<String>,
         session_name: String,
         identity: session::SessionIdentity,
+        client: session::TmuxClientIdentity,
     },
     RemoteHerdr {
         host: RuntimeRemoteHost,
@@ -165,6 +167,7 @@ impl Workspace {
         let host_id = active.key.host_id.clone();
         let route_identity = active.key.route_identity.clone();
         let session_identity = active.key.session_identity.clone();
+        let attached_tmux_client = active.attached_tmux_client.clone();
         drop(remote_active);
 
         let entries = self
@@ -180,6 +183,11 @@ impl Workspace {
             .ok_or_else(|| {
                 WorkspaceError::new("Remote host connection changed. Reconnect and try again.")
             })?;
+        let missing_client = || {
+            WorkspaceError::new(
+                "The attached tmux client identity is unavailable. Reconnect and try again.",
+            )
+        };
         let target = match session_identity {
             RemoteSessionIdentity::Tmux(identity) => SplitTarget::RemoteTmux {
                 host: context.host.clone(),
@@ -187,6 +195,7 @@ impl Workspace {
                 socket_name: None,
                 session_name: session_name.to_owned(),
                 identity,
+                client: attached_tmux_client.ok_or_else(missing_client)?,
             },
             RemoteSessionIdentity::KwtTmux(identity) => SplitTarget::RemoteTmux {
                 host: context.host.clone(),
@@ -194,6 +203,7 @@ impl Workspace {
                 socket_name: Some("kwt".to_owned()),
                 session_name: session_name.to_owned(),
                 identity,
+                client: attached_tmux_client.ok_or_else(missing_client)?,
             },
             RemoteSessionIdentity::ProtectedWorktree {
                 selection,
@@ -204,6 +214,7 @@ impl Workspace {
                 socket_name: selection.tmux_socket_name().map(str::to_owned),
                 session_name: selection.session().to_owned(),
                 identity,
+                client: attached_tmux_client.ok_or_else(missing_client)?,
             },
             RemoteSessionIdentity::Herdr { socket_path, .. } => {
                 let executable = context
@@ -247,30 +258,46 @@ impl Workspace {
 fn local_split_target_from_request(request: AttachRequest) -> Result<SplitTarget, WorkspaceError> {
     let missing_identity = || {
         WorkspaceError::new(
-            "The attached tmux session identity is unavailable. Reconnect and try again.",
+            "The attached tmux client identity is unavailable. Reconnect and try again.",
         )
     };
     match request.target {
-        AttachTarget::Tmux(identity) => Ok(SplitTarget::LocalTmux {
-            host: request.host,
-            endpoint: request.endpoint,
-            runtime: request.runtime,
-            socket_name: None,
-            session_name: request.name,
-            identity,
-        }),
+        AttachTarget::Tmux(identity) => {
+            let attached = request.attached_tmux_client.ok_or_else(missing_identity)?;
+            if attached.session() != &identity {
+                return Err(WorkspaceError::new("The attached tmux session changed."));
+            }
+            let (session, client) = attached.into_parts();
+            Ok(SplitTarget::LocalTmux {
+                host: request.host,
+                endpoint: request.endpoint,
+                runtime: request.runtime,
+                socket_name: None,
+                session_name: request.name,
+                identity: session,
+                client,
+            })
+        }
         AttachTarget::DiscoveredWorktree {
             session_name,
             identity,
             ..
-        } => Ok(SplitTarget::LocalTmux {
-            host: request.host,
-            endpoint: request.endpoint,
-            runtime: request.runtime,
-            socket_name: None,
-            session_name,
-            identity,
-        }),
+        } => {
+            let attached = request.attached_tmux_client.ok_or_else(missing_identity)?;
+            if attached.session() != &identity {
+                return Err(WorkspaceError::new("The attached tmux session changed."));
+            }
+            let (session, client) = attached.into_parts();
+            Ok(SplitTarget::LocalTmux {
+                host: request.host,
+                endpoint: request.endpoint,
+                runtime: request.runtime,
+                socket_name: None,
+                session_name,
+                identity: session,
+                client,
+            })
+        }
         AttachTarget::Worktree {
             session_name,
             tmux_socket_name,
@@ -280,30 +307,40 @@ fn local_split_target_from_request(request: AttachRequest) -> Result<SplitTarget
             session_name,
             tmux_socket_name,
             ..
-        } => Ok(SplitTarget::LocalTmux {
-            host: request.host,
-            endpoint: request.endpoint,
-            runtime: request.runtime,
-            socket_name: tmux_socket_name,
-            session_name,
-            identity: request
-                .attached_tmux_identity
-                .ok_or_else(missing_identity)?,
-        }),
+        } => {
+            let (identity, client) = request
+                .attached_tmux_client
+                .ok_or_else(missing_identity)?
+                .into_parts();
+            Ok(SplitTarget::LocalTmux {
+                host: request.host,
+                endpoint: request.endpoint,
+                runtime: request.runtime,
+                socket_name: tmux_socket_name,
+                session_name,
+                identity,
+                client,
+            })
+        }
         AttachTarget::ProtectedWorktree {
             session_name,
             tmux_socket_name,
             ..
-        } => Ok(SplitTarget::LocalTmux {
-            host: request.host,
-            endpoint: request.endpoint,
-            runtime: request.runtime,
-            socket_name: Some(tmux_socket_name),
-            session_name,
-            identity: request
-                .attached_tmux_identity
-                .ok_or_else(missing_identity)?,
-        }),
+        } => {
+            let (identity, client) = request
+                .attached_tmux_client
+                .ok_or_else(missing_identity)?
+                .into_parts();
+            Ok(SplitTarget::LocalTmux {
+                host: request.host,
+                endpoint: request.endpoint,
+                runtime: request.runtime,
+                socket_name: Some(tmux_socket_name),
+                session_name,
+                identity,
+                client,
+            })
+        }
         AttachTarget::Herdr {
             executable,
             socket_path,
@@ -428,6 +465,7 @@ fn execute_split(
             socket_name,
             session_name,
             identity,
+            client,
         } => host
             .split_tmux_pane(
                 &endpoint,
@@ -435,6 +473,7 @@ fn execute_split(
                 socket_name.as_deref(),
                 &session_name,
                 &identity,
+                &client,
                 direction,
                 cancellation,
             )
@@ -461,12 +500,14 @@ fn execute_split(
             socket_name,
             session_name,
             identity,
+            client,
         } => host
             .split_tmux_pane(
                 &snapshot,
                 socket_name.as_deref(),
                 &session_name,
                 &identity,
+                &client,
                 direction,
                 cancellation,
             )
@@ -553,7 +594,7 @@ mod tests {
 
     fn local_request(
         target: AttachTarget,
-        attached_tmux_identity: Option<session::SessionIdentity>,
+        attached_tmux_client: Option<session::AttachedTmuxClient>,
     ) -> AttachRequest {
         let snapshot = host::HostSnapshot::test_fixture("Ubuntu", "boot-id", 42, Vec::new());
         AttachRequest {
@@ -567,11 +608,22 @@ mod tests {
             endpoint: snapshot.endpoint().clone(),
             runtime: snapshot.runtime().clone(),
             target,
-            attached_tmux_identity,
+            attached_tmux_client,
             exact_worktree_attach: false,
             name: "work".to_owned(),
             inventory_generation: 1,
         }
+    }
+
+    fn test_attached_client(
+        identity: session::SessionIdentity,
+        client_pid: u32,
+        tty: &str,
+    ) -> session::AttachedTmuxClient {
+        session::AttachedTmuxClient::new(
+            identity,
+            session::TmuxClientIdentity::new(client_pid, 1_700_000_500, tty),
+        )
     }
 
     #[test]
@@ -597,6 +649,7 @@ mod tests {
     #[test]
     fn local_kwt_named_and_protected_worktrees_require_and_preserve_session_identity() {
         let identity = session::SessionIdentity::new(777, "$9", 1_700_000_123);
+        let attached = test_attached_client(identity.clone(), 4242, "/dev/pts/4");
         let named_worktree = AttachTarget::Worktree {
             repository: "example.com/team/repo".to_owned(),
             registration_fingerprint: "fp".to_owned(),
@@ -627,24 +680,47 @@ mod tests {
         ] {
             let err = local_split_target_from_request(local_request(target.clone(), None))
                 .err()
-                .expect("unknown session identity must fail closed");
+                .expect("unknown client identity must fail closed");
             assert!(err.to_string().contains("identity is unavailable"));
 
             let resolved =
-                local_split_target_from_request(local_request(target, Some(identity.clone())))
+                local_split_target_from_request(local_request(target, Some(attached.clone())))
                     .expect("captured identity resolves split target");
             match resolved {
                 SplitTarget::LocalTmux {
                     socket_name,
                     identity: resolved_identity,
+                    client: resolved_client,
                     ..
                 } => {
                     assert_eq!(socket_name.as_deref(), Some(expected_socket));
                     assert_eq!(resolved_identity, identity);
+                    assert_eq!(resolved_client, *attached.client());
                 }
                 _ => panic!("expected LocalTmux split target"),
             }
         }
+
+        let standalone_err = local_split_target_from_request(local_request(
+            AttachTarget::Tmux(identity.clone()),
+            None,
+        ))
+        .err()
+        .expect("standalone tmux without client identity must fail closed");
+        assert!(
+            standalone_err
+                .to_string()
+                .contains("identity is unavailable")
+        );
+
+        let wrong_session = session::SessionIdentity::new(777, "$99", 1_700_000_999);
+        let mismatched_err = local_split_target_from_request(local_request(
+            AttachTarget::Tmux(identity),
+            Some(test_attached_client(wrong_session, 4242, "/dev/pts/4")),
+        ))
+        .err()
+        .expect("mismatched session identity must fail closed");
+        assert!(mismatched_err.to_string().contains("session changed"));
     }
 
     #[test]
@@ -663,7 +739,7 @@ mod tests {
             let identity = session::SessionIdentity::new(500, "$1", 1_700_000_000);
             let target = local_split_target_from_request(local_request(
                 AttachTarget::Tmux(identity.clone()),
-                Some(identity),
+                Some(test_attached_client(identity, 5001, "/dev/pts/1")),
             ))
             .expect("valid target");
             QueuedPaneSplit {
@@ -765,6 +841,8 @@ mod tests {
     fn finish_restart_updates_retained_attached_tmux_identity_and_preserves_concurrent_renames() {
         let old_identity = session::SessionIdentity::new(100, "$1", 1_700_000_000);
         let new_identity = session::SessionIdentity::new(100, "$7", 1_700_000_999);
+        let old_attached = test_attached_client(old_identity, 1001, "/dev/pts/1");
+        let new_attached = test_attached_client(new_identity.clone(), 2002, "/dev/pts/2");
         let target = AttachTarget::Worktree {
             repository: "example.com/team/repo".to_owned(),
             registration_fingerprint: "fp".to_owned(),
@@ -774,7 +852,7 @@ mod tests {
             tmux_socket_name: Some("kwt".to_owned()),
         };
 
-        let mut initial = local_request(target.clone(), Some(old_identity));
+        let mut initial = local_request(target.clone(), Some(old_attached));
         initial.name = "repo-topic".to_owned();
         let key = initial.presentation_key();
         let mut retained = RetainedPresentations::new();
@@ -813,7 +891,7 @@ mod tests {
         retained_renamed.handle_exit(0, 1, terminfo_error, false, &mut emitted, &mut retries_two);
         assert_eq!(retries_two.len(), 1);
 
-        let mut resolved = local_request(target, Some(new_identity.clone()));
+        let mut resolved = local_request(target, Some(new_attached.clone()));
         resolved.name = "repo-topic".to_owned();
         assert!(retained_renamed.finish_restart(&key, (), "repo-topic", &resolved));
 
@@ -823,9 +901,9 @@ mod tests {
             "concurrent rename stays intact"
         );
         assert_eq!(
-            restored.attachment.request.attached_tmux_identity,
-            Some(new_identity.clone()),
-            "newly captured session identity replaces stale pre-recovery identity"
+            restored.attachment.request.attached_tmux_client,
+            Some(new_attached.clone()),
+            "newly captured client identity replaces stale pre-recovery identity"
         );
         let split_target = local_split_target_from_request(restored.attachment.request)
             .expect("recovered worktree resolves split target");
@@ -833,10 +911,12 @@ mod tests {
             SplitTarget::LocalTmux {
                 socket_name,
                 identity,
+                client,
                 ..
             } => {
                 assert_eq!(socket_name.as_deref(), Some("kwt"));
                 assert_eq!(identity, new_identity);
+                assert_eq!(client, *new_attached.client());
             }
             _ => panic!("expected LocalTmux split target"),
         }

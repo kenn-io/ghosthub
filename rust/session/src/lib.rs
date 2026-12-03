@@ -98,6 +98,70 @@ impl SessionIdentity {
     }
 }
 
+/// Stable identity of one attached tmux client, independent of session renames
+/// and pane focus changes.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TmuxClientIdentity {
+    pid: u32,
+    created_at: u64,
+    tty: String,
+}
+
+impl TmuxClientIdentity {
+    #[must_use]
+    pub fn new(pid: u32, created_at: u64, tty: impl Into<String>) -> Self {
+        Self {
+            pid,
+            created_at,
+            tty: tty.into(),
+        }
+    }
+
+    #[must_use]
+    pub const fn client_pid(&self) -> u32 {
+        self.pid
+    }
+
+    #[must_use]
+    pub const fn client_created_at(&self) -> u64 {
+        self.created_at
+    }
+
+    #[must_use]
+    pub fn client_tty(&self) -> &str {
+        &self.tty
+    }
+}
+
+/// Combined session and client identity captured when a tmux client attaches.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AttachedTmuxClient {
+    session: SessionIdentity,
+    client: TmuxClientIdentity,
+}
+
+impl AttachedTmuxClient {
+    #[must_use]
+    pub const fn new(session: SessionIdentity, client: TmuxClientIdentity) -> Self {
+        Self { session, client }
+    }
+
+    #[must_use]
+    pub const fn session(&self) -> &SessionIdentity {
+        &self.session
+    }
+
+    #[must_use]
+    pub const fn client(&self) -> &TmuxClientIdentity {
+        &self.client
+    }
+
+    #[must_use]
+    pub fn into_parts(self) -> (SessionIdentity, TmuxClientIdentity) {
+        (self.session, self.client)
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DiscoveredSession {
     name: String,

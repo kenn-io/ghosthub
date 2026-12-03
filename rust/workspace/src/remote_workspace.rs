@@ -660,7 +660,9 @@ fn run(
             .discover_kwt(&request.snapshot, cancellation)
             .map_err(error)?;
         let server = request.validate(&inventory)?;
-        let (worker, term, identity) = launch(scene, &request, server, navigation, cancellation)?;
+        let (worker, term, attached_client) =
+            launch(scene, &request, server, navigation, cancellation)?;
+        let (identity, tmux_client) = attached_client.into_parts();
         let inventory = request
             .host
             .discover_kwt(&request.snapshot, cancellation)
@@ -739,6 +741,7 @@ fn run(
             next_presentation_id(&scene.runtime),
             term,
             None,
+            Some(tmux_client),
             Some(&RemotePublicationFence {
                 host_id: &host_id,
                 connection_generation: request.connection_generation,
@@ -814,7 +817,7 @@ fn launch(
     server: Option<RemoteTmuxServer>,
     navigation: u64,
     cancellation: &CancellationToken,
-) -> Result<(TerminalWorker, AttachTerm, session::SessionIdentity), WorkspaceError> {
+) -> Result<(TerminalWorker, AttachTerm, session::AttachedTmuxClient), WorkspaceError> {
     let term = request
         .host
         .probe_terminal_term(&request.snapshot, cancellation)

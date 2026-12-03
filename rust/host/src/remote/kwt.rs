@@ -678,7 +678,7 @@ impl<R: CommandRunner + Clone> RemoteTmuxHost<R> {
         plan: &session::RepairOrOpenPlan,
         server: super::RemoteTmuxServer,
         cancellation: &CancellationToken,
-    ) -> Result<Option<session::SessionIdentity>, RemoteTmuxError> {
+    ) -> Result<Option<session::AttachedTmuxClient>, RemoteTmuxError> {
         self.kwt_client_identity_on_socket(
             snapshot,
             plan,
@@ -700,7 +700,7 @@ impl<R: CommandRunner + Clone> RemoteTmuxHost<R> {
         plan: &session::RepairOrOpenPlan,
         socket: &str,
         cancellation: &CancellationToken,
-    ) -> Result<Option<session::SessionIdentity>, RemoteTmuxError> {
+    ) -> Result<Option<session::AttachedTmuxClient>, RemoteTmuxError> {
         self.kwt_client_identity_on_socket(snapshot, plan, Some(socket), cancellation)
     }
 
@@ -710,7 +710,7 @@ impl<R: CommandRunner + Clone> RemoteTmuxHost<R> {
         plan: &session::RepairOrOpenPlan,
         socket: Option<&str>,
         cancellation: &CancellationToken,
-    ) -> Result<Option<session::SessionIdentity>, RemoteTmuxError> {
+    ) -> Result<Option<session::AttachedTmuxClient>, RemoteTmuxError> {
         crate::local::require_kwt_client_readiness_path(plan.readiness_path())
             .map_err(|error| RemoteTmuxError::from_host(&error))?;
         let receipt = self.run_framed_remote_shell(

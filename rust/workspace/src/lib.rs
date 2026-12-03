@@ -2135,6 +2135,7 @@ struct RemoteActive {
     term: AttachTerm,
     retainable: bool,
     identity_mismatch_marker: Option<String>,
+    attached_tmux_client: Option<session::TmuxClientIdentity>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -2986,7 +2987,7 @@ struct AttachRequest {
     endpoint: host::LocalEndpoint,
     runtime: host::LinuxRuntimeIdentity,
     target: AttachTarget,
-    attached_tmux_identity: Option<session::SessionIdentity>,
+    attached_tmux_client: Option<session::AttachedTmuxClient>,
     exact_worktree_attach: bool,
     name: String,
     inventory_generation: u64,
@@ -3868,12 +3869,12 @@ impl<T> RetainedPresentations<T> {
                 .name
                 .clone_into(&mut restart.attachment.request.name);
         }
-        if resolved_request.attached_tmux_identity.is_some() {
+        if resolved_request.attached_tmux_client.is_some() {
             restart
                 .attachment
                 .request
-                .attached_tmux_identity
-                .clone_from(&resolved_request.attached_tmux_identity);
+                .attached_tmux_client
+                .clone_from(&resolved_request.attached_tmux_client);
         }
         self.insert(RetainedPresentation {
             key: restart.key,
@@ -6633,6 +6634,7 @@ impl Workspace {
             presentation.active.presentation_id,
             presentation.active.term,
             presentation.active.identity_mismatch_marker.clone(),
+            presentation.active.attached_tmux_client.clone(),
             None,
         ) {
             let RemotePublishError { error, worker } = *error;
@@ -10445,8 +10447,8 @@ fn wait_for_worktree_client_startup(
     cancellation: &CancellationToken,
     backoff: &[Duration],
     mut observe: impl FnMut() -> Result<TerminalStartup, WorkspaceError>,
-    mut readiness: impl FnMut() -> Result<Option<session::SessionIdentity>, WorkspaceError>,
-) -> Result<session::SessionIdentity, WorktreeClientStartupError> {
+    mut readiness: impl FnMut() -> Result<Option<session::AttachedTmuxClient>, WorkspaceError>,
+) -> Result<session::AttachedTmuxClient, WorktreeClientStartupError> {
     let mut candidate = None;
     for delay in backoff {
         match observe().map_err(WorktreeClientStartupError::Failed)? {
