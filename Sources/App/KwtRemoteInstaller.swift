@@ -153,23 +153,49 @@ struct KwtRemoteInstaller: Sendable {
             compression: host.compression,
             forwardAgent: host.forwardAgent
         )
+        if ifNeeded, try await isReady(on: info) {
+            return
+        }
         let commandLease = commandLease
         try await commandLease.withConnection(on: .ssh(info)) { connection in
             guard let connection else {
                 throw KwtRemoteInstallError.invalidHost
             }
-            try await install(
-                on: info,
-                connection: connection,
-                ifNeeded: ifNeeded
-            )
+            try await install(on: info, connection: connection)
         }
+    }
+
+    /// Checks for the pinned helper on its own lease. The check changes
+    /// nothing, so a master that died while the Mac slept is retried on a
+    /// fresh lease instead of failing the install that would follow.
+    private func isReady(on info: SSHHostInfo) async throws -> Bool {
+        guard let revision,
+              KwtBinaryLocator.remoteManagedPath(revision: revision) != nil
+        else {
+            throw KwtRemoteInstallError.bundleIncomplete
+        }
+        let remoteRunner = remoteRunner
+        let commandLease = commandLease
+        let ready = try await commandLease.withReconnectingConnection(
+            on: .ssh(info)
+        ) { connection in
+            await commandLease.runCommand(using: connection) { arguments in
+                remoteRunner(
+                    info,
+                    arguments,
+                    Self.readyProbeCommand(revision: revision)
+                )
+            }
+        }
+        try Task.checkCancellation()
+        return ready.status == 0
+            && ready.stdout.split(whereSeparator: \.isNewline)
+            .contains(Substring(Self.readyMarker))
     }
 
     private func install(
         on info: SSHHostInfo,
-        connection: KwtSSHConnection,
-        ifNeeded: Bool
+        connection: KwtSSHConnection
     ) async throws {
         let revision = revision
         let remoteRunner = remoteRunner
@@ -184,24 +210,6 @@ struct KwtRemoteInstaller: Sendable {
                   ) != nil
             else {
                 throw KwtRemoteInstallError.bundleIncomplete
-            }
-
-            if ifNeeded {
-                let ready = await commandLease.runCommand(
-                    using: connection
-                ) { arguments in
-                    remoteRunner(
-                        info,
-                        arguments,
-                        Self.readyProbeCommand(revision: revision)
-                    )
-                }
-                try Task.checkCancellation()
-                if ready.status == 0,
-                   ready.stdout.split(whereSeparator: \.isNewline)
-                   .contains(Substring(Self.readyMarker)) {
-                    return
-                }
             }
 
             let probe = await commandLease.runCommand(using: connection) {

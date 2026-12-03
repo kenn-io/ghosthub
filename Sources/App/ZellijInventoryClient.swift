@@ -66,7 +66,7 @@ struct ZellijInventoryClient: Sendable {
     func discover(on host: CommandHost) async -> ZellijDiscoveryResult {
         guard supportsZellij(host) else { return .unavailable }
         do {
-            return try await commandLease.withConnection(on: host) {
+            return try await commandLease.withReconnectingConnection(on: host) {
                 connection in
                 let result = await BlockingTask.run {
                     discover(

@@ -184,7 +184,7 @@ struct TmuxBinaryResolver: Sendable {
         operation: @escaping @Sendable ([String]) -> Result<Value, TmuxBinaryError>
     ) async -> Result<Value, TmuxBinaryError> {
         do {
-            return try await commandLease.withConnection(on: .ssh(host)) {
+            return try await commandLease.withReconnectingConnection(on: .ssh(host)) {
                 connection in
                 let result = await BlockingTask.run {
                     operation(connection?.arguments ?? [])

@@ -196,6 +196,170 @@ struct KwtSSHCommandLeaseTests {
         try await replacement.release()
     }
 
+    @Test("inventory reruns on a fresh lease when the borrowed master is dead")
+    func inventoryRetriesDeadMasterOnFreshLease() async throws {
+        let leases = DeadMasterLeases(deadGenerations: [1])
+        let service = KwtInventoryService(
+            client: Self.inventoryClient(leases),
+            lease: leases.lease
+        )
+
+        let inventory = try await service.load(from: .ssh(Self.host))
+
+        #expect(inventory.directoryWorkspaces.map(\.name) == ["demo"])
+        #expect(leases.acquisitions.load() == 2)
+        #expect(leases.releases.load() == 2)
+    }
+
+    @Test("inventory reports a dead master on the fresh lease too")
+    func inventoryRetriesDeadMasterOnlyOnce() async {
+        let leases = DeadMasterLeases(deadGenerations: [1, 2, 3])
+        let service = KwtInventoryService(
+            client: Self.inventoryClient(leases),
+            lease: leases.lease
+        )
+
+        await #expect(throws: KwtInventoryError.commandFailed(
+            host: Self.host.displayName,
+            status: 255
+        )) {
+            try await service.load(from: .ssh(Self.host))
+        }
+        #expect(leases.acquisitions.load() == 2)
+        #expect(leases.releases.load() == 2)
+    }
+
+    @Test(
+        "an ended helper does not stop the rerun, but a failed cleanup does",
+        arguments: [
+            (KwtSSHLeaseError.commandFailed(status: 255), true),
+            (KwtSSHLeaseError.releaseTimedOut, false),
+        ]
+    )
+    func releaseFailureBeforeRerun(
+        releaseError: KwtSSHLeaseError,
+        reruns: Bool
+    ) async throws {
+        let leases = DeadMasterLeases(
+            deadGenerations: [1],
+            releaseError: releaseError
+        )
+
+        let refresh = {
+            try await leases.lease.withReconnectingConnection(
+                on: .ssh(Self.host)
+            ) { connection in
+                if let connection, leases.isDead(connection.arguments) {
+                    await connection.invalidate()
+                }
+                return connection?.generation
+            }
+        }
+
+        if reruns {
+            #expect(try await refresh() == 2)
+        } else {
+            await #expect(throws: KwtSSHLeaseError.releaseTimedOut) {
+                try await refresh()
+            }
+        }
+        #expect(leases.acquisitions.load() == (reruns ? 2 : 1))
+    }
+
+    @Test("command groups that may change the host never rerun")
+    func commandGroupsDoNotRetryDeadMaster() async throws {
+        let leases = DeadMasterLeases(deadGenerations: [1])
+        let runs = LockedValue(0)
+
+        try await leases.lease.withConnection(on: .ssh(Self.host)) {
+            connection in
+            runs.withLock { $0 += 1 }
+            await connection?.invalidate()
+        }
+
+        #expect(runs.load() == 1)
+        #expect(leases.acquisitions.load() == 1)
+    }
+
+    /// Hands out leases numbered from 1, where each listed generation's
+    /// master is dead: commands on it fail at kwt's fail-closed proxy.
+    private final class DeadMasterLeases: Sendable {
+        let acquisitions = LockedValue(0)
+        let releases = LockedValue(0)
+        let deadGenerations: Set<Int>
+        /// Thrown by releasing a dead generation, as an ended helper does.
+        let releaseError: KwtSSHLeaseError?
+
+        init(
+            deadGenerations: Set<Int>,
+            releaseError: KwtSSHLeaseError? = nil
+        ) {
+            self.deadGenerations = deadGenerations
+            self.releaseError = releaseError
+        }
+
+        var lease: KwtSSHCommandLease {
+            KwtSSHCommandLease { _ in
+                let generation = self.nextGeneration()
+                return KwtSSHConnection(
+                    arguments: ["-S", "/tmp/master-\(generation)"],
+                    routeIdentity: "sha256:route",
+                    generation: UInt64(generation),
+                    release: {
+                        self.releases.withLock { $0 += 1 }
+                        if let error = self.releaseError,
+                           self.deadGenerations.contains(generation) {
+                            throw error
+                        }
+                    }
+                )
+            }
+        }
+
+        private let lock = NSLock()
+
+        private func nextGeneration() -> Int {
+            lock.withLock {
+                acquisitions.withLock { $0 += 1 }
+                return acquisitions.load()
+            }
+        }
+
+        func isDead(_ arguments: [String]) -> Bool {
+            deadGenerations.contains {
+                arguments.contains("/tmp/master-\($0)")
+            }
+        }
+    }
+
+    private static func inventoryClient(
+        _ leases: DeadMasterLeases
+    ) -> KwtInventoryClient {
+        KwtInventoryClient(remoteRunner: { _, arguments, command in
+            if leases.isDead(arguments) {
+                return AccountCommandOutput(
+                    status: 255,
+                    stdout: "",
+                    stderr: "Connection closed by UNKNOWN port 65535\r\n"
+                )
+            }
+            if command.contains("workspace list --json") {
+                return AccountCommandOutput(
+                    status: 0,
+                    stdout: "GHOSTHUB_KWT_JSON\n"
+                        +
+                        #"[{"name":"demo","path":"/srv/demo","session_name":"demo-session","session_live":true,"tmux_socket_name":"kwt","tmux_attach_mode":"direct"}]"#,
+                    stderr: ""
+                )
+            }
+            return AccountCommandOutput(
+                status: 0,
+                stdout: "GHOSTHUB_KWT_JSON\n[]",
+                stderr: ""
+            )
+        })
+    }
+
     private struct TestFailure: Error {}
 
     private static let host = SSHHostInfo(

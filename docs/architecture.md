@@ -388,8 +388,13 @@ projections.
   disconnects forwarded-agent masters. A shared lease is marked unusable (no
   new joiners, released when the last owner drops it) on terminal helper
   failure, OpenSSH exit 255, or fallback to the lease's fail-closed proxy.
-  Failed lease cleanup quarantines the route with bounded cleanup retries on
-  later acquisitions.
+  Read-only discovery (the remote helper's ready check, kwt inventory, and
+  tmux, Herdr, Zellij, and backend terminal lists) then reruns once on a fresh
+  lease, which kwt checks and restarts first. A release that reports the old
+  helper already ended does not stop that rerun. Commands that can change the
+  host never rerun. Failed lease
+  cleanup quarantines the route with bounded cleanup retries on later
+  acquisitions.
 - **Per-master session budgeting (`MaxSessions`, default 10):** Ghosthub tracks
   active sessions per control socket:
   - Terminals claim up to their share (7 of 10 by default), leaving up to 3
@@ -795,7 +800,14 @@ None of those paths runs `kill-session`.
 - **macOS process-wide inventory cache:** owns kwt and tmux inventory keyed by
   resolved command host. Scenes subscribe by stable host ID; one cadence
   refreshes every 30s while active and immediately on reactivation, keeping
-  cached rows with host warnings on failure. Worktree mutations capture a
+  cached rows with host warnings on failure. When a remote host whose last
+  load succeeded hits a transport failure (not a login, host-key, or SSH
+  configuration failure), its kwt lane (the helper check and the load share
+  one budget) and tmux lane retry after 5s and 15s before reporting, so the
+  first refresh after wake does not flash a warning.
+  A host that never loaded, or is already failing, reports at once. The app
+  log records when a host starts failing and when it recovers. Worktree
+  mutations capture a
   mutation epoch so stale publications are rejected and reconciled at fence
   end; removal tombstones stay respected. Herdr, Zellij, and backend terminal
   inventories stay scene-owned and rerun in background tasks on each tick and

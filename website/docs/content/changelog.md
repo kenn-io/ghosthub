@@ -20,6 +20,10 @@ Windows packages ship.
 
 ### Fixed
 
+- A remote host no longer shows "Connected, but Inventory Failed" right after
+  your Mac wakes. Ghosthub now reconnects when the host's shared SSH
+  connection died during sleep. A host that was working keeps its sidebar rows
+  and retries for about 20 seconds before it shows a warning.
 - A directory workspace with a `.kwt.toml` you haven't trusted in kwt now
   opens, on your Mac and on SSH hosts. kwt ignores the untrusted file, as it
   already did for worktrees. Previously, kwt waited for a trust answer in a
