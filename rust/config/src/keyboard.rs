@@ -11,17 +11,21 @@ pub enum ShortcutAction {
     ToggleSidebar,
     NextSession,
     PreviousSession,
+    SplitRight,
+    SplitDown,
     IncreaseFontSize,
     DecreaseFontSize,
     ResetFontSize,
 }
 
 impl ShortcutAction {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 9] = [
         Self::CommandPalette,
         Self::ToggleSidebar,
         Self::NextSession,
         Self::PreviousSession,
+        Self::SplitRight,
+        Self::SplitDown,
         Self::IncreaseFontSize,
         Self::DecreaseFontSize,
         Self::ResetFontSize,
@@ -34,6 +38,8 @@ impl ShortcutAction {
             Self::ToggleSidebar => "Toggle Sidebar",
             Self::NextSession => "Next Session",
             Self::PreviousSession => "Previous Session",
+            Self::SplitRight => "Split Right",
+            Self::SplitDown => "Split Down",
             Self::IncreaseFontSize => "Increase Font Size",
             Self::DecreaseFontSize => "Decrease Font Size",
             Self::ResetFontSize => "Reset Font Size",
@@ -46,6 +52,8 @@ impl ShortcutAction {
             Self::ToggleSidebar => (true, "b"),
             Self::NextSession => (false, "tab"),
             Self::PreviousSession => (true, "tab"),
+            Self::SplitRight => (true, "d"),
+            Self::SplitDown => (true, "e"),
             Self::IncreaseFontSize => (false, "="),
             Self::DecreaseFontSize => (false, "-"),
             Self::ResetFontSize => (false, "0"),
@@ -231,9 +239,15 @@ impl KeyboardPreferences {
             Some(Shortcut::Binding(chord)) => Some(chord.clone()),
             None => {
                 let default = action.default_binding();
-                // The new palette default yields to shortcuts the user already assigned.
-                let occupied = action == ShortcutAction::CommandPalette
-                    && self.shortcuts.values().any(|shortcut| matches!(shortcut, Shortcut::Binding(chord) if chord == &default));
+                // New default shortcuts yield to bindings the user already assigned.
+                let occupied = matches!(
+                    action,
+                    ShortcutAction::CommandPalette
+                        | ShortcutAction::SplitRight
+                        | ShortcutAction::SplitDown
+                ) && self.shortcuts.values().any(
+                    |shortcut| matches!(shortcut, Shortcut::Binding(chord) if chord == &default),
+                );
                 (!occupied).then_some(default)
             }
         }

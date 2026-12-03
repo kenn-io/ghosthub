@@ -18,7 +18,7 @@ use host::{
     RemoteTmuxHost, RemoteTmuxSnapshot, SshExecutable, SshLeasePrompt, SshPromptKind, SshTarget,
     StdCommandRunner, WslExecutable, ZellijInventory,
 };
-pub use host::{AgentHookAction, AgentHookStatus, KwtTmuxAttachMode};
+pub use host::{AgentHookAction, AgentHookStatus, KwtTmuxAttachMode, PaneSplitDirection};
 pub use input::{KeyEvent, KeyInput, Modifiers, MouseAction, MouseButton, MouseInput, NamedKey};
 use model::DiagnosticKind;
 use session::HerdrLaunchTarget;
@@ -35,6 +35,7 @@ use terminal::{
 mod agent_hooks;
 mod font_zoom;
 mod keyboard;
+mod pane_split;
 pub use font_zoom::TerminalFontZoom;
 mod pump;
 mod remote_attention;

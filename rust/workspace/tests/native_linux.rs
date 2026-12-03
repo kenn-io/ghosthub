@@ -237,6 +237,26 @@ fn native_sessions_attach_resize_create_and_survive_detach_and_close() {
         fixture.text(&["list-clients", "-F", "#{client_width}:#{client_height}"]) == "91:29"
     });
 
+    assert!(fixture.workspace.snapshot().supports_pane_split());
+    fixture
+        .workspace
+        .split_active_pane(workspace::PaneSplitDirection::Right)
+        .expect("split active tmux pane right");
+    fixture.wait(|| {
+        let panes = fixture.text(&["list-panes", "-t", "=work:", "-F", "#{pane_left}"]);
+        let lefts: Vec<&str> = panes.lines().collect();
+        lefts.len() == 2 && lefts[0] != lefts[1]
+    });
+    fixture
+        .workspace
+        .split_active_pane(workspace::PaneSplitDirection::Down)
+        .expect("split active tmux pane down");
+    fixture.wait(|| {
+        let panes = fixture.text(&["list-panes", "-t", "=work:", "-F", "#{pane_top}"]);
+        let tops: Vec<&str> = panes.lines().collect();
+        tops.len() == 3 && tops.iter().any(|top| *top != "0")
+    });
+
     fixture.workspace.detach();
     fixture.wait(|| {
         fixture.text(&[

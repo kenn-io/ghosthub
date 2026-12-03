@@ -967,6 +967,100 @@ impl<R: CommandRunner + Clone> RemoteTmuxHost<R> {
         Ok(())
     }
 
+    /// Split the active pane of one live remote tmux session.
+    ///
+    /// # Errors
+    /// Returns an error if the connection or session changed, or tmux refuses
+    /// the split.
+    pub fn split_tmux_pane(
+        &self,
+        snapshot: &RemoteTmuxSnapshot,
+        socket_name: Option<&str>,
+        session_name: &str,
+        expected_identity: Option<&SessionIdentity>,
+        direction: crate::PaneSplitDirection,
+        cancellation: &CancellationToken,
+    ) -> Result<(), RemoteTmuxError> {
+        if session_name.is_empty() || session_name.chars().any(char::is_control) {
+            return Err(RemoteTmuxError::new(
+                DiagnosticKind::MalformedOutput,
+                "Invalid tmux session name for pane split",
+            ));
+        }
+        if let Some(identity) = expected_identity
+            && !crate::split::is_valid_tmux_session_id(identity.session_id())
+        {
+            return Err(RemoteTmuxError::new(
+                DiagnosticKind::MalformedOutput,
+                "Invalid tmux session identifier for pane split",
+            ));
+        }
+        let marker = identity_mismatch_marker()?;
+        let arguments =
+            crate::split::tmux_arguments(session_name, expected_identity, direction, &marker);
+        let args: Vec<_> = arguments.iter().map(String::as_str).collect();
+        let command = self.kwt_tmux_probe(snapshot, socket_name, &args)?;
+        let output = self.run_framed_remote_shell(
+            snapshot.lease(),
+            &command,
+            "GHOSTHUB_TMUX_SPLIT_",
+            cancellation,
+        )?;
+        if output.status != 0 {
+            return Err(command_failure(&output, "Remote pane split failed"));
+        }
+        if expected_identity.is_some() && String::from_utf8_lossy(&output.stdout).contains(&marker)
+        {
+            return Err(RemoteTmuxError::new(
+                DiagnosticKind::Transport,
+                "The session changed. Refresh the host and try again.",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Split the active pane of one live remote Herdr TUI session.
+    ///
+    /// # Errors
+    /// Returns an error if the executable/socket path is invalid, the SSH
+    /// lease expired, or Herdr rejects the split.
+    pub fn split_herdr_pane(
+        &self,
+        snapshot: &RemoteTmuxSnapshot,
+        executable: &str,
+        socket_path: &str,
+        direction: crate::PaneSplitDirection,
+        cancellation: &CancellationToken,
+    ) -> Result<(), RemoteTmuxError> {
+        require_absolute("remote Herdr executable", executable)?;
+        require_absolute("remote Herdr socket path", socket_path)?;
+        let mut command = vec!["/usr/bin/env".to_owned()];
+        for variable in herdr::CONTROL_VARIABLES {
+            command.extend(["-u".to_owned(), variable.to_owned()]);
+        }
+        command.push("LC_ALL=C".to_owned());
+        command.push(format!("HERDR_SOCKET_PATH={socket_path}"));
+        command.push(executable.to_owned());
+        command.extend(
+            crate::split::herdr_arguments(direction)
+                .into_iter()
+                .map(str::to_owned),
+        );
+        let output = self.run_framed_remote_shell(
+            snapshot.lease(),
+            &posix_command(&command),
+            "GHOSTHUB_HERDR_SPLIT_",
+            cancellation,
+        )?;
+        if output.status != 0 {
+            return Err(RemoteTmuxError::new(
+                DiagnosticKind::Transport,
+                herdr::lifecycle_error(&output.stdout, &output.stderr),
+            ));
+        }
+        Ok(())
+    }
+
     /// Build an ordinary PTY client plan over the existing KWT lease.
     ///
     /// The returned marker is unique to this attachment and is the only

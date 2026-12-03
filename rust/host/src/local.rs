@@ -3065,6 +3065,118 @@ impl<R: CommandRunner> LocalHost<R> {
         Ok(())
     }
 
+    /// Split the active pane of one live tmux session in `direction`.
+    ///
+    /// # Errors
+    /// Returns an error if the runtime, socket, or session identity changed,
+    /// or if tmux refuses the split.
+    #[allow(clippy::too_many_arguments)]
+    pub fn split_tmux_pane(
+        &self,
+        endpoint: &LocalEndpoint,
+        expected_runtime: &LinuxRuntimeIdentity,
+        socket_name: Option<&str>,
+        session_name: &str,
+        expected_identity: Option<&SessionIdentity>,
+        direction: crate::PaneSplitDirection,
+        cancellation: &CancellationToken,
+    ) -> Result<(), HostError> {
+        if session_name.is_empty() || session_name.chars().any(char::is_control) {
+            return Err(HostError::new(
+                DiagnosticKind::MalformedOutput,
+                "Invalid tmux session name for pane split",
+            ));
+        }
+        if let Some(identity) = expected_identity
+            && !crate::split::is_valid_tmux_session_id(identity.session_id())
+        {
+            return Err(HostError::new(
+                DiagnosticKind::MalformedOutput,
+                "Invalid tmux session identifier for pane split",
+            ));
+        }
+        if let Some(socket) = socket_name {
+            require_kwt_socket_name(socket)?;
+        }
+        self.require_runtime(endpoint, expected_runtime, cancellation)?;
+        let arguments = crate::split::tmux_arguments(
+            session_name,
+            expected_identity,
+            direction,
+            KILL_IDENTITY_MISMATCH_MARKER,
+        );
+        let args: Vec<_> = arguments.iter().map(String::as_str).collect();
+        let output = self.run_tmux_command(endpoint, cancellation, socket_name, &args)?;
+        if output.status != 0 {
+            return Err(classify_session_command_failure(
+                output.status,
+                &output.stderr,
+                session_name,
+                "split",
+            ));
+        }
+        if expected_identity.is_some()
+            && String::from_utf8_lossy(&output.stdout).contains(KILL_IDENTITY_MISMATCH_MARKER)
+        {
+            return Err(HostError::new(
+                DiagnosticKind::Transport,
+                "The session changed. Refresh the host and try again.",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Split the active pane of one running local Herdr TUI session.
+    ///
+    /// # Errors
+    /// Returns an error if the executable/socket path is invalid, the local
+    /// runtime changed, or Herdr rejects the split.
+    pub fn split_herdr_pane(
+        &self,
+        endpoint: &LocalEndpoint,
+        expected_runtime: &LinuxRuntimeIdentity,
+        executable: &str,
+        socket_path: &str,
+        direction: crate::PaneSplitDirection,
+        cancellation: &CancellationToken,
+    ) -> Result<(), HostError> {
+        if !executable.starts_with('/') || executable.chars().any(char::is_control) {
+            return Err(HostError::new(
+                DiagnosticKind::MalformedOutput,
+                "Herdr executable path must be absolute",
+            ));
+        }
+        if !socket_path.starts_with('/') || socket_path.chars().any(char::is_control) {
+            return Err(HostError::new(
+                DiagnosticKind::MalformedOutput,
+                "Herdr socket path must be absolute",
+            ));
+        }
+        self.require_runtime(endpoint, expected_runtime, cancellation)?;
+        let mut args = pinned_prefix(endpoint);
+        append_herdr_environment(&mut args);
+        args.push(OsString::from("LC_ALL=C"));
+        args.push(OsString::from(format!("HERDR_SOCKET_PATH={socket_path}")));
+        args.push(OsString::from(executable));
+        args.extend(
+            crate::split::herdr_arguments(direction)
+                .into_iter()
+                .map(OsString::from),
+        );
+        let output = self.run(&args, cancellation)?;
+        if output.status != 0 {
+            return Err(HostError::new(
+                if output.status == 127 {
+                    DiagnosticKind::ExecutableNotFound
+                } else {
+                    DiagnosticKind::Transport
+                },
+                herdr::lifecycle_error(&output.stdout, &output.stderr),
+            ));
+        }
+        Ok(())
+    }
+
     fn require_runtime(
         &self,
         endpoint: &LocalEndpoint,

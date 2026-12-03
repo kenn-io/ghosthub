@@ -10,6 +10,7 @@ enum Action {
     Settings(SettingsPane),
     CheckForUpdates,
     ToggleSidebar,
+    SplitPane(workspace::PaneSplitDirection),
     Rex(u64, rex_window::PaneAction),
 }
 
@@ -154,6 +155,30 @@ fn entries(
     rows
 }
 
+fn append_terminal_split_entries(
+    rows: &mut Vec<Entry>,
+    kind: workspace::SessionKind,
+    session: &str,
+) {
+    if !matches!(
+        kind,
+        workspace::SessionKind::Tmux | workspace::SessionKind::Herdr
+    ) {
+        return;
+    }
+    let subtitle = format!("{} · {session}", sidebar::backend_label(kind));
+    for direction in [
+        workspace::PaneSplitDirection::Right,
+        workspace::PaneSplitDirection::Down,
+    ] {
+        rows.push(Entry {
+            title: direction.title().into(),
+            subtitle: subtitle.clone(),
+            action: Action::SplitPane(direction),
+        });
+    }
+}
+
 fn matching<'a>(rows: &'a [Entry], query: &str) -> Vec<&'a Entry> {
     let words: Vec<_> = query.split_whitespace().map(str::to_lowercase).collect();
     rows.iter()
@@ -241,24 +266,28 @@ impl RootView {
             &self.workspace.configured_sidebar(),
             self.sidebar_visible,
         );
-        if let Some(rex) = snapshot.rex_window().filter(|w| w.error.is_none())
-            && let Some(pane) = rex.panes.iter().find(|p| p.focused)
-        {
-            use rex_window::PaneAction;
-            for action in [
-                PaneAction::SplitRight,
-                PaneAction::SplitDown,
-                PaneAction::Zoom,
-                PaneAction::Next,
-                PaneAction::Previous,
-                PaneAction::Close,
-            ] {
-                rows.push(Entry {
-                    title: action.title().into(),
-                    subtitle: format!("Rex · {}", rex.title),
-                    action: Action::Rex(pane.presentation_id, action),
-                });
+        if let Some(rex) = snapshot.rex_window() {
+            if rex.error.is_none()
+                && let Some(pane) = rex.panes.iter().find(|p| p.focused)
+            {
+                use rex_window::PaneAction;
+                for action in [
+                    PaneAction::SplitRight,
+                    PaneAction::SplitDown,
+                    PaneAction::Zoom,
+                    PaneAction::Next,
+                    PaneAction::Previous,
+                    PaneAction::Close,
+                ] {
+                    rows.push(Entry {
+                        title: action.title().into(),
+                        subtitle: format!("Rex · {}", rex.title),
+                        action: Action::Rex(pane.presentation_id, action),
+                    });
+                }
             }
+        } else if let WorkspaceContent::Terminal { session, kind, .. } = snapshot.content() {
+            append_terminal_split_entries(&mut rows, *kind, session);
         }
         rows
     }
@@ -328,6 +357,7 @@ impl RootView {
                 cx.notify();
             }
             Action::ToggleSidebar => self.toggle_sidebar(window, cx),
+            Action::SplitPane(direction) => self.trigger_pane_split(*direction, window, cx),
             Action::Rex(presentation, action) => {
                 self.run_rex_action(*presentation, *action, window, cx);
             }
@@ -888,5 +918,33 @@ mod tests {
             assert!(dialog.chosen(&current).is_none());
             assert!(!current.iter().any(|row| &row.action == action));
         }
+    }
+
+    #[test]
+    fn terminal_split_entries_appear_for_tmux_and_herdr_but_not_zellij() {
+        let mut tmux_rows = Vec::new();
+        append_terminal_split_entries(&mut tmux_rows, workspace::SessionKind::Tmux, "work");
+        assert_eq!(tmux_rows.len(), 2);
+        assert_eq!(tmux_rows[0].title, "Split Right");
+        assert_eq!(tmux_rows[0].subtitle, "tmux · work");
+        assert_eq!(
+            tmux_rows[0].action,
+            Action::SplitPane(workspace::PaneSplitDirection::Right)
+        );
+        assert_eq!(tmux_rows[1].title, "Split Down");
+        assert_eq!(tmux_rows[1].subtitle, "tmux · work");
+        assert_eq!(
+            tmux_rows[1].action,
+            Action::SplitPane(workspace::PaneSplitDirection::Down)
+        );
+
+        let mut herdr_rows = Vec::new();
+        append_terminal_split_entries(&mut herdr_rows, workspace::SessionKind::Herdr, "notes");
+        assert_eq!(herdr_rows.len(), 2);
+        assert_eq!(herdr_rows[0].subtitle, "herdr tui · notes");
+
+        let mut zellij_rows = Vec::new();
+        append_terminal_split_entries(&mut zellij_rows, workspace::SessionKind::Zellij, "dev");
+        assert!(zellij_rows.is_empty());
     }
 }
