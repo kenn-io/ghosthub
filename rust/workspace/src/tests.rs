@@ -89,6 +89,7 @@ fn remote_constructive_reconciliation_requires_original_authority() {
                 "/srv/herdr/agents",
                 "/srv/herdr/agents/herdr.sock",
             )],
+            pane_split: true,
         },
         ZellijInventory::Unavailable,
     );
@@ -118,6 +119,7 @@ fn remote_constructive_reconciliation_requires_original_authority() {
                 HerdrInventory::Available { sessions, .. } => sessions.clone(),
                 _ => unreachable!("matching fixture has Herdr inventory"),
             },
+            pane_split: true,
         },
         ZellijInventory::Unavailable,
     );
@@ -140,6 +142,7 @@ fn remote_constructive_reconciliation_requires_original_authority() {
                 "/srv/herdr/replacement",
                 "/srv/herdr/replacement/herdr.sock",
             )],
+            pane_split: true,
         },
         ZellijInventory::Unavailable,
     );
@@ -342,6 +345,7 @@ fn remote_herdr_attachment_requires_fresh_running_identity() {
     let available = HerdrInventory::Available {
         executable: "/usr/local/bin/herdr".to_owned(),
         sessions: vec![expected.clone()],
+        pane_split: true,
     };
 
     let (executable, session) =
@@ -378,6 +382,7 @@ fn remote_herdr_attachment_requires_fresh_running_identity() {
                 &HerdrInventory::Available {
                     executable: "/usr/local/bin/herdr".to_owned(),
                     sessions: vec![replacement],
+                    pane_split: true,
                 },
                 "/usr/local/bin/herdr",
                 &expected,
@@ -4855,6 +4860,7 @@ fn herdr_workspace_with_sessions_and_term(
         HerdrInventory::Available {
             executable: "/opt/herdr/bin/herdr".to_owned(),
             sessions: herdr_sessions,
+            pane_split: true,
         },
     )
     .test_fixture_with_creation_term(term);
@@ -5885,6 +5891,7 @@ fn herdr_refresh_failure_preserves_cached_rows() {
                 "/tmp/herdr/review",
                 "/tmp/herdr/review/herdr.sock",
             )],
+            pane_split: true,
         },
     );
     set_herdr_inventory(
@@ -8239,6 +8246,7 @@ fn concurrent_remote_inventory_publication_settles_pending_reconciliation() {
                         "/tmp/herdr/agents",
                         "/tmp/herdr/agents/herdr.sock",
                     )],
+                    pane_split: true,
                 },
                 ZellijInventory::Unavailable,
             ),
@@ -11138,6 +11146,7 @@ fn queued_herdr_restart_revalidates_the_stopped_record_before_launching() {
     let herdr_with = |record: &session::HerdrSessionRecord| HerdrInventory::Available {
         executable: "/usr/bin/herdr".to_owned(),
         sessions: vec![record.clone()],
+        pane_split: true,
     };
     let initial = RemoteTmuxSnapshot::test_fixture(
         "studio.example",

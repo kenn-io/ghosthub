@@ -329,6 +329,8 @@ pub enum HerdrInventory {
     Available {
         executable: String,
         sessions: Vec<HerdrSessionRecord>,
+        /// Herdr 0.8.0 or newer, which can split the focused pane.
+        pane_split: bool,
     },
     Failed(HostError),
 }
@@ -394,6 +396,18 @@ impl HerdrInventory {
             Self::Available { sessions, .. } => sessions,
             Self::Unavailable | Self::Failed(_) => &[],
         }
+    }
+
+    /// Whether this host's Herdr can split the focused pane (0.8.0+).
+    #[must_use]
+    pub const fn supports_pane_split(&self) -> bool {
+        matches!(
+            self,
+            Self::Available {
+                pane_split: true,
+                ..
+            }
+        )
     }
 
     #[must_use]
@@ -582,6 +596,7 @@ impl HostSnapshot {
         let HerdrInventory::Available {
             executable,
             sessions,
+            ..
         } = self.herdr.as_mut()
         else {
             return None;
@@ -2673,6 +2688,7 @@ impl<R: CommandRunner> LocalHost<R> {
             HerdrInventory::Available {
                 executable,
                 sessions,
+                ..
             } => (executable, sessions),
             HerdrInventory::Unavailable => {
                 return Err(HostError::new(
@@ -3451,8 +3467,8 @@ impl<R: CommandRunner> LocalHost<R> {
         cancellation: &CancellationToken,
     ) -> HerdrInventory {
         match self.resolve_herdr_executable(endpoint, cancellation) {
-            Ok(ExecutableProbe::Available(executable)) => {
-                self.list_herdr_sessions(endpoint, cancellation, executable)
+            Ok(ExecutableProbe::Available { path, pane_split }) => {
+                self.list_herdr_sessions(endpoint, cancellation, path, pane_split)
             }
             Ok(ExecutableProbe::Unavailable) => HerdrInventory::Unavailable,
             Err(error) => HerdrInventory::Failed(error),
@@ -3560,6 +3576,7 @@ impl<R: CommandRunner> LocalHost<R> {
         endpoint: &LocalEndpoint,
         cancellation: &CancellationToken,
         executable: String,
+        pane_split: bool,
     ) -> HerdrInventory {
         let mut args = pinned_prefix(endpoint);
         append_herdr_environment(&mut args);
@@ -3586,6 +3603,7 @@ impl<R: CommandRunner> LocalHost<R> {
             Ok(sessions) => HerdrInventory::Available {
                 executable,
                 sessions,
+                pane_split,
             },
             Err(detail) => {
                 HerdrInventory::Failed(HostError::new(DiagnosticKind::MalformedOutput, detail))
@@ -7134,6 +7152,7 @@ mod tests {
             herdr: Box::new(HerdrInventory::Available {
                 executable: "/usr/bin/herdr".to_owned(),
                 sessions: vec![running.clone(), other.clone()],
+                pane_split: true,
             }),
             zellij: Box::new(ZellijInventory::Unavailable),
         };
@@ -7199,6 +7218,7 @@ mod tests {
             herdr: Box::new(HerdrInventory::Available {
                 executable: executable.to_owned(),
                 sessions: vec![session],
+                pane_split: true,
             }),
             zellij: Box::new(ZellijInventory::Unavailable),
         };

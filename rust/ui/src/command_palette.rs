@@ -286,7 +286,9 @@ impl RootView {
                     });
                 }
             }
-        } else if let WorkspaceContent::Terminal { session, kind, .. } = snapshot.content() {
+        } else if snapshot.supports_pane_split()
+            && let WorkspaceContent::Terminal { session, kind, .. } = snapshot.content()
+        {
             append_terminal_split_entries(&mut rows, *kind, session);
         }
         rows

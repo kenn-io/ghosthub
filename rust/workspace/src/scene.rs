@@ -1429,6 +1429,7 @@ pub(crate) fn capture_attach_request(
                 let HerdrInventory::Available {
                     executable,
                     sessions,
+                    ..
                 } = context.snapshot.herdr()
                 else {
                     return Err(WorkspaceError::new("Herdr is not available on this host"));
@@ -1816,6 +1817,7 @@ pub(crate) fn capture_herdr_lifecycle(
         let HerdrInventory::Available {
             executable,
             sessions,
+            ..
         } = context.snapshot.herdr()
         else {
             return Err(WorkspaceError::new("Herdr is not available on this host"));
@@ -1967,6 +1969,7 @@ pub(crate) fn capture_herdr_create_request(
         let HerdrInventory::Available {
             executable,
             sessions,
+            ..
         } = context.snapshot.herdr()
         else {
             return Err(WorkspaceError::new("Herdr is not available on this host"));
@@ -2082,6 +2085,7 @@ pub(crate) fn capture_herdr_restart_request(
         let HerdrInventory::Available {
             executable,
             sessions,
+            ..
         } = context.snapshot.herdr()
         else {
             return Err(WorkspaceError::new("Herdr is not available on this host"));
@@ -5673,6 +5677,7 @@ pub(crate) fn create_remote_herdr_fresh(
     let HerdrInventory::Available {
         executable,
         sessions,
+        ..
     } = before.herdr()
     else {
         return Err(WorkspaceError::new(
@@ -5745,6 +5750,7 @@ pub(crate) fn create_remote_herdr_fresh(
             HerdrInventory::Available {
                 executable,
                 sessions,
+                ..
             } if executable == &request.executable => sessions
                 .iter()
                 .find(|session| {
@@ -6224,6 +6230,7 @@ pub(crate) fn create_herdr_fresh(
     let HerdrInventory::Available {
         executable,
         sessions,
+        ..
     } = before.herdr()
     else {
         return Err(WorkspaceError::new("Herdr is not available on this host"));
@@ -6305,6 +6312,7 @@ pub(crate) fn create_herdr_fresh(
             HerdrInventory::Available {
                 executable,
                 sessions,
+                ..
             } if executable == &request.executable => sessions
                 .iter()
                 .find(|session| {

@@ -697,47 +697,52 @@ impl<R: CommandRunner + Clone> RemoteTmuxHost<R> {
         lease: &SshLease,
         cancellation: &CancellationToken,
     ) -> Result<HerdrInventory, RemoteTmuxError> {
-        let result: Result<Option<(String, Vec<HerdrSessionRecord>)>, RemoteTmuxError> = (|| {
-            let probe = self.run_framed_remote_shell(
-                lease,
-                herdr::RESOLVE_SCRIPT,
-                HERDR_PROBE_PREFIX,
-                cancellation,
-            )?;
-            if probe.status != 0 && probe.status != 127 {
-                return Err(command_failure(&probe, "remote Herdr probe failed"));
-            }
-            let executable = match herdr::parse_executable(probe.status, &probe.stdout)
+        let result: Result<Option<(String, Vec<HerdrSessionRecord>, bool)>, RemoteTmuxError> =
+            (|| {
+                let probe = self.run_framed_remote_shell(
+                    lease,
+                    herdr::RESOLVE_SCRIPT,
+                    HERDR_PROBE_PREFIX,
+                    cancellation,
+                )?;
+                if probe.status != 0 && probe.status != 127 {
+                    return Err(command_failure(&probe, "remote Herdr probe failed"));
+                }
+                let (executable, pane_split) = match herdr::parse_executable(
+                    probe.status,
+                    &probe.stdout,
+                )
                 .map_err(|detail| RemoteTmuxError::new(DiagnosticKind::MalformedOutput, detail))?
-            {
-                herdr::ExecutableProbe::Available(executable) => executable,
-                herdr::ExecutableProbe::Unavailable => return Ok(None),
-            };
-            let command = multiplexer_command(
-                &herdr::CONTROL_VARIABLES,
-                RemoteCommandLocale::StableOutput,
-                None,
-                &executable,
-                ["session", "list", "--json"],
-            );
-            let output = self.run_framed_remote_shell(
-                lease,
-                &posix_command(&command),
-                HERDR_INVENTORY_PREFIX,
-                cancellation,
-            )?;
-            if output.status != 0 {
-                return Err(command_failure(&output, "remote Herdr inventory failed"));
-            }
-            let sessions = herdr::parse_inventory(&output.stdout)
-                .map_err(|detail| RemoteTmuxError::new(DiagnosticKind::MalformedOutput, detail))?;
-            Ok(Some((executable, sessions)))
-        })(
-        );
+                {
+                    herdr::ExecutableProbe::Available { path, pane_split } => (path, pane_split),
+                    herdr::ExecutableProbe::Unavailable => return Ok(None),
+                };
+                let command = multiplexer_command(
+                    &herdr::CONTROL_VARIABLES,
+                    RemoteCommandLocale::StableOutput,
+                    None,
+                    &executable,
+                    ["session", "list", "--json"],
+                );
+                let output = self.run_framed_remote_shell(
+                    lease,
+                    &posix_command(&command),
+                    HERDR_INVENTORY_PREFIX,
+                    cancellation,
+                )?;
+                if output.status != 0 {
+                    return Err(command_failure(&output, "remote Herdr inventory failed"));
+                }
+                let sessions = herdr::parse_inventory(&output.stdout).map_err(|detail| {
+                    RemoteTmuxError::new(DiagnosticKind::MalformedOutput, detail)
+                })?;
+                Ok(Some((executable, sessions, pane_split)))
+            })();
         Ok(match result {
-            Ok(Some((executable, sessions))) => HerdrInventory::Available {
+            Ok(Some((executable, sessions, pane_split))) => HerdrInventory::Available {
                 executable,
                 sessions,
+                pane_split,
             },
             Ok(None) => HerdrInventory::Unavailable,
             Err(error) => HerdrInventory::Failed(scope_backend_failure(error)?),
@@ -1247,6 +1252,7 @@ impl<R: CommandRunner + Clone> RemoteTmuxHost<R> {
             HerdrInventory::Available {
                 executable,
                 sessions,
+                ..
             } => (executable, sessions),
             HerdrInventory::Unavailable => {
                 return Err(RemoteTmuxError::new(

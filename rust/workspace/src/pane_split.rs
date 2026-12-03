@@ -83,8 +83,12 @@ impl WorkspaceSnapshot {
         match self.content() {
             WorkspaceContent::Terminal {
                 kind: SessionKind::Herdr,
+                host_id,
                 ..
-            } => true,
+            } => self
+                .hosts()
+                .iter()
+                .any(|host| host.id() == host_id && host.herdr_pane_split()),
             WorkspaceContent::Terminal {
                 kind: SessionKind::Tmux,
                 ..
@@ -632,6 +636,63 @@ mod tests {
             identity,
             session::TmuxClientIdentity::new(client_pid, 1_700_000_500, tty),
         )
+    }
+
+    #[test]
+    fn herdr_splits_require_a_host_herdr_that_can_split() {
+        let snapshot_with = |pane_split: bool| {
+            let mut host = HostItem::ssh(
+                "ssh:studio",
+                "Studio",
+                "studio.example",
+                crate::HostConnectionState::Ready,
+                Vec::new(),
+                None,
+            );
+            crate::apply_herdr_inventory(
+                &mut host,
+                &host::HerdrInventory::Available {
+                    executable: "/usr/bin/herdr".to_owned(),
+                    sessions: vec![session::HerdrSessionRecord::new(
+                        "notes",
+                        false,
+                        session::HerdrSessionState::Running,
+                        "/tmp/notes",
+                        "/tmp/notes/herdr.sock",
+                    )],
+                    pane_split,
+                },
+            );
+            WorkspaceSnapshot {
+                revision: 0,
+                appearance: Appearance::default(),
+                content: WorkspaceContent::Terminal {
+                    host_id: "ssh:studio".to_owned(),
+                    endpoint: "studio.example".to_owned(),
+                    session: "notes".to_owned(),
+                    kind: SessionKind::Herdr,
+                    presentation_id: 1,
+                    surface: Arc::new(crate::SurfaceStore::new(surface::SurfaceFrame::blank(
+                        1,
+                        crate::GridSize::new(80, 24).expect("valid grid"),
+                    ))),
+                },
+                hosts: vec![host],
+                selected_host: None,
+                notice: None,
+                active_selection: Some(crate::SessionSelection::herdr(
+                    "ssh:studio",
+                    "studio.example",
+                    "notes",
+                )),
+                retained_selections: Vec::new(),
+                rex_window: None,
+                tmux_client_guard: false,
+            }
+        };
+        assert!(snapshot_with(true).supports_pane_split());
+        // Herdr before 0.8.0 attaches normally but keeps the split keys.
+        assert!(!snapshot_with(false).supports_pane_split());
     }
 
     #[test]

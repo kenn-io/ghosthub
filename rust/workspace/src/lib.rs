@@ -583,6 +583,7 @@ impl HostDiagnostic {
     }
 }
 
+#[allow(clippy::struct_excessive_bools)] // Independent per-backend availability.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct HostItem {
     id: String,
@@ -595,6 +596,8 @@ pub struct HostItem {
     tmux_available: bool,
     tmux_diagnostic: Option<HostDiagnostic>,
     herdr_available: bool,
+    /// This host's Herdr can split the focused pane (0.8.0+).
+    herdr_pane_split: bool,
     herdr_sessions: Vec<HerdrSessionItem>,
     herdr_diagnostic: Option<HostDiagnostic>,
     zellij_available: bool,
@@ -900,6 +903,7 @@ impl HostItem {
             tmux_available: true,
             tmux_diagnostic: None,
             herdr_available: false,
+            herdr_pane_split: false,
             herdr_sessions: Vec::new(),
             herdr_diagnostic: None,
             zellij_available: false,
@@ -937,6 +941,7 @@ impl HostItem {
             tmux_available: false,
             tmux_diagnostic: None,
             herdr_available: false,
+            herdr_pane_split: false,
             herdr_sessions: Vec::new(),
             herdr_diagnostic: None,
             zellij_available: false,
@@ -1073,6 +1078,11 @@ impl HostItem {
     #[must_use]
     pub const fn herdr_available(&self) -> bool {
         self.herdr_available
+    }
+
+    #[must_use]
+    pub const fn herdr_pane_split(&self) -> bool {
+        self.herdr_pane_split
     }
 
     #[must_use]
@@ -3965,6 +3975,7 @@ fn refreshed_session_name(
             HerdrInventory::Available {
                 executable: current_executable,
                 sessions,
+                ..
             } if current_executable == executable => sessions
                 .iter()
                 .find(|session| {
@@ -4222,6 +4233,7 @@ fn remote_constructive_target_is_present(
                     HerdrInventory::Available {
                         executable: current_executable,
                         sessions,
+                        ..
                     } if current_executable == executable
                         && sessions.iter().any(|session| {
                             herdr_launch_result_matches(precondition, name, session)
@@ -10056,6 +10068,7 @@ fn resolve_remote_herdr_attach_target(
     let HerdrInventory::Available {
         executable,
         sessions,
+        ..
     } = inventory
     else {
         return Err(WorkspaceError::new(
@@ -10340,6 +10353,7 @@ fn herdr_record_is_still_running(
             HerdrInventory::Available {
                 executable,
                 sessions,
+                ..
             } if executable == expected_executable
                 && sessions.iter().any(|record| {
                     record.name() == expected.name()
@@ -10571,6 +10585,7 @@ fn fresh_herdr_session(
     let HerdrInventory::Available {
         executable: current_executable,
         sessions,
+        ..
     } = snapshot.herdr()
     else {
         return None;
@@ -10740,11 +10755,17 @@ fn apply_herdr_inventory(host: &mut HostItem, inventory: &HerdrInventory) {
     match inventory {
         HerdrInventory::Unavailable => {
             host.herdr_available = false;
+            host.herdr_pane_split = false;
             host.herdr_sessions.clear();
             host.herdr_diagnostic = None;
         }
-        HerdrInventory::Available { sessions, .. } => {
+        HerdrInventory::Available {
+            sessions,
+            pane_split,
+            ..
+        } => {
             host.herdr_available = true;
+            host.herdr_pane_split = *pane_split;
             host.herdr_sessions = sessions
                 .iter()
                 .map(|session| {

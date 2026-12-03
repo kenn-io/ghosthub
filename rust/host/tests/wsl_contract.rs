@@ -1041,6 +1041,7 @@ fn herdr_inventory_is_additive_and_scrubs_control_environment() {
     let HerdrInventory::Available {
         executable,
         sessions,
+        ..
     } = snapshot.herdr()
     else {
         panic!("Herdr is available");
