@@ -33,7 +33,8 @@ When upgrading upstream Ghostty:
 1. Compare the embedding header and linked dependencies.
 2. Drop patches already shipped upstream, adapt the remaining ones, and bump
    the bootstrap schema.
-3. Run the terminal regression gates in [AGENTS.md](../../AGENTS.md) and build
+3. Run the terminal regression gates in
+   [Terminal sessions](../../docs/terminal-sessions.md#verification) and build
    both Debug and ReleaseFast variants.
 4. Verify shell startup, paste confirmation, remote clipboard isolation,
    surface shutdown, and hidden previews against the built library.

@@ -601,6 +601,11 @@ they die with the app process.
 - Never install Ghosthub-owned layout, zoom, tab, or Herdr workspace bindings
   beyond explicit **Split Right** / **Split Down** requests.
 - Never disable libghostty shell integration to work around keybinding bugs.
+- Do not pin `shell-integration-features` to work around cursor or keybinding
+  bugs unless exposed as a deliberate user setting.
+- Fix terminal bugs at the shell-startup or environment boundary before
+  changing AppKit key handling, and document Ghosthub-specific shell or config
+  changes when you make them.
 
 ## Configuration reloading
 
@@ -635,3 +640,10 @@ make python-test
 make swift-test
 make build
 ```
+
+For interactive shell changes, also verify smoke coverage for dirty launcher
+env, default shell integration loading user zsh startup files, and
+`Ctrl-A`/`Option-D` through the workspace-hosted terminal path. Prefer
+end-to-end terminal smoke tests over helper-only unit tests for user-visible
+bugs. Bump `requiredLibghosttyBootstrapVersion` in `Package.swift` and rebuild
+artifacts whenever libghostty bootstrap patches change.

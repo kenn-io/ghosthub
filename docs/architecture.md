@@ -653,6 +653,7 @@ empty, the sidebar explains that kwt owns projects and tmux owns sessions, with
 | `tools/` | Python bootstrap and packaging automation |
 | `Tests/` | Swift tests |
 | `tools/tests/` | Python tests |
+| `website/` | Public marketing site, user guides, changelog, and demo screenshot scripts |
 
 ### Terminal configuration and transparency
 

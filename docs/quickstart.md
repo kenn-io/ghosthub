@@ -90,7 +90,7 @@ mise exec -- make docs-build
 
 If you change terminal startup, shell environment, terminal config, libghostty
 bootstrap, key handling, or remote terminal code, run the full terminal
-regression suite listed in `AGENTS.md`.
+regression suite in [Terminal sessions](terminal-sessions.md#verification).
 
 ## Commit checks
 

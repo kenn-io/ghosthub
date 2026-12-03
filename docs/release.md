@@ -62,6 +62,12 @@ a queued release run is not a published release.
 
 ## Reproducible inputs
 
+`RELEASE_VERSION` is the single source of the current release version outside
+dated entries in `website/docs/content/changelog.md` and published tags.
+Preparing a release updates only `RELEASE_VERSION` and that changelog; scripts,
+Makefiles, workflows, tests, and docs must read `RELEASE_VERSION` or use
+`X.Y.Z`.
+
 Pinned release inputs live in `RELEASE_VERSION`, `KWT_REVISION`,
 `KWT_GO_VERSION`, `Vendor/ghostty.version.json`, and `mise.toml`:
 
