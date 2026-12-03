@@ -3077,7 +3077,7 @@ impl<R: CommandRunner> LocalHost<R> {
         expected_runtime: &LinuxRuntimeIdentity,
         socket_name: Option<&str>,
         session_name: &str,
-        expected_identity: Option<&SessionIdentity>,
+        expected_identity: &SessionIdentity,
         direction: crate::PaneSplitDirection,
         cancellation: &CancellationToken,
     ) -> Result<(), HostError> {
@@ -3087,9 +3087,7 @@ impl<R: CommandRunner> LocalHost<R> {
                 "Invalid tmux session name for pane split",
             ));
         }
-        if let Some(identity) = expected_identity
-            && !crate::split::is_valid_tmux_session_id(identity.session_id())
-        {
+        if !crate::split::is_valid_tmux_session_id(expected_identity.session_id()) {
             return Err(HostError::new(
                 DiagnosticKind::MalformedOutput,
                 "Invalid tmux session identifier for pane split",
@@ -3100,7 +3098,6 @@ impl<R: CommandRunner> LocalHost<R> {
         }
         self.require_runtime(endpoint, expected_runtime, cancellation)?;
         let arguments = crate::split::tmux_arguments(
-            session_name,
             expected_identity,
             direction,
             KILL_IDENTITY_MISMATCH_MARKER,
@@ -3115,9 +3112,7 @@ impl<R: CommandRunner> LocalHost<R> {
                 "split",
             ));
         }
-        if expected_identity.is_some()
-            && String::from_utf8_lossy(&output.stdout).contains(KILL_IDENTITY_MISMATCH_MARKER)
-        {
+        if String::from_utf8_lossy(&output.stdout).contains(KILL_IDENTITY_MISMATCH_MARKER) {
             return Err(HostError::new(
                 DiagnosticKind::Transport,
                 "The session changed. Refresh the host and try again.",

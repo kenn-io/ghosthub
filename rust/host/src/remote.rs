@@ -977,7 +977,7 @@ impl<R: CommandRunner + Clone> RemoteTmuxHost<R> {
         snapshot: &RemoteTmuxSnapshot,
         socket_name: Option<&str>,
         session_name: &str,
-        expected_identity: Option<&SessionIdentity>,
+        expected_identity: &SessionIdentity,
         direction: crate::PaneSplitDirection,
         cancellation: &CancellationToken,
     ) -> Result<(), RemoteTmuxError> {
@@ -987,17 +987,14 @@ impl<R: CommandRunner + Clone> RemoteTmuxHost<R> {
                 "Invalid tmux session name for pane split",
             ));
         }
-        if let Some(identity) = expected_identity
-            && !crate::split::is_valid_tmux_session_id(identity.session_id())
-        {
+        if !crate::split::is_valid_tmux_session_id(expected_identity.session_id()) {
             return Err(RemoteTmuxError::new(
                 DiagnosticKind::MalformedOutput,
                 "Invalid tmux session identifier for pane split",
             ));
         }
         let marker = identity_mismatch_marker()?;
-        let arguments =
-            crate::split::tmux_arguments(session_name, expected_identity, direction, &marker);
+        let arguments = crate::split::tmux_arguments(expected_identity, direction, &marker);
         let args: Vec<_> = arguments.iter().map(String::as_str).collect();
         let command = self.kwt_tmux_probe(snapshot, socket_name, &args)?;
         let output = self.run_framed_remote_shell(
@@ -1009,8 +1006,7 @@ impl<R: CommandRunner + Clone> RemoteTmuxHost<R> {
         if output.status != 0 {
             return Err(command_failure(&output, "Remote pane split failed"));
         }
-        if expected_identity.is_some() && String::from_utf8_lossy(&output.stdout).contains(&marker)
-        {
+        if String::from_utf8_lossy(&output.stdout).contains(&marker) {
             return Err(RemoteTmuxError::new(
                 DiagnosticKind::Transport,
                 "The session changed. Refresh the host and try again.",

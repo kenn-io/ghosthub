@@ -40,32 +40,21 @@ pub(crate) fn is_valid_tmux_session_id(session_id: &str) -> bool {
 }
 
 pub(crate) fn tmux_arguments(
-    session_name: &str,
-    expected_identity: Option<&SessionIdentity>,
+    expected_identity: &SessionIdentity,
     direction: PaneSplitDirection,
     marker: &str,
 ) -> Vec<String> {
     let flag = direction.tmux_flag();
-    match expected_identity {
-        Some(identity) => {
-            let target = format!("={}:", identity.session_id());
-            vec![
-                "if-shell".into(),
-                "-F".into(),
-                "-t".into(),
-                target.clone(),
-                crate::local::tmux_identity_condition(identity),
-                format!("split-window {flag} -t {target}"),
-                format!("display-message -p {marker}"),
-            ]
-        }
-        None => vec![
-            "split-window".into(),
-            flag.into(),
-            "-t".into(),
-            format!("={session_name}:"),
-        ],
-    }
+    let target = format!("={}:", expected_identity.session_id());
+    vec![
+        "if-shell".into(),
+        "-F".into(),
+        "-t".into(),
+        target.clone(),
+        crate::local::tmux_identity_condition(expected_identity),
+        format!("split-window {flag} -t {target}"),
+        format!("display-message -p {marker}"),
+    ]
 }
 
 pub(crate) const fn herdr_arguments(direction: PaneSplitDirection) -> [&'static str; 5] {
@@ -83,21 +72,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tmux_split_arguments_guard_identity_when_present_and_target_exact_session() {
+    fn tmux_split_arguments_guard_identity_and_target_exact_session_id() {
         let identity = SessionIdentity::new(42, "$3", 1_700_000_000);
-        let right = tmux_arguments(
-            "dev'work",
-            Some(&identity),
-            PaneSplitDirection::Right,
-            "MISMATCH",
-        );
+        let right = tmux_arguments(&identity, PaneSplitDirection::Right, "MISMATCH");
         assert_eq!(right[0], "if-shell");
         assert_eq!(right[3], "=$3:");
         assert_eq!(right[5], "split-window -h -t =$3:");
         assert_eq!(right[6], "display-message -p MISMATCH");
 
-        let down = tmux_arguments("kwt-wt-abc", None, PaneSplitDirection::Down, "MISMATCH");
-        assert_eq!(down, ["split-window", "-v", "-t", "=kwt-wt-abc:"]);
+        let down = tmux_arguments(&identity, PaneSplitDirection::Down, "MISMATCH");
+        assert_eq!(down[3], "=$3:");
+        assert_eq!(down[5], "split-window -v -t =$3:");
     }
 
     #[test]

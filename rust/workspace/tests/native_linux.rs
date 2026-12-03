@@ -257,6 +257,31 @@ fn native_sessions_attach_resize_create_and_survive_detach_and_close() {
         tops.len() == 3 && tops.iter().any(|top| *top != "0")
     });
 
+    // Renaming the attached session and spawning a same-name replacement still
+    // splits the attached session identity rather than the replacement.
+    fixture.run(&["rename-session", "-t", "=work:", "work-renamed"]);
+    fixture.run(&["new-session", "-d", "-s", "work", "/bin/sh"]);
+    fixture
+        .workspace
+        .split_active_pane(workspace::PaneSplitDirection::Right)
+        .expect("split renamed tmux session");
+    fixture.wait(|| {
+        fixture
+            .text(&["list-panes", "-t", "=work-renamed:", "-F", "#{pane_id}"])
+            .lines()
+            .count()
+            == 4
+    });
+    assert_eq!(
+        fixture
+            .text(&["list-panes", "-t", "=work:", "-F", "#{pane_id}"])
+            .lines()
+            .count(),
+        1
+    );
+    fixture.run(&["kill-session", "-t", "=work:"]);
+    fixture.run(&["rename-session", "-t", "=work-renamed:", "work"]);
+
     fixture.workspace.detach();
     fixture.wait(|| {
         fixture.text(&[

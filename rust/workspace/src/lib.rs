@@ -2986,6 +2986,7 @@ struct AttachRequest {
     endpoint: host::LocalEndpoint,
     runtime: host::LinuxRuntimeIdentity,
     target: AttachTarget,
+    attached_tmux_identity: Option<session::SessionIdentity>,
     exact_worktree_attach: bool,
     name: String,
     inventory_generation: u64,
