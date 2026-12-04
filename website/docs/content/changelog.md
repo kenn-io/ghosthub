@@ -30,6 +30,8 @@ Windows packages ship.
 
 ### Fixed
 
+- **Restore and Continue**, and **Continue interrupted agents after a
+  restart**, no longer restart a Claude Code turn you stopped with Esc.
 - A remote host no longer shows "Connected, but Inventory Failed" right after
   your Mac wakes. Ghosthub now reconnects when the host's shared SSH
   connection died during sleep. A host that was working keeps its sidebar rows

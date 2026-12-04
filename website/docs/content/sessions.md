@@ -541,8 +541,9 @@ Palette, to continue them this once.
 - An agent that had finished its turn, or was waiting for your approval or
   answer, restores without a prompt.
 - Claude Code turns are detected only where kwt's agent hooks are installed. A
-  Claude Code turn you stopped with Esc counts as interrupted until you send
-  that agent another prompt.
+  Claude Code turn you stopped with Esc is not continued, with two exceptions:
+  you pressed Esc before Claude replied, or something else, such as a local
+  command, followed the stop in the conversation.
 - Saved worktree and directory sessions restored by opening the workspace row
   never continue.
 - If another window is already restoring that session without continuing,
