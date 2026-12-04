@@ -1696,20 +1696,23 @@ command table and kwt's rules are in
   the project inventory succeeding. A request that arrives while a listing
   runs discards that listing and lists again, so a row just dismissed or
   restored cannot come back from an older answer. A host that disconnects
-  drops its list.
+  drops its list. Removing or reconnecting an SSH host cancels its listing,
+  which may be installing the kwt helper, so the old connection is released.
 - **Rows:** a saved session shows as a dimmed **saved** or **interrupted** row
   below the running sessions. The sidebar offers only sessions from the
   default tmux server, the newest per name, and skips worktree and directory
   sessions, names a live session already uses, and names hidden by a worktree
-  pattern. With a configured `socket-directory`, only the default server under
-  that directory counts: kwt also lists default servers it saved elsewhere and
-  would restore them where this host cannot attach. Sibling navigation skips
+  pattern. With a configured `socket-directory`, on the local host or an SSH
+  host, only `<directory>/tmux-<uid>/default` counts: kwt also lists default
+  servers it saved elsewhere and would restore them where this host cannot
+  attach. Sibling navigation skips
   saved rows, and dragging running rows leaves a saved row's manual position
   alone.
 - **Restore:** clicking a row, **Restore Session**, the host **+** menu, or
   the Command Palette runs `kwt session restore --json`. The row reads
-  **restoring…** while kwt works. Two requests for the same saved session
-  share one kwt run. Restoring one session opens it once the session list
+  **restoring…** while kwt works, and until a listing made after the restore
+  replaces it, so a second click cannot ask kwt to rebuild a session that is
+  already back. Two requests for the same saved session share one kwt run. Restoring one session opens it once the session list
   shows it, unless the person has since asked to restore another session,
   opened something else, or selected another host. The host-wide commands
   restore the saved rows the sidebar shows that are not already restoring.

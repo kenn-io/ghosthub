@@ -66,9 +66,21 @@ struct CoordinatorState {
     /// would delete its launch records while its panes start.
     dismissing: HashSet<RestoreKey>,
     fenced: HashMap<FenceKey, usize>,
-    /// Hosts with a listing running. The flag records a request that arrived
-    /// during it, whose result may predate that request's change.
-    refreshes_in_flight: HashMap<String, bool>,
+    /// Entries kwt rebuilt that the saved list has not caught up with. Their
+    /// rows stay busy until a listing made after the restore is published;
+    /// a second restore would find the name in use and open nothing.
+    restored: HashSet<RestoreKey>,
+    /// Hosts with a listing running.
+    refreshes_in_flight: HashMap<String, Listing>,
+}
+
+struct Listing {
+    /// A request arrived while this listing ran, so its result may predate
+    /// that request's change.
+    again: bool,
+    /// Cancelled when the host is removed or reconnects, so the listing
+    /// stops holding that connection.
+    cancellation: CancellationToken,
 }
 
 /// Shared across all scenes on one `Runtime`: deduplicates overlapping restores
@@ -121,11 +133,45 @@ impl SavedTmuxRestoreCoordinator {
 
     #[must_use]
     pub(crate) fn is_restoring(&self, host_id: &str, entry_id: &str) -> bool {
+        let key = (host_id.to_owned(), entry_id.to_owned());
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.active.contains_key(&key) || state.restored.contains(&key)
+    }
+
+    /// kwt already rebuilt this entry and no newer listing has replaced it.
+    fn was_restored(&self, host_id: &str, entry_id: &str) -> bool {
         self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .active
-            .contains_key(&(host_id.to_owned(), entry_id.to_owned()))
+            .restored
+            .contains(&(host_id.to_owned(), entry_id.to_owned()))
+    }
+
+    /// A listing made after every finished restore on this host is about to
+    /// be published, so it speaks for those entries now.
+    fn forget_restored(&self, host_id: &str) {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .restored
+            .retain(|(host, _)| host != host_id);
+    }
+
+    /// Stop the host's running listing, which may be waiting on a connection
+    /// the host no longer owns.
+    pub(crate) fn cancel_listing(&self, host_id: &str) {
+        if let Some(listing) = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .refreshes_in_flight
+            .get(host_id)
+        {
+            listing.cancellation.cancel();
+        }
     }
 
     pub(crate) fn fence_kill(&self, host_id: &str, session: &str, socket_name: Option<&str>) {
@@ -179,19 +225,27 @@ impl SavedTmuxRestoreCoordinator {
             .contains_key(&key)
     }
 
-    /// Claim the host's listing. A caller that finds one running asks it to
-    /// list again when it finishes and returns false.
-    fn begin_refresh(&self, host_id: &str) -> bool {
+    /// Claim the host's listing and return the token that cancels it. A
+    /// caller that finds one running asks it to list again when it finishes
+    /// and gets `None`.
+    fn begin_refresh(&self, host_id: &str) -> Option<CancellationToken> {
         let mut state = self
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(again) = state.refreshes_in_flight.get_mut(host_id) {
-            *again = true;
-            return false;
+        if let Some(listing) = state.refreshes_in_flight.get_mut(host_id) {
+            listing.again = true;
+            return None;
         }
-        state.refreshes_in_flight.insert(host_id.to_owned(), false);
-        true
+        let cancellation = CancellationToken::new();
+        state.refreshes_in_flight.insert(
+            host_id.to_owned(),
+            Listing {
+                again: false,
+                cancellation: cancellation.clone(),
+            },
+        );
+        Some(cancellation)
     }
 
     /// Release the host's listing. True when a request arrived while it ran,
@@ -202,7 +256,7 @@ impl SavedTmuxRestoreCoordinator {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .refreshes_in_flight
             .remove(host_id)
-            .unwrap_or(false)
+            .is_some_and(|listing| listing.again)
     }
 
     /// Reserve an entry for deletion. False when a restore or another
@@ -213,7 +267,9 @@ impl SavedTmuxRestoreCoordinator {
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        !state.active.contains_key(&key) && state.dismissing.insert(key)
+        !state.active.contains_key(&key)
+            && !state.restored.contains(&key)
+            && state.dismissing.insert(key)
     }
 
     fn end_dismiss(&self, host_id: &str, entry_id: &str) {
@@ -248,7 +304,7 @@ impl SavedTmuxRestoreCoordinator {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             for entry_id in entry_ids {
                 let key = (host_id.to_owned(), entry_id.clone());
-                if state.dismissing.contains(&key) {
+                if state.dismissing.contains(&key) || state.restored.contains(&key) {
                     continue;
                 }
                 if let Some(existing) = state.active.get(&key) {
@@ -283,6 +339,9 @@ impl SavedTmuxRestoreCoordinator {
                 completed: false,
             };
             let result = run(&claimed);
+            if let Ok(report) = &result {
+                self.mark_restored(host_id, &claimed, report);
+            }
             guard.completed = true;
             flight.finish(result);
             drop(guard);
@@ -309,9 +368,36 @@ impl SavedTmuxRestoreCoordinator {
     }
 }
 
+impl SavedTmuxRestoreCoordinator {
+    /// Record the entries kwt rebuilt, before their claim is released, so
+    /// their rows never look restorable in between. A listing already
+    /// running predates the restore and must not be published.
+    fn mark_restored(&self, host_id: &str, claimed: &[String], report: &TmuxRestoreReport) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut any = false;
+        for entry in &report.entries {
+            if claimed.contains(&entry.id)
+                && matches!(entry.outcome.as_str(), "restored" | "partially restored")
+            {
+                state
+                    .restored
+                    .insert((host_id.to_owned(), entry.id.clone()));
+                any = true;
+            }
+        }
+        if any && let Some(listing) = state.refreshes_in_flight.get_mut(host_id) {
+            listing.again = true;
+        }
+    }
+}
+
 /// Project restorable standalone saved tmux entries for one host:
 /// - keeps only the default tmux server, the one server whose standalone
 ///   sessions the sidebar lists, so a restored session has a row to open
+///   (entries from another socket directory are dropped when published)
 /// - omits worktree/directory entries (restored via `kwt open`), `name_taken`
 ///   entries, already-live sessions, and kill-fenced sessions
 /// - keeps only the newest entry per session name
@@ -330,11 +416,7 @@ pub(crate) fn project_restorable(
 
     let mut newest: BTreeMap<&str, SavedTmuxSession> = BTreeMap::new();
     for entry in raw {
-        if !entry.is_on_default_server()
-            || !on_listed_server(host, entry)
-            || entry.worktree
-            || entry.name_taken
-        {
+        if !entry.is_on_default_server() || entry.worktree || entry.name_taken {
             continue;
         }
         let fenced =
@@ -359,10 +441,15 @@ pub(crate) fn project_restorable(
 
 /// kwt also lists default servers it saved from other socket directories and
 /// restores each on the path it recorded. With a configured socket directory,
-/// only the server under it is the one this host lists and attaches.
-fn on_listed_server(host: &HostItem, entry: &SavedTmuxSession) -> bool {
-    host.socket_directory()
-        .is_none_or(|directory| std::path::Path::new(&entry.socket.path).starts_with(directory))
+/// the server this host lists and attaches is `<directory>/tmux-<uid>/default`
+/// and no other.
+fn on_listed_server(socket_directory: Option<&str>, entry: &SavedTmuxSession) -> bool {
+    socket_directory.is_none_or(|directory| {
+        let socket = std::path::Path::new(&entry.socket.path);
+        !entry.is_on_default_server()
+            || socket.parent().and_then(std::path::Path::parent)
+                == Some(std::path::Path::new(directory))
+    })
 }
 
 pub(crate) fn sync_restoring_flags(scene: &Scene, host_id: &str) {
@@ -407,7 +494,12 @@ pub(crate) fn hide_fenced_entries(scene: &Scene, host_id: &str) {
     }
 }
 
-fn publish_saved_sessions(scene: &Scene, host_id: &str, sessions: Vec<SavedTmuxSession>) {
+fn publish_saved_sessions(
+    scene: &Scene,
+    host_id: &str,
+    socket_directory: Option<&str>,
+    sessions: Vec<SavedTmuxSession>,
+) {
     let _snapshot_write = begin_snapshot_write(&scene.runtime);
     let coordinator = &scene.runtime.saved_tmux_restores;
     let mut hosts = scene
@@ -424,10 +516,16 @@ fn publish_saved_sessions(scene: &Scene, host_id: &str, sessions: Vec<SavedTmuxS
                 crate::HostConnectionState::Disconnected | crate::HostConnectionState::Unavailable
             )
     }) {
+        coordinator.forget_restored(host_id);
         let projected: Vec<SavedTmuxSession> = sessions
             .into_iter()
             .filter(|entry| {
-                !coordinator.is_kill_fenced(host_id, &entry.session, entry.tmux_socket_name())
+                on_listed_server(socket_directory, entry)
+                    && !coordinator.is_kill_fenced(
+                        host_id,
+                        &entry.session,
+                        entry.tmux_socket_name(),
+                    )
             })
             .map(|mut entry| {
                 entry.is_restoring = coordinator.is_restoring(host_id, &entry.id);
@@ -490,9 +588,10 @@ pub(crate) fn refresh_local(scene: &Arc<Scene>) {
     }) else {
         return;
     };
-    if !scene.runtime.saved_tmux_restores.begin_refresh(&host_id) {
+    let Some(cancellation) = scene.runtime.saved_tmux_restores.begin_refresh(&host_id) else {
         return;
-    }
+    };
+    let socket_directory = host.socket_directory().map(str::to_owned);
     let weak_scene = Arc::downgrade(scene);
     let weak_runtime = Arc::downgrade(&scene.runtime);
     let restores = Arc::clone(&scene.runtime.saved_tmux_restores);
@@ -500,8 +599,7 @@ pub(crate) fn refresh_local(scene: &Arc<Scene>) {
     let spawn_result = scene.runtime.refresh_runtime.spawn(
         "ghosthub-saved-tmux-local",
         Box::new(move || {
-            let result =
-                host.discover_saved_tmux_sessions(&endpoint, &runtime, &CancellationToken::new());
+            let result = host.discover_saved_tmux_sessions(&endpoint, &runtime, &cancellation);
             // The coordinator outlives this scene, so the next listing must
             // not stay blocked when the scene closed during this one.
             let stale = restores.end_refresh(&task_host_id);
@@ -511,7 +609,12 @@ pub(crate) fn refresh_local(scene: &Arc<Scene>) {
             if stale {
                 refresh_local(&scene);
             } else if let Ok(Some(sessions)) = result {
-                publish_saved_sessions(&scene, &task_host_id, sessions);
+                publish_saved_sessions(
+                    &scene,
+                    &task_host_id,
+                    socket_directory.as_deref(),
+                    sessions,
+                );
             }
         }),
     );
@@ -541,9 +644,10 @@ pub(crate) fn refresh_remote(scene: &Arc<Scene>, host_id: &str) {
     }) else {
         return;
     };
-    if !scene.runtime.saved_tmux_restores.begin_refresh(host_id) {
+    let Some(cancellation) = scene.runtime.saved_tmux_restores.begin_refresh(host_id) else {
         return;
-    }
+    };
+    let socket_directory = host.config().socket_directory().map(str::to_owned);
     let weak_scene = Arc::downgrade(scene);
     let weak_runtime = Arc::downgrade(&scene.runtime);
     let restores = Arc::clone(&scene.runtime.saved_tmux_restores);
@@ -551,7 +655,10 @@ pub(crate) fn refresh_remote(scene: &Arc<Scene>, host_id: &str) {
     let spawn_result = scene.runtime.refresh_runtime.spawn(
         "ghosthub-saved-tmux-remote",
         Box::new(move || {
-            let result = host.discover_saved_tmux_sessions(&snapshot, &CancellationToken::new());
+            // Listing can install the kwt helper first. A host that is
+            // removed or reconnects meanwhile cancels it, releasing its lease.
+            let result = host.discover_saved_tmux_sessions(&snapshot, &cancellation);
+            drop(snapshot);
             let stale = restores.end_refresh(&task_host_id);
             let Some(scene) = surviving_scene(&weak_scene, &weak_runtime) else {
                 return;
@@ -567,7 +674,12 @@ pub(crate) fn refresh_remote(scene: &Arc<Scene>, host_id: &str) {
                     .get(&task_host_id)
                     .is_some_and(|entry| entry.generation == generation);
                 if still_current && let Ok(sessions) = result {
-                    publish_saved_sessions(&scene, &task_host_id, sessions);
+                    publish_saved_sessions(
+                        &scene,
+                        &task_host_id,
+                        socket_directory.as_deref(),
+                        sessions,
+                    );
                 }
             }
         }),
@@ -909,9 +1021,14 @@ impl Workspace {
                 .map(|host| host.saved_tmux_sessions.clone())
                 .unwrap_or_default()
         };
+        // An entry kwt already rebuilt is left out: asking again would find
+        // its name in use, and would replace the request that opens it.
+        let restores = &self.scene.runtime.saved_tmux_restores;
         let mut valid_entries = Vec::new();
         for id in requested_ids {
-            if let Some(entry) = listed.iter().find(|item| item.id == id) {
+            if let Some(entry) = listed.iter().find(|item| item.id == id)
+                && !restores.was_restored(host_id, &id)
+            {
                 valid_entries.push(entry.clone());
             }
         }
@@ -1190,6 +1307,7 @@ mod tests {
         let report_b = thread_b.join().unwrap().expect("thread B joined restore");
 
         assert_eq!(calls.load(Ordering::Acquire), 1);
+        coordinator.forget_restored("ssh:studio");
         assert!(!coordinator.is_restoring("ssh:studio", "snap-1"));
         assert!(report_a.entries[0].notes.is_empty());
         assert_eq!(
@@ -1235,32 +1353,99 @@ mod tests {
             .expect("restore of the entry not being dismissed");
         assert_eq!(report.entries, [restored("kept")]);
 
-        // Both are free again once each operation ends.
+        // The dismissed entry is free again once the dismiss ends.
         coordinator.end_dismiss("local", "gone");
         assert!(coordinator.begin_dismiss("local", "gone"));
-        assert!(coordinator.begin_dismiss("local", "kept"));
     }
 
     #[test]
     fn a_listing_asked_for_while_one_runs_marks_that_one_stale() {
         let coordinator = SavedTmuxRestoreCoordinator::new();
-        assert!(coordinator.begin_refresh("local"));
+        assert!(coordinator.begin_refresh("local").is_some());
         assert!(
             !coordinator.end_refresh("local"),
             "nothing changed while it ran"
         );
 
-        assert!(coordinator.begin_refresh("local"));
+        assert!(coordinator.begin_refresh("local").is_some());
         assert!(
-            !coordinator.begin_refresh("local"),
+            coordinator.begin_refresh("local").is_none(),
             "one listing per host at a time"
         );
-        assert!(coordinator.begin_refresh("ssh:studio"));
+        assert!(coordinator.begin_refresh("ssh:studio").is_some());
         assert!(
             coordinator.end_refresh("local"),
             "a request during the listing means its result may be old"
         );
         assert!(!coordinator.end_refresh("ssh:studio"));
+    }
+
+    #[test]
+    fn removing_a_host_cancels_only_its_own_listing() {
+        let coordinator = SavedTmuxRestoreCoordinator::new();
+        let studio = coordinator.begin_refresh("ssh:studio").unwrap();
+        let other = coordinator.begin_refresh("ssh:other").unwrap();
+
+        coordinator.cancel_listing("ssh:studio");
+
+        assert!(studio.is_cancelled());
+        assert!(!other.is_cancelled());
+        // Nothing is listing this host; there is nothing to cancel.
+        coordinator.cancel_listing("local");
+    }
+
+    #[test]
+    fn a_restored_entry_stays_busy_until_a_listing_made_after_the_restore() {
+        let coordinator = SavedTmuxRestoreCoordinator::new();
+        // This listing started before the restore, so it may still say the
+        // entry can be restored.
+        assert!(coordinator.begin_refresh("local").is_some());
+        let ids = ["work".to_owned(), "notes".to_owned()];
+        let report = coordinator
+            .restore(
+                "local",
+                &ids,
+                false,
+                || {},
+                |_| {
+                    let mut failed = restored("notes");
+                    "failed".clone_into(&mut failed.outcome);
+                    Ok(TmuxRestoreReport {
+                        entries: vec![restored("work"), failed],
+                    })
+                },
+            )
+            .unwrap();
+        assert_eq!(report.entries.len(), 2);
+
+        assert!(coordinator.is_restoring("local", "work"));
+        assert!(coordinator.was_restored("local", "work"));
+        assert!(
+            !coordinator.is_restoring("local", "notes"),
+            "a failed restore can be tried again"
+        );
+        assert!(!coordinator.begin_dismiss("local", "work"));
+        assert!(
+            coordinator.end_refresh("local"),
+            "the older listing is discarded"
+        );
+
+        // A second request for the rebuilt entry runs nothing.
+        let again = coordinator
+            .restore(
+                "local",
+                &["work".to_owned()],
+                false,
+                || {},
+                |_| panic!("kwt would find the name in use"),
+            )
+            .unwrap();
+        assert!(again.entries.is_empty());
+
+        // A listing made afterwards speaks for the entry from then on.
+        coordinator.forget_restored("local");
+        assert!(!coordinator.is_restoring("local", "work"));
+        assert!(coordinator.begin_dismiss("local", "work"));
     }
 
     #[test]
@@ -1289,38 +1474,26 @@ mod tests {
     }
 
     #[test]
-    fn a_configured_socket_directory_limits_restore_to_its_own_default_server() {
-        let host = HostItem::wsl(
-            "Ubuntu",
-            Some("/run/user/1000/tmux".to_owned()),
-            crate::HostConnectionState::Ready,
-            Vec::new(),
-            None,
-        );
-        let mut here = saved_entry("here", "work", "default", 100, false, false);
-        here.socket.path = "/run/user/1000/tmux/tmux-1000/default".to_owned();
-        // kwt restores each entry on the path it recorded, so this newer copy
-        // would come back on a server this host does not list.
-        let elsewhere = saved_entry("elsewhere", "work", "default", 200, false, false);
-        assert_eq!(elsewhere.socket.path, "/tmp/tmux-1000/default");
-
-        let projected = project_restorable(&host, &[here, elsewhere.clone()], None);
-        assert_eq!(
-            projected.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
-            ["here"]
-        );
-
-        let unconfigured = HostItem::wsl(
-            "Ubuntu",
-            None,
-            crate::HostConnectionState::Ready,
-            Vec::new(),
-            None,
-        );
-        assert_eq!(
-            project_restorable(&unconfigured, &[elsewhere], None).len(),
-            1
-        );
+    fn a_configured_socket_directory_offers_only_its_own_default_server() {
+        let directory = Some("/run/user/1000/tmux");
+        let at = |path: &str| {
+            let mut entry = saved_entry("entry", "work", "default", 100, false, false);
+            path.clone_into(&mut entry.socket.path);
+            entry
+        };
+        assert!(on_listed_server(
+            directory,
+            &at("/run/user/1000/tmux/tmux-1000/default")
+        ));
+        // kwt restores each entry on the path it recorded. These would come
+        // back on a server this host does not list.
+        assert!(!on_listed_server(directory, &at("/tmp/tmux-1000/default")));
+        assert!(!on_listed_server(
+            directory,
+            &at("/run/user/1000/tmux/nested/tmux-1000/default")
+        ));
+        // Without a configured directory there is nothing to compare with.
+        assert!(on_listed_server(None, &at("/tmp/tmux-1000/default")));
     }
 
     #[test]

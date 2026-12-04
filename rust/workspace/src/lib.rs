@@ -5141,6 +5141,7 @@ impl Workspace {
                 agent_hooks::cancel_host(&self.scene.runtime, id);
                 remote_kwt::cancel_for_reconnect(entry);
                 rex::cancel(entry);
+                self.scene.runtime.saved_tmux_restores.cancel_listing(id);
                 if let Some(previous) = entry.cancellation.replace(cancellation.clone()) {
                     previous.cancel();
                 }
@@ -5503,6 +5504,7 @@ impl Workspace {
             if let Some(entry) = entries.get(id) {
                 remote_kwt::cancel(entry);
                 rex::cancel(entry);
+                self.scene.runtime.saved_tmux_restores.cancel_listing(id);
             }
             entries.remove(id)
         };

@@ -393,6 +393,9 @@ pub struct RootView {
     rex_dimensions: (f32, f32),
     rex_close: Option<(u64, String, bool)>,
     saved_tmux_dismiss: Option<PendingSavedTmuxDismiss>,
+    /// A session opened from an event, where no window is at hand to size
+    /// its terminal. The next render does it.
+    resize_after_open: bool,
     rex_drag: Option<(workspace::RexDivider, f64)>,
     terminal_metrics: TerminalMetrics,
     measured_font: (String, u16),
@@ -1995,6 +1998,7 @@ impl RootView {
             rex_dimensions: (800.0, 600.0),
             rex_close: None,
             saved_tmux_dismiss: None,
+            resize_after_open: false,
             rex_drag: None,
             terminal_metrics,
             measured_font: (appearance.font_family().to_owned(), appearance.font_size()),
@@ -2173,6 +2177,7 @@ impl RootView {
             self.clear_terminal_input();
             self.paint_cache.clear();
             self.restore_focus = true;
+            self.resize_after_open = true;
         }
     }
 
@@ -9799,6 +9804,9 @@ impl Render for RootView {
             }
         }
         self.sync_terminal_font(window, snapshot.appearance());
+        if std::mem::take(&mut self.resize_after_open) {
+            self.resize_for_window(window);
+        }
         if self.restore_focus {
             window.focus(if self.palette.is_some() {
                 &self.palette_focus
