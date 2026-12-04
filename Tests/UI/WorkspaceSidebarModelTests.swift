@@ -1826,4 +1826,75 @@ struct WorkspaceSidebarModelTests {
         #expect(primaryRow.indentLevel == 1)
         #expect(primaryRow.worktreeStatus != nil)
     }
+
+    @Test(
+        "legacy 0.14 Rex window order remaps reachable hosts without pruning offline hosts"
+    )
+    func legacyRexOrderRemapsReachableHostsWithoutPruningOfflineHosts() {
+        let localHostID = UUID()
+        let offlineHostID = UUID()
+        let oldLocalWindowID = WorkspaceSidebarModel.backendTerminalOrderID(
+            hostID: localHostID,
+            kind: .rex,
+            address: "window:01aa"
+        )
+        let newLocalSessionID = WorkspaceSidebarModel.backendTerminalOrderID(
+            hostID: localHostID,
+            kind: .rex,
+            address: "session:01aa"
+        )
+        let offlineWindowID = WorkspaceSidebarModel.backendTerminalOrderID(
+            hostID: offlineHostID,
+            kind: .rex,
+            address: "window:02bb"
+        )
+        let tmuxID = WorkspaceSidebarModel.tmuxSessionOrderID(
+            hostID: localHostID,
+            name: "main",
+            socketName: nil
+        )
+
+        let snapshot = WorkspaceSnapshot.fixture(
+            hosts: [
+                .fixture(
+                    id: localHostID,
+                    tmuxSessions: [TmuxSessionSummary(name: "main", managed: false, windows: [])],
+                    backendTerminals: [
+                        BackendTerminalSummary(
+                            kind: .rex,
+                            address: "session:01aa",
+                            title: "work",
+                            detail: "1 window",
+                            rexWindowIDs: ["window:01aa"]
+                        ),
+                    ]
+                ),
+                .fixture(
+                    id: offlineHostID,
+                    name: "Offline Box",
+                    kind: .remote,
+                    sshDestination: "dev@offline",
+                    backendTerminals: []
+                ),
+            ]
+        )
+
+        // Offline host warning prevents pruning, yet reachable host's legacy window ID remaps.
+        #expect(!WorkspaceSidebarPruningPolicy.shouldPrune(
+            refreshComplete: true,
+            inventoryWarning: nil,
+            inventoryWarningsByHost: [offlineHostID: "unreachable"]
+        ))
+
+        var order = WorkspaceSidebarOrder(rawValue: [
+            oldLocalWindowID,
+            tmuxID,
+            offlineWindowID,
+        ].joined(separator: "\n"))
+        let map = WorkspaceSidebarView.legacyRexOrderRemap(in: snapshot)
+        let changed = order.remap(map)
+        #expect(changed)
+        #expect(order.rawValue == [newLocalSessionID, tmuxID, offlineWindowID]
+            .joined(separator: "\n"))
+    }
 }

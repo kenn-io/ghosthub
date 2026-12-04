@@ -48,13 +48,17 @@ public enum RexControlMessage: Equatable, Sendable {
     }
 }
 
-public struct RexControlError: Error, Equatable, Sendable, Decodable {
+public struct RexControlError: LocalizedError, Equatable, Sendable, Decodable {
     public var code: String
     public var message: String
 
     public init(code: String, message: String) {
         self.code = code
         self.message = message
+    }
+
+    public var errorDescription: String? {
+        message
     }
 
     static let malformed = RexControlError(

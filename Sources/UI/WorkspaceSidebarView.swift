@@ -620,6 +620,12 @@ struct WorkspaceSidebarView: View {
                 }
             }
         }
+        .onAppear {
+            remapLegacyRexSidebarOrder()
+        }
+        .onChange(of: snapshot.hosts) { _, _ in
+            remapLegacyRexSidebarOrder()
+        }
         .onChange(of: inventoryRefreshComplete) { _, isComplete in
             if isComplete {
                 pruneSidebarOrders()
@@ -2791,7 +2797,41 @@ struct WorkspaceSidebarView: View {
         disclosureState.toggle(key)
     }
 
+    nonisolated static func legacyRexOrderRemap(in snapshot: WorkspaceSnapshot)
+        -> [String: String] {
+        var legacyRexMap: [String: String] = [:]
+        for host in snapshot.hosts {
+            for terminal in host.backendTerminals where terminal.kind == .rex {
+                let targetID = WorkspaceSidebarModel.backendTerminalOrderID(
+                    hostID: host.id,
+                    kind: .rex,
+                    address: terminal.address
+                )
+                for windowID in terminal.rexWindowIDs {
+                    let oldID = WorkspaceSidebarModel.backendTerminalOrderID(
+                        hostID: host.id,
+                        kind: .rex,
+                        address: windowID
+                    )
+                    legacyRexMap[oldID] = targetID
+                }
+            }
+        }
+        return legacyRexMap
+    }
+
+    @discardableResult
+    private func remapLegacyRexSidebarOrder() -> WorkspaceSidebarOrder {
+        var sessionOrder = WorkspaceSidebarOrder(rawValue: sessionOrderRawValue)
+        let legacyRexMap = Self.legacyRexOrderRemap(in: snapshot)
+        if !legacyRexMap.isEmpty, sessionOrder.remap(legacyRexMap) {
+            sessionOrderRawValue = sessionOrder.rawValue
+        }
+        return sessionOrder
+    }
+
     private func pruneSidebarOrders() {
+        var sessionOrder = remapLegacyRexSidebarOrder()
         // Missing inventory is not proof of deletion. Preserve order while
         // any host is unreachable or reporting an inventory failure, and
         // prune only from a complete authoritative fleet snapshot.
@@ -2814,9 +2854,6 @@ struct WorkspaceSidebarView: View {
             worktreeOrderRawValue = worktreeOrder.rawValue
         }
 
-        var sessionOrder = WorkspaceSidebarOrder(
-            rawValue: sessionOrderRawValue
-        )
         let sessionIDs = Set(snapshot.hosts.flatMap { host -> [String] in
             var ids: [String] = host.tmuxSessions.map {
                 WorkspaceSidebarModel.tmuxSessionOrderID(
@@ -2847,29 +2884,7 @@ struct WorkspaceSidebarView: View {
             }
             return ids
         })
-        var legacyRexMap: [String: String] = [:]
-        for host in snapshot.hosts {
-            for terminal in host.backendTerminals where terminal.kind == .rex {
-                let targetID = WorkspaceSidebarModel.backendTerminalOrderID(
-                    hostID: host.id,
-                    kind: .rex,
-                    address: terminal.address
-                )
-                for windowID in terminal.rexWindowIDs {
-                    let oldID = WorkspaceSidebarModel.backendTerminalOrderID(
-                        hostID: host.id,
-                        kind: .rex,
-                        address: windowID
-                    )
-                    legacyRexMap[oldID] = targetID
-                }
-            }
-        }
-        var sessionOrderChanged = sessionOrder.remap(legacyRexMap)
         if sessionOrder.prune(keeping: sessionIDs) {
-            sessionOrderChanged = true
-        }
-        if sessionOrderChanged {
             sessionOrderRawValue = sessionOrder.rawValue
         }
     }

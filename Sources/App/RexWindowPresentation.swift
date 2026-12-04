@@ -78,6 +78,12 @@ final class RexWindowPresentation: ObservableObject {
     private var focusRequestCount = 0
     private var windowGeneration = 0
     private var requestedFocusRevision: Int?
+    /// The window tab the user last chose while earlier `session.focus_window`
+    /// requests are still in flight, until Rex reports a view at or after its
+    /// reply revision.
+    private var pendingFocusedWindowID: String?
+    private var pendingFocusedWindowRevision: Int?
+    private var focusWindowRequestCount = 0
     /// The revision of the last view from Rex.
     private var viewRevision: Int?
     /// Panes waiting to attach again after a lost connection.
@@ -203,19 +209,49 @@ final class RexWindowPresentation: ObservableObject {
     // MARK: Window and session requests
 
     func focusWindow(_ windowID: String) {
-        guard isRexSession, RexInventory.isWindowID(windowID), windowID != activeWindowID else {
+        let effectiveActiveWindowID = pendingFocusedWindowID ?? activeWindowID
+        guard isRexSession, RexInventory.isWindowID(windowID), windowID != effectiveActiveWindowID
+        else {
             return
         }
-        request("session.focus_window", ["window_id": windowID])
+        focusWindowRequestCount += 1
+        let serial = focusWindowRequestCount
+        pendingFocusedWindowID = windowID
+        pendingFocusedWindowRevision = nil
+        request(
+            "session.focus_window",
+            ["window_id": windowID],
+            onFailure: { [weak self] in
+                guard let self, focusWindowRequestCount == serial else { return }
+                pendingFocusedWindowID = nil
+                pendingFocusedWindowRevision = nil
+            },
+            onSuccess: { [weak self] revision in
+                guard let self, focusWindowRequestCount == serial else { return }
+                if let revision {
+                    pendingFocusedWindowRevision = revision
+                    settlePendingWindowFocus()
+                } else {
+                    pendingFocusedWindowID = nil
+                    pendingFocusedWindowRevision = nil
+                }
+            }
+        )
     }
 
     func focusNextWindow() {
         guard isRexSession, windows.count > 1 else { return }
+        focusWindowRequestCount += 1
+        pendingFocusedWindowID = nil
+        pendingFocusedWindowRevision = nil
         request("session.focus_next_window", ["wrap": true])
     }
 
     func focusPreviousWindow() {
         guard isRexSession, windows.count > 1 else { return }
+        focusWindowRequestCount += 1
+        pendingFocusedWindowID = nil
+        pendingFocusedWindowRevision = nil
         request("session.focus_previous_window", ["wrap": true])
     }
 
@@ -437,6 +473,16 @@ final class RexWindowPresentation: ObservableObject {
     }
 
     /// Hands focus back to Rex once its view includes the latest request.
+    private func settlePendingWindowFocus() {
+        guard pendingFocusedWindowID != nil,
+              let revision = pendingFocusedWindowRevision,
+              let viewRevision,
+              viewRevision >= revision
+        else { return }
+        pendingFocusedWindowID = nil
+        pendingFocusedWindowRevision = nil
+    }
+
     private func settleRequestedFocus() {
         guard let revision = requestedFocusRevision, let viewRevision,
               viewRevision >= revision
@@ -470,6 +516,9 @@ final class RexWindowPresentation: ObservableObject {
         windowGeneration += 1
         requestedFocus = nil
         requestedFocusRevision = nil
+        focusWindowRequestCount += 1
+        pendingFocusedWindowID = nil
+        pendingFocusedWindowRevision = nil
         channel.stop()
         reconnectTasks.values.forEach { $0.cancel() }
         reconnectTasks.removeAll()
@@ -548,6 +597,7 @@ final class RexWindowPresentation: ObservableObject {
         paneDirectories = view.paneDirectories
         paneStatuses = view.paneStatuses
         viewRevision = view.revision
+        settlePendingWindowFocus()
 
         let activeWindow = view.activeWindowID.flatMap { activeID in
             view.windows.first { $0.id == activeID }

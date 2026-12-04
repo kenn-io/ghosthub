@@ -868,12 +868,9 @@ struct RexWindowPresentationTests {
     }
 
     @Test(
-        "newWindow surfaces Rex rejections as actionFailureMessage without disconnecting, including in empty sessions"
+        "newWindow surfaces RexControlError messages as actionFailureMessage without disconnecting, including in empty sessions"
     )
     func newWindowRejectionSurfacesErrorWhileConnected() async throws {
-        struct RejectionError: LocalizedError {
-            var errorDescription: String? { "window limit reached" }
-        }
         let presentation = presentation()
         defer { presentation.stop() }
         let emptyLine = #"""
@@ -884,7 +881,7 @@ struct RexWindowPresentationTests {
         #expect(presentation.hasReceivedView)
         #expect(!presentation.hasPaneLayout)
 
-        channel.failure = RejectionError()
+        channel.failure = RexControlError(code: "limit_reached", message: "window limit reached")
         presentation.newWindow()
         await waitUntil { presentation.actionFailureMessage != nil }
         #expect(presentation.actionFailureMessage == "window limit reached")
@@ -897,5 +894,46 @@ struct RexWindowPresentationTests {
         await waitUntil { channel.requests.count == 2 }
         #expect(presentation.actionFailureMessage == nil)
         #expect(!presentation.isStopped)
+    }
+
+    @Test(
+        "clicking tab B then tab A before Rex replies honors the final selection and still follows external switches"
+    )
+    func rapidBackAndForthWindowTabClicksHonorFinalSelection() async throws {
+        let presentation = presentation()
+        defer { presentation.stop() }
+        func viewLine(revision: Int, activeWindowID: String) -> String {
+            #"""
+            {"type":"view","terminals":{"block:a":{"name":"zsh"},"block:b":{"name":"vim"}},
+             "view":{"revision":\#(revision),"session_id":"session:s","label":"work","active_window_id":"\#(activeWindowID)",
+             "windows":[
+               {"window_id":"window:1","label":"one","focused_block_id":"block:a",
+                "layers":[{"kind":"tiled","layout":{"block_id":"block:a"},"blocks":[{"block_id":"block:a","label":""}]}]},
+               {"window_id":"window:2","label":"two","focused_block_id":"block:b",
+                "layers":[{"kind":"tiled","layout":{"block_id":"block:b"},"blocks":[{"block_id":"block:b","label":""}]}]}
+             ]}}
+            """#
+        }
+
+        try channel.deliverRaw(viewLine(revision: 1, activeWindowID: "window:1"))
+        #expect(presentation.activeWindowID == "window:1")
+
+        // Hold replies so window:1 is still active when the user clicks window:2 then window:1.
+        channel.holdsReplies = true
+        presentation.focusWindow("window:2")
+        presentation.focusWindow("window:1")
+        await waitUntil { channel.requests.count == 2 }
+        #expect(channel.requests.map(\.method) == ["session.focus_window", "session.focus_window"])
+        #expect(channel.requests[0].params == ["window_id": "window:2"] as NSDictionary)
+        #expect(channel.requests[1].params == ["window_id": "window:1"] as NSDictionary)
+
+        // Replies and views settle on window:1, and an external switch to window:2 still applies.
+        channel.answerHeldRequests()
+        try channel.deliverRaw(viewLine(revision: 2, activeWindowID: "window:2"))
+        try channel.deliverRaw(viewLine(revision: 3, activeWindowID: "window:1"))
+        #expect(presentation.activeWindowID == "window:1")
+
+        try channel.deliverRaw(viewLine(revision: 4, activeWindowID: "window:2"))
+        #expect(presentation.activeWindowID == "window:2")
     }
 }
