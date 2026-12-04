@@ -2115,6 +2115,472 @@ struct WorkspaceBackendTerminalTests {
         await waitUntilMainActor { currentAttention() == .input(agent: "claude-code") }
         await model.shutdown()
     }
+
+    @Test(
+        "editing a remote host while killRexSession awaits SSH acquisition aborts without dispatching kill"
+    )
+    func rexSessionKillHostEditDuringSSHAcquisitionAbortsWithoutDispatch() async throws {
+        let environment = try environment(terminals: [Self.rexWindow], remote: true)
+        let fake = FakeHost([Self.rexWindow])
+        let store = RecordingNativeSessionSurfaceStore(viewPerSurface: true)
+        let coordinator = RexSessionKillCoordinator()
+        let killCalls = Mutex(0)
+        let model = try makeTerminalModel(
+            environment,
+            store: store,
+            fake: fake,
+            rexSessionKiller: { _, _, _ in
+                killCalls.withLock { $0 += 1 }
+                return .killed
+            },
+            rexSessionKillCoordinator: coordinator
+        )
+
+        let selection = environment.selection(Self.rexWindow)
+        let request = try await model.prepareRexSessionKill(selection)
+
+        let leaseGate = AsyncGate()
+        fake.nextConnectionGate.withLock { $0 = leaseGate }
+        let killTask = Task { @MainActor in
+            try await model.killRexSession(request)
+        }
+        await leaseGate.waitUntilWaiting()
+
+        // Edit the configured SSH destination while lease acquisition is suspended.
+        let hostIndex = try #require(model.snapshot.hosts
+            .firstIndex { $0.id == environment.host.id })
+        model.snapshot.hosts[hostIndex].sshDestination = "dev@other.example.test"
+
+        // Lease resumes carrying the original route identity — host re-check must still reject it.
+        leaseGate.open()
+        await #expect(throws: BackendTerminalPresentationError.hostChanged) {
+            try await killTask.value
+        }
+        #expect(killCalls.withLock { $0 } == 0)
+        #expect(!coordinator.isPending(.init(
+            hostID: environment.host.id, sessionID: selection.address
+        )))
+        await model.shutdown()
+    }
+
+    @Test(
+        "kill timeout (-124) and unavailable reconciliation lease keep the kill fence active until a confirmed-route listing settles it"
+    )
+    func rexSessionKillTimeoutAndUnavailableLeaseStayReconciling() async throws {
+        let environment = try environment(terminals: [Self.rexWindow], remote: true)
+        let fake = FakeHost([Self.rexWindow])
+        let coordinator = RexSessionKillCoordinator()
+        let store = RecordingNativeSessionSurfaceStore(viewPerSurface: true)
+        let channels = RexChannels()
+        let leaseMode = Mutex<Bool>(true) // true = normal route, false = failClosed
+        let probeResult = Mutex<BackendTerminalDiscoveryResult>(.available([Self.rexWindow]))
+
+        let model = try makeModel(
+            database: environment.database,
+            localHostID: environment.localHostID,
+            snapshot: environment.snapshot,
+            nativeBackendTerminalSurfaceStore: store,
+            nativeBackendTerminalExecutableProvider: { kind, _, _ in fake.executable(kind) },
+            rexControlChannelFactory: { command in
+                let ch = FakeRexControlChannel()
+                channels.started.append((command, ch))
+                return ch
+            },
+            rexSessionKillCoordinator: coordinator,
+            herdrSSHConnectionSnapshotProvider: { _ in
+                if leaseMode.withLock({ $0 }) {
+                    return SSHConnectionArgumentsSnapshot(testKwtSSHAttachment(
+                        routeIdentity: "sha256:route-a"
+                    ))
+                }
+                return .failClosed(KwtSSHLeaseError.helperUnavailable)
+            },
+            backendTerminalDiscovery: { _ in [.rex: probeResult.withLock { $0 }] },
+            backendTerminalValidationDiscovery: { _, _, _ in probeResult.withLock { $0 } },
+            rexSessionKiller: { _, _, _ in
+                // Lease drops as the kill times out so reconciliation sees a fail-closed lease.
+                leaseMode.withLock { $0 = false }
+                return .failed(.commandFailed(
+                    .rex, status: AccountCommandRunner.timedOutStatus, stderr: ""
+                ))
+            },
+            presentationSSHConnectionProvider: { _, _ in
+                testKwtSSHAttachment(routeIdentity: "sha256:route-a")
+            }
+        )
+        let selection = environment.selection(Self.rexWindow)
+        let key = RexSessionKillCoordinator.Key(
+            hostID: environment.host.id, sessionID: selection.address
+        )
+        model.startHerdrSessionDiscovery()
+        let request = try await model.prepareRexSessionKill(selection)
+
+        try await model.killRexSession(request)
+        try await Task.sleep(for: .milliseconds(50))
+
+        // Neither -124 nor the failClosed (nil routeIdentity) lease may drop the fence.
+        #expect(coordinator.isReconciling(key))
+
+        // Once the SSH lease recovers on the same confirmed route and lists absence, kill settles.
+        leaseMode.withLock { $0 = true }
+        probeResult.withLock { $0 = .available([]) }
+        model.refreshKwtInventory()
+        await waitUntilMainActor {
+            !coordinator.isPending(key) && coordinator.lastOutcome(for: key) == .succeeded
+        }
+        await model.shutdown()
+    }
+
+    @Test(
+        "an open or restoration already validating in another window cannot cross a kill fence raised mid-flight"
+    )
+    func rexSessionKillFenceBlocksInFlightOpenAndRestoration() async throws {
+        let environment = try environment(terminals: [Self.rexWindow])
+        let fakeA = FakeHost([Self.rexWindow])
+        let fakeB = FakeHost([Self.rexWindow])
+        let fakeC = FakeHost([Self.rexWindow])
+        let coordinator = RexSessionKillCoordinator()
+        let killGate = AsyncGate()
+
+        let storeA = RecordingNativeSessionSurfaceStore(viewPerSurface: true)
+        let modelA = try makeTerminalModel(
+            environment,
+            store: storeA,
+            fake: fakeA,
+            rexSessionKiller: { _, _, _ in
+                await killGate.wait()
+                return .killed
+            },
+            rexSessionKillCoordinator: coordinator
+        )
+        let storeB = RecordingNativeSessionSurfaceStore(viewPerSurface: true)
+        let channelsB = RexChannels()
+        let modelB = try makeTerminalModel(
+            environment,
+            store: storeB,
+            fake: fakeB,
+            rexChannels: channelsB,
+            rexSessionKillCoordinator: coordinator
+        )
+        let storeC = RecordingNativeSessionSurfaceStore(viewPerSurface: true)
+        let channelsC = RexChannels()
+        let modelC = try makeTerminalModel(
+            environment,
+            store: storeC,
+            fake: fakeC,
+            rexChannels: channelsC,
+            rexSessionKillCoordinator: coordinator
+        )
+
+        let selection = environment.selection(Self.rexWindow)
+        let killRequest = try await modelA.prepareRexSessionKill(selection)
+
+        // Start open in window B and restoration in window C BEFORE the kill begins,
+        // holding both inside validatedBackendTerminal.
+        let openGate = AsyncGate()
+        fakeB.nextValidationGate.withLock { $0 = openGate }
+        let openTask = Task { @MainActor in
+            try await modelB.openBackendTerminal(selection)
+        }
+        await openGate.waitUntilWaiting()
+
+        let restoreGate = AsyncGate()
+        fakeC.nextValidationGate.withLock { $0 = restoreGate }
+        modelC.beginRestoration(WorkspaceWindowState(
+            windowID: UUID(),
+            navigation: .init(hostKey: "local", projectKey: nil, worktreeGeneration: nil),
+            tmux: nil,
+            backendTerminal: .init(hostKey: "local", kind: .rex, address: Self.rexWindow.address)
+        ))
+        modelC.startHerdrSessionDiscovery()
+        await restoreGate.waitUntilWaiting()
+
+        // Raise the kill fence in window A while both validations are suspended.
+        let killTask = Task { @MainActor in
+            try await modelA.killRexSession(killRequest)
+        }
+        await killGate.waitUntilWaiting()
+
+        // Both validations resume with `.available([rexWindow])`, but must NOT present!
+        openGate.open()
+        restoreGate.open()
+        await #expect(throws: BackendTerminalPresentationError.self) {
+            try await openTask.value
+        }
+        try await Task.sleep(for: .milliseconds(40))
+        #expect(modelB.activeBackendTerminalSelection == nil)
+        #expect(channelsB.started.isEmpty)
+        #expect(modelC.activeBackendTerminalSelection == nil)
+        #expect(channelsC.started.isEmpty)
+
+        // Complete the kill -> both windows stay closed and clean.
+        killGate.open()
+        try await killTask.value
+        #expect(modelB.activeBackendTerminalSelection == nil)
+        #expect(modelC.activeBackendTerminalSelection == nil)
+
+        await modelA.shutdown()
+        await modelB.shutdown()
+        await modelC.shutdown()
+    }
+
+    @Test(
+        "cross-window kill reconciliation ignores a pre-kill poll from another scene even if that scene has a higher poll count"
+    )
+    func rexSessionKillCrossSceneReconciliationUsesSharedClock() async throws {
+        let environment = try environment(terminals: [Self.rexWindow])
+        let coordinator = RexSessionKillCoordinator()
+        let key = RexSessionKillCoordinator.Key(
+            hostID: environment.host.id, sessionID: Self.rexWindow.address
+        )
+
+        // Advance scene B through several polls first so a per-scene counter would be far ahead.
+        let bPollCount = Mutex(0)
+        let preKillPollStarted = AsyncGate()
+        let preKillPollRelease = AsyncGate()
+        let bPostKillRows = Mutex<[BackendTerminalSummary]>([])
+        let storeB = RecordingNativeSessionSurfaceStore(viewPerSurface: true)
+        let channelsB = RexChannels()
+        let modelB = try makeTerminalModel(
+            environment,
+            store: storeB,
+            discovery: { _ in
+                let n = bPollCount.withLock { c -> Int in
+                    c += 1
+                    return c
+                }
+                if n <= 5 {
+                    return [.rex: .available([Self.rexWindow])]
+                }
+                if n == 6 {
+                    // Pre-kill poll that blocks across scene A's kill and returns stale presence.
+                    preKillPollStarted.open()
+                    await preKillPollRelease.wait()
+                    return [.rex: .available([Self.rexWindow])]
+                }
+                return [.rex: .available(bPostKillRows.withLock { $0 })]
+            },
+            rexChannels: channelsB,
+            rexSessionKillCoordinator: coordinator
+        )
+        let storeA = RecordingNativeSessionSurfaceStore(viewPerSurface: true)
+        let channelsA = RexChannels()
+        let aProbe = Mutex<BackendTerminalDiscoveryResult>(.available([Self.rexWindow]))
+        let modelA = try makeModel(
+            database: environment.database,
+            localHostID: environment.localHostID,
+            snapshot: environment.snapshot,
+            nativeBackendTerminalSurfaceStore: storeA,
+            nativeBackendTerminalExecutableProvider: { _, _, _ in .success("/opt/test/kwt") },
+            rexControlChannelFactory: { command in
+                let ch = FakeRexControlChannel()
+                channelsA.started.append((command, ch))
+                return ch
+            },
+            rexSessionKillCoordinator: coordinator,
+            backendTerminalDiscovery: { _ in [.rex: aProbe.withLock { $0 }] },
+            backendTerminalValidationDiscovery: { _, _, _ in aProbe.withLock { $0 } },
+            rexSessionKiller: { _, _, _ in .uncertain("control closed after dispatch") }
+        )
+
+        let selection = environment.selection(Self.rexWindow)
+        _ = try await openRexWindow(modelB, environment, channels: channelsB, store: storeB)
+        modelB.startHerdrSessionDiscovery()
+        for expected in 1 ... 5 {
+            await waitUntilMainActor { bPollCount.withLock { $0 } >= expected }
+            if expected < 5 {
+                modelB.refreshKwtInventory()
+            }
+        }
+        // Start scene B's 6th poll and hold it in flight BEFORE scene A kills.
+        modelB.refreshKwtInventory()
+        await preKillPollStarted.wait()
+
+        // Scene A prepares and triggers an uncertain kill (initial probe returns .unavailable).
+        let killRequest = try await modelA.prepareRexSessionKill(selection)
+        aProbe.withLock { $0 = .unavailable }
+        try await modelA.killRexSession(killRequest)
+        #expect(coordinator.isReconciling(key))
+
+        // Release scene B's pre-kill poll returning stale presence; it must NOT settle the kill.
+        preKillPollRelease.open()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(coordinator.isReconciling(key))
+
+        // Now a fresh post-kill poll from scene B reporting absence settles the kill cleanly.
+        bPostKillRows.withLock { $0 = [] }
+        modelB.refreshKwtInventory()
+        await waitUntilMainActor {
+            !coordinator.isPending(key)
+                && coordinator.lastOutcome(for: key) == .succeeded
+                && modelB.activeBackendTerminalSelection == nil
+        }
+
+        await modelA.shutdown()
+        await modelB.shutdown()
+    }
+
+    @Test(
+        "removing a host retires its reconciling kill operation as failed instead of stranding the fence"
+    )
+    func rexSessionKillReconciliationRetiresWhenHostRemoved() async throws {
+        let environment = try environment(terminals: [Self.rexWindow], remote: true)
+        let fake = FakeHost([Self.rexWindow])
+        let coordinator = RexSessionKillCoordinator()
+        let probeResult = Mutex<BackendTerminalDiscoveryResult>(.available([Self.rexWindow]))
+        let store = RecordingNativeSessionSurfaceStore(viewPerSurface: true)
+
+        let model = try makeModel(
+            database: environment.database,
+            localHostID: environment.localHostID,
+            snapshot: environment.snapshot,
+            nativeBackendTerminalSurfaceStore: store,
+            nativeBackendTerminalExecutableProvider: { kind, _, _ in fake.executable(kind) },
+            rexSessionKillCoordinator: coordinator,
+            herdrSSHConnectionSnapshotProvider: { _ in
+                SSHConnectionArgumentsSnapshot(testKwtSSHAttachment(
+                    routeIdentity: "sha256:route-a"
+                ))
+            },
+            backendTerminalDiscovery: { _ in [.rex: probeResult.withLock { $0 }] },
+            backendTerminalValidationDiscovery: { _, _, _ in probeResult.withLock { $0 } },
+            rexSessionKiller: { _, _, _ in .uncertain("control dropped") }
+        )
+
+        let selection = environment.selection(Self.rexWindow)
+        let key = RexSessionKillCoordinator.Key(
+            hostID: environment.host.id, sessionID: selection.address
+        )
+        let request = try await model.prepareRexSessionKill(selection)
+        probeResult.withLock { $0 = .unavailable }
+        try await model.killRexSession(request)
+        try await Task.sleep(for: .milliseconds(40))
+        #expect(coordinator.isReconciling(key))
+
+        // Removing the host retires the reconciling operation without claiming kill success.
+        model.snapshot.hosts.removeAll { $0.id == environment.host.id }
+        await waitUntilMainActor { !coordinator.isPending(key) }
+        #expect(coordinator.lastOutcome(for: key) == .failed)
+        await model.shutdown()
+    }
+
+    @Test(
+        "post-handoff barrier rejects a late older validation read after a newer cleared poll and preserves handed-off rows across pre-handoff absence"
+    )
+    func rexLiveHandoffBarrierBlocksLateOlderValidationReadAndPreHandoffAbsence() async throws {
+        let staleApprovalRow = BackendTerminalSummary(
+            kind: .rex, address: "session:s", title: "work", detail: "1 window",
+            rexWindowIDs: ["window:01aa"],
+            rexStatusesByBlock: [
+                "block:a": [
+                    "kwt": RexProgramStatus(
+                        state: "blocked", kind: "permission", app: "codex",
+                        updatedAt: "2026-06-15T12:00:04Z"
+                    ),
+                ],
+            ]
+        )
+        let clearedRow = BackendTerminalSummary(
+            kind: .rex, address: "session:s", title: "work", detail: "1 window",
+            rexWindowIDs: ["window:01aa"],
+            rexStatusesByBlock: ["block:a": [:]]
+        )
+        let otherSession = BackendTerminalSummary(
+            kind: .rex, address: "session:other", title: "other", detail: "1 window",
+            rexWindowIDs: ["window:02bb"],
+            rexStatusesByBlock: [:]
+        )
+
+        let environment = try environment(terminals: [staleApprovalRow, otherSession])
+        let store = RecordingNativeSessionSurfaceStore(viewPerSurface: true)
+        let channels = RexChannels()
+        let fake = FakeHost([staleApprovalRow, otherSession])
+
+        let poll1Started = AsyncGate()
+        let poll1Release = AsyncGate()
+        let poll2Done = AsyncGate()
+        let pollCount = Mutex(0)
+        let model = try makeTerminalModel(
+            environment,
+            store: store,
+            fake: fake,
+            discovery: { _ in
+                let count = pollCount.withLock { c -> Int in
+                    c += 1
+                    return c
+                }
+                if count == 1 {
+                    // Pre-handoff poll returning absence of session:s!
+                    poll1Started.open()
+                    await poll1Release.wait()
+                    return [.rex: .available([otherSession])]
+                }
+                // Post-handoff poll returning clearedRow.
+                defer { poll2Done.open() }
+                return [.rex: .available([clearedRow, otherSession])]
+            },
+            rexChannels: channels
+        )
+
+        let suite = "com.ghosthub.tests.rex-barrier.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let attention = AgentAttentionStore(userDefaults: defaults)
+        model.agentAttentionStore = attention
+
+        let endpointKey = AgentAttentionStore.rexEndpointKey(
+            hostID: environment.host.id, sessionID: "session:s"
+        )
+        func currentAttention() -> AgentAttention? {
+            attention.attentionByEndpoint(in: model.snapshot)[endpointKey]
+        }
+
+        // Open session:s and clear its status live.
+        let channel = try await openRexWindow(
+            model, environment, channels: channels, store: store
+        )
+        let clearLine = #"""
+        {"type":"view","terminals":{"block:a":{"name":"zsh","statuses":{}}},
+         "view":{"revision":2,"session_id":"session:s","label":"work","active_window_id":"window:01aa",
+         "windows":[{"window_id":"window:01aa","label":"main","focused_block_id":"block:a",
+         "layers":[{"kind":"tiled","layout":{"block_id":"block:a"},"blocks":[]}]}]}}
+        """#
+        try channel.deliverRaw(clearLine)
+        await waitUntilMainActor { currentAttention() == nil }
+
+        // Start pre-handoff periodic poll 1 (will omit session:s) AND start an older validation
+        // read for session:other (will carry staleApprovalRow for session:s) BEFORE handoff.
+        model.startHerdrSessionDiscovery()
+        await poll1Started.wait()
+
+        let olderValidationGate = AsyncGate()
+        fake.nextValidationGate.withLock { $0 = olderValidationGate }
+        let olderOpenTask = Task { @MainActor in
+            try await model.openBackendTerminal(environment.selection(otherSession))
+        }
+        await olderValidationGate.waitUntilWaiting()
+
+        // Close session:s -> records handoff barrier and queues post-handoff poll 2.
+        model.closeBackendTerminal(environment.selection(staleApprovalRow))
+
+        // Release pre-handoff poll 1 (omits session:s): handed-off row MUST remain preserved.
+        poll1Release.open()
+        await poll2Done.wait()
+        await waitUntilMainActor {
+            model.snapshot.host(id: environment.host.id)?.backendTerminals
+                .contains(where: { $0.address == "session:s" }) == true
+                && currentAttention() == nil
+        }
+
+        // Now post-handoff poll 2 has already cleared the handoff threshold. Release the older
+        // pre-handoff validation read carrying staleApprovalRow: the host watermark MUST reject
+        // it so the cleared approval badge is NOT resurrected.
+        olderValidationGate.open()
+        _ = try? await olderOpenTask.value
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(currentAttention() == nil)
+        await model.shutdown()
+    }
 }
 
 /// Holds the first backend terminal discovery until released.

@@ -278,7 +278,7 @@ final class TerminalSurfaceViewInputTests: XCTestCase {
             )
         }
 
-        func listedTerminals() -> [BackendTerminalSummary] {
+        func discoverTerminals() -> BackendTerminalDiscoveryResult {
             let listed = AccountCommandRunner.runProcess(
                 executable: "/bin/sh",
                 arguments: ["-c", RexInventory.command(
@@ -286,9 +286,20 @@ final class TerminalSurfaceViewInputTests: XCTestCase {
                 )],
                 timeout: 10
             )
-            guard case let .available(terminals) = RexInventory.parse(
+            return RexInventory.parse(
                 status: listed.status, stdout: listed.stdout, stderr: listed.stderr
-            ) else { return [] }
+            )
+        }
+
+        func listedTerminals(
+            file: StaticString = #filePath,
+            line: UInt = #line
+        ) -> [BackendTerminalSummary] {
+            let result = discoverTerminals()
+            guard case let .available(terminals) = result else {
+                XCTFail("Expected running Rex inventory, got \(result)", file: file, line: line)
+                return []
+            }
             return terminals
         }
     }
@@ -373,7 +384,7 @@ final class TerminalSurfaceViewInputTests: XCTestCase {
         let root = fixture.root
         let wrapper = fixture.wrapper
         let rexCommand = fixture.rexCommand
-        let listedTerminals = fixture.listedTerminals
+        let listedTerminals: () -> [BackendTerminalSummary] = { fixture.listedTerminals() }
         let created = rexCommand([
             "new", "live", "--shell=none", "-c", root.path + "/work", "--",
             "/bin/sh", "-c", "printf 'REX_READY\\n'; exec /bin/cat",
@@ -653,7 +664,8 @@ final class TerminalSurfaceViewInputTests: XCTestCase {
         // Program Status record.
         var initialRow: BackendTerminalSummary?
         await waitFor("Rex session with pre-existing OSC 7501 Program Status") {
-            guard let row = fixture.listedTerminals().first(where: { $0.title == "live" }),
+            guard case let .available(rows) = fixture.discoverTerminals(),
+                  let row = rows.first(where: { $0.title == "live" }),
                   row
                   .rexAgentAttention(acknowledgedDoneStamp: nil) == .approval(agent: "claude-code")
             else { return false }
@@ -835,8 +847,37 @@ final class TerminalSurfaceViewInputTests: XCTestCase {
         }
         let presentation = try XCTUnwrap(scene1.shownRexWindow)
         let window1BlockID = try XCTUnwrap(presentation.tree?.paneIDs.first)
+        var presentationChanges = 0
+        let presentationObserver = presentation.objectWillChange.sink { _ in
+            presentationChanges += 1
+        }
+        defer { presentationObserver.cancel() }
+        let hostingView = NSHostingView(
+            rootView: RexWindowContentView(
+                presentation: presentation,
+                fallback: BorrowedSessionView(
+                    sessionName: "live",
+                    disconnectedMessage: "Disconnected",
+                    hostName: "This Mac",
+                    isRemoteHost: false,
+                    connectionState: .connected,
+                    recoveryState: nil,
+                    attachmentClosure: nil,
+                    defersTerminalResize: false,
+                    surface: { nil },
+                    onCloseRequest: {},
+                    onRetryRequest: {},
+                    onReconnectNow: {},
+                    onReviewConnection: {},
+                    onHostSettingsRequest: {}
+                ),
+                defersTerminalResize: false,
+                closeRequest: .constant(nil),
+                onConfirmClose: { _ in }
+            )
+        )
         let testWindow = makeTestWindow(
-            contentView: presentation.container,
+            contentView: hostingView,
             size: CGSize(width: 1000, height: 640)
         )
         defer { testWindow.orderOut(nil) }
@@ -849,7 +890,9 @@ final class TerminalSurfaceViewInputTests: XCTestCase {
         )
         await waitForViewportTextYielding("REX_W1_READY", in: window1Surface)
 
-        // (b) External window switch updates active window and typing reaches window 2.
+        // (b) External window switch publishes tab strip change, clears auto-focus suppression on
+        // window 2, and typing reaches window 2.
+        let changesBeforeSwitch = presentationChanges
         let focusW2 = fixture.rexCommand([
             "api", "call", "-s", sessionID, "session.focus_window",
             #"{"window_id":"\#(window2ID)"}"#,
@@ -858,8 +901,10 @@ final class TerminalSurfaceViewInputTests: XCTestCase {
 
         await waitFor("external window switch activates window 2") {
             presentation.activeWindowID == window2ID
+                && presentation.windows.first(where: { $0.id == window2ID })?.isActive == true
                 && presentation.tree?.paneIDs.count == 1
         }
+        XCTAssertGreaterThan(presentationChanges, changesBeforeSwitch)
         let window2BlockID = try XCTUnwrap(presentation.tree?.paneIDs.first)
         XCTAssertNotEqual(window2BlockID, window1BlockID)
         await waitFor("window 2 terminal surface attaches") {
@@ -868,6 +913,7 @@ final class TerminalSurfaceViewInputTests: XCTestCase {
         let window2Surface = try XCTUnwrap(
             presentation.container.paneViews[window2BlockID]?.content as? TerminalSurfaceView
         )
+        XCTAssertFalse(window2Surface.suppressAutoFocus)
         await waitFor("window 2 shell reaches its prompt") {
             let proc = fixture.rexCommand([
                 "api", "call", "-s", sessionID, "com.superlogical.terminal.process",
@@ -875,7 +921,15 @@ final class TerminalSurfaceViewInputTests: XCTestCase {
             ])
             return proc.stdout.contains(#""cwd""#)
         }
-        testWindow.makeFirstResponder(window2Surface)
+        if testWindow.isKeyWindow {
+            await waitFor("window 2 terminal takes first responder when window is key") {
+                testWindow.firstResponder === window2Surface
+            }
+        } else {
+            // A headless/background test window may not be key, which ensureFirstResponder
+            // requires.
+            testWindow.makeFirstResponder(window2Surface)
+        }
         typeText("echo rex-pane-b\r", into: window2Surface, window: testWindow)
         await waitForViewportTextYielding("rex-pane-b", in: window2Surface)
         let capturedW2 = fixture.rexCommand(["capture", "-b", window2BlockID])
@@ -940,8 +994,13 @@ final class TerminalSurfaceViewInputTests: XCTestCase {
                 && scene2.snapshot.host(id: hostID)?.backendTerminals
                 .contains(where: { $0.address == sessionID }) == false
         }
+        let postKillInventory = fixture.discoverTerminals()
+        guard case let .available(remainingRows) = postKillInventory else {
+            XCTFail("Expected running Rex inventory after kill, got \(postKillInventory)")
+            return
+        }
         XCTAssertFalse(
-            fixture.listedTerminals().contains(where: { $0.address == sessionID }),
+            remainingRows.contains(where: { $0.address == sessionID }),
             "Killed Rex session must no longer exist on the Rex server"
         )
     }

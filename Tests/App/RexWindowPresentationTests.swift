@@ -1,3 +1,4 @@
+@preconcurrency import Combine
 import Foundation
 import GhosthubBackendTerminal
 import GhosthubTerminal
@@ -793,5 +794,118 @@ struct RexWindowPresentationTests {
         await waitUntil { store.requestedKeys.count == requested + 1 }
         #expect(presentation.paneHandles["block:b"] != old)
         #expect(!card.offersReconnect)
+    }
+
+    @Test(
+        "pane auto-reconnects and manual reconnect stay suspended while kill-fenced and resume if the kill fails"
+    )
+    func paneReconnectSuspendedWhileKillFencedAndResumesOnFailure() async throws {
+        let suite = RexWindowPresentationTests(failingRetryably: ())
+        let (ticks, advance) = AsyncStream<Void>.makeStream()
+        var retryAttempts: [Int] = []
+        let presentation = suite.presentation { attempt in
+            retryAttempts.append(attempt)
+            var iterator = ticks.makeAsyncIterator()
+            _ = await iterator.next()
+        }
+        defer {
+            presentation.stop()
+            advance.finish()
+        }
+        try suite.channel.deliver(layout: Self.one, focused: "block:a")
+        await waitUntilMainActor { retryAttempts.count == 1 }
+        #expect(suite.store.requestedKeys.count == 1)
+
+        // Fence goes up: pending retry cancels, manual reconnect is refused, and no attach runs.
+        presentation.setReconnectSuspended(true)
+        let card = try #require(presentation.container.paneViews["block:a"])
+        #expect(!card.offersReconnect)
+        advance.yield()
+        presentation.reconnectPane("block:a")
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(suite.store.requestedKeys.count == 1)
+        #expect(retryAttempts == [0])
+
+        // Kill fails and lifts the fence: eligible disconnected pane resumes retrying.
+        suite.store.surface.launchError = nil
+        presentation.setReconnectSuspended(false)
+        await waitUntilMainActor { retryAttempts.count == 2 }
+        advance.yield()
+        await waitUntilMainActor {
+            suite.store.surface.closeObservers.count == 1
+                && presentation.container.paneViews["block:a"]?.overlayMessage == nil
+        }
+        #expect(suite.store.requestedKeys.count == 2)
+    }
+
+    @Test(
+        "switching active window or renaming a window publishes observation updates even when the session row is unchanged, and preserves rawLabel separately from derived title"
+    )
+    func windowTabSwitchAndRenamePublishObservationChanges() async throws {
+        let presentation = presentation()
+        defer { presentation.stop() }
+        var changeCount = 0
+        let cancellable = presentation.objectWillChange.sink { _ in
+            changeCount += 1
+        }
+        defer { cancellable.cancel() }
+
+        let initialLine = #"""
+        {"type":"view","terminals":{"block:a":{"name":"zsh"},"block:b":{"name":"vim"}},
+         "view":{"revision":1,"session_id":"session:s","label":"work","active_window_id":"window:1",
+         "windows":[
+           {"window_id":"window:1","label":"editor","focused_block_id":"block:a",
+            "layers":[{"kind":"tiled","layout":{"block_id":"block:a"},"blocks":[{"block_id":"block:a","label":""}]}]},
+           {"window_id":"window:2","label":"","focused_block_id":"block:b",
+            "layers":[{"kind":"tiled","layout":{"block_id":"block:b"},"blocks":[{"block_id":"block:b","label":""}]}]}
+         ]}}
+        """#
+        try channel.deliverRaw(initialLine)
+        let rowBefore = presentation.row
+        let tab2Initial = try #require(presentation.windows.first { $0.id == "window:2" })
+        #expect(tab2Initial.title == "vim")
+        #expect(tab2Initial.rawLabel.isEmpty)
+        let changesAfterInitial = changeCount
+
+        // Switching to window 2 keeps the session sidebar row identical ("work", "2 windows"),
+        // so SwiftUI relies on RexWindowPresentation's own ObservableObject updates.
+        let switchedLine = #"""
+        {"type":"view","terminals":{"block:a":{"name":"zsh"},"block:b":{"name":"vim"}},
+         "view":{"revision":2,"session_id":"session:s","label":"work","active_window_id":"window:2",
+         "windows":[
+           {"window_id":"window:1","label":"editor","focused_block_id":"block:a",
+            "layers":[{"kind":"tiled","layout":{"block_id":"block:a"},"blocks":[{"block_id":"block:a","label":""}]}]},
+           {"window_id":"window:2","label":"","focused_block_id":"block:b",
+            "layers":[{"kind":"tiled","layout":{"block_id":"block:b"},"blocks":[{"block_id":"block:b","label":""}]}]}
+         ]}}
+        """#
+        try channel.deliverRaw(switchedLine)
+        #expect(presentation.row == rowBefore)
+        #expect(changeCount > changesAfterInitial)
+        #expect(presentation.windows.first { $0.id == "window:2" }?.isActive == true)
+        #expect(presentation.windows.first { $0.id == "window:1" }?.isActive == false)
+        await waitUntil { surface(presentation, "block:b") != nil }
+        let switchedSurface = try #require(surface(presentation, "block:b"))
+        #expect(switchedSurface.keyboardFocusRequestCount >= 1)
+        #expect(!switchedSurface.suppressAutoFocus)
+
+        // Renaming window 2 also publishes a change while keeping the session row identical.
+        let changesAfterSwitch = changeCount
+        let renamedLine = #"""
+        {"type":"view","terminals":{"block:a":{"name":"zsh"},"block:b":{"name":"vim"}},
+         "view":{"revision":3,"session_id":"session:s","label":"work","active_window_id":"window:2",
+         "windows":[
+           {"window_id":"window:1","label":"editor","focused_block_id":"block:a",
+            "layers":[{"kind":"tiled","layout":{"block_id":"block:a"},"blocks":[{"block_id":"block:a","label":""}]}]},
+           {"window_id":"window:2","label":"notes","focused_block_id":"block:b",
+            "layers":[{"kind":"tiled","layout":{"block_id":"block:b"},"blocks":[{"block_id":"block:b","label":""}]}]}
+         ]}}
+        """#
+        try channel.deliverRaw(renamedLine)
+        #expect(presentation.row == rowBefore)
+        #expect(changeCount > changesAfterSwitch)
+        let tab2Renamed = try #require(presentation.windows.first { $0.id == "window:2" })
+        #expect(tab2Renamed.title == "notes")
+        #expect(tab2Renamed.rawLabel == "notes")
     }
 }

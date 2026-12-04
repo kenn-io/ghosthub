@@ -267,7 +267,7 @@ final class WorkspaceSceneModel: ObservableObject {
     /// A host needs listing again after the running sweep, which may have
     /// listed it already.
     private var backendTerminalDiscoveryRerunPending = false
-    private var backendTerminalDiscoveryPollSequence: UInt64 = 0
+    private var lastAcceptedRexPollSequenceByHost: [UUID: UInt64] = [:]
     private var rexLiveHandoffMinPollSequence: [WorkspaceBackendTerminalSelection: UInt64] = [:]
     private var rexLastLiveRow: [WorkspaceBackendTerminalSelection: BackendTerminalSummary] = [:]
     private var backendTerminalDiscoveryTargets: [UUID: CommandHost] = [:]
@@ -4418,6 +4418,7 @@ final class WorkspaceSceneModel: ObservableObject {
             }
         )
         guard resolved != inventoryHosts else {
+            reconcilePendingRexKillsAgainstConfiguredHosts(resolved)
             updateSharedInventorySubscription()
             applyInventoryOverlayIfNeeded()
             return
@@ -4529,6 +4530,16 @@ final class WorkspaceSceneModel: ObservableObject {
                 retainedHerdrHostIDs.contains($0.key)
             }
         backendTerminalFreshHostIDs.formIntersection(retainedHerdrHostIDs)
+        lastAcceptedRexPollSequenceByHost = lastAcceptedRexPollSequenceByHost.filter {
+            retainedHerdrHostIDs.contains($0.key)
+        }
+        rexLiveHandoffMinPollSequence = rexLiveHandoffMinPollSequence.filter {
+            retainedHerdrHostIDs.contains($0.key.hostID)
+        }
+        rexLastLiveRow = rexLastLiveRow.filter {
+            retainedHerdrHostIDs.contains($0.key.hostID)
+        }
+        reconcilePendingRexKillsAgainstConfiguredHosts(resolved)
         applyInventoryOverlayIfNeeded()
         scheduleHerdrSessionDiscovery()
         scheduleZellijSessionDiscovery()
@@ -15854,9 +15865,8 @@ extension WorkspaceSceneModel {
         }
         backendTerminalDiscoveryRerunPending = false
         backendTerminalDiscoveryGeneration += 1
-        backendTerminalDiscoveryPollSequence &+= 1
         let generation = backendTerminalDiscoveryGeneration
-        let pollSequence = backendTerminalDiscoveryPollSequence
+        let pollSequence = rexSessionKillCoordinator.nextDiscoverySequence()
         backendTerminalDiscoveryTask?.cancel()
         backendTerminalDiscoveryTargets = targets
         let discovery = backendTerminalDiscovery
@@ -15908,16 +15918,22 @@ extension WorkspaceSceneModel {
     ) {
         var terminals: [BackendTerminalSummary] = []
         var failures: [String] = []
-        noteRexAvailability(results[.rex], hostID: hostID)
+        let rexIsStale = pollSequence < (lastAcceptedRexPollSequenceByHost[hostID] ?? 0)
+        var preservedPreHandoffRex = false
         for kind in BackendTerminalKind.allCases {
             switch results[kind] {
             case let .available(found):
                 if kind == .rex {
-                    terminals += applyRexLiveHandoffBarrier(
+                    if let accepted = acceptRexListing(
                         found,
                         hostID: hostID,
                         pollSequence: pollSequence
-                    )
+                    ) {
+                        terminals += accepted
+                    } else {
+                        terminals += backendTerminalsByHost[hostID, default: []]
+                            .filter { $0.kind == .rex }
+                    }
                 } else {
                     terminals += found
                 }
@@ -15931,8 +15947,23 @@ extension WorkspaceSceneModel {
                 terminals += backendTerminalsByHost[hostID, default: []]
                     .filter { $0.kind == kind }
             case .unavailable, nil:
-                break
+                if kind == .rex, results[.rex] != nil {
+                    if rexIsStale {
+                        terminals += backendTerminalsByHost[hostID, default: []]
+                            .filter { $0.kind == .rex }
+                    } else if let accepted = acceptRexListing(
+                        [],
+                        hostID: hostID,
+                        pollSequence: pollSequence
+                    ) {
+                        preservedPreHandoffRex = !accepted.isEmpty
+                        terminals += accepted
+                    }
+                }
             }
+        }
+        if !rexIsStale, !preservedPreHandoffRex {
+            noteRexAvailability(results[.rex], hostID: hostID)
         }
         backendTerminalsByHost[hostID] = withLiveRexRow(terminals, hostID: hostID)
         backendTerminalFreshHostIDs.insert(hostID)
@@ -15955,20 +15986,29 @@ extension WorkspaceSceneModel {
         }
     }
 
-    /// Preserves the last live Rex row for any session handed back from a
-    /// live channel until a poll started strictly after handoff completes.
-    private func applyRexLiveHandoffBarrier(
+    /// Filters a Rex discovery or validation listing through both the host's
+    /// monotonic accepted-sequence watermark and any pending live-channel
+    /// handoff barriers (covering both present and absent sessions). Returns
+    /// `nil` when a newer Rex listing has already been applied for `hostID`.
+    private func acceptRexListing(
         _ found: [BackendTerminalSummary],
         hostID: UUID,
         pollSequence: UInt64
-    ) -> [BackendTerminalSummary] {
+    ) -> [BackendTerminalSummary]? {
+        if let lastAccepted = lastAcceptedRexPollSequenceByHost[hostID],
+           pollSequence < lastAccepted {
+            return nil
+        }
+        lastAcceptedRexPollSequenceByHost[hostID] = pollSequence
         guard !rexLiveHandoffMinPollSequence.isEmpty else { return found }
         var result: [BackendTerminalSummary] = []
         result.reserveCapacity(found.count)
+        var seenSelections: Set<WorkspaceBackendTerminalSelection> = []
         for item in found {
             let selection = WorkspaceBackendTerminalSelection(
                 hostID: hostID, kind: .rex, address: item.address
             )
+            seenSelections.insert(selection)
             if let minSeq = rexLiveHandoffMinPollSequence[selection] {
                 if pollSequence < minSeq, let cached = rexLastLiveRow[selection] {
                     result.append(cached)
@@ -15978,6 +16018,21 @@ extension WorkspaceSceneModel {
                 rexLastLiveRow.removeValue(forKey: selection)
             }
             result.append(item)
+        }
+        // Preserve handed-off sessions omitted by a pre-handoff listing, and
+        // drop the barrier once a post-handoff listing confirms absence.
+        let missingForHost = rexLiveHandoffMinPollSequence.filter {
+            $0.key.hostID == hostID && !seenSelections.contains($0.key)
+        }
+        for (selection, minSeq) in missingForHost {
+            if pollSequence < minSeq {
+                if let cached = rexLastLiveRow[selection] {
+                    result.append(cached)
+                }
+            } else {
+                rexLiveHandoffMinPollSequence.removeValue(forKey: selection)
+                rexLastLiveRow.removeValue(forKey: selection)
+            }
         }
         return result
     }
@@ -16001,10 +16056,18 @@ extension WorkspaceSceneModel {
     ) {
         let current = backendTerminalsByHost[hostID]
             ?? snapshot.host(id: hostID)?.backendTerminals ?? []
-        let guardedFound = if kind == .rex, let pollSequence {
-            applyRexLiveHandoffBarrier(found, hostID: hostID, pollSequence: pollSequence)
+        let guardedFound: [BackendTerminalSummary]
+        if kind == .rex, let pollSequence {
+            guard let accepted = acceptRexListing(
+                found,
+                hostID: hostID,
+                pollSequence: pollSequence
+            ) else {
+                return
+            }
+            guardedFound = accepted
         } else {
-            found
+            guardedFound = found
         }
         backendTerminalsByHost[hostID] = withLiveRexRow(
             BackendTerminalKind.allCases.flatMap { each in
@@ -16122,6 +16185,7 @@ extension WorkspaceSceneModel {
         guard let host = CommandHostResolver.resolve(hostSummary) else {
             throw BackendTerminalPresentationError.hostUnavailable(hostSummary.name)
         }
+        let initialKillRevision = rexSessionKillRevision(for: selection)
         if isRexSessionKillPending(selection) {
             throw BackendTerminalPresentationError.operationPending(terminal.title)
         }
@@ -16152,6 +16216,15 @@ extension WorkspaceSceneModel {
         )
         try requireActiveScene(activityGeneration)
         guard navigationRevision == userNavigationRevision else {
+            throw CancellationError()
+        }
+        if isRexSessionKillPending(selection) {
+            throw BackendTerminalPresentationError.operationPending(terminal.title)
+        }
+        if rexSessionKillRevision(for: selection) != initialKillRevision {
+            if rexSessionKillLastOutcome(for: selection) == .succeeded {
+                throw BackendTerminalPresentationError.ended(terminal.title)
+            }
             throw CancellationError()
         }
         cancelPendingRestoration()
@@ -16187,8 +16260,7 @@ extension WorkspaceSceneModel {
            route != requiredRoute {
             throw BackendTerminalPresentationError.routeChanged
         }
-        backendTerminalDiscoveryPollSequence &+= 1
-        let readSequence = backendTerminalDiscoveryPollSequence
+        let readSequence = rexSessionKillCoordinator.nextDiscoverySequence()
         let result = await backendTerminalValidationDiscovery(
             host, selection.kind, connection.arguments
         )
@@ -16206,7 +16278,8 @@ extension WorkspaceSceneModel {
         else {
             throw BackendTerminalPresentationError.hostChanged
         }
-        if selection.kind == .rex {
+        if selection.kind == .rex,
+           readSequence >= (lastAcceptedRexPollSequenceByHost[selection.hostID] ?? 0) {
             noteRexAvailability(result, hostID: selection.hostID)
         }
         switch result {
@@ -16243,6 +16316,7 @@ extension WorkspaceSceneModel {
               let host = snapshot.host(id: terminal.hostID)
               .flatMap(CommandHostResolver.resolve)
         else { return }
+        let initialKillRevision = rexSessionKillRevision(for: terminal)
         backendTerminalRestorationTask = Task { [weak self] in
             guard let self else { return }
             let validated: SSHConnectionArgumentsSnapshot
@@ -16267,6 +16341,18 @@ extension WorkspaceSceneModel {
             }
             guard !Task.isCancelled else { return }
             finishBackendTerminalRestoration(expectedState) {
+                if isRexSessionKillPending(terminal) {
+                    return
+                }
+                if rexSessionKillRevision(for: terminal) != initialKillRevision {
+                    if rexSessionKillLastOutcome(for: terminal) == .succeeded {
+                        cancelPendingRestoration()
+                    } else {
+                        backendTerminalFreshHostIDs.remove(terminal.hostID)
+                        scheduleBackendTerminalDiscovery(rerunAfterCurrent: true)
+                    }
+                    return
+                }
                 applyRestoredSelection(resolvedSelection)
                 presentBackendTerminal(terminal, host: host, validated: validated)
                 pendingRestoration = nil
@@ -16516,6 +16602,7 @@ extension WorkspaceSceneModel {
               !isRexSessionKillPending(selection)
         else { return .stop }
         guard canAttachToDisplay else { return .retry }
+        let initialKillRevision = rexSessionKillRevision(for: selection)
         let openedRoute = activeBackendTerminalRouteIdentity
         let validated: SSHConnectionArgumentsSnapshot
         do {
@@ -16545,7 +16632,10 @@ extension WorkspaceSceneModel {
             failActiveBackendTerminal(error.localizedDescription)
             return .stop
         }
-        guard activeBackendTerminalSelection == selection else { return .stop }
+        guard activeBackendTerminalSelection == selection,
+              !isRexSessionKillPending(selection),
+              rexSessionKillRevision(for: selection) == initialKillRevision
+        else { return .stop }
         if let openedRoute, validated.routeIdentity != openedRoute {
             failActiveBackendTerminal(NativeBackendTerminalCoordinator.routeChangedReason)
             return .stop
@@ -16791,7 +16881,7 @@ extension WorkspaceSceneModel {
         lastRow: BackendTerminalSummary
     ) {
         rexLastLiveRow[selection] = lastRow
-        rexLiveHandoffMinPollSequence[selection] = backendTerminalDiscoveryPollSequence + 1
+        rexLiveHandoffMinPollSequence[selection] = rexSessionKillCoordinator.nextDiscoverySequence()
         scheduleBackendTerminalDiscovery(rerunAfterCurrent: true)
     }
 
@@ -16806,8 +16896,14 @@ extension WorkspaceSceneModel {
         let handle = BorrowedBackendTerminalHandle(
             id: UUID(), selection: selection, surfaceID: UUID()
         )
+        let initialKillRevision = rexSessionKillRevision(for: selection)
         rexWindowLaunchTask = Task { [weak self] in
-            await self?.launchRexWindow(handle, host: host, validated: validated)
+            await self?.launchRexWindow(
+                handle,
+                host: host,
+                validated: validated,
+                initialKillRevision: initialKillRevision
+            )
         }
         return handle
     }
@@ -16815,7 +16911,8 @@ extension WorkspaceSceneModel {
     private func launchRexWindow(
         _ handle: BorrowedBackendTerminalHandle,
         host: CommandHost,
-        validated: SSHConnectionArgumentsSnapshot
+        validated: SSHConnectionArgumentsSnapshot,
+        initialKillRevision: UInt64
     ) async {
         var sshConnection: KwtSSHConnection?
         do {
@@ -16834,7 +16931,11 @@ extension WorkspaceSceneModel {
             }.get()
             try await sshConnection?.activateSessionReservation()
             try Task.checkCancellation()
-            guard !isShutDown, activeBackendTerminalHandle == handle else {
+            guard !isShutDown,
+                  activeBackendTerminalHandle == handle,
+                  !isRexSessionKillPending(handle.selection),
+                  rexSessionKillRevision(for: handle.selection) == initialKillRevision
+            else {
                 throw CancellationError()
             }
             let address = handle.selection.address
@@ -17041,6 +17142,26 @@ extension WorkspaceSceneModel {
         ))
     }
 
+    private func rexSessionKillRevision(
+        for selection: WorkspaceBackendTerminalSelection
+    ) -> UInt64 {
+        guard selection.kind == .rex else { return 0 }
+        return rexSessionKillCoordinator.revision(for: RexSessionKillCoordinator.Key(
+            hostID: selection.hostID,
+            sessionID: selection.address
+        ))
+    }
+
+    private func rexSessionKillLastOutcome(
+        for selection: WorkspaceBackendTerminalSelection
+    ) -> RexSessionKillCoordinator.Outcome? {
+        guard selection.kind == .rex else { return nil }
+        return rexSessionKillCoordinator.lastOutcome(for: RexSessionKillCoordinator.Key(
+            hostID: selection.hostID,
+            sessionID: selection.address
+        ))
+    }
+
     /// Renames a Rex session using the open control channel when shown, or
     /// `kwt rex rename SESSION_ID -- LABEL` otherwise.
     func renameRexSession(
@@ -17105,6 +17226,11 @@ extension WorkspaceSceneModel {
             .first(where: { $0.matches(selection) })?.title ?? selection.address
         let connection = await herdrConnectionSnapshot(on: host)
         try requireActiveScene(activityGeneration)
+        guard snapshot.host(id: selection.hostID)
+            .flatMap(CommandHostResolver.resolve) == host
+        else {
+            throw BackendTerminalPresentationError.hostChanged
+        }
         let result = await backendTerminalValidationDiscovery(
             host, .rex, connection.arguments
         )
@@ -17170,6 +17296,18 @@ extension WorkspaceSceneModel {
         }
         let currentConnection = await herdrConnectionSnapshot(on: currentHost)
         try requireActiveScene(activityGeneration)
+        guard snapshot.host(id: selection.hostID)
+            .flatMap(CommandHostResolver.resolve) == authority.host
+        else {
+            throw BackendTerminalPresentationError.hostChanged
+        }
+        if currentConnection.isFailClosed {
+            throw BackendTerminalCommandError.commandFailed(
+                .rex,
+                status: 255,
+                stderr: currentConnection.failClosedStderr ?? "SSH connection unavailable"
+            )
+        }
         guard currentConnection.routeIdentity == authority.routeIdentity else {
             throw BackendTerminalPresentationError.routeChanged
         }
@@ -17213,7 +17351,7 @@ extension WorkspaceSceneModel {
         host: CommandHost
     ) -> Bool {
         guard case let .commandFailed(_, status, stderr) = error else { return false }
-        if status == 124 {
+        if status == AccountCommandRunner.timedOutStatus || status == 124 {
             return true
         }
         if host.isRemote, status == 255 {
@@ -17227,11 +17365,7 @@ extension WorkspaceSceneModel {
     private func beginRexKillReconciliation(
         _ operation: RexSessionKillCoordinator.Operation
     ) {
-        let minPollSequence = backendTerminalDiscoveryPollSequence + 1
-        rexSessionKillCoordinator.enterReconciliation(
-            operation,
-            minPollSequence: minPollSequence
-        )
+        rexSessionKillCoordinator.enterReconciliation(operation)
         scheduleBackendTerminalDiscovery(restarting: true)
         rexKillReconciliationTasks[operation.id]?.cancel()
         rexKillReconciliationTasks[operation.id] = Task { [weak self] in
@@ -17243,9 +17377,9 @@ extension WorkspaceSceneModel {
 
     /// Probes Rex directly on the operation's confirmed host route. Only a
     /// successful `status == "running"` listing (`.available(rows)`) settles
-    /// absence or presence; `not_running` or transport failures keep the fence
-    /// in reconciliation, while a host edit or SSH route change lifts the fence
-    /// without treating the different host as proof of absence.
+    /// absence or presence; `not_running`, unavailable leases, or transport
+    /// failures keep the fence in reconciliation, while a host edit/removal or
+    /// confirmed SSH route change lifts the fence without claiming kill success.
     private func performConfirmedRouteRexKillReconciliation(
         _ operation: RexSessionKillCoordinator.Operation
     ) async {
@@ -17262,16 +17396,40 @@ extension WorkspaceSceneModel {
         guard !Task.isCancelled, !isShutDown,
               rexSessionKillCoordinator.isReconciling(operation.key)
         else { return }
-        guard connection.routeIdentity == operation.connectionCacheKey.routeIdentity else {
+        guard snapshot.host(id: operation.key.hostID)
+            .flatMap(CommandHostResolver.resolve) == operation.host
+        else {
             rexSessionKillCoordinator.finish(operation, outcome: .failed)
             return
+        }
+        if connection.isFailClosed {
+            return
+        }
+        if let expectedRoute = operation.connectionCacheKey.routeIdentity {
+            guard let actualRoute = connection.routeIdentity else {
+                return
+            }
+            guard actualRoute == expectedRoute else {
+                rexSessionKillCoordinator.finish(operation, outcome: .failed)
+                return
+            }
         }
         let result = await backendTerminalValidationDiscovery(
             operation.host, .rex, connection.arguments
         )
+        if case let .failure(.commandFailed(_, status, stderr)) = result,
+           SSHConnectionFailure.indicatesUnusableConnection(status: status, output: stderr) {
+            await connection.invalidate()
+        }
         guard !Task.isCancelled, !isShutDown,
               rexSessionKillCoordinator.isReconciling(operation.key)
         else { return }
+        guard snapshot.host(id: operation.key.hostID)
+            .flatMap(CommandHostResolver.resolve) == operation.host
+        else {
+            rexSessionKillCoordinator.finish(operation, outcome: .failed)
+            return
+        }
         if case let .available(rows) = result {
             let stillPresent = rows.contains {
                 $0.kind == .rex && $0.address == operation.key.sessionID
@@ -17280,6 +17438,16 @@ extension WorkspaceSceneModel {
                 operation,
                 outcome: stillPresent ? .failed : .succeeded
             )
+        }
+    }
+
+    private func reconcilePendingRexKillsAgainstConfiguredHosts(
+        _ resolved: [UUID: CommandHost]
+    ) {
+        for operation in rexSessionKillCoordinator.reconcilingOperations()
+            where resolved[operation.key.hostID] != operation.host {
+            rexKillReconciliationTasks.removeValue(forKey: operation.id)?.cancel()
+            rexSessionKillCoordinator.finish(operation, outcome: .failed)
         }
     }
 
@@ -17332,6 +17500,12 @@ extension WorkspaceSceneModel {
                 if pausedBackendTerminalReconnect == selection {
                     pausedBackendTerminalReconnect = nil
                 }
+                if let window = activeRexWindow, window.selection == selection {
+                    window.setReconnectSuspended(true)
+                } else if rexWindowLaunchTask != nil {
+                    rexWindowLaunchTask?.cancel()
+                    rexWindowLaunchTask = nil
+                }
             }
         case .succeeded:
             rexKillReconciliationTasks.removeValue(forKey: event.operation.id)?.cancel()
@@ -17354,7 +17528,10 @@ extension WorkspaceSceneModel {
             scheduleBackendTerminalDiscovery(rerunAfterCurrent: true)
         case .failed:
             rexKillReconciliationTasks.removeValue(forKey: event.operation.id)?.cancel()
-            // Fence lifted; open views stayed attached.
+            if let window = activeRexWindow, window.selection == selection {
+                window.setReconnectSuspended(false)
+            }
+            attemptPendingRestoration()
         }
     }
 }

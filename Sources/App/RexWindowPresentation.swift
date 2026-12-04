@@ -1,4 +1,5 @@
 import AppKit
+@preconcurrency import Combine
 import Foundation
 import GhosthubBackendTerminal
 import GhosthubTerminal
@@ -23,7 +24,7 @@ struct RexWindowRequest: Equatable, Sendable {
 /// pane attached by `herdr-core attach`. The Herdr desktop app owns that
 /// layout, so it stays single-tab and read-only, without a Rex tab strip.
 @MainActor
-final class RexWindowPresentation {
+final class RexWindowPresentation: ObservableObject {
     /// One window entry for a Rex session's tab strip.
     struct WindowTab: Identifiable, Equatable, Sendable {
         let id: String
@@ -36,11 +37,11 @@ final class RexWindowPresentation {
     /// `address` is the desktop tab's `tab:` address.
     let selection: WorkspaceBackendTerminalSelection
     let container: TerminalSplitContainerView
-    private(set) var hasReceivedView = false
+    @Published private(set) var hasReceivedView = false
     private(set) var sessionID: String?
-    private(set) var activeWindowID: String?
-    private(set) var windows: [WindowTab] = []
-    private(set) var tree: TerminalSplitTree?
+    @Published private(set) var activeWindowID: String?
+    @Published private(set) var windows: [WindowTab] = []
+    @Published private(set) var tree: TerminalSplitTree?
     private(set) var paneHandles: [String: BorrowedBackendTerminalHandle] = [:]
     private(set) var paneStatuses: [String: [String: RexProgramStatus]]?
     private(set) var isStopped = false
@@ -81,6 +82,8 @@ final class RexWindowPresentation {
     /// Panes waiting to attach again after a lost connection.
     private var reconnectTasks: [String: Task<Void, Never>] = [:]
     private var reconnectAttempts: [String: Int] = [:]
+    private var isReconnectSuspended = false
+    private var suspendedReconnectPaneIDs: Set<String> = []
     private let waitForReconnect: @MainActor (Int) async throws -> Void
 
     init(
@@ -448,6 +451,45 @@ final class RexWindowPresentation {
         coordinator.requestKeyboardFocus(handle: handle)
     }
 
+    /// Suspends automatic and manual pane reattachments while a cross-window
+    /// session kill fence is active; resumes eligible disconnected panes if
+    /// the kill fails and lifts the fence.
+    func setReconnectSuspended(_ suspended: Bool) {
+        if suspended {
+            guard !isReconnectSuspended else { return }
+            isReconnectSuspended = true
+            for (blockID, task) in reconnectTasks {
+                task.cancel()
+                suspendedReconnectPaneIDs.insert(blockID)
+            }
+            reconnectTasks.removeAll()
+            for (blockID, state) in paneStates {
+                if case .disconnected = state,
+                   let handle = paneHandles[blockID],
+                   coordinator.reconnectsAutomatically(handle) {
+                    suspendedReconnectPaneIDs.insert(blockID)
+                }
+            }
+            render()
+            return
+        }
+        guard isReconnectSuspended else { return }
+        isReconnectSuspended = false
+        let pending = suspendedReconnectPaneIDs
+        suspendedReconnectPaneIDs.removeAll()
+        if !isStopped {
+            for blockID in pending
+                where tree?.paneIDs.contains(blockID) == true {
+                if case .disconnected = paneStates[blockID],
+                   let handle = paneHandles[blockID],
+                   coordinator.reconnectsAutomatically(handle) {
+                    scheduleReconnect(blockID)
+                }
+            }
+        }
+        render()
+    }
+
     /// Closes the view. The panes keep running in Rex.
     func stop() {
         guard !isStopped else { return }
@@ -459,6 +501,7 @@ final class RexWindowPresentation {
         channel.stop()
         reconnectTasks.values.forEach { $0.cancel() }
         reconnectTasks.removeAll()
+        suspendedReconnectPaneIDs.removeAll()
         let handles = Array(paneHandles.values)
         paneHandles.removeAll()
         paneStates.removeAll()
@@ -506,10 +549,16 @@ final class RexWindowPresentation {
             onWindowClosed?()
             return
         }
-        hasReceivedView = true
-        activeWindowID = window.id
+        if !hasReceivedView {
+            hasReceivedView = true
+        }
+        if activeWindowID != window.id {
+            activeWindowID = window.id
+        }
         let previousFocus = focusedPaneID
-        tree = newTree
+        if tree != newTree {
+            tree = newTree
+        }
         viewRevision = view.revision
         paneNames = view.paneNames
         windowLabel = window.label
@@ -520,7 +569,9 @@ final class RexWindowPresentation {
     }
 
     private func showRexSession(_ view: RexControlView) {
-        hasReceivedView = true
+        if !hasReceivedView {
+            hasReceivedView = true
+        }
         sessionLabel = view.sessionLabel
         paneNames = view.paneNames
         paneDirectories = view.paneDirectories
@@ -532,7 +583,7 @@ final class RexWindowPresentation {
         } ?? view.windows.first
         let nextActiveWindowID = activeWindow?.id
 
-        windows = view.windows.map { window in
+        let nextWindows = view.windows.map { window in
             let focusedName = window.focusedBlockID.flatMap { view.paneNames[$0] }
             let title = RexInventory.tabDisplayName(
                 windowLabel: window.label,
@@ -544,6 +595,9 @@ final class RexWindowPresentation {
                 rawLabel: window.label,
                 isActive: window.id == nextActiveWindowID
             )
+        }
+        if windows != nextWindows {
+            windows = nextWindows
         }
 
         let previousFocus = focusedPaneID
@@ -563,16 +617,21 @@ final class RexWindowPresentation {
             reconnectTasks.values.forEach { $0.cancel() }
             reconnectTasks.removeAll()
             reconnectAttempts.removeAll()
+            suspendedReconnectPaneIDs.removeAll()
             for handle in leavingHandles {
                 coordinator.detach(handle.selection)
             }
         }
 
-        activeWindowID = nextActiveWindowID
+        if activeWindowID != nextActiveWindowID {
+            activeWindowID = nextActiveWindowID
+        }
         windowLabel = activeWindow?.label ?? ""
 
         guard let newTree = activeWindow?.tree else {
-            tree = nil
+            if tree != nil {
+                tree = nil
+            }
             // Keep the session view open in its empty state (offering New Rex Window).
             if !windowChanged, !paneHandles.isEmpty {
                 let leavingHandles = Array(paneHandles.values)
@@ -582,6 +641,7 @@ final class RexWindowPresentation {
                 reconnectTasks.values.forEach { $0.cancel() }
                 reconnectTasks.removeAll()
                 reconnectAttempts.removeAll()
+                suspendedReconnectPaneIDs.removeAll()
                 for handle in leavingHandles {
                     coordinator.detach(handle.selection)
                 }
@@ -591,7 +651,9 @@ final class RexWindowPresentation {
             return
         }
 
-        tree = newTree
+        if tree != newTree {
+            tree = newTree
+        }
         reconcileActiveWindowPanes(
             newTree,
             windowChanged: windowChanged,
@@ -618,6 +680,7 @@ final class RexWindowPresentation {
             paneContents[blockID] = nil
             reconnectTasks.removeValue(forKey: blockID)?.cancel()
             reconnectAttempts[blockID] = nil
+            suspendedReconnectPaneIDs.remove(blockID)
         }
         for (_, handle) in removedEntries {
             coordinator.detach(handle.selection)
@@ -663,7 +726,7 @@ final class RexWindowPresentation {
                     pane.overlayMessage = "Reconnecting…"
                 } else {
                     pane.overlayMessage = reason ?? "This pane is no longer attached."
-                    pane.offersReconnect = true
+                    pane.offersReconnect = !isReconnectSuspended
                 }
             }
             return pane
@@ -708,10 +771,15 @@ final class RexWindowPresentation {
         switch state {
         case .connected:
             reconnectAttempts[blockID] = nil
+            suspendedReconnectPaneIDs.remove(blockID)
         case .disconnected:
             paneContents[blockID] = nil
             if coordinator.reconnectsAutomatically(handle) {
-                scheduleReconnect(blockID)
+                if isReconnectSuspended {
+                    suspendedReconnectPaneIDs.insert(blockID)
+                } else {
+                    scheduleReconnect(blockID)
+                }
             }
         default:
             break
@@ -721,6 +789,10 @@ final class RexWindowPresentation {
 
     /// Attaches a pane again after a delay that grows with each attempt.
     private func scheduleReconnect(_ blockID: String) {
+        guard !isReconnectSuspended else {
+            suspendedReconnectPaneIDs.insert(blockID)
+            return
+        }
         let attempt = reconnectAttempts[blockID, default: 0]
         reconnectAttempts[blockID] = attempt + 1
         let waitForReconnect = waitForReconnect
@@ -736,7 +808,7 @@ final class RexWindowPresentation {
     /// pane, so its program and screen are as it left them.
     func reconnectPane(_ blockID: String) {
         reconnectTasks.removeValue(forKey: blockID)?.cancel()
-        guard !isStopped, tree?.paneIDs.contains(blockID) == true,
+        guard !isStopped, !isReconnectSuspended, tree?.paneIDs.contains(blockID) == true,
               let old = paneHandles[blockID]
         else { return }
         paneHandles[blockID] = nil

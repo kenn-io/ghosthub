@@ -45,10 +45,20 @@ final class RexSessionKillCoordinator {
     private var activeOperations: [Key: Operation] = [:]
     private var reconcilingKeys: Set<Key> = []
     private var revisions: [Key: UInt64] = [:]
+    private var lastOutcomes: [Key: Outcome] = [:]
+    private var discoverySequence: UInt64 = 0
     private let eventSubject = PassthroughSubject<Event, Never>()
 
     var events: AnyPublisher<Event, Never> {
         eventSubject.eraseToAnyPublisher()
+    }
+
+    /// Allocates a strictly monotonic observation token shared across all
+    /// scenes so pre-kill and pre-handoff listings from any window compare on
+    /// one clock.
+    func nextDiscoverySequence() -> UInt64 {
+        discoverySequence &+= 1
+        return discoverySequence
     }
 
     func begin(
@@ -69,17 +79,17 @@ final class RexSessionKillCoordinator {
         return operation
     }
 
-    func enterReconciliation(
-        _ operation: Operation,
-        minPollSequence: UInt64
-    ) {
+    @discardableResult
+    func enterReconciliation(_ operation: Operation) -> UInt64 {
         guard var active = activeOperations[operation.key], active.id == operation.id else {
-            return
+            return discoverySequence
         }
+        let minPollSequence = nextDiscoverySequence()
         active.reconciliationMinPollSequence = minPollSequence
         activeOperations[operation.key] = active
         reconcilingKeys.insert(operation.key)
         eventSubject.send(Event(operation: active, phase: .reconciling))
+        return minPollSequence
     }
 
     func finish(_ operation: Operation, outcome: Outcome) {
@@ -88,6 +98,7 @@ final class RexSessionKillCoordinator {
         }
         activeOperations.removeValue(forKey: operation.key)
         reconcilingKeys.remove(operation.key)
+        lastOutcomes[operation.key] = outcome
         eventSubject.send(Event(
             operation: active,
             phase: outcome == .succeeded ? .succeeded : .failed
@@ -102,6 +113,10 @@ final class RexSessionKillCoordinator {
         reconcilingKeys.contains(key)
     }
 
+    func reconcilingOperations() -> [Operation] {
+        reconcilingKeys.compactMap { activeOperations[$0] }
+    }
+
     func reconcilingOperations(forHostID hostID: UUID) -> [Operation] {
         reconcilingKeys.compactMap { key in
             guard key.hostID == hostID else { return nil }
@@ -111,5 +126,9 @@ final class RexSessionKillCoordinator {
 
     func revision(for key: Key) -> UInt64 {
         revisions[key, default: 0]
+    }
+
+    func lastOutcome(for key: Key) -> Outcome? {
+        lastOutcomes[key]
     }
 }

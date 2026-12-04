@@ -18,25 +18,15 @@ struct RexWindowContentView: View {
 
     var body: some View {
         Group {
-            if let presentation, presentation.hasReceivedView {
-                VStack(spacing: 0) {
-                    if presentation.isRexSession {
-                        windowTabStrip(for: presentation)
-                    }
-                    if presentation.hasPaneLayout {
-                        // A new presentation brings a new container; its own
-                        // identity makes SwiftUI show it instead of the old one.
-                        SplitContainer(
-                            container: presentation.container,
-                            defersResize: defersTerminalResize
-                        )
-                        .id(ObjectIdentifier(presentation.container))
-                        .padding(6)
-                        .background(WorkspaceSurfaceColor.chrome(backgroundAppearance))
-                    } else if presentation.isRexSession {
-                        emptySessionView(for: presentation)
-                    }
-                }
+            if let presentation {
+                ObservedPresentationBody(
+                    presentation: presentation,
+                    fallback: fallback,
+                    defersTerminalResize: defersTerminalResize,
+                    backgroundAppearance: backgroundAppearance,
+                    onRequestRenameWindow: { renamingWindowTab = $0 },
+                    onRequestCloseWindow: { closingWindowTab = $0 }
+                )
             } else {
                 fallback
             }
@@ -88,7 +78,7 @@ struct RexWindowContentView: View {
             RenameRexLabelSheet(
                 heading: "Rename Rex window",
                 placeholder: "Window label",
-                currentLabel: tab.title,
+                currentLabel: tab.rawLabel,
                 accessibilityIdentifier: "rename-rex-window-label",
                 onRename: { label in
                     guard let presentation else { throw CancellationError() }
@@ -99,81 +89,115 @@ struct RexWindowContentView: View {
         }
     }
 
-    private func windowTabStrip(for presentation: RexWindowPresentation) -> some View {
-        HStack(spacing: 4) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 4) {
-                    ForEach(presentation.windows) { tab in
-                        Button {
-                            presentation.focusWindow(tab.id)
-                        } label: {
-                            Text(tab.title)
-                                .font(.system(
-                                    size: 12,
-                                    weight: tab.isActive ? .semibold : .regular
-                                ))
-                                .lineLimit(1)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 4)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                        .fill(
-                                            tab.isActive
-                                                ? Color.primary.opacity(0.12)
-                                                : Color.clear
-                                        )
-                                )
-                                .foregroundStyle(tab.isActive ? .primary : .secondary)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("rex-window-tab-\(tab.id)")
-                        .contextMenu {
-                            Button("Rename Window…") {
-                                renamingWindowTab = tab
+    private struct ObservedPresentationBody: View {
+        @ObservedObject var presentation: RexWindowPresentation
+        var fallback: BorrowedSessionView
+        var defersTerminalResize: Bool
+        var backgroundAppearance: TerminalBackgroundAppearance
+        var onRequestRenameWindow: (RexWindowPresentation.WindowTab) -> Void
+        var onRequestCloseWindow: (RexWindowPresentation.WindowTab) -> Void
+
+        var body: some View {
+            if presentation.hasReceivedView {
+                VStack(spacing: 0) {
+                    if presentation.isRexSession {
+                        windowTabStrip
+                    }
+                    if presentation.hasPaneLayout {
+                        // A new presentation brings a new container; its own
+                        // identity makes SwiftUI show it instead of the old one.
+                        SplitContainer(
+                            container: presentation.container,
+                            defersResize: defersTerminalResize
+                        )
+                        .id(ObjectIdentifier(presentation.container))
+                        .padding(6)
+                        .background(WorkspaceSurfaceColor.chrome(backgroundAppearance))
+                    } else if presentation.isRexSession {
+                        emptySessionView
+                    }
+                }
+            } else {
+                fallback
+            }
+        }
+
+        private var windowTabStrip: some View {
+            HStack(spacing: 4) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 4) {
+                        ForEach(presentation.windows) { tab in
+                            Button {
+                                presentation.focusWindow(tab.id)
+                            } label: {
+                                Text(tab.title)
+                                    .font(.system(
+                                        size: 12,
+                                        weight: tab.isActive ? .semibold : .regular
+                                    ))
+                                    .lineLimit(1)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 4)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                            .fill(
+                                                tab.isActive
+                                                    ? Color.primary.opacity(0.12)
+                                                    : Color.clear
+                                            )
+                                    )
+                                    .foregroundStyle(tab.isActive ? .primary : .secondary)
                             }
-                            Button("Close Window…", role: .destructive) {
-                                closingWindowTab = tab
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("rex-window-tab-\(tab.id)")
+                            .contextMenu {
+                                Button("Rename Window…") {
+                                    onRequestRenameWindow(tab)
+                                }
+                                Button("Close Window…", role: .destructive) {
+                                    onRequestCloseWindow(tab)
+                                }
                             }
                         }
                     }
+                    .padding(.horizontal, 6)
                 }
-                .padding(.horizontal, 6)
+                Spacer(minLength: 0)
+                Button {
+                    presentation.newWindow()
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 11, weight: .medium))
+                        .frame(width: 22, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("New Rex Window")
+                .accessibilityLabel("New Rex Window")
+                .accessibilityIdentifier("rex-new-window-tab-button")
+                .padding(.trailing, 6)
             }
-            Spacer(minLength: 0)
-            Button {
-                presentation.newWindow()
-            } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: 11, weight: .medium))
-                    .frame(width: 22, height: 22)
-                    .contentShape(Rectangle())
+            .frame(height: 30)
+            .background(WorkspaceSurfaceColor.chrome(backgroundAppearance))
+            .overlay(alignment: .bottom) {
+                Divider()
             }
-            .buttonStyle(.plain)
-            .help("New Rex Window")
-            .accessibilityLabel("New Rex Window")
-            .accessibilityIdentifier("rex-new-window-tab-button")
-            .padding(.trailing, 6)
         }
-        .frame(height: 30)
-        .background(WorkspaceSurfaceColor.chrome(backgroundAppearance))
-        .overlay(alignment: .bottom) {
-            Divider()
-        }
-    }
 
-    private func emptySessionView(for presentation: RexWindowPresentation) -> some View {
-        VStack(spacing: 12) {
-            Text("No windows")
-                .font(.headline)
-                .foregroundStyle(.secondary)
-            Button("New Rex Window") {
-                presentation.newWindow()
+        private var emptySessionView: some View {
+            VStack(spacing: 12) {
+                Text("No windows")
+                    .font(.headline)
+                    .foregroundStyle(.secondary)
+                Button("New Rex Window") {
+                    presentation.newWindow()
+                }
+                .buttonStyle(.borderedProminent)
+                .accessibilityIdentifier("rex-empty-new-window-button")
             }
-            .buttonStyle(.borderedProminent)
-            .accessibilityIdentifier("rex-empty-new-window-button")
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(WorkspaceSurfaceColor.chrome(backgroundAppearance))
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(WorkspaceSurfaceColor.chrome(backgroundAppearance))
     }
 
     private struct SplitContainer: NSViewRepresentable {
