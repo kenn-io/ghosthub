@@ -1399,6 +1399,18 @@ authority.
 - Opening a database at the current schema version writes nothing, so several
   processes can open it at once. An older pre-release version is reset. A
   newer version is refused and left untouched.
+- **Window frame (the store's first use):** the database is
+  `ghosthub.db` under the state root and opens when the window does. Each move
+  or resize of the normal window saves its frame as a coalesced write. Nothing
+  is saved while the window is maximized or full screen, so the saved frame is
+  the one it returns to. On
+  launch the window opens at the saved frame unless it is smaller than
+  480×320 or has less than 64 pixels on every display, in which case it opens
+  centered at the default size. Closing the last window flushes the store for
+  up to two seconds. If the database cannot be opened, the app runs without
+  saved window state. The desktop decides whether an app may place its
+  window: Wayland never allows it, and some X11 window managers (Openbox, for
+  one) place new windows themselves. Only the size is restored there. Reopening the last session is not built yet.
 - Persisted history is display-only and may hold attach-only descriptors, never
   creation, repair, or kill authority.
 - The Reconciler consumes only published inventory generations from host read

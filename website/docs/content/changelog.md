@@ -37,6 +37,8 @@ Windows packages ship.
 - Command-click a file path or `file:` link in any session to preview it in a
   Ghosthub window. Ghosthub reads the file from the host where the session
   runs, so images and PDFs on remote hosts show without a browser or `scp`.
+  In tmux, relative paths such as `out/plot.png` use the folder of the pane
+  you clicked, including in split windows.
 - The sidebar marks a project or directory whose `.kwt.toml` kwt ignored
   because you haven't trusted it yet. Click the shield to copy the
   `kwt config trust` command to run on that host.
@@ -51,6 +53,11 @@ Windows packages ship.
 
 - **Restore and Continue**, and **Continue interrupted agents after a
   restart**, no longer restart a Claude Code turn you stopped with Esc.
+- T3 Code discovery reads the local runtime file directly without spawning a
+  login shell, uses non-login SSH probes with a 5-minute cooldown for remote
+  hosts that do not run T3 Code, opens the T3 Thread Finder popover cleanly
+  below the sidebar button, and keeps the T3 Appearance controls aligned inside
+  Settings.
 - Command-click now opens links when the program in the terminal doesn't track
   the mouse, such as a tmux session with its `mouse` option off. Before, it
   worked only while a program reported mouse events.
@@ -744,6 +751,9 @@ from source; not yet packaged as public releases).
   Continue** tells agents that were mid-turn to pick up where they stopped, and
   **Continue interrupted agents after a restart** in **Settings → Agents** does
   that for every restore. A session you kill on purpose is not offered again.
+- The window reopens at the size you left it, and in the same place where
+  your desktop lets an app position its window. If that spot is no longer on
+  any display, it opens centered at the default size.
 - Split panes right (`Ctrl+Shift+D`) or down (`Ctrl+Shift+E`) in active tmux,
   Herdr TUI, and Rex sessions in the Rust app—locally, in WSL, and over
   SSH—from the keyboard or Command Palette, with customizable bindings in

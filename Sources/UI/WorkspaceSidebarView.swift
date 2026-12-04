@@ -1076,7 +1076,7 @@ struct WorkspaceSidebarView: View {
                 .accessibilityLabel("Find T3 Thread")
                 .popover(
                     isPresented: $isT3ThreadFinderPresented,
-                    arrowEdge: .trailing
+                    arrowEdge: .bottom
                 ) {
                     T3ThreadFinderPopover(
                         catalogs: t3FinderCatalogs,

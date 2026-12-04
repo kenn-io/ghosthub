@@ -761,9 +761,13 @@ None of those paths runs `kill-session`.
   the bytes with a per-request marker, and writes them into a private copy
   under `StateHome/previews/`. `TerminalFilePreviewPresenter` shows the copy in
   a `QLPreviewView` window and deletes it on close. Relative paths use the
-  bound tmux client's pane folder, checked on the host against the client's
-  server and session and allowed only in single-pane windows; other backends
-  require absolute paths. Surfaces without a handler, such as the log viewer,
+  folder of the tmux pane under the click, checked on the host against the
+  bound client's server and session. The surface reports where the clicked
+  link starts on screen (the word under the mouse, which stops at tmux's `│`
+  border), and the host maps that cell to a pane in the client's current
+  window. A zoomed window uses its visible pane; a window larger than the
+  client, or a click from a grid the client's size does not match, is refused.
+  Other backends require absolute paths. Surfaces without a handler, such as the log viewer,
   open local files directly.
 - **Pane splits (`Cmd-D` / `Cmd-Shift-D` and File menu):** on POSIX tmux 3.4+,
   each surface publishes its TTY under a unique token so Ghosthub binds the

@@ -1,4 +1,5 @@
 import Foundation
+import GhosthubTerminal
 import GhosthubTerminalSupport
 import GhosthubTmux
 import GhosthubTransport
@@ -8,8 +9,9 @@ enum TerminalPreviewWorkingDirectory: Equatable, Sendable {
     /// The session cannot say which directory a relative path meant.
     case unavailable
     case path(String)
-    /// The current directory of an attached tmux client's only pane,
-    /// checked against the client's server and session when the read runs.
+    /// The current directory of the clicked pane in an attached tmux
+    /// client's window, checked against the client's server and session
+    /// when the read runs.
     case tmuxClient(TmuxPreviewClient)
 }
 
@@ -30,6 +32,9 @@ struct TerminalPreviewSource: Sendable {
     var hostName: String
     var connectionArguments: [String]
     var workingDirectory: TerminalPreviewWorkingDirectory
+    /// Where the clicked link starts on screen. In a tmux window with
+    /// several panes it picks the pane whose folder a relative path uses.
+    var clickedCell: TerminalGridPoint?
     /// Acquires the download's own lease on the session's route, so closing
     /// the session view cannot end a transfer that is still running.
     var connect: Connect?
@@ -108,8 +113,7 @@ struct TerminalFilePreviewFailure: Error, Equatable, LocalizedError, Sendable {
         case .needsAbsolutePath:
             "Ghosthub cannot tell which folder \(path) is in. Use its full path."
         case .severalPanes:
-            "This tmux window has several panes, so Ghosthub cannot tell which "
-                + "folder \(path) is in. Use its full path."
+            "Ghosthub cannot tell which tmux pane \(path) came from. Use its full path."
         case .sessionChanged:
             "The tmux session changed before Ghosthub could read \(path)."
         case .unsupportedHost:
@@ -185,6 +189,7 @@ struct TerminalFilePreviewFetcher: Sendable {
         guard let script = Self.script(
             for: target,
             workingDirectory: source.workingDirectory,
+            cell: source.clickedCell,
             marker: marker,
             limit: maximumFileBytes
         ) else {
@@ -258,11 +263,56 @@ struct TerminalFilePreviewFetcher: Sendable {
         }
     }
 
+    /// Script lines that set `ghosthub_base` to the folder of the tmux pane
+    /// under the clicked cell, or exit 82 when the pane is uncertain. They
+    /// run after the client probe has read the client's window and size.
+    static func paneAtCell(_ cell: TerminalGridPoint?, tmux: [String]) -> String {
+        guard let cell else { return "exit 82" }
+        let panes = (tmux + [
+            "list-panes", "-t", "$GHOSTHUB_WINDOW", "-F",
+            "#{pane_left}\t#{pane_top}\t#{pane_right}\t#{pane_bottom}\t#{pane_current_path}",
+        ]).map(shellQuotedCommandArgument).joined(separator: " ")
+            .replacingOccurrences(of: "'$GHOSTHUB_WINDOW'", with: "\"$ghosthub_window\"")
+        // The terminal grid must be this client's whole screen. A window
+        // larger than the client scrolls inside it, so cells do not map.
+        return """
+          [ "$ghosthub_client_width" = \(cell.columns) ] || exit 82
+          [ "$ghosthub_client_height" = \(cell.rows) ] || exit 82
+          case "$ghosthub_status" in
+            off) ghosthub_status_lines=0 ;;
+            on) ghosthub_status_lines=1 ;;
+            [2-5]) ghosthub_status_lines=$ghosthub_status ;;
+            *) exit 82 ;;
+          esac
+          [ "$ghosthub_window_width" -le "$ghosthub_client_width" ] || exit 82
+          [ "$ghosthub_window_height" -le $((ghosthub_client_height - ghosthub_status_lines)) ] \\
+            || exit 82
+          ghosthub_row=\(cell.row)
+          if [ "$ghosthub_status_position" = top ]; then
+            ghosthub_row=$((ghosthub_row - ghosthub_status_lines))
+          fi
+          ghosthub_layout=$(\(panes) 2>/dev/null) || exit 81
+          ghosthub_base=
+          while IFS="$ghosthub_tab" read -r ghosthub_left ghosthub_top ghosthub_right \\
+          ghosthub_bottom ghosthub_pane_path; do
+            if [ \(cell.column) -ge "$ghosthub_left" ] && [ \(cell.column) -le "$ghosthub_right" ] \\
+              && [ "$ghosthub_row" -ge "$ghosthub_top" ] && [ "$ghosthub_row" -le "$ghosthub_bottom" ]; then
+              ghosthub_base=$ghosthub_pane_path
+              break
+            fi
+          done <<GHOSTHUB_LAYOUT
+        $ghosthub_layout
+        GHOSTHUB_LAYOUT
+          [ -n "$ghosthub_base" ] || exit 82
+        """
+    }
+
     /// A POSIX `sh` script that reads, but never writes, on the target. Every
     /// path is passed as one quoted word.
     static func script(
         for target: TerminalFileTarget,
         workingDirectory: TerminalPreviewWorkingDirectory,
+        cell: TerminalGridPoint? = nil,
         marker: String,
         limit: Int
     ) -> String? {
@@ -303,13 +353,22 @@ struct TerminalFilePreviewFetcher: Sendable {
                 // reads the most recently used session.
                 let probe = (tmux + [
                     "list-clients", "-F",
-                    "#{client_tty}\t#{pid}\t#{session_id}\t#{window_panes}\t#{pane_current_path}",
+                    [
+                        "#{client_tty}", "#{pid}", "#{session_id}", "#{window_id}",
+                        "#{window_panes}", "#{window_zoomed_flag}",
+                        "#{client_width}", "#{client_height}",
+                        "#{window_width}", "#{window_height}",
+                        "#{status}", "#{status-position}", "#{pane_current_path}",
+                    ].joined(separator: "\t"),
                 ]).map(shellQuotedCommandArgument).joined(separator: " ")
                 lines.append("""
                 ghosthub_probe=$(\(probe) 2>/dev/null) || exit 81
                 ghosthub_tab=$(printf '\\t')
                 ghosthub_found=0
-                while IFS="$ghosthub_tab" read -r ghosthub_tty ghosthub_pid ghosthub_session ghosthub_panes ghosthub_base; do
+                while IFS="$ghosthub_tab" read -r ghosthub_tty ghosthub_pid ghosthub_session \
+                ghosthub_window ghosthub_panes ghosthub_zoomed ghosthub_client_width \
+                ghosthub_client_height ghosthub_window_width ghosthub_window_height \
+                ghosthub_status ghosthub_status_position ghosthub_base; do
                   if [ "$ghosthub_tty" = \(shellQuotedCommandArgument(client.clientTTY)) ]; then
                     ghosthub_found=1
                     break
@@ -320,7 +379,13 @@ struct TerminalFilePreviewFetcher: Sendable {
                 [ "$ghosthub_found" = 1 ] || exit 81
                 [ "$ghosthub_pid" = \(shellQuotedCommandArgument(client.serverPID)) ] || exit 81
                 [ "$ghosthub_session" = \(shellQuotedCommandArgument(client.sessionID)) ] || exit 81
-                [ "$ghosthub_panes" = 1 ] || exit 82
+                """)
+                // A zoomed window shows only its active pane, whose folder
+                // the probe already read.
+                lines.append("""
+                if [ "$ghosthub_panes" != 1 ] && [ "$ghosthub_zoomed" != 1 ]; then
+                \(Self.paneAtCell(cell, tmux: tmux))
+                fi
                 case "$ghosthub_base" in /*) ;; *) exit 81 ;; esac
                 """)
             }

@@ -379,9 +379,10 @@ window that reads the file from the host where the session runs, so you can see
 an image or PDF on a remote host without a browser or `scp`.
 
 - Paths like `~/plots/a.png` and `/srv/out/report.pdf` work in every session.
-  `notes.txt:12:3` opens `notes.txt`.
-- A relative path such as `out/plot.png` works in a tmux window with one pane,
-  where Ghosthub reads that pane's folder. In split tmux windows and in Herdr,
+  `logs/app.log:12:3` opens `logs/app.log`. A bare name such as `notes.txt` is
+  not a link; write `./notes.txt`.
+- A relative path such as `out/plot.png` works in tmux sessions, including
+  split windows: Ghosthub reads the folder of the pane you clicked. In Herdr,
   Zellij, and Rex sessions, use the full path.
 - A `file://name/path` link opens only when `name` is the session's host.
 - Previews show files up to 100 MB. The window shows why when a file is

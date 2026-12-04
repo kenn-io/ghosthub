@@ -12,6 +12,7 @@ mod rex_window;
 mod session_rename;
 mod sidebar;
 mod terminal_links;
+mod window_frame;
 mod worktrees_settings;
 use sidebar::menus::SidebarMenu;
 
@@ -1947,6 +1948,11 @@ impl RootView {
 
         cx.observe_window_bounds(window, |view, window, cx| {
             view.resize_for_window(window);
+            if let Some(frame) =
+                window_frame::frame_to_save(window.window_bounds(), window.is_fullscreen())
+            {
+                view.workspace.record_window_frame(frame);
+            }
             cx.notify();
         })
         .detach();
@@ -10548,7 +10554,16 @@ pub fn run(status: PortStatus, workspace: Workspace) {
     Application::new().run(move |cx: &mut App| {
         #[cfg(target_os = "linux")]
         load_linux_fonts(cx.text_system());
-        let bounds = Bounds::centered(None, size(px(1100.0), px(720.0)), cx);
+        let displays: Vec<_> = cx
+            .displays()
+            .iter()
+            .map(|display| display.bounds())
+            .collect();
+        let bounds = window_frame::initial_bounds(
+            workspace.saved_window_frame(),
+            &displays,
+            Bounds::centered(None, size(px(1100.0), px(720.0)), cx),
+        );
 
         cx.open_window(
             WindowOptions {

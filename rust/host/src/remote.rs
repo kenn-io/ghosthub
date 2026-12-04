@@ -2575,8 +2575,14 @@ mod tests {
 
     fn exited_lease() -> SshLease {
         let lease = controller_lease(true);
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while lease.ensure_live().is_ok() && Instant::now() < deadline {
+        // A loaded Windows runner can take several seconds to finish a
+        // PowerShell process that has already written its reply.
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while lease.ensure_live().is_ok() {
+            assert!(
+                Instant::now() < deadline,
+                "the test controller did not exit"
+            );
             thread::sleep(Duration::from_millis(10));
         }
         lease

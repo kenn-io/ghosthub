@@ -376,6 +376,13 @@ screenshot-worktree-flags:
 	@GHOSTHUB_WORKTREE_FLAG_SCREENSHOT_DIR="$(SCREENSHOT_DIR)" \
 		sh tools/run_swift_tests.sh $(SWIFT) test --filter WorktreeFlagViewTests
 
+.PHONY: screenshot-t3
+screenshot-t3:
+	@test -n "$(SCREENSHOT_DIR)" || { printf 'Set SCREENSHOT_DIR to an output directory.\n' >&2; exit 2; }
+	@mkdir -p "$(SCREENSHOT_DIR)"
+	@GHOSTHUB_T3_SCREENSHOT_DIR="$(SCREENSHOT_DIR)" \
+		sh tools/run_swift_tests.sh $(SWIFT) test --filter T3CodeScreenshotTests
+
 # Essential workflow smoke for kwt inventory and ordinary tmux attachment.
 test-essential-workflows: test-kwt-contract
 	@set -euo pipefail; \

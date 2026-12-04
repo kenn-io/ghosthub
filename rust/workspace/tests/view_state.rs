@@ -456,3 +456,62 @@ fn font_zoom_stops_at_the_supported_point_sizes() {
         assert_eq!(workspace.snapshot().appearance().font_size(), expected);
     }
 }
+
+#[test]
+fn the_window_frame_is_saved_for_the_next_launch() {
+    use workspace::WindowFrame;
+    let (root, roots, workspace) = settings_fixture();
+    assert_eq!(workspace.saved_window_frame(), None);
+
+    // Only the last frame of a drag matters.
+    for width in [900, 1000, 1280] {
+        workspace.record_window_frame(WindowFrame {
+            x: 40,
+            y: -12,
+            width,
+            height: 800,
+        });
+    }
+    // Closing the last window writes what is queued.
+    workspace.close();
+
+    let config = ApplicationConfig::load(&roots).unwrap();
+    let relaunched = Workspace::application_with_remote_hosts(
+        TerminalAppearance::default(),
+        None,
+        Vec::new(),
+        config,
+        roots,
+        None,
+        None,
+        Vec::new(),
+    );
+    assert_eq!(
+        relaunched.saved_window_frame(),
+        Some(WindowFrame {
+            x: 40,
+            y: -12,
+            width: 1280,
+            height: 800,
+        })
+    );
+    relaunched.close();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_workspace_without_a_state_root_saves_no_window_frame() {
+    use workspace::WindowFrame;
+    let workspace = Workspace::preview(WorkspaceSnapshot::ready(
+        Appearance::default(),
+        "Ubuntu",
+        Vec::new(),
+    ));
+    workspace.record_window_frame(WindowFrame {
+        x: 0,
+        y: 0,
+        width: 1100,
+        height: 720,
+    });
+    assert_eq!(workspace.saved_window_frame(), None);
+}

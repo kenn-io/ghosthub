@@ -1,4 +1,5 @@
 import Foundation
+import GhosthubTerminal
 import GhosthubTerminalSupport
 import GhosthubTestSupport
 import GhosthubTmux
@@ -64,19 +65,22 @@ private final class FetchFixture {
         _ target: TerminalFileTarget,
         workingDirectory: TerminalPreviewWorkingDirectory = .unavailable,
         host: CommandHost = .local,
+        clickedCell: TerminalGridPoint? = nil,
         fetcher: TerminalFilePreviewFetcher? = nil
     ) async throws
         -> (Result<TerminalFilePreviewFetcher.Fetched, TerminalFilePreviewFailure>, Data) {
         FileManager.default.createFile(atPath: output.path, contents: nil)
         let handle = try FileHandle(forWritingTo: output)
+        var source = TerminalPreviewSource(
+            host: host,
+            hostName: "host-a",
+            connectionArguments: [],
+            workingDirectory: workingDirectory
+        )
+        source.clickedCell = clickedCell
         let result = await (fetcher ?? self.fetcher()).fetch(
             target,
-            from: TerminalPreviewSource(
-                host: host,
-                hostName: "host-a",
-                connectionArguments: [],
-                workingDirectory: workingDirectory
-            ),
+            from: source,
             into: handle
         )
         try handle.close()
@@ -110,7 +114,7 @@ private final class FetchFixture {
         let script = try write(
             "bin/tmux",
             Data(("#!/bin/sh\n" + guardLine
-                    + "printf '/dev/ttys009\\t4242\\t%s\\t%s\\t%s\\n' "
+                    + "printf '/dev/ttys009\\t4242\\t%s\\t@1\\t%s\\t0\\t80\\t24\\t80\\t23\\ton\\tbottom\\t%s\\n' "
                     + "'\(session)' '\(panes)' '\(path)'\n")
                 .utf8)
         )
@@ -119,6 +123,114 @@ private final class FetchFixture {
             ofItemAtPath: script.path
         )
         return script.path
+    }
+}
+
+/// A real tmux window split top and bottom, each pane in its own folder
+/// holding a `plot.txt` that names the pane, with one attached client.
+private final class TmuxSplitFixture {
+    let fixture: FetchFixture
+    let client: TmuxPreviewClient
+    /// Each pane's first row in window coordinates, top pane first.
+    let paneTops: [Int]
+    private let tmuxPath: String
+    private let server: TestTmuxServer
+    private let attached: TestTmuxClient
+    private let columns: Int
+    private let rows: Int
+    private let statusAtTop: Bool
+
+    init?(statusPosition: String) async throws {
+        guard case let .success(tmuxPath) = TmuxBinaryResolver().resolveTmuxPath() else {
+            return nil
+        }
+        let fixture = try FetchFixture()
+        let folders = try (0 ..< 2).map { index in
+            try fixture.write("pane\(index)/plot.txt", Data("pane \(index)".utf8))
+                .deletingLastPathComponent().path
+        }
+        let server = try TestTmuxServer(tmuxPath: tmuxPath, socket: .runOwned(purpose: "split"))
+        try server.createSession(
+            "work",
+            command: "cd \(shellQuotedCommandArgument(folders[0])) && exec sleep 600"
+        )
+        let socket = server.socketName
+        func run(_ arguments: [String]) -> AccountCommandOutput {
+            AccountCommandRunner.runProcess(
+                executable: tmuxPath,
+                arguments: ["-L", socket] + arguments,
+                timeout: 5
+            )
+        }
+        #expect(run(["split-window", "-v", "-t", "=work:", "-c", folders[1], "exec sleep 600"])
+            .status == 0)
+        #expect(run(["set-option", "-t", "=work:", "status-position", statusPosition]).status == 0)
+        let attached = try TestTmuxClient(
+            tmuxPath: tmuxPath,
+            socketName: socket,
+            sessionName: "work",
+            clientToken: UUID().uuidString.lowercased()
+        )
+        let tty = try await attached.publishedTTY()
+        // The TTY is published before the client attaches and resizes the window.
+        var fields: [Substring] = []
+        for _ in 0 ..< 200 where fields.isEmpty {
+            fields = run([
+                "list-clients", "-F",
+                "#{client_tty}\t#{client_width}\t#{client_height}\t#{pid}\t#{session_id}",
+            ]).stdout.split(whereSeparator: \.isNewline)
+                .map { $0.split(separator: "\t") }
+                .first { $0.first.map(String.init) == tty } ?? []
+            if fields.isEmpty {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+        }
+        let attachedFields = try #require(fields.count == 5 ? fields : nil)
+        let columns = try #require(Int(attachedFields[1]))
+        let rows = try #require(Int(attachedFields[2]))
+        let client = TmuxPreviewClient(
+            tmuxPath: tmuxPath,
+            socketName: socket,
+            clientTTY: tty,
+            serverPID: String(attachedFields[3]),
+            sessionID: String(attachedFields[4])
+        )
+        let paneTops = run(["list-panes", "-t", "=work:", "-F", "#{pane_top}"]).stdout
+            .split(whereSeparator: \.isNewline).compactMap { Int($0) }.sorted()
+        #expect(paneTops.count == 2)
+        self.fixture = fixture
+        self.client = client
+        self.paneTops = paneTops
+        self.tmuxPath = tmuxPath
+        self.server = server
+        self.attached = attached
+        self.columns = columns
+        self.rows = rows
+        statusAtTop = statusPosition == "top"
+    }
+
+    /// The screen cell showing a window cell, as the terminal showing this
+    /// client would report it.
+    func cell(column: Int, windowRow: Int) -> TerminalGridPoint {
+        TerminalGridPoint(
+            column: column,
+            row: windowRow + (statusAtTop ? 1 : 0),
+            columns: columns,
+            rows: rows
+        )
+    }
+
+    func tmux(_ arguments: [String]) -> AccountCommandOutput {
+        AccountCommandRunner.runProcess(
+            executable: tmuxPath,
+            arguments: ["-L", server.socketName] + arguments,
+            timeout: 5
+        )
+    }
+
+    func stop() {
+        attached.stop()
+        server.stop()
     }
 }
 
@@ -293,6 +405,60 @@ struct TerminalFilePreviewFetcherTests {
         )
 
         #expect(result.failureReason == .sessionChanged)
+    }
+
+    @Test(
+        "reads the folder of the clicked pane in a split tmux window",
+        arguments: ["bottom", "top"]
+    )
+    func tmuxSplitPanes(statusPosition: String) async throws {
+        guard let split = try await TmuxSplitFixture(statusPosition: statusPosition) else { return }
+        defer { split.stop() }
+
+        // The top pane's last row sits just above the border, so a status
+        // line the mapping missed would land on the border instead.
+        let windowRows = [split.paneTops[1] - 2, split.paneTops[1]]
+        for (index, windowRow) in windowRows.enumerated() {
+            let cell = split.cell(column: 3, windowRow: windowRow)
+            let (result, data) = try await split.fixture.fetch(
+                target(.workingDirectory, ["plot.txt"]),
+                workingDirectory: .tmuxClient(split.client),
+                clickedCell: cell
+            )
+            #expect(throws: Never.self) { try result.get() }
+            #expect(data == Data("pane \(index)".utf8))
+        }
+    }
+
+    @Test("a zoomed tmux window reads its visible pane")
+    func tmuxZoomedPane() async throws {
+        guard let split = try await TmuxSplitFixture(statusPosition: "bottom") else { return }
+        defer { split.stop() }
+        #expect(split.tmux(["resize-pane", "-Z", "-t", "=work:.0"]).status == 0)
+
+        let (result, data) = try await split.fixture.fetch(
+            target(.workingDirectory, ["plot.txt"]),
+            workingDirectory: .tmuxClient(split.client)
+        )
+
+        #expect(throws: Never.self) { try result.get() }
+        #expect(data == Data("pane 0".utf8))
+    }
+
+    @Test("refuses a split pane when the click came from a different screen size")
+    func tmuxSplitSizeMismatch() async throws {
+        guard let split = try await TmuxSplitFixture(statusPosition: "bottom") else { return }
+        defer { split.stop() }
+        var cell = split.cell(column: 3, windowRow: split.paneTops[1])
+        cell.columns += 1
+
+        let (result, _) = try await split.fixture.fetch(
+            target(.workingDirectory, ["plot.txt"]),
+            workingDirectory: .tmuxClient(split.client),
+            clickedCell: cell
+        )
+
+        #expect(result.failureReason == .severalPanes)
     }
 
     @Test("reads the clicked client's folder after another session was used")

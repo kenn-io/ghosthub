@@ -939,7 +939,7 @@ public struct SettingsView: View {
                         }
                         .pickerStyle(.segmented)
                         .labelsHidden()
-                        .frame(width: 240)
+                        .fixedSize()
                     }
 
                     settingRow("Interface font size") {
@@ -982,7 +982,7 @@ public struct SettingsView: View {
                         }
                         .pickerStyle(.segmented)
                         .labelsHidden()
-                        .frame(width: 200)
+                        .fixedSize()
                     }
 
                     settingRow("Diff colors") {
@@ -993,7 +993,7 @@ public struct SettingsView: View {
                         }
                         .pickerStyle(.segmented)
                         .labelsHidden()
-                        .frame(width: 220)
+                        .fixedSize()
                     }
 
                     Toggle(

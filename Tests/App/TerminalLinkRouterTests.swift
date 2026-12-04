@@ -10,12 +10,16 @@ import Testing
 private final class RouterRecorder {
     var opened: [URL] = []
     var previews: [TerminalFileTarget] = []
+    var previewCells: [TerminalGridPoint?] = []
     var refusals = 0
 
     func router() -> TerminalLinkRouter {
         TerminalLinkRouter(
             openExternally: { self.opened.append($0) },
-            preview: { target, _ in self.previews.append(target) },
+            preview: { target, source in
+                self.previews.append(target)
+                self.previewCells.append(source.clickedCell)
+            },
             refuse: { self.refusals += 1 }
         )
     }
@@ -67,6 +71,19 @@ struct TerminalLinkRouterTests {
             candidates: ["/srv/out/plot.png"]
         )])
         #expect(recorder.opened.isEmpty)
+    }
+
+    @Test("a preview knows where on screen the link was clicked")
+    func previewCarriesClickedCell() {
+        let recorder = RouterRecorder()
+        let cell = TerminalGridPoint(column: 4, row: 17, columns: 80, rows: 24)
+
+        recorder.router().route(
+            .init(text: "out/plot.png", kind: .unknown, cell: cell),
+            from: source(posixHost)
+        )
+
+        #expect(recorder.previewCells == [cell])
     }
 
     @Test("remote sessions cannot open other schemes on this Mac")

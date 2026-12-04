@@ -17863,6 +17863,9 @@ extension WorkspaceSceneModel {
         }
         let discovery = t3CodeDiscovery
         t3CodeDiscoveryTask = Task { [weak self] in
+            if restarting {
+                await T3CodeHostEndpointManager.shared.clearUnavailableCooldowns()
+            }
             await withTaskGroup(of: (UUID, T3CodeDiscoveryResult).self) { group in
                 for (hostID, host) in targets {
                     let hostKey = hostKeysByID[hostID] ?? hostID.uuidString
