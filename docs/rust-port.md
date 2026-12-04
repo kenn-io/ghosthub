@@ -1369,12 +1369,32 @@ authority.
 
 ### Store and reconciliation
 
-- SQLite runs in WAL mode with a single writer task reading from a bounded
-  non-lossy `mpsc` queue. No database transaction or connection guard crosses
-  an `await` point, and UI submission never blocks on queue space or disk.
+- SQLite runs in WAL mode with one writer thread (`ghosthub-store`). No
+  database transaction or connection crosses an `await` point, and UI
+  submission never waits on queue space or disk.
 - High-frequency writes (geometry, selection, presentation history, last-viewed
-  timestamps) coalesce by stable key. Durable writes use async acknowledgement
-  off the GPUI thread, with a bounded flush on shutdown.
+  timestamps) coalesce by stable key in a bounded map; when it is full, the
+  oldest key is dropped. Durable writes wait off the GPUI thread for a slot in
+  a bounded queue and get an acknowledgement when their transaction commits.
+- Producers and the writer share one lock. The writer takes its next write,
+  and records it as in progress, in one step, so writes commit in submission
+  order across both kinds and shutdown can count what is unfinished.
+- An acknowledged write is committed to the write-ahead log with
+  `synchronous = NORMAL`, as on macOS. It survives an app crash; a power loss
+  can lose it until the next checkpoint.
+- `shutdown(timeout)` stops accepting writes, wakes producers waiting for a
+  slot, and flushes until the deadline. Its report lists every accepted write
+  not known to be committed: failed in the database, still queued or in
+  progress at the deadline, or lost with a writer that stopped early. A write
+  the writer had taken but not started is not started after the deadline. One
+  already inside its transaction may still commit after shutdown returns.
+- A failed write is not retried. A durable write's handle carries the error,
+  and `metrics()` counts lost writes of both kinds.
+- Reads open a read-only connection and do disk I/O; they belong off the GPUI
+  thread.
+- Opening a database at the current schema version writes nothing, so several
+  processes can open it at once. An older pre-release version is reset. A
+  newer version is refused and left untouched.
 - Persisted history is display-only and may hold attach-only descriptors, never
   creation, repair, or kill authority.
 - The Reconciler consumes only published inventory generations from host read

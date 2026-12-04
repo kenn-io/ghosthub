@@ -2,12 +2,13 @@
 
 use std::path::Path;
 
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 
 use crate::StoreError;
 
 /// Current pre-release `SQLite` schema version. Pre-1.0 databases with a smaller
-/// `user_version` are reset cleanly rather than migrated.
+/// `user_version` are reset cleanly rather than migrated. A database with a
+/// larger one belongs to a newer build and is refused untouched.
 pub const PRE_RELEASE_SCHEMA_VERSION: i32 = 1;
 
 const MANAGED_TABLES: &[&str] = &[
@@ -58,6 +59,11 @@ pub(crate) fn open_reader_connection(path: &Path) -> Result<Connection, StoreErr
 }
 
 fn configure_wal_connection(connection: &Connection) -> Result<(), StoreError> {
+    // First, so every later statement waits for another opener instead of
+    // failing while that one holds the database.
+    connection
+        .pragma_update(None, "busy_timeout", 5000_i64)
+        .map_err(|error| StoreError::Database(format!("set busy_timeout: {error}")))?;
     let mode: String = connection
         .query_row("PRAGMA journal_mode = WAL;", [], |row| row.get(0))
         .map_err(|error| StoreError::Database(format!("enable WAL journal mode: {error}")))?;
@@ -69,17 +75,49 @@ fn configure_wal_connection(connection: &Connection) -> Result<(), StoreError> {
     connection
         .execute_batch(
             "PRAGMA synchronous = NORMAL;\
-             PRAGMA foreign_keys = ON;\
-             PRAGMA busy_timeout = 5000;",
+             PRAGMA foreign_keys = ON;",
         )
         .map_err(|error| StoreError::Database(format!("configure SQLite pragmas: {error}")))?;
     Ok(())
 }
 
+fn schema_version(connection: &Connection) -> Result<i32, StoreError> {
+    connection
+        .query_row("PRAGMA user_version;", [], |row| row.get(0))
+        .map_err(|error| StoreError::Database(format!("read user_version: {error}")))
+}
+
+/// Refuse a database a newer build wrote. Opening it here would lower its
+/// version, and that build would then reset its own tables as obsolete.
+fn require_supported_version(version: i32) -> Result<(), StoreError> {
+    if version > PRE_RELEASE_SCHEMA_VERSION {
+        return Err(StoreError::Database(format!(
+            "store schema version {version} is newer than this build supports \
+             ({PRE_RELEASE_SCHEMA_VERSION})"
+        )));
+    }
+    Ok(())
+}
+
 fn bootstrap_schema(connection: &mut Connection) -> Result<(), StoreError> {
+    // A current database needs no write, so any number of processes can open
+    // it at once.
+    let version = schema_version(connection)?;
+    require_supported_version(version)?;
+    if version == PRE_RELEASE_SCHEMA_VERSION {
+        return Ok(());
+    }
+
+    // Take the write lock before looking again: another opener may have
+    // bootstrapped the database while this one waited.
     let tx = connection
-        .transaction()
+        .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|error| StoreError::Database(format!("begin schema bootstrap: {error}")))?;
+    let existing_version = schema_version(&tx)?;
+    require_supported_version(existing_version)?;
+    if existing_version == PRE_RELEASE_SCHEMA_VERSION {
+        return Ok(());
+    }
 
     let existing_tables: i64 = tx
         .query_row(
@@ -88,11 +126,8 @@ fn bootstrap_schema(connection: &mut Connection) -> Result<(), StoreError> {
             |row| row.get(0),
         )
         .map_err(|error| StoreError::Database(format!("inspect sqlite_master: {error}")))?;
-    let existing_version: i32 = tx
-        .query_row("PRAGMA user_version;", [], |row| row.get(0))
-        .map_err(|error| StoreError::Database(format!("read user_version: {error}")))?;
 
-    if existing_tables > 0 && existing_version < PRE_RELEASE_SCHEMA_VERSION {
+    if existing_tables > 0 {
         for table in MANAGED_TABLES {
             tx.execute(&format!("DROP TABLE IF EXISTS {table}"), [])
                 .map_err(|error| {
@@ -127,8 +162,8 @@ fn bootstrap_schema(connection: &mut Connection) -> Result<(), StoreError> {
         CREATE TABLE IF NOT EXISTS presentation_history (
             host_id TEXT NOT NULL,
             scoped_key TEXT NOT NULL,
-            display_name TEXT NOT NULL,
-            backend TEXT NOT NULL,
+            display_name TEXT,
+            backend TEXT,
             last_viewed_at_ms INTEGER NOT NULL,
             PRIMARY KEY (host_id, scoped_key)
         );

@@ -1,14 +1,14 @@
 //! Single-writer `SQLite` persistence engine with latest-value coalescing for
 //! high-frequency UI state and bounded MPSC backpressure for durable writes.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, OptionalExtension, params};
-use tokio::sync::{Notify, mpsc, oneshot};
+use tokio::sync::{Semaphore, TryAcquireError, oneshot};
 
 use crate::records::{
     CoalesceKey, CoalescedWrite, DurableRecord, DurableWrite, DurableWriteId, PersistedBackend,
@@ -127,20 +127,35 @@ pub struct StoreMetrics {
     pub evicted_coalesced_keys: u64,
     pub committed_coalesced_writes: u64,
     pub committed_durable_writes: u64,
+    /// Accepted coalesced writes that failed in the database or were
+    /// abandoned at shutdown.
+    pub lost_coalesced_writes: u64,
+    /// Accepted durable writes that failed in the database or were abandoned
+    /// at shutdown. Each one's handle carries its error.
+    pub lost_durable_writes: u64,
 }
 
 /// Outcome of bounded shutdown flushing.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ShutdownReport {
-    /// True when the writer drained every queued write before the deadline.
+    /// True when the writer stopped before the deadline and every write the
+    /// store accepted is committed.
     pub completed_before_deadline: bool,
-    /// Durable writes that were still uncommitted when the shutdown deadline expired.
+    /// Accepted durable writes that are not known to be committed: failed in
+    /// the database, still queued or in progress at the deadline, or lost
+    /// with a writer that stopped early.
     pub uncommitted_durable_writes: Vec<DurableWriteId>,
-    /// Low-value coalesced keys left uncommitted when the shutdown deadline expired.
+    /// Accepted coalesced writes, counted by key, that are not known to be
+    /// committed for the same reasons.
     pub dropped_coalesced_keys: usize,
 }
 
 /// Asynchronous acknowledgement handle for a durable write.
+///
+/// `Ok` means the write's transaction committed to the write-ahead log, which
+/// uses `synchronous = NORMAL` as the macOS app's store does. It survives the
+/// app crashing. After a power loss or an operating system crash it can be
+/// missing until the next checkpoint has synced it.
 pub struct DurableWriteHandle {
     id: DurableWriteId,
     ack_rx: oneshot::Receiver<Result<(), StoreError>>,
@@ -186,13 +201,6 @@ impl DurableWriteHandle {
             Err(oneshot::error::TryRecvError::Closed) => Err(StoreError::Closed),
         }
     }
-}
-
-struct DurableEnvelope {
-    id: DurableWriteId,
-    seq: u64,
-    write: DurableWrite,
-    ack_tx: oneshot::Sender<Result<(), StoreError>>,
 }
 
 #[derive(Default)]
@@ -271,10 +279,6 @@ impl CoalescedBuffer {
         self.entries.len()
     }
 
-    fn is_empty(&self) -> bool {
-        self.entries.is_empty()
-    }
-
     fn clear(&mut self) -> usize {
         let dropped = self.entries.len();
         self.entries.clear();
@@ -283,27 +287,58 @@ impl CoalescedBuffer {
     }
 }
 
-struct SharedState {
+struct QueuedDurable {
+    id: DurableWriteId,
+    seq: u64,
+    write: DurableWrite,
+    ack_tx: oneshot::Sender<Result<(), StoreError>>,
+}
+
+/// What the writer thread has taken from the queues and not finished.
+enum InFlight {
+    None,
+    Coalesced(u64),
+    Durable(DurableWriteId),
+}
+
+enum Work {
+    Coalesced(Vec<CoalescedWrite>),
+    Durable(QueuedDurable),
+}
+
+/// Everything the producers and the writer share, under one lock. The writer
+/// picks its next write and records it as in flight in one critical section,
+/// so the order between the two queues and the count of unfinished work never
+/// depend on which thread looked first.
+struct State {
     next_seq: u64,
     closing: bool,
-    shutdown_deadline: Option<Instant>,
+    deadline: Option<Instant>,
     writer_finished: bool,
     coalesced: CoalescedBuffer,
-    pending_durable: BTreeSet<DurableWriteId>,
+    durable: VecDeque<QueuedDurable>,
+    in_flight: InFlight,
+    /// Accepted durable writes that failed or were abandoned at shutdown.
+    lost_durable: BTreeSet<DurableWriteId>,
+    /// Accepted coalesced writes that failed or were abandoned at shutdown.
+    lost_coalesced: u64,
     committed_coalesced: u64,
     committed_durable: u64,
     shutdown_report: Option<ShutdownReport>,
 }
 
-impl SharedState {
+impl State {
     fn new(max_coalesced_keys: usize) -> Self {
         Self {
             next_seq: 1,
             closing: false,
-            shutdown_deadline: None,
+            deadline: None,
             writer_finished: false,
             coalesced: CoalescedBuffer::new(max_coalesced_keys),
-            pending_durable: BTreeSet::new(),
+            durable: VecDeque::new(),
+            in_flight: InFlight::None,
+            lost_durable: BTreeSet::new(),
+            lost_coalesced: 0,
             committed_coalesced: 0,
             committed_durable: 0,
             shutdown_report: None,
@@ -315,17 +350,51 @@ impl SharedState {
         self.next_seq += 1;
         seq
     }
+
+    fn past_deadline(&self) -> bool {
+        self.deadline
+            .is_some_and(|deadline| Instant::now() >= deadline)
+    }
+
+    /// Give up every write the writer has not taken, telling each durable
+    /// caller why.
+    fn abandon_queued(&mut self, reason: &StoreError) {
+        for durable in self.durable.drain(..) {
+            self.lost_durable.insert(durable.id);
+            let _ = durable.ack_tx.send(Err(reason.clone()));
+        }
+        self.lost_coalesced += count(self.coalesced.clear());
+    }
 }
 
-struct SharedCoordinator {
-    state: Mutex<SharedState>,
-    done: Condvar,
-    wakeup: Notify,
+fn count(len: usize) -> u64 {
+    u64::try_from(len).unwrap_or(u64::MAX)
+}
+
+struct Shared {
+    state: Mutex<State>,
+    /// Wakes the writer: new work, or shutdown.
+    work: Condvar,
+    /// Wakes shutdown: the writer has closed the database and stopped.
+    finished: Condvar,
+    /// Free slots in the durable queue. Closing it wakes every producer
+    /// waiting for a slot.
+    capacity: Semaphore,
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
 }
 
 #[cfg(test)]
 pub(crate) type WriteHook = Arc<dyn Fn(&str) + Send + Sync>;
 
+/// Test seams that run on the writer thread after it takes a write and before
+/// it touches the database.
 #[cfg(test)]
 #[derive(Clone, Default)]
 pub(crate) struct WriterHooks {
@@ -341,10 +410,21 @@ impl WriterHooks {
             before_durable_write: None,
         }
     }
+
+    fn before_coalesced_batch(&self) {
+        if let Some(hook) = &self.before_coalesced_batch {
+            hook("coalesced");
+        }
+    }
+
+    fn before_durable_write(&self) {
+        if let Some(hook) = &self.before_durable_write {
+            hook("durable");
+        }
+    }
 }
 
 #[cfg(not(test))]
-#[derive(Clone)]
 struct WriterHooks;
 
 #[cfg(not(test))]
@@ -352,83 +432,76 @@ impl WriterHooks {
     const fn none() -> Self {
         Self
     }
+
+    #[allow(clippy::unused_self)] // Mirrors the test seam.
+    const fn before_coalesced_batch(&self) {}
+
+    #[allow(clippy::unused_self)] // Mirrors the test seam.
+    const fn before_durable_write(&self) {}
 }
 
 struct StoreInner {
     path: PathBuf,
-    durable_tx: mpsc::Sender<DurableEnvelope>,
-    shutdown_tx: Mutex<Option<oneshot::Sender<Instant>>>,
-    coordinator: Arc<SharedCoordinator>,
+    shared: Arc<Shared>,
     writer_thread: Mutex<Option<thread::JoinHandle<()>>>,
 }
 
 impl StoreInner {
     fn shutdown_with_timeout(&self, timeout: Duration) -> ShutdownReport {
         let deadline = Instant::now() + timeout;
-        let already_reported = {
-            let mut state = self
-                .coordinator
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(report) = &state.shutdown_report {
-                return report.clone();
-            }
-            state.closing = true;
-            state.shutdown_deadline = Some(deadline);
-            false
-        };
-        let _ = already_reported;
-
-        if let Some(tx) = self
-            .shutdown_tx
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-        {
-            let _ = tx.send(deadline);
+        let mut state = self.shared.lock();
+        if let Some(report) = &state.shutdown_report {
+            return report.clone();
         }
-        self.coordinator.wakeup.notify_one();
+        state.closing = true;
+        // A second caller may only shorten the flush.
+        state.deadline = Some(
+            state
+                .deadline
+                .map_or(deadline, |earlier| earlier.min(deadline)),
+        );
+        self.shared.capacity.close();
+        self.shared.work.notify_all();
 
-        let mut state = self
-            .coordinator
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         while !state.writer_finished {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 break;
             }
-            let (guard, timeout_result) = self
-                .coordinator
-                .done
+            state = self
+                .shared
+                .finished
                 .wait_timeout(state, remaining)
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            state = guard;
-            if timeout_result.timed_out() {
-                break;
-            }
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .0;
+        }
+        if let Some(report) = &state.shutdown_report {
+            return report.clone();
         }
 
-        let report = if state.writer_finished {
-            ShutdownReport {
-                completed_before_deadline: state.pending_durable.is_empty()
-                    && state.coalesced.is_empty(),
-                uncommitted_durable_writes: state.pending_durable.iter().copied().collect(),
-                dropped_coalesced_keys: state.coalesced.len(),
+        let mut uncommitted = state.lost_durable.clone();
+        uncommitted.extend(state.durable.iter().map(|durable| durable.id));
+        let mut dropped = state.lost_coalesced + count(state.coalesced.len());
+        match state.in_flight {
+            InFlight::None => {}
+            InFlight::Coalesced(keys) => dropped += keys,
+            InFlight::Durable(id) => {
+                uncommitted.insert(id);
             }
-        } else {
-            ShutdownReport {
-                completed_before_deadline: false,
-                uncommitted_durable_writes: state.pending_durable.iter().copied().collect(),
-                dropped_coalesced_keys: state.coalesced.len(),
-            }
+        }
+        let report = ShutdownReport {
+            completed_before_deadline: state.writer_finished
+                && uncommitted.is_empty()
+                && dropped == 0,
+            uncommitted_durable_writes: uncommitted.into_iter().collect(),
+            dropped_coalesced_keys: usize::try_from(dropped).unwrap_or(usize::MAX),
         };
         state.shutdown_report = Some(report.clone());
         let writer_finished = state.writer_finished;
         drop(state);
 
+        // The writer reports finished only after it has closed the database,
+        // so this join waits for a thread that is already returning.
         if writer_finished
             && let Some(handle) = self
                 .writer_thread
@@ -444,16 +517,7 @@ impl StoreInner {
 
 impl Drop for StoreInner {
     fn drop(&mut self) {
-        let already_closed = self
-            .coordinator
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .shutdown_report
-            .is_some();
-        if !already_closed {
-            let _ = self.shutdown_with_timeout(DEFAULT_DROP_FLUSH_TIMEOUT);
-        }
+        let _ = self.shutdown_with_timeout(DEFAULT_DROP_FLUSH_TIMEOUT);
     }
 }
 
@@ -464,12 +528,13 @@ pub struct PersistenceStore {
 }
 
 impl PersistenceStore {
-    /// Open or bootstrap the `SQLite` WAL database at `path` and spawn the single
-    /// background writer task.
+    /// Open or bootstrap the `SQLite` WAL database at `path` and start the
+    /// single background writer thread.
     ///
     /// # Errors
-    /// Returns `StoreError` if `config` is invalid, the `SQLite` database cannot
-    /// be opened in WAL mode, or the writer thread/runtime cannot start.
+    /// Returns `StoreError` if `config` is invalid, the database was written
+    /// by a newer schema, it cannot be opened in WAL mode, or the writer
+    /// thread cannot start.
     pub fn open(path: impl AsRef<Path>, config: StoreConfig) -> Result<Self, StoreError> {
         Self::open_internal(path.as_ref(), config, WriterHooks::none())
     }
@@ -490,41 +555,24 @@ impl PersistenceStore {
     ) -> Result<Self, StoreError> {
         config.validate()?;
         let connection = open_writer_connection(path)?;
-        let (durable_tx, durable_rx) = mpsc::channel(config.durable_queue_capacity);
-        let (shutdown_tx, shutdown_rx) = oneshot::channel();
-        let coordinator = Arc::new(SharedCoordinator {
-            state: Mutex::new(SharedState::new(config.max_coalesced_keys)),
-            done: Condvar::new(),
-            wakeup: Notify::new(),
+        let shared = Arc::new(Shared {
+            state: Mutex::new(State::new(config.max_coalesced_keys)),
+            work: Condvar::new(),
+            finished: Condvar::new(),
+            capacity: Semaphore::new(config.durable_queue_capacity),
         });
 
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_time()
-            .build()
-            .map_err(|error| StoreError::Runtime(format!("build store writer runtime: {error}")))?;
-
-        let writer_coordinator = Arc::clone(&coordinator);
+        let writer_shared = Arc::clone(&shared);
         let max_coalesced_batch = config.max_coalesced_batch;
         let writer_thread = thread::Builder::new()
             .name("ghosthub-store-writer".to_owned())
-            .spawn(move || {
-                runtime.block_on(run_writer_task(
-                    connection,
-                    writer_coordinator,
-                    durable_rx,
-                    shutdown_rx,
-                    max_coalesced_batch,
-                    hooks,
-                ));
-            })
+            .spawn(move || run_writer(connection, &writer_shared, max_coalesced_batch, &hooks))
             .map_err(|error| StoreError::Runtime(format!("spawn store writer thread: {error}")))?;
 
         Ok(Self {
             inner: Arc::new(StoreInner {
                 path: path.to_path_buf(),
-                durable_tx,
-                shutdown_tx: Mutex::new(Some(shutdown_tx)),
-                coordinator,
+                shared,
                 writer_thread: Mutex::new(Some(writer_thread)),
             }),
         })
@@ -535,118 +583,87 @@ impl PersistenceStore {
     /// UI events only keep the latest value.
     ///
     /// # Errors
-    /// Returns `StoreError::Closed` if shutdown has started.
+    /// Returns `StoreError::Closed` if shutdown has started or the writer has
+    /// stopped.
     pub fn submit_coalesced(
         &self,
         write: CoalescedWrite,
     ) -> Result<CoalesceSubmission, StoreError> {
         let submission = {
-            let mut state = self
-                .inner
-                .coordinator
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut state = self.inner.shared.lock();
             if state.closing {
                 return Err(StoreError::Closed);
             }
             let seq = state.alloc_seq();
             state.coalesced.insert(seq, write)
         };
-        self.inner.coordinator.wakeup.notify_one();
+        self.inner.shared.work.notify_one();
         Ok(submission)
     }
 
-    /// Enqueue a durable low-frequency write with asynchronous backpressure off
-    /// the UI thread and explicit commit acknowledgement.
+    /// Enqueue a durable low-frequency write, waiting off the UI thread for a
+    /// free queue slot, and return its commit acknowledgement handle.
     ///
     /// # Errors
-    /// Returns `StoreError::Closed` if the store closes before the write enters
-    /// the bounded MPSC queue.
+    /// Returns `StoreError::Closed` if the store closes before the write
+    /// enters the queue, including while this call waits for a slot.
     pub async fn enqueue_durable(
         &self,
         write: DurableWrite,
     ) -> Result<DurableWriteHandle, StoreError> {
-        if self
+        let slot = self
             .inner
-            .coordinator
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .closing
-        {
-            return Err(StoreError::Closed);
-        }
-
-        let permit = self
-            .inner
-            .durable_tx
-            .reserve()
+            .shared
+            .capacity
+            .acquire()
             .await
             .map_err(|_| StoreError::Closed)?;
-
-        let mut state = self
-            .inner
-            .coordinator
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if state.closing {
-            return Err(StoreError::Closed);
-        }
-        let seq = state.alloc_seq();
-        let id = DurableWriteId(seq);
-        state.pending_durable.insert(id);
-        let (ack_tx, ack_rx) = oneshot::channel();
-        permit.send(DurableEnvelope {
-            id,
-            seq,
-            write,
-            ack_tx,
-        });
-        drop(state);
-
-        Ok(DurableWriteHandle { id, ack_rx })
+        let handle = self.push_durable(write).map_err(|_| StoreError::Closed)?;
+        // The writer frees the slot when it takes the write.
+        slot.forget();
+        Ok(handle)
     }
 
     /// Attempt to enqueue a durable write without waiting for queue capacity.
     ///
     /// # Errors
-    /// Returns `TryEnqueueError::Full` when the bounded MPSC queue is full, or
-    /// `TryEnqueueError::Closed` when shutdown has started.
+    /// Returns `TryEnqueueError::Closed` when shutdown has started, otherwise
+    /// `TryEnqueueError::Full` when the queue has no free slot.
     pub fn try_enqueue_durable(
         &self,
         write: DurableWrite,
     ) -> Result<DurableWriteHandle, TryEnqueueError> {
-        let permit = match self.inner.durable_tx.try_reserve() {
-            Ok(permit) => permit,
-            Err(mpsc::error::TrySendError::Full(())) => return Err(TryEnqueueError::Full(write)),
-            Err(mpsc::error::TrySendError::Closed(())) => {
-                return Err(TryEnqueueError::Closed(write));
-            }
-        };
-
-        let mut state = self
-            .inner
-            .coordinator
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if state.closing {
+        if self.inner.shared.lock().closing {
             return Err(TryEnqueueError::Closed(write));
+        }
+        let slot = match self.inner.shared.capacity.try_acquire() {
+            Ok(slot) => slot,
+            Err(TryAcquireError::NoPermits) => return Err(TryEnqueueError::Full(write)),
+            Err(TryAcquireError::Closed) => return Err(TryEnqueueError::Closed(write)),
+        };
+        let handle = self.push_durable(write).map_err(TryEnqueueError::Closed)?;
+        slot.forget();
+        Ok(handle)
+    }
+
+    /// Queue a durable write whose slot the caller already holds. Returns the
+    /// write when the store has closed.
+    fn push_durable(&self, write: DurableWrite) -> Result<DurableWriteHandle, DurableWrite> {
+        let mut state = self.inner.shared.lock();
+        if state.closing {
+            return Err(write);
         }
         let seq = state.alloc_seq();
         let id = DurableWriteId(seq);
-        state.pending_durable.insert(id);
         let (ack_tx, ack_rx) = oneshot::channel();
-        permit.send(DurableEnvelope {
+        state.durable.push_back(QueuedDurable {
             id,
             seq,
             write,
             ack_tx,
         });
         drop(state);
-
+        self.inner.shared.work.notify_one();
         Ok(DurableWriteHandle { id, ack_rx })
     }
 
@@ -654,24 +671,27 @@ impl PersistenceStore {
     /// blocking on disk I/O.
     #[must_use]
     pub fn metrics(&self) -> StoreMetrics {
-        let state = self
-            .inner
-            .coordinator
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let state = self.inner.shared.lock();
+        let (in_flight_coalesced, in_flight_durable) = match state.in_flight {
+            InFlight::None => (0, 0),
+            InFlight::Coalesced(keys) => (usize::try_from(keys).unwrap_or(usize::MAX), 0),
+            InFlight::Durable(_) => (0, 1),
+        };
         StoreMetrics {
-            pending_coalesced_keys: state.coalesced.len(),
-            pending_durable_writes: state.pending_durable.len(),
+            pending_coalesced_keys: state.coalesced.len() + in_flight_coalesced,
+            pending_durable_writes: state.durable.len() + in_flight_durable,
             coalesced_overwrites: state.coalesced.overwrites,
             evicted_coalesced_keys: state.coalesced.evicted,
             committed_coalesced_writes: state.committed_coalesced,
             committed_durable_writes: state.committed_durable,
+            lost_coalesced_writes: state.lost_coalesced,
+            lost_durable_writes: count(state.lost_durable.len()),
         }
     }
 
-    /// Flush queued writes up to `timeout` and report any durable writes that
-    /// could not commit before the deadline.
+    /// Stop accepting writes, flush what is queued until `timeout` passes, and
+    /// report every accepted write that did not commit. Later calls return
+    /// the first call's report.
     #[must_use]
     pub fn shutdown(&self, timeout: Duration) -> ShutdownReport {
         self.inner.shutdown_with_timeout(timeout)
@@ -778,7 +798,9 @@ impl PersistenceStore {
         Ok(records)
     }
 
-    /// Read display-only presentation history for one host, newest viewed first.
+    /// Read display-only presentation history for one host, newest viewed
+    /// first. A presentation with only a last-viewed time and no name yet is
+    /// left out.
     ///
     /// # Errors
     /// Returns `StoreError::Database` if reading `SQLite` fails.
@@ -791,7 +813,7 @@ impl PersistenceStore {
             .prepare(
                 "SELECT host_id, scoped_key, display_name, backend, last_viewed_at_ms
                  FROM presentation_history
-                 WHERE host_id = ?1
+                 WHERE host_id = ?1 AND display_name IS NOT NULL AND backend IS NOT NULL
                  ORDER BY last_viewed_at_ms DESC, scoped_key ASC",
             )
             .map_err(|error| {
@@ -903,214 +925,117 @@ impl PersistenceStore {
     }
 }
 
-async fn run_writer_task(
-    mut connection: Connection,
-    coordinator: Arc<SharedCoordinator>,
-    mut durable_rx: mpsc::Receiver<DurableEnvelope>,
-    mut shutdown_rx: oneshot::Receiver<Instant>,
-    max_coalesced_batch: usize,
-    hooks: WriterHooks,
-) {
-    let mut shutdown_deadline = None;
+/// Marks the writer finished however its thread ends, so a panic cannot leave
+/// producers submitting to a writer that is gone or shutdown waiting on it.
+struct WriterExit(Arc<Shared>);
 
-    loop {
-        if shutdown_deadline.is_none()
-            && let Ok(deadline) = shutdown_rx.try_recv()
-        {
-            shutdown_deadline = Some(deadline);
-        }
-        if let Some(deadline) = shutdown_deadline {
-            flush_until_deadline(
-                &mut connection,
-                &coordinator,
-                &mut durable_rx,
-                deadline,
-                max_coalesced_batch,
-                &hooks,
-            );
-            break;
-        }
-
-        // Process any immediately ready durable write first, flushing earlier
-        // coalesced entries beforehand so sequence ordering is preserved.
-        if let Ok(envelope) = durable_rx.try_recv() {
-            process_durable_envelope(
-                &mut connection,
-                &coordinator,
-                envelope,
-                max_coalesced_batch,
-                &hooks,
-            );
-            continue;
-        }
-
-        // Next drain one bounded batch of pending coalesced UI writes.
-        if drain_one_coalesced_batch(
-            &mut connection,
-            &coordinator,
-            None,
-            max_coalesced_batch,
-            &hooks,
-        ) {
-            continue;
-        }
-
-        // Register wakeup future BEFORE re-checking pending coalesced state so
-        // a notification between the drain check and select cannot be missed.
-        let notified = coordinator.wakeup.notified();
-        tokio::pin!(notified);
-        notified.as_mut().enable();
-
-        let has_coalesced = !coordinator
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .coalesced
-            .is_empty();
-        if has_coalesced {
-            continue;
-        }
-
-        tokio::select! {
-            biased;
-            result = &mut shutdown_rx => {
-                shutdown_deadline = Some(result.unwrap_or_else(|_| Instant::now()));
+impl Drop for WriterExit {
+    fn drop(&mut self) {
+        let mut state = self.0.lock();
+        state.closing = true;
+        // A writer that returns normally has emptied both queues. One that
+        // unwinds leaves work nothing will commit.
+        state.abandon_queued(&StoreError::Closed);
+        match std::mem::replace(&mut state.in_flight, InFlight::None) {
+            InFlight::None => {}
+            InFlight::Coalesced(keys) => state.lost_coalesced += keys,
+            InFlight::Durable(id) => {
+                state.lost_durable.insert(id);
             }
-            maybe_durable = durable_rx.recv() => {
-                if let Some(envelope) = maybe_durable {
-                    process_durable_envelope(
-                        &mut connection,
-                        &coordinator,
-                        envelope,
-                        max_coalesced_batch,
-                        &hooks,
-                    );
+        }
+        state.writer_finished = true;
+        drop(state);
+        self.0.capacity.close();
+        self.0.finished.notify_all();
+    }
+}
+
+fn run_writer(
+    connection: Connection,
+    shared: &Arc<Shared>,
+    max_coalesced_batch: usize,
+    hooks: &WriterHooks,
+) {
+    let _exit = WriterExit(Arc::clone(shared));
+    // Bound after the exit guard so it drops first: the writer reports
+    // finished only once the database is closed, which can checkpoint the WAL.
+    let mut connection = connection;
+
+    while let Some(work) = next_work(shared, max_coalesced_batch) {
+        match work {
+            Work::Coalesced(batch) => {
+                hooks.before_coalesced_batch();
+                let keys = count(batch.len());
+                let result = if shared.lock().past_deadline() {
+                    Err(StoreError::ShutdownTimeout)
                 } else {
-                    shutdown_deadline = Some(Instant::now() + DEFAULT_DROP_FLUSH_TIMEOUT);
+                    apply_coalesced_batch(&mut connection, &batch)
+                };
+                let mut state = shared.lock();
+                state.in_flight = InFlight::None;
+                if result.is_ok() {
+                    state.committed_coalesced += keys;
+                } else {
+                    state.lost_coalesced += keys;
                 }
             }
-            () = notified => {}
+            Work::Durable(durable) => {
+                hooks.before_durable_write();
+                // A write taken before the deadline must not start after it:
+                // by then shutdown has reported it uncommitted, and a newer
+                // store may own the database.
+                let result = if shared.lock().past_deadline() {
+                    Err(StoreError::ShutdownTimeout)
+                } else {
+                    apply_durable_write(&mut connection, &durable.write)
+                };
+                {
+                    let mut state = shared.lock();
+                    state.in_flight = InFlight::None;
+                    if result.is_ok() {
+                        state.committed_durable += 1;
+                    } else {
+                        state.lost_durable.insert(durable.id);
+                    }
+                }
+                let _ = durable.ack_tx.send(result);
+            }
         }
-    }
-
-    let mut state = coordinator
-        .state
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    state.writer_finished = true;
-    coordinator.done.notify_all();
-}
-
-fn flush_until_deadline(
-    connection: &mut Connection,
-    coordinator: &SharedCoordinator,
-    durable_rx: &mut mpsc::Receiver<DurableEnvelope>,
-    deadline: Instant,
-    max_coalesced_batch: usize,
-    hooks: &WriterHooks,
-) {
-    // Drain durable writes in strict FIFO order while time remains.
-    while let Ok(envelope) = durable_rx.try_recv() {
-        if Instant::now() >= deadline {
-            let _ = envelope.ack_tx.send(Err(StoreError::ShutdownTimeout));
-            continue;
-        }
-        process_durable_envelope(
-            connection,
-            coordinator,
-            envelope,
-            max_coalesced_batch,
-            hooks,
-        );
-    }
-
-    // Drain any remaining coalesced writes while time remains.
-    while Instant::now() < deadline
-        && drain_one_coalesced_batch(connection, coordinator, None, max_coalesced_batch, hooks)
-    {
-    }
-
-    // Drop any leftover coalesced writes if the deadline expired.
-    if Instant::now() >= deadline {
-        let mut state = coordinator
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _ = state.coalesced.clear();
     }
 }
 
-fn process_durable_envelope(
-    connection: &mut Connection,
-    coordinator: &SharedCoordinator,
-    envelope: DurableEnvelope,
-    max_coalesced_batch: usize,
-    hooks: &WriterHooks,
-) {
-    // Commit any coalesced writes submitted strictly before this durable write.
-    while drain_one_coalesced_batch(
-        connection,
-        coordinator,
-        Some(envelope.seq),
-        max_coalesced_batch,
-        hooks,
-    ) {}
-
-    #[cfg(test)]
-    if let Some(hook) = &hooks.before_durable_write {
-        hook("durable");
-    }
-    #[cfg(not(test))]
-    let _ = hooks;
-
-    let result = apply_durable_write(connection, &envelope.write);
-    {
-        let mut state = coordinator
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.pending_durable.remove(&envelope.id);
-        if result.is_ok() {
-            state.committed_durable += 1;
+/// Wait for and take the next write, in submission order across both queues.
+/// Returns `None` when the store is closing and nothing is left, or the
+/// shutdown deadline has passed.
+fn next_work(shared: &Shared, max_coalesced_batch: usize) -> Option<Work> {
+    let mut state = shared.lock();
+    loop {
+        if state.past_deadline() {
+            state.abandon_queued(&StoreError::ShutdownTimeout);
+            return None;
         }
-    }
-    let _ = envelope.ack_tx.send(result);
-}
-
-fn drain_one_coalesced_batch(
-    connection: &mut Connection,
-    coordinator: &SharedCoordinator,
-    max_seq: Option<u64>,
-    max_batch: usize,
-    hooks: &WriterHooks,
-) -> bool {
-    let batch = {
-        let mut state = coordinator
-            .state
-            .lock()
+        // Coalesced writes submitted before the next durable write commit
+        // first. Reading the durable queue and taking the batch under one
+        // lock keeps a write submitted in between on the right side.
+        let before = state.durable.front().map(|durable| durable.seq);
+        let batch = state.coalesced.drain_up_to(before, max_coalesced_batch);
+        if !batch.is_empty() {
+            state.in_flight = InFlight::Coalesced(count(batch.len()));
+            return Some(Work::Coalesced(batch));
+        }
+        if let Some(durable) = state.durable.pop_front() {
+            shared.capacity.add_permits(1);
+            state.in_flight = InFlight::Durable(durable.id);
+            return Some(Work::Durable(durable));
+        }
+        if state.closing {
+            return None;
+        }
+        state = shared
+            .work
+            .wait(state)
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.coalesced.drain_up_to(max_seq, max_batch)
-    };
-    if batch.is_empty() {
-        return false;
     }
-
-    #[cfg(test)]
-    if let Some(hook) = &hooks.before_coalesced_batch {
-        hook("coalesced");
-    }
-    #[cfg(not(test))]
-    let _ = hooks;
-
-    let count = u64::try_from(batch.len()).unwrap_or(u64::MAX);
-    if apply_coalesced_batch(connection, &batch).is_ok() {
-        let mut state = coordinator
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.committed_coalesced += count;
-    }
-    true
 }
 
 fn apply_coalesced_batch(
@@ -1219,13 +1144,15 @@ fn apply_coalesced_write(
             scoped_key,
             last_viewed_at_ms,
         } => {
+            // A view can be the first thing recorded about a presentation.
             tx.execute(
-                "UPDATE presentation_history
-                 SET last_viewed_at_ms = ?3
-                 WHERE host_id = ?1 AND scoped_key = ?2",
+                "INSERT INTO presentation_history (host_id, scoped_key, last_viewed_at_ms)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(host_id, scoped_key) DO UPDATE SET
+                     last_viewed_at_ms = excluded.last_viewed_at_ms",
                 params![host_id, scoped_key, last_viewed_at_ms],
             )
-            .map_err(|error| StoreError::Database(format!("update last_viewed: {error}")))?;
+            .map_err(|error| StoreError::Database(format!("upsert last_viewed: {error}")))?;
         }
     }
     Ok(())
