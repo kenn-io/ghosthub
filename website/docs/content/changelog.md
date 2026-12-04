@@ -732,6 +732,9 @@ from source; not yet packaged as public releases).
   Continue** tells agents that were mid-turn to pick up where they stopped, and
   **Continue interrupted agents after a restart** in **Settings → Agents** does
   that for every restore. A session you kill on purpose is not offered again.
+- The window reopens at the size you left it, and in the same place where
+  your desktop lets an app position its window. If that spot is no longer on
+  any display, it opens centered at the default size.
 - Split panes right (`Ctrl+Shift+D`) or down (`Ctrl+Shift+E`) in active tmux,
   Herdr TUI, and Rex sessions in the Rust app—locally, in WSL, and over
   SSH—from the keyboard or Command Palette, with customizable bindings in

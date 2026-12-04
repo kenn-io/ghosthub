@@ -2253,6 +2253,7 @@ dependencies = [
  "ghosthub-input",
  "ghosthub-model",
  "ghosthub-session",
+ "ghosthub-store",
  "ghosthub-surface",
  "ghosthub-terminal",
  "serde_json",

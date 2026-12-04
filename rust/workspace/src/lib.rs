@@ -38,6 +38,8 @@ use terminal::{
 };
 
 mod agent_hooks;
+mod window_state;
+pub use window_state::WindowFrame;
 mod font_zoom;
 mod keyboard;
 mod pane_split;
@@ -4383,6 +4385,7 @@ impl Workspace {
                     refresh_runtime: Arc::new(ThreadRefreshRuntime),
                     scene_sequence: AtomicU64::new(0),
                     scenes: Mutex::new(Vec::new()),
+                    window_state: window_state::WindowState::disabled(),
                 }),
                 snapshot.content,
                 snapshot.selected_host,
@@ -4441,6 +4444,7 @@ impl Workspace {
         runtime.ssh_executable = ssh;
         runtime.remote_kwt_bundles = remote_kwt_bundles;
         let ssh_kwt_home = Path::new(&roots.state).join("ssh/kwt");
+        runtime.window_state = window_state::WindowState::under(&roots.state);
         *runtime
             .settings
             .get_mut()
@@ -4583,6 +4587,7 @@ impl Workspace {
                 refresh_runtime,
                 scene_sequence: AtomicU64::new(0),
                 scenes: Mutex::new(Vec::new()),
+                window_state: window_state::WindowState::disabled(),
             },
             selected_host,
         )
@@ -4650,6 +4655,7 @@ impl Workspace {
                     refresh_runtime: Arc::new(ThreadRefreshRuntime),
                     scene_sequence: AtomicU64::new(0),
                     scenes: Mutex::new(Vec::new()),
+                    window_state: window_state::WindowState::disabled(),
                 }),
                 WorkspaceContent::Loading,
                 Some("wsl".to_owned()),
