@@ -19,6 +19,7 @@ ghosthub-host.workspace = true
 ghosthub-input.workspace = true
 ghosthub-model.workspace = true
 ghosthub-session.workspace = true
+ghosthub-store.workspace = true
 ghosthub-surface.workspace = true
 ghosthub-terminal.workspace = true
 serde_json.workspace = true

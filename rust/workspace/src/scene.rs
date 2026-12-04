@@ -401,6 +401,9 @@ pub(crate) fn release_scene(scene: &Scene) {
         return;
     }
     unregister_scene(&scene.runtime, scene.id);
+    if crate::runtime::live_scenes(&scene.runtime).is_empty() {
+        crate::window_state::flush(&scene.runtime);
+    }
     crate::remote_kwt::cancel_scene(scene);
     crate::rex::cancel_scene(scene);
     crate::agent_hooks::cancel_scene(scene);
