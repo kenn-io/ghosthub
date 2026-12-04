@@ -1041,6 +1041,7 @@ fn herdr_inventory_is_additive_and_scrubs_control_environment() {
     let HerdrInventory::Available {
         executable,
         sessions,
+        ..
     } = snapshot.herdr()
     else {
         panic!("Herdr is available");
@@ -1768,7 +1769,7 @@ fn creation_receipt_polling_uses_a_stable_c_locale() {
         output(0, "4242|$3|1700000000|0|4|work\n", ""),
         instance_output(),
         output(1, "", "/usr/bin/cat: receipt: No such file or directory\n"),
-        output(0, "4242|$4|1700000001|!", ""),
+        output(0, "4242|$4|1700000001|7001|1700000002|/dev/pts/5|3.6|!", ""),
     ]);
     let host = test_host(
         LocalConfig::with_distro("Ubuntu").expect("valid config"),
@@ -1792,7 +1793,12 @@ fn creation_receipt_polling_uses_a_stable_c_locale() {
         )
         .expect("receipt appears after the first poll");
 
-    assert_eq!(identity.session_id(), "$4");
+    assert_eq!(identity.session().session_id(), "$4");
+    assert_eq!(identity.client().expect("exact client").client_pid(), 7001);
+    assert_eq!(
+        identity.client().expect("exact client").client_tty(),
+        "/dev/pts/5"
+    );
     assert!(host.runner().all_calls().iter().any(|(_, args)| {
         args.windows(3)
             .any(|arguments| arguments == ["/usr/bin/env", "LC_ALL=C", "/usr/bin/cat"])

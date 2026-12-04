@@ -87,16 +87,23 @@ pub(crate) fn confirm_restoration(
     scene: &Scene,
     request: &crate::RemoteTmuxAttachRequest,
     receipt: &host::CreationReceipt,
+    presentation_id: u64,
     navigation_generation: u64,
     cancellation: &CancellationToken,
 ) {
-    let identity = request.host.wait_for_creation_identity(
+    // Navigating away cancels the attach but retains the published terminal,
+    // so keep waiting for its client identity independently of `cancellation`.
+    // The identity lands only on a presentation that still exists; a dead
+    // lease or the deadline ends the wait.
+    let Ok(attached) = request.host.wait_for_creation_identity(
         &request.snapshot,
         receipt,
-        cancellation,
+        &CancellationToken::new(),
         Duration::from_secs(15),
-    );
-    if identity.as_ref().ok() != Some(request.session.identity()) {
+    ) else {
+        return;
+    };
+    if attached.session() != request.session.identity() {
         return;
     }
     let _publication = scene
@@ -107,6 +114,7 @@ pub(crate) fn confirm_restoration(
     let Ok(_navigation) = lock_live_navigation(scene) else {
         return;
     };
+    crate::scene::set_remote_tmux_client(scene, presentation_id, attached.client().cloned());
     if cancellation.is_cancelled()
         || scene.navigation_generation.load(Ordering::Acquire) != navigation_generation
     {
@@ -451,6 +459,7 @@ mod tests {
                                 "/srv/herdr/paused/herdr.sock",
                             ),
                         ],
+                        pane_split: true,
                     },
                     host::ZellijInventory::Available {
                         executable: "/usr/bin/zellij".to_owned(),

@@ -149,6 +149,7 @@ pub(crate) struct Scene {
     pub(crate) terminal_geometry: Mutex<TerminalGeometry>,
     pub(crate) font_size: Mutex<Option<u16>>,
     pub(crate) attachment: Mutex<AttachmentState<AttachRequest>>,
+    pub(crate) pane_splits: Mutex<crate::pane_split::PaneSplitQueue>,
     pub(crate) terminal_notice: RwLock<Option<WorkspaceNotice>>,
 }
 
@@ -196,6 +197,7 @@ pub(crate) fn attach_scene(
         terminal_geometry: Mutex::new(default_terminal_geometry()),
         font_size: Mutex::new(None),
         attachment: Mutex::new(AttachmentState::new()),
+        pane_splits: Mutex::new(crate::pane_split::PaneSplitQueue::default()),
         terminal_notice: RwLock::new(notice),
     });
     register_scene(&scene.runtime, &scene);
@@ -1427,6 +1429,7 @@ pub(crate) fn capture_attach_request(
                 let HerdrInventory::Available {
                     executable,
                     sessions,
+                    ..
                 } = context.snapshot.herdr()
                 else {
                     return Err(WorkspaceError::new("Herdr is not available on this host"));
@@ -1490,6 +1493,7 @@ pub(crate) fn capture_attach_request(
             host: context.host.clone(),
             endpoint: context.snapshot.endpoint().clone(),
             runtime: context.snapshot.runtime().clone(),
+            attached_tmux_client: None,
             target,
             exact_worktree_attach,
             name,
@@ -1813,6 +1817,7 @@ pub(crate) fn capture_herdr_lifecycle(
         let HerdrInventory::Available {
             executable,
             sessions,
+            ..
         } = context.snapshot.herdr()
         else {
             return Err(WorkspaceError::new("Herdr is not available on this host"));
@@ -1964,6 +1969,7 @@ pub(crate) fn capture_herdr_create_request(
         let HerdrInventory::Available {
             executable,
             sessions,
+            ..
         } = context.snapshot.herdr()
         else {
             return Err(WorkspaceError::new("Herdr is not available on this host"));
@@ -2079,6 +2085,7 @@ pub(crate) fn capture_herdr_restart_request(
         let HerdrInventory::Available {
             executable,
             sessions,
+            ..
         } = context.snapshot.herdr()
         else {
             return Err(WorkspaceError::new("Herdr is not available on this host"));
@@ -4681,7 +4688,7 @@ pub(crate) fn run_create(
         return;
     };
     let created = create_fresh(scene, request, navigation_generation, cancellation);
-    let (worker, snapshot, session, initial_geometry, term) = match created {
+    let (worker, snapshot, session, attached_client, initial_geometry, term) = match created {
         Ok(created) => created,
         Err(error) => {
             settle_constructive_inventory(scene, inventory_publication);
@@ -4721,6 +4728,7 @@ pub(crate) fn run_create(
         endpoint: snapshot.endpoint().clone(),
         runtime: snapshot.runtime().clone(),
         target: AttachTarget::Tmux(session.identity().clone()),
+        attached_tmux_client: Some(attached_client),
         exact_worktree_attach: false,
         name: session.name().to_owned(),
         inventory_generation,
@@ -4861,15 +4869,17 @@ pub(crate) fn run_remote_tmux_attach(
                             ),
                         };
                         let selection = key.selection(SessionKind::Tmux, request.session.name());
+                        let presentation_id = next_presentation_id(&scene.runtime);
                         let published = publish_remote_worker(
                             scene,
                             worker,
                             key,
                             &selection,
                             request.snapshot.lease().clone(),
-                            next_presentation_id(&scene.runtime),
+                            presentation_id,
                             term,
                             Some(identity_mismatch_marker),
+                            None,
                             Some(&RemotePublicationFence {
                                 host_id: &request.host_id,
                                 connection_generation: request.connection_generation,
@@ -4888,16 +4898,17 @@ pub(crate) fn run_remote_tmux_attach(
                             );
                         }
                         published?;
-                        Ok((request, receipt))
+                        Ok((request, receipt, presentation_id))
                     },
                 )
         });
     drop(operation);
-    if let Ok((request, receipt)) = &result {
+    if let Ok((request, receipt, presentation_id)) = &result {
         crate::remote_recovery::retry::confirm_restoration(
             scene,
             request,
             receipt,
+            *presentation_id,
             navigation_generation,
             cancellation,
         );
@@ -5019,6 +5030,7 @@ pub(crate) fn run_remote_herdr_attach(
                         snapshot.lease().clone(),
                         next_presentation_id(&scene.runtime),
                         term,
+                        None,
                         None,
                         Some(&RemotePublicationFence {
                             host_id: &request.host_id,
@@ -5163,6 +5175,7 @@ pub(crate) fn run_remote_zellij_attach(
                         snapshot.lease().clone(),
                         next_presentation_id(&scene.runtime),
                         term,
+                        None,
                         None,
                         Some(&RemotePublicationFence {
                             host_id: &request.host_id,
@@ -5353,6 +5366,7 @@ pub(crate) fn run_remote_herdr_create(
             next_presentation_id(&scene.runtime),
             term,
             None,
+            None,
             Some(&RemotePublicationFence {
                 host_id: &request.host_id,
                 connection_generation: request.connection_generation,
@@ -5438,59 +5452,62 @@ pub(crate) fn run_remote_tmux_create(
         cancellation,
         launched,
     )
-    .and_then(|(worker, inventory, session, geometry, term)| {
-        let snapshot = publish_remote_inventory(
-            scene,
-            &request.host_id,
-            request.connection_generation,
-            &request.snapshot,
-            cancellation,
-            inventory,
-        )?;
-        if let Err(error) =
-            worker.resize_with_metadata(geometry.grid, geometry.sequence, geometry.pixels)
-        {
-            return Err(WorkspaceError::from_worker(&error));
-        }
-        let navigation = scene
-            .navigation
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if scene.navigation_generation.load(Ordering::Acquire) != navigation_generation {
-            drop(worker);
-            drop(navigation);
-            return Ok(());
-        }
-        let selection =
-            SessionSelection::new(&request.host_id, snapshot.endpoint(), session.name());
-        let key = RemotePresentationKey {
-            host_id: request.host_id.clone(),
-            endpoint: snapshot.endpoint().to_owned(),
-            route_identity: snapshot.route_identity().to_owned(),
-            lease_generation: snapshot.lease_generation(),
-            session_identity: RemoteSessionIdentity::Tmux(session.identity().clone()),
-        };
-        let published = publish_remote_worker(
-            scene,
-            worker,
-            key,
-            &selection,
-            snapshot.lease().clone(),
-            next_presentation_id(&scene.runtime),
-            term,
-            None,
-            Some(&RemotePublicationFence {
-                host_id: &request.host_id,
-                connection_generation: request.connection_generation,
-                snapshot: &snapshot,
+    .and_then(
+        |(worker, inventory, session, tmux_client, geometry, term)| {
+            let snapshot = publish_remote_inventory(
+                scene,
+                &request.host_id,
+                request.connection_generation,
+                &request.snapshot,
                 cancellation,
-            }),
-        )
-        .map_err(|error| error.error);
-        drop(navigation);
-        published?;
-        Ok(())
-    });
+                inventory,
+            )?;
+            if let Err(error) =
+                worker.resize_with_metadata(geometry.grid, geometry.sequence, geometry.pixels)
+            {
+                return Err(WorkspaceError::from_worker(&error));
+            }
+            let navigation = scene
+                .navigation
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if scene.navigation_generation.load(Ordering::Acquire) != navigation_generation {
+                drop(worker);
+                drop(navigation);
+                return Ok(());
+            }
+            let selection =
+                SessionSelection::new(&request.host_id, snapshot.endpoint(), session.name());
+            let key = RemotePresentationKey {
+                host_id: request.host_id.clone(),
+                endpoint: snapshot.endpoint().to_owned(),
+                route_identity: snapshot.route_identity().to_owned(),
+                lease_generation: snapshot.lease_generation(),
+                session_identity: RemoteSessionIdentity::Tmux(session.identity().clone()),
+            };
+            let published = publish_remote_worker(
+                scene,
+                worker,
+                key,
+                &selection,
+                snapshot.lease().clone(),
+                next_presentation_id(&scene.runtime),
+                term,
+                None,
+                tmux_client,
+                Some(&RemotePublicationFence {
+                    host_id: &request.host_id,
+                    connection_generation: request.connection_generation,
+                    snapshot: &snapshot,
+                    cancellation,
+                }),
+            )
+            .map_err(|error| error.error);
+            drop(navigation);
+            published?;
+            Ok(())
+        },
+    );
     if let Err(error) = &result
         && scene.navigation_generation.load(Ordering::Acquire) == navigation_generation
         && remote_constructive_is_current(&scene.runtime, &request.host_id, cancellation)
@@ -5599,6 +5616,7 @@ pub(crate) fn run_remote_zellij_create(
             next_presentation_id(&scene.runtime),
             term,
             None,
+            None,
             Some(&RemotePublicationFence {
                 host_id: &request.host_id,
                 connection_generation: request.connection_generation,
@@ -5659,6 +5677,7 @@ pub(crate) fn create_remote_herdr_fresh(
     let HerdrInventory::Available {
         executable,
         sessions,
+        ..
     } = before.herdr()
     else {
         return Err(WorkspaceError::new(
@@ -5731,6 +5750,7 @@ pub(crate) fn create_remote_herdr_fresh(
             HerdrInventory::Available {
                 executable,
                 sessions,
+                ..
             } if executable == &request.executable => sessions
                 .iter()
                 .find(|session| {
@@ -5751,6 +5771,7 @@ pub(crate) fn create_remote_herdr_fresh(
     }
 }
 
+#[allow(clippy::type_complexity)]
 pub(crate) fn create_remote_tmux_fresh(
     scene: &Scene,
     request: &RemoteTmuxCreateRequest,
@@ -5762,6 +5783,7 @@ pub(crate) fn create_remote_tmux_fresh(
         TerminalWorker,
         RemoteSessionInventory,
         session::DiscoveredSession,
+        Option<session::TmuxClientIdentity>,
         TerminalGeometry,
         AttachTerm,
     ),
@@ -5821,7 +5843,7 @@ pub(crate) fn create_remote_tmux_fresh(
             Ok((worker, receipt))
         },
     )?;
-    let identity = request
+    let attached_client = request
         .host
         .wait_for_creation_identity(
             &request.snapshot,
@@ -5830,6 +5852,7 @@ pub(crate) fn create_remote_tmux_fresh(
             CREATE_IDENTITY_TIMEOUT,
         )
         .map_err(|error| WorkspaceError::new(error.to_string()))?;
+    let (identity, tmux_client) = attached_client.into_parts();
     let discovered = poll_session_startup("tmux", cancellation, &HERDR_STARTUP_BACKOFF, || {
         let inventory = request
             .host
@@ -5843,7 +5866,7 @@ pub(crate) fn create_remote_tmux_fresh(
         Ok(session.map(|session| (inventory, session)))
     })?;
     match discovered {
-        Some((inventory, session)) => Ok((worker, inventory, session, geometry, term)),
+        Some((inventory, session)) => Ok((worker, inventory, session, tmux_client, geometry, term)),
         None => Err(WorkspaceError::new(
             "the tmux client started, but its exact remote session did not appear; refresh before trying again",
         )),
@@ -6081,6 +6104,7 @@ pub(crate) fn run_herdr_create(
             session_directory: session.session_directory().to_owned(),
             socket_path: session.socket_path().to_owned(),
         },
+        attached_tmux_client: None,
         exact_worktree_attach: false,
         name: session.name().to_owned(),
         inventory_generation,
@@ -6161,6 +6185,7 @@ pub(crate) fn run_zellij_create(
             executable: request.executable.clone(),
             name: session.name().to_owned(),
         },
+        attached_tmux_client: None,
         exact_worktree_attach: false,
         name: session.name().to_owned(),
         inventory_generation,
@@ -6205,6 +6230,7 @@ pub(crate) fn create_herdr_fresh(
     let HerdrInventory::Available {
         executable,
         sessions,
+        ..
     } = before.herdr()
     else {
         return Err(WorkspaceError::new("Herdr is not available on this host"));
@@ -6286,6 +6312,7 @@ pub(crate) fn create_herdr_fresh(
             HerdrInventory::Available {
                 executable,
                 sessions,
+                ..
             } if executable == &request.executable => sessions
                 .iter()
                 .find(|session| {
@@ -6513,6 +6540,7 @@ pub(crate) fn publish_created_presentation(
     drop(navigation);
 }
 
+#[allow(clippy::type_complexity)]
 pub(crate) fn create_fresh(
     scene: &Scene,
     request: &CreateRequest,
@@ -6523,6 +6551,7 @@ pub(crate) fn create_fresh(
         TerminalWorker,
         HostSnapshot,
         session::DiscoveredSession,
+        session::AttachedTmuxClient,
         TerminalGeometry,
         AttachTerm,
     ),
@@ -6601,8 +6630,15 @@ pub(crate) fn create_fresh(
                 cancellation,
             )
             .map_err(|error| WorkspaceError::new(error.to_string()))?;
-        if let Some(session) = created_session(&snapshot, &client_identity) {
-            return Ok((worker, snapshot, session, launch_geometry, term));
+        if let Some(session) = created_session(&snapshot, client_identity.session()) {
+            return Ok((
+                worker,
+                snapshot,
+                session,
+                client_identity,
+                launch_geometry,
+                term,
+            ));
         }
         if attempt + 1 < TMUX_CREATE_DISCOVERY_ATTEMPTS {
             thread::sleep(TMUX_CREATE_DISCOVERY_DELAY);
@@ -6680,7 +6716,15 @@ pub(crate) fn run_attach(
         return;
     }
     match attach_fresh(scene, request, term) {
-        Ok((_navigation, worker, snapshot, attached_session, initial_geometry, attached_term)) => {
+        Ok((
+            _navigation,
+            worker,
+            snapshot,
+            attached_session,
+            attached_client,
+            initial_geometry,
+            attached_term,
+        )) => {
             let _snapshot_write = begin_snapshot_write(&scene.runtime);
             let mut attachment = scene
                 .attachment
@@ -6692,6 +6736,7 @@ pub(crate) fn run_attach(
             }
             if let Some(active) = attachment.active_mut() {
                 normalize_attached_kwt_target(active, &snapshot, &attached_session);
+                active.request.attached_tmux_client = attached_client;
                 active.term = attached_term;
             }
             let surface = worker.surface_handle();
@@ -6773,6 +6818,36 @@ pub(crate) fn run_attach(
     }
 }
 
+pub(crate) fn set_remote_tmux_client(
+    scene: &Scene,
+    presentation_id: u64,
+    client: Option<session::TmuxClientIdentity>,
+) {
+    let mut remote_active = scene
+        .remote_active
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(active) = remote_active
+        .as_mut()
+        .filter(|active| active.presentation_id == presentation_id)
+    {
+        active.attached_tmux_client = client;
+        return;
+    }
+    drop(remote_active);
+    let mut retained = scene
+        .remote_retained
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(entry) = retained
+        .entries
+        .iter_mut()
+        .find(|entry| entry.active.presentation_id == presentation_id)
+    {
+        entry.active.attached_tmux_client = client;
+    }
+}
+
 #[allow(
     clippy::too_many_arguments,
     clippy::too_many_lines,
@@ -6787,6 +6862,7 @@ pub(crate) fn publish_remote_worker(
     presentation_id: u64,
     term: AttachTerm,
     identity_mismatch_marker: Option<String>,
+    attached_tmux_client: Option<session::TmuxClientIdentity>,
     fence: Option<&RemotePublicationFence<'_>>,
 ) -> Result<(), Box<RemotePublishError>> {
     let surface = worker.surface_handle();
@@ -6892,6 +6968,7 @@ pub(crate) fn publish_remote_worker(
         term,
         retainable: retain_remote_session(selection.kind()),
         identity_mismatch_marker,
+        attached_tmux_client,
     });
     // The active presentation now owns the exact recovery target, including before startup.
     // An SSH failure transfers it back to interrupted_tmux; it needs no screen-mode signal.
@@ -6985,36 +7062,44 @@ pub(crate) fn run_attach_over_remote(
         return;
     }
     let result = attach_fresh(scene, request, term);
-    let (_navigation, worker, snapshot, attached_session, initial_geometry, attached_term) =
-        match result {
-            Ok(prepared) => prepared,
-            Err(AttachFreshError::SceneClosed) => return,
-            Err(error) => {
-                let Ok(_navigation) = lock_live_navigation(scene) else {
-                    return;
-                };
-                let snapshot_write = begin_snapshot_write(&scene.runtime);
-                let mut attachment = scene
-                    .attachment
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if scene.navigation_generation.load(Ordering::Acquire) != navigation_generation
-                    || !attachment.is_current(generation)
-                {
-                    return;
-                }
-                attachment.clear_if_current(generation);
-                drop(attachment);
-                let message = match error {
-                    AttachFreshError::Host(error)
-                    | AttachFreshError::SessionChanged { error, .. } => error.to_string(),
-                    AttachFreshError::SceneClosed => unreachable!("handled above"),
-                };
-                publish_cross_host_attachment_failure(scene, message);
-                drop(snapshot_write);
+    let (
+        _navigation,
+        worker,
+        snapshot,
+        attached_session,
+        attached_client,
+        initial_geometry,
+        attached_term,
+    ) = match result {
+        Ok(prepared) => prepared,
+        Err(AttachFreshError::SceneClosed) => return,
+        Err(error) => {
+            let Ok(_navigation) = lock_live_navigation(scene) else {
+                return;
+            };
+            let snapshot_write = begin_snapshot_write(&scene.runtime);
+            let mut attachment = scene
+                .attachment
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if scene.navigation_generation.load(Ordering::Acquire) != navigation_generation
+                || !attachment.is_current(generation)
+            {
                 return;
             }
-        };
+            attachment.clear_if_current(generation);
+            drop(attachment);
+            let message = match error {
+                AttachFreshError::Host(error) | AttachFreshError::SessionChanged { error, .. } => {
+                    error.to_string()
+                }
+                AttachFreshError::SceneClosed => unreachable!("handled above"),
+            };
+            publish_cross_host_attachment_failure(scene, message);
+            drop(snapshot_write);
+            return;
+        }
+    };
     let snapshot_write = begin_snapshot_write(&scene.runtime);
     let mut attachment = scene
         .attachment
@@ -7027,6 +7112,7 @@ pub(crate) fn run_attach_over_remote(
     }
     if let Some(active) = attachment.active_mut() {
         normalize_attached_kwt_target(active, &snapshot, &attached_session);
+        active.request.attached_tmux_client = attached_client;
         active.term = attached_term;
     }
     let surface = worker.surface_handle();
@@ -7714,12 +7800,19 @@ pub(crate) fn reopen_closed_retained_presentation(
     mut closed: ClosedRetainedPresentation,
 ) -> Result<RetainedPresentation<TerminalWorker>, WorkspaceError> {
     let term = closed.attachment.term;
-    let (_navigation, worker, _snapshot, attached_name, initial_geometry, attached_term) =
-        attach_fresh(scene, &closed.attachment.request, term).map_err(|error| match error {
-            AttachFreshError::Host(error) | AttachFreshError::SessionChanged { error, .. } => error,
-            // The fenced launch refused a closed scene before spawning.
-            AttachFreshError::SceneClosed => WorkspaceError::new("the scene closed"),
-        })?;
+    let (
+        _navigation,
+        worker,
+        _snapshot,
+        attached_name,
+        attached_client,
+        initial_geometry,
+        attached_term,
+    ) = attach_fresh(scene, &closed.attachment.request, term).map_err(|error| match error {
+        AttachFreshError::Host(error) | AttachFreshError::SessionChanged { error, .. } => error,
+        // The fenced launch refused a closed scene before spawning.
+        AttachFreshError::SceneClosed => WorkspaceError::new("the scene closed"),
+    })?;
     let latest_geometry = *scene
         .terminal_geometry
         .lock()
@@ -7734,6 +7827,7 @@ pub(crate) fn reopen_closed_retained_presentation(
             .map_err(|error| WorkspaceError::from_worker(&error))?;
     }
     attached_name.clone_into(&mut closed.attachment.request.name);
+    closed.attachment.request.attached_tmux_client = attached_client;
     closed.attachment.term = attached_term;
     let selection = closed.attachment.request.selection();
     worker.set_clipboard_writes_enabled(false);
@@ -7778,6 +7872,7 @@ pub(crate) fn publish_restored_retained_presentation(
 
 #[allow(
     clippy::too_many_lines,
+    clippy::type_complexity,
     reason = "all backend attachment capabilities share one audited dispatch boundary"
 )]
 pub(crate) fn attach_fresh<'scene>(
@@ -7790,6 +7885,7 @@ pub(crate) fn attach_fresh<'scene>(
         TerminalWorker,
         HostSnapshot,
         String,
+        Option<session::AttachedTmuxClient>,
         TerminalGeometry,
         AttachTerm,
     ),
@@ -7803,7 +7899,7 @@ pub(crate) fn attach_fresh<'scene>(
     let Ok(navigation) = lock_live_navigation(scene) else {
         return Err(AttachFreshError::SceneClosed);
     };
-    let (worker, snapshot, name, geometry, actual_term) = match &request.target {
+    let (worker, snapshot, name, attached_client, geometry, actual_term) = match &request.target {
         AttachTarget::Tmux(identity) | AttachTarget::DiscoveredWorktree { identity, .. } => {
             let session = fresh
                 .sessions()
@@ -7826,12 +7922,21 @@ pub(crate) fn attach_fresh<'scene>(
                     snapshot: Box::new(fresh),
                 });
             }
-            let (worker, snapshot, name, geometry) =
+            let (worker, snapshot, name, attached_client, geometry) =
                 launch_fresh_tmux(scene, request, term, &fresh, &session)?;
-            (worker, snapshot, name, geometry, term)
+            (worker, snapshot, name, attached_client, geometry, term)
         }
         AttachTarget::Worktree { .. } => {
-            launch_fresh_worktree_target(scene, request, term, &fresh)?
+            let (worker, snapshot, name, attached_client, geometry, actual_term) =
+                launch_fresh_worktree_target(scene, request, term, &fresh)?;
+            (
+                worker,
+                snapshot,
+                name,
+                attached_client,
+                geometry,
+                actual_term,
+            )
         }
         AttachTarget::DirectoryWorkspace {
             path,
@@ -7840,7 +7945,23 @@ pub(crate) fn attach_fresh<'scene>(
         } => {
             let cancellation = CancellationToken::new();
             let open = host::KwtDirectoryWorkspaceOpen::new(path, session_name);
-            launch_fresh_directory_workspace(scene, request, term, &fresh, &open, &cancellation)?
+            let (worker, snapshot, name, attached_client, geometry, actual_term) =
+                launch_fresh_directory_workspace(
+                    scene,
+                    request,
+                    term,
+                    &fresh,
+                    &open,
+                    &cancellation,
+                )?;
+            (
+                worker,
+                snapshot,
+                name,
+                Some(attached_client),
+                geometry,
+                actual_term,
+            )
         }
         AttachTarget::ProtectedWorktree {
             repository,
@@ -7861,7 +7982,23 @@ pub(crate) fn attach_fresh<'scene>(
                 session_name,
                 tmux_socket_name,
             );
-            launch_fresh_protected_worktree(scene, request, term, &fresh, &open, &cancellation)?
+            let (worker, snapshot, name, attached_client, geometry, actual_term) =
+                launch_fresh_protected_worktree(
+                    scene,
+                    request,
+                    term,
+                    &fresh,
+                    &open,
+                    &cancellation,
+                )?;
+            (
+                worker,
+                snapshot,
+                name,
+                Some(attached_client),
+                geometry,
+                actual_term,
+            )
         }
         AttachTarget::Herdr { .. } => {
             let Some(session) = fresh_herdr_session(&fresh, &request.target) else {
@@ -7874,7 +8011,7 @@ pub(crate) fn attach_fresh<'scene>(
             };
             let (worker, snapshot, name, geometry) =
                 launch_fresh_herdr(scene, request, term, &fresh, &session)?;
-            (worker, snapshot, name, geometry, term)
+            (worker, snapshot, name, None, geometry, term)
         }
         AttachTarget::Zellij { executable, name } => {
             let ZellijInventory::Available {
@@ -7901,10 +8038,18 @@ pub(crate) fn attach_fresh<'scene>(
             };
             let (worker, snapshot, name, geometry) =
                 launch_fresh_zellij(scene, request, term, &fresh, &session)?;
-            (worker, snapshot, name, geometry, term)
+            (worker, snapshot, name, None, geometry, term)
         }
     };
-    Ok((navigation, worker, snapshot, name, geometry, actual_term))
+    Ok((
+        navigation,
+        worker,
+        snapshot,
+        name,
+        attached_client,
+        geometry,
+        actual_term,
+    ))
 }
 
 #[allow(
@@ -7925,7 +8070,7 @@ pub(crate) fn attach_fresh_retained<'scene>(
     AttachFreshError,
 > {
     let fresh = discover_fresh_runtime(&retry.request)?;
-    let Some(resolved_request) = resolve_retained_retry_request(retry, &fresh) else {
+    let Some(mut resolved_request) = resolve_retained_retry_request(retry, &fresh) else {
         return Err(AttachFreshError::SessionChanged {
             error: WorkspaceError::new(
                 "session identity changed since discovery; refusing stale attachment",
@@ -7942,7 +8087,7 @@ pub(crate) fn attach_fresh_retained<'scene>(
         return Err(AttachFreshError::SceneClosed);
     };
     if let Some((session_name, socket_name)) = exact_kwt_endpoint {
-        let (worker, snapshot, _, geometry) = launch_fresh_named_tmux(
+        let (worker, snapshot, _, attached_client, geometry) = launch_fresh_named_tmux(
             scene,
             &resolved_request,
             AttachTerm::Xterm,
@@ -7950,9 +8095,10 @@ pub(crate) fn attach_fresh_retained<'scene>(
             session_name,
             socket_name,
         )?;
+        resolved_request.attached_tmux_client = attached_client;
         return Ok((navigation, worker, snapshot, resolved_request, geometry));
     }
-    let (worker, snapshot, _, geometry) = match &retry.key.target {
+    let (worker, snapshot, _, attached_client, geometry) = match &retry.key.target {
         AttachTarget::Tmux(identity) | AttachTarget::DiscoveredWorktree { identity, .. } => {
             let session = fresh
                 .sessions()
@@ -7960,18 +8106,19 @@ pub(crate) fn attach_fresh_retained<'scene>(
                 .find(|session| session.identity() == identity)
                 .cloned()
                 .expect("resolved retained request has a matching tmux session");
-            launch_fresh_tmux(
+            let (worker, snapshot, name, attached_client, geometry) = launch_fresh_tmux(
                 scene,
                 &resolved_request,
                 AttachTerm::Xterm,
                 &fresh,
                 &session,
-            )?
+            )?;
+            (worker, snapshot, name, attached_client, geometry)
         }
         AttachTarget::Worktree { .. } => {
-            let (worker, snapshot, name, geometry, _actual_term) =
+            let (worker, snapshot, name, attached_client, geometry, _actual_term) =
                 launch_fresh_worktree_target(scene, &resolved_request, AttachTerm::Xterm, &fresh)?;
-            (worker, snapshot, name, geometry)
+            (worker, snapshot, name, attached_client, geometry)
         }
         AttachTarget::DirectoryWorkspace {
             path,
@@ -7980,7 +8127,7 @@ pub(crate) fn attach_fresh_retained<'scene>(
         } => {
             let cancellation = CancellationToken::new();
             let open = host::KwtDirectoryWorkspaceOpen::new(path, session_name);
-            let (worker, snapshot, name, geometry, _actual_term) =
+            let (worker, snapshot, name, attached_client, geometry, _actual_term) =
                 launch_fresh_directory_workspace(
                     scene,
                     &resolved_request,
@@ -7989,7 +8136,7 @@ pub(crate) fn attach_fresh_retained<'scene>(
                     &open,
                     &cancellation,
                 )?;
-            (worker, snapshot, name, geometry)
+            (worker, snapshot, name, Some(attached_client), geometry)
         }
         AttachTarget::ProtectedWorktree {
             repository,
@@ -8010,26 +8157,28 @@ pub(crate) fn attach_fresh_retained<'scene>(
                 session_name,
                 tmux_socket_name,
             );
-            let (worker, snapshot, name, geometry, _actual_term) = launch_fresh_protected_worktree(
-                scene,
-                &resolved_request,
-                AttachTerm::Xterm,
-                &fresh,
-                &open,
-                &cancellation,
-            )?;
-            (worker, snapshot, name, geometry)
+            let (worker, snapshot, name, attached_client, geometry, _actual_term) =
+                launch_fresh_protected_worktree(
+                    scene,
+                    &resolved_request,
+                    AttachTerm::Xterm,
+                    &fresh,
+                    &open,
+                    &cancellation,
+                )?;
+            (worker, snapshot, name, Some(attached_client), geometry)
         }
         AttachTarget::Herdr { .. } => {
             let session = fresh_herdr_session(&fresh, &retry.key.target)
                 .expect("resolved retained request has a matching Herdr session");
-            launch_fresh_herdr(
+            let (worker, snapshot, name, geometry) = launch_fresh_herdr(
                 scene,
                 &resolved_request,
                 AttachTerm::Xterm,
                 &fresh,
                 &session,
-            )?
+            )?;
+            (worker, snapshot, name, None, geometry)
         }
         AttachTarget::Zellij { executable, name } => {
             let ZellijInventory::Available {
@@ -8043,9 +8192,12 @@ pub(crate) fn attach_fresh_retained<'scene>(
                 .iter()
                 .find(|session| session.name() == name && current_executable == executable)
                 .expect("resolved retained request has a matching Zellij session");
-            launch_fresh_zellij(scene, &resolved_request, AttachTerm::Xterm, &fresh, session)?
+            let (worker, snapshot, name, geometry) =
+                launch_fresh_zellij(scene, &resolved_request, AttachTerm::Xterm, &fresh, session)?;
+            (worker, snapshot, name, None, geometry)
         }
     };
+    resolved_request.attached_tmux_client = attached_client;
     Ok((navigation, worker, snapshot, resolved_request, geometry))
 }
 
@@ -8092,16 +8244,69 @@ pub(crate) fn fresh_worktree_exact_kwt_endpoint<'request>(
     retained_retry_exact_kwt_endpoint(runtime, request)
 }
 
+fn poll_local_attach_client_receipt(
+    host: &RuntimeHost,
+    endpoint: &host::LocalEndpoint,
+    receipt: &host::CreationReceipt,
+    expected_session: &session::SessionIdentity,
+    worker: &TerminalWorker,
+) -> Option<session::AttachedTmuxClient> {
+    let cancellation = CancellationToken::new();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut step = Duration::from_millis(10);
+    let mut resolved = None;
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        match host.try_read_creation_receipt(endpoint, receipt, &cancellation, remaining) {
+            Ok(Some(attached)) => {
+                if attached.session() == expected_session {
+                    resolved = Some(attached);
+                }
+                break;
+            }
+            Ok(None) => {}
+            Err(_) => break,
+        }
+        match worker.startup_status() {
+            Ok(terminal::TerminalStartup::Exited { .. } | terminal::TerminalStartup::Failed(_))
+            | Err(_) => break,
+            Ok(terminal::TerminalStartup::Pending | terminal::TerminalStartup::Confirmed) => {}
+        }
+        let sleep_for = step.min(deadline.saturating_duration_since(Instant::now()));
+        if sleep_for.is_zero() {
+            break;
+        }
+        thread::sleep(sleep_for);
+        step = (step * 2).min(Duration::from_millis(50));
+    }
+    host.remove_creation_receipt(endpoint, receipt);
+    resolved
+}
+
+#[allow(clippy::type_complexity)]
 pub(crate) fn launch_fresh_tmux(
     scene: &Scene,
     request: &AttachRequest,
     term: AttachTerm,
     fresh: &HostSnapshot,
     session: &session::DiscoveredSession,
-) -> Result<(TerminalWorker, HostSnapshot, String, TerminalGeometry), AttachFreshError> {
-    let plan = request
+) -> Result<
+    (
+        TerminalWorker,
+        HostSnapshot,
+        String,
+        Option<session::AttachedTmuxClient>,
+        TerminalGeometry,
+    ),
+    AttachFreshError,
+> {
+    let (plan, receipt) = request
         .host
-        .attach_plan_with_term(fresh.endpoint(), session, term);
+        .attach_plan_with_receipt(fresh.endpoint(), session, term)
+        .map_err(|error| AttachFreshError::Host(WorkspaceError::new(error.to_string())))?;
     let geometry = *scene
         .terminal_geometry
         .lock()
@@ -8116,14 +8321,23 @@ pub(crate) fn launch_fresh_tmux(
         current_default_cursor_shape(&scene.runtime),
     )
     .map_err(|error| AttachFreshError::Host(WorkspaceError::new(error.to_string())))?;
+    let attached_client = poll_local_attach_client_receipt(
+        &request.host,
+        fresh.endpoint(),
+        &receipt,
+        session.identity(),
+        &worker,
+    );
     Ok((
         worker,
         fresh.clone(),
         plan.target_name().to_owned(),
+        attached_client,
         geometry,
     ))
 }
 
+#[allow(clippy::type_complexity)]
 fn launch_fresh_worktree_target(
     scene: &Scene,
     request: &AttachRequest,
@@ -8134,6 +8348,7 @@ fn launch_fresh_worktree_target(
         TerminalWorker,
         HostSnapshot,
         String,
+        Option<session::AttachedTmuxClient>,
         TerminalGeometry,
         AttachTerm,
     ),
@@ -8153,9 +8368,9 @@ fn launch_fresh_worktree_target(
     if let Some((session_name, socket_name)) =
         fresh_worktree_exact_kwt_endpoint(&scene.runtime, request)
     {
-        let (worker, snapshot, name, geometry) =
+        let (worker, snapshot, name, attached_client, geometry) =
             launch_fresh_named_tmux(scene, request, term, fresh, session_name, socket_name)?;
-        Ok((worker, snapshot, name, geometry, term))
+        Ok((worker, snapshot, name, attached_client, geometry, term))
     } else {
         let cancellation = CancellationToken::new();
         let open = host::KwtWorktreeOpen::new(
@@ -8165,10 +8380,20 @@ fn launch_fresh_worktree_target(
             generation,
             session_name,
         );
-        launch_fresh_worktree(scene, request, term, fresh, &open, &cancellation)
+        let (worker, snapshot, name, attached_client, geometry, actual_term) =
+            launch_fresh_worktree(scene, request, term, fresh, &open, &cancellation)?;
+        Ok((
+            worker,
+            snapshot,
+            name,
+            Some(attached_client),
+            geometry,
+            actual_term,
+        ))
     }
 }
 
+#[allow(clippy::type_complexity)]
 fn launch_fresh_named_tmux(
     scene: &Scene,
     request: &AttachRequest,
@@ -8176,7 +8401,16 @@ fn launch_fresh_named_tmux(
     fresh: &HostSnapshot,
     session_name: &str,
     socket_name: &str,
-) -> Result<(TerminalWorker, HostSnapshot, String, TerminalGeometry), AttachFreshError> {
+) -> Result<
+    (
+        TerminalWorker,
+        HostSnapshot,
+        String,
+        Option<session::AttachedTmuxClient>,
+        TerminalGeometry,
+    ),
+    AttachFreshError,
+> {
     let cancellation = CancellationToken::new();
     let target = request
         .host
@@ -8188,9 +8422,10 @@ fn launch_fresh_named_tmux(
             &cancellation,
         )
         .map_err(|error| kwt_attachment_failure(fresh, error))?;
-    let plan = request
+    let (plan, receipt) = request
         .host
-        .attach_live_session_plan_with_term(&target, term);
+        .attach_live_session_plan_with_receipt(&target, term)
+        .map_err(|error| AttachFreshError::Host(WorkspaceError::new(error.to_string())))?;
     let geometry = *scene
         .terminal_geometry
         .lock()
@@ -8205,10 +8440,18 @@ fn launch_fresh_named_tmux(
         current_default_cursor_shape(&scene.runtime),
     )
     .map_err(|error| AttachFreshError::Host(WorkspaceError::new(error.to_string())))?;
+    let attached_client = poll_local_attach_client_receipt(
+        &request.host,
+        fresh.endpoint(),
+        &receipt,
+        target.identity(),
+        &worker,
+    );
     Ok((
         worker,
         fresh.clone(),
         plan.target_name().to_owned(),
+        attached_client,
         geometry,
     ))
 }
@@ -8316,6 +8559,7 @@ pub(crate) fn capture_kwt_worktree_request(
                     tmux_socket_name: worktree.tmux_socket_name.clone(),
                 },
             },
+            attached_tmux_client: None,
             exact_worktree_attach: worktree.tmux_attach_mode == host::KwtTmuxAttachMode::Direct
                 && worktree.tmux_socket_name.is_some(),
             name: worktree.session_name.clone(),
@@ -8324,6 +8568,7 @@ pub(crate) fn capture_kwt_worktree_request(
     })
 }
 
+#[allow(clippy::type_complexity)]
 pub(crate) fn launch_fresh_worktree(
     scene: &Scene,
     request: &AttachRequest,
@@ -8336,15 +8581,18 @@ pub(crate) fn launch_fresh_worktree(
         TerminalWorker,
         HostSnapshot,
         String,
+        session::AttachedTmuxClient,
         TerminalGeometry,
         AttachTerm,
     ),
     AttachFreshError,
 > {
     match launch_fresh_worktree_once(scene, request, term, fresh, open, cancellation) {
-        Ok((worker, snapshot, name, geometry)) => Ok((worker, snapshot, name, geometry, term)),
+        Ok((worker, snapshot, name, identity, geometry)) => {
+            Ok((worker, snapshot, name, identity, geometry, term))
+        }
         Err(WorktreeLaunchError::RetryWithXterm) if term == AttachTerm::Xterm256Color => {
-            let (worker, snapshot, name, geometry) = launch_fresh_worktree_once(
+            let (worker, snapshot, name, identity, geometry) = launch_fresh_worktree_once(
                 scene,
                 request,
                 AttachTerm::Xterm,
@@ -8353,12 +8601,20 @@ pub(crate) fn launch_fresh_worktree(
                 cancellation,
             )
             .map_err(WorktreeLaunchError::into_attach_error)?;
-            Ok((worker, snapshot, name, geometry, AttachTerm::Xterm))
+            Ok((
+                worker,
+                snapshot,
+                name,
+                identity,
+                geometry,
+                AttachTerm::Xterm,
+            ))
         }
         Err(error) => Err(error.into_attach_error()),
     }
 }
 
+#[allow(clippy::type_complexity)]
 pub(crate) fn launch_fresh_directory_workspace(
     scene: &Scene,
     request: &AttachRequest,
@@ -8371,29 +8627,41 @@ pub(crate) fn launch_fresh_directory_workspace(
         TerminalWorker,
         HostSnapshot,
         String,
+        session::AttachedTmuxClient,
         TerminalGeometry,
         AttachTerm,
     ),
     AttachFreshError,
 > {
     match launch_fresh_directory_workspace_once(scene, request, term, fresh, open, cancellation) {
-        Ok((worker, snapshot, name, geometry)) => Ok((worker, snapshot, name, geometry, term)),
+        Ok((worker, snapshot, name, identity, geometry)) => {
+            Ok((worker, snapshot, name, identity, geometry, term))
+        }
         Err(WorktreeLaunchError::RetryWithXterm) if term == AttachTerm::Xterm256Color => {
-            let (worker, snapshot, name, geometry) = launch_fresh_directory_workspace_once(
-                scene,
-                request,
+            let (worker, snapshot, name, identity, geometry) =
+                launch_fresh_directory_workspace_once(
+                    scene,
+                    request,
+                    AttachTerm::Xterm,
+                    fresh,
+                    open,
+                    cancellation,
+                )
+                .map_err(WorktreeLaunchError::into_attach_error)?;
+            Ok((
+                worker,
+                snapshot,
+                name,
+                identity,
+                geometry,
                 AttachTerm::Xterm,
-                fresh,
-                open,
-                cancellation,
-            )
-            .map_err(WorktreeLaunchError::into_attach_error)?;
-            Ok((worker, snapshot, name, geometry, AttachTerm::Xterm))
+            ))
         }
         Err(error) => Err(error.into_attach_error()),
     }
 }
 
+#[allow(clippy::type_complexity)]
 pub(crate) fn launch_fresh_protected_worktree(
     scene: &Scene,
     request: &AttachRequest,
@@ -8406,29 +8674,41 @@ pub(crate) fn launch_fresh_protected_worktree(
         TerminalWorker,
         HostSnapshot,
         String,
+        session::AttachedTmuxClient,
         TerminalGeometry,
         AttachTerm,
     ),
     AttachFreshError,
 > {
     match launch_fresh_protected_worktree_once(scene, request, term, fresh, open, cancellation) {
-        Ok((worker, snapshot, name, geometry)) => Ok((worker, snapshot, name, geometry, term)),
+        Ok((worker, snapshot, name, identity, geometry)) => {
+            Ok((worker, snapshot, name, identity, geometry, term))
+        }
         Err(WorktreeLaunchError::RetryWithXterm) if term == AttachTerm::Xterm256Color => {
-            let (worker, snapshot, name, geometry) = launch_fresh_protected_worktree_once(
-                scene,
-                request,
+            let (worker, snapshot, name, identity, geometry) =
+                launch_fresh_protected_worktree_once(
+                    scene,
+                    request,
+                    AttachTerm::Xterm,
+                    fresh,
+                    open,
+                    cancellation,
+                )
+                .map_err(WorktreeLaunchError::into_attach_error)?;
+            Ok((
+                worker,
+                snapshot,
+                name,
+                identity,
+                geometry,
                 AttachTerm::Xterm,
-                fresh,
-                open,
-                cancellation,
-            )
-            .map_err(WorktreeLaunchError::into_attach_error)?;
-            Ok((worker, snapshot, name, geometry, AttachTerm::Xterm))
+            ))
         }
         Err(error) => Err(error.into_attach_error()),
     }
 }
 
+#[allow(clippy::type_complexity)]
 pub(crate) fn launch_fresh_protected_worktree_once(
     scene: &Scene,
     request: &AttachRequest,
@@ -8436,7 +8716,16 @@ pub(crate) fn launch_fresh_protected_worktree_once(
     fresh: &HostSnapshot,
     open: &host::KwtProtectedWorktreeOpen,
     cancellation: &CancellationToken,
-) -> Result<(TerminalWorker, HostSnapshot, String, TerminalGeometry), WorktreeLaunchError> {
+) -> Result<
+    (
+        TerminalWorker,
+        HostSnapshot,
+        String,
+        session::AttachedTmuxClient,
+        TerminalGeometry,
+    ),
+    WorktreeLaunchError,
+> {
     validate_protected_worktree_inventory(request, cancellation)
         .map_err(|error| WorktreeLaunchError::Attach(kwt_attachment_failure(fresh, error)))?;
     let plan = request
@@ -8490,7 +8779,7 @@ pub(crate) fn launch_fresh_protected_worktree_once(
         &CancellationToken::new(),
     );
     match client_identity {
-        Ok(_) => {
+        Ok(identity) => {
             validate_protected_worktree_inventory(request, cancellation).map_err(|error| {
                 WorktreeLaunchError::Attach(kwt_attachment_failure(fresh, error))
             })?;
@@ -8498,6 +8787,7 @@ pub(crate) fn launch_fresh_protected_worktree_once(
                 worker,
                 fresh.clone(),
                 plan.target_name().to_owned(),
+                identity,
                 geometry,
             ))
         }
@@ -8513,6 +8803,7 @@ pub(crate) fn launch_fresh_protected_worktree_once(
     }
 }
 
+#[allow(clippy::type_complexity)]
 pub(crate) fn launch_fresh_worktree_once(
     scene: &Scene,
     request: &AttachRequest,
@@ -8520,7 +8811,16 @@ pub(crate) fn launch_fresh_worktree_once(
     fresh: &HostSnapshot,
     open: &host::KwtWorktreeOpen,
     cancellation: &CancellationToken,
-) -> Result<(TerminalWorker, HostSnapshot, String, TerminalGeometry), WorktreeLaunchError> {
+) -> Result<
+    (
+        TerminalWorker,
+        HostSnapshot,
+        String,
+        session::AttachedTmuxClient,
+        TerminalGeometry,
+    ),
+    WorktreeLaunchError,
+> {
     let plan = request
         .host
         .kwt_repair_or_open_plan(fresh.endpoint(), fresh.runtime(), open, term, cancellation)
@@ -8543,6 +8843,7 @@ pub(crate) fn launch_fresh_worktree_once(
     )
 }
 
+#[allow(clippy::type_complexity)]
 pub(crate) fn launch_fresh_directory_workspace_once(
     scene: &Scene,
     request: &AttachRequest,
@@ -8550,7 +8851,16 @@ pub(crate) fn launch_fresh_directory_workspace_once(
     fresh: &HostSnapshot,
     open: &host::KwtDirectoryWorkspaceOpen,
     cancellation: &CancellationToken,
-) -> Result<(TerminalWorker, HostSnapshot, String, TerminalGeometry), WorktreeLaunchError> {
+) -> Result<
+    (
+        TerminalWorker,
+        HostSnapshot,
+        String,
+        session::AttachedTmuxClient,
+        TerminalGeometry,
+    ),
+    WorktreeLaunchError,
+> {
     let plan = request
         .host
         .kwt_directory_workspace_open_plan(
@@ -8582,6 +8892,7 @@ pub(crate) fn launch_fresh_directory_workspace_once(
 #[allow(
     clippy::too_many_arguments,
     clippy::too_many_lines,
+    clippy::type_complexity,
     reason = "one launch owns terminal startup, readiness, and exact endpoint validation"
 )]
 fn launch_fresh_direct_kwt_plan(
@@ -8593,7 +8904,16 @@ fn launch_fresh_direct_kwt_plan(
     session_name: &str,
     socket_name: Option<&str>,
     cancellation: &CancellationToken,
-) -> Result<(TerminalWorker, HostSnapshot, String, TerminalGeometry), WorktreeLaunchError> {
+) -> Result<
+    (
+        TerminalWorker,
+        HostSnapshot,
+        String,
+        session::AttachedTmuxClient,
+        TerminalGeometry,
+    ),
+    WorktreeLaunchError,
+> {
     let geometry = *scene
         .terminal_geometry
         .lock()
@@ -8684,13 +9004,12 @@ fn launch_fresh_direct_kwt_plan(
                 session_name,
                 cancellation,
             )
-            .map(|target| target.identity() == &client_identity)
+            .map(|target| target.identity() == client_identity.session())
             .map_err(|error| WorktreeLaunchError::Attach(kwt_attachment_failure(fresh, error)))?
     } else {
-        discovered
-            .sessions()
-            .iter()
-            .any(|session| session.name() == session_name && session.identity() == &client_identity)
+        discovered.sessions().iter().any(|session| {
+            session.name() == session_name && session.identity() == client_identity.session()
+        })
     };
     if !identity_matches {
         drop(worker);
@@ -8699,7 +9018,13 @@ fn launch_fresh_direct_kwt_plan(
             "KWT attached its client to a session that did not match workspace inventory",
         )));
     }
-    Ok((worker, discovered, plan.target_name().to_owned(), geometry))
+    Ok((
+        worker,
+        discovered,
+        plan.target_name().to_owned(),
+        client_identity,
+        geometry,
+    ))
 }
 
 pub(crate) fn launch_fresh_herdr(

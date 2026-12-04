@@ -45,6 +45,7 @@ pub(crate) fn capture(
     let HerdrInventory::Available {
         executable,
         sessions,
+        ..
     } = context.snapshot.herdr()
     else {
         return Err(WorkspaceError::new(
@@ -227,6 +228,7 @@ fn refresh(
             HerdrInventory::Available {
                 executable,
                 sessions,
+                ..
             } => {
                 executable == &request.executable
                     && sessions.iter().any(|record| {

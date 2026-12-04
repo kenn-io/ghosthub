@@ -212,6 +212,101 @@ impl Drop for Fixture {
     }
 }
 
+fn verify_tmux_pane_splits(fixture: &Fixture) {
+    // tmux 3.2/3.3 cannot verify the exact attached client, so the split
+    // shortcut stays with the terminal there.
+    let version = fixture.text(&["-V"]);
+    if version.starts_with("tmux 3.2") || version.starts_with("tmux 3.3") {
+        assert!(!fixture.workspace.snapshot().supports_pane_split());
+        return;
+    }
+    assert!(fixture.workspace.snapshot().supports_pane_split());
+    fixture
+        .workspace
+        .split_active_pane(workspace::PaneSplitDirection::Right)
+        .expect("split active tmux pane right");
+    fixture.wait(|| {
+        let panes = fixture.text(&["list-panes", "-t", "=work:", "-F", "#{pane_left}"]);
+        let lefts: Vec<&str> = panes.lines().collect();
+        lefts.len() == 2 && lefts[0] != lefts[1]
+    });
+    fixture
+        .workspace
+        .split_active_pane(workspace::PaneSplitDirection::Down)
+        .expect("split active tmux pane down");
+    fixture.wait(|| {
+        let panes = fixture.text(&["list-panes", "-t", "=work:", "-F", "#{pane_top}"]);
+        let tops: Vec<&str> = panes.lines().collect();
+        tops.len() == 3 && tops.iter().any(|top| *top != "0")
+    });
+
+    // Renaming the attached session and spawning a same-name replacement still
+    // splits the attached session identity rather than the replacement.
+    fixture.run(&["rename-session", "-t", "=work:", "work-renamed"]);
+    fixture.run(&["new-session", "-d", "-s", "work", "/bin/sh"]);
+    fixture
+        .workspace
+        .split_active_pane(workspace::PaneSplitDirection::Right)
+        .expect("split renamed tmux session");
+    fixture.wait(|| {
+        fixture
+            .text(&["list-panes", "-t", "=work-renamed:", "-F", "#{pane_id}"])
+            .lines()
+            .count()
+            == 4
+    });
+    assert_eq!(
+        fixture
+            .text(&["list-panes", "-t", "=work:", "-F", "#{pane_id}"])
+            .lines()
+            .count(),
+        1
+    );
+    fixture.run(&["kill-session", "-t", "=work:"]);
+    fixture.run(&["rename-session", "-t", "=work-renamed:", "work"]);
+
+    // Switching the attached client to another session via `switch-client`
+    // must reject pane splits without modifying either the original hidden
+    // session or the newly displayed session.
+    fixture.run(&["new-session", "-d", "-s", "other", "/bin/sh"]);
+    let client_tty = fixture.text(&["list-clients", "-t", "=work:", "-F", "#{client_tty}"]);
+    assert!(!client_tty.is_empty(), "expected live tmux client tty");
+    fixture.run(&["switch-client", "-c", &client_tty, "-t", "=other:"]);
+    let _ = fixture.workspace.drain_events();
+    fixture
+        .workspace
+        .split_active_pane(workspace::PaneSplitDirection::Right)
+        .expect("enqueue split after switch-client");
+    fixture.wait(|| {
+        let (events, _) = fixture.workspace.drain_events();
+        events.iter().any(|event| {
+            matches!(
+                event,
+                workspace::WorkspaceEvent::Error(message)
+                    if message.contains("The attached tmux session changed.")
+            )
+        })
+    });
+    assert_eq!(
+        fixture
+            .text(&["list-panes", "-t", "=work:", "-F", "#{pane_id}"])
+            .lines()
+            .count(),
+        4,
+        "original hidden session must stay unchanged after switch-client"
+    );
+    assert_eq!(
+        fixture
+            .text(&["list-panes", "-t", "=other:", "-F", "#{pane_id}"])
+            .lines()
+            .count(),
+        1,
+        "switched-to session must stay unchanged after switch-client"
+    );
+    fixture.run(&["switch-client", "-c", &client_tty, "-t", "=work:"]);
+    fixture.run(&["kill-session", "-t", "=other:"]);
+}
+
 #[test]
 fn native_sessions_attach_resize_create_and_survive_detach_and_close() {
     let Some(fixture) = Fixture::new(
@@ -236,6 +331,8 @@ fn native_sessions_attach_resize_create_and_survive_detach_and_close() {
     fixture.wait(|| {
         fixture.text(&["list-clients", "-F", "#{client_width}:#{client_height}"]) == "91:29"
     });
+
+    verify_tmux_pane_splits(&fixture);
 
     fixture.workspace.detach();
     fixture.wait(|| {

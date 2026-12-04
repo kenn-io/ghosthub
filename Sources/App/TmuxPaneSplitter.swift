@@ -349,15 +349,12 @@ struct TmuxPaneSplitter: Sendable {
         // loop `session_name` is the kept client's session and
         // `client_session` is the looped client's. Names are unique per
         // server.
-        let duplicateClient = "#{&&:"
-            + "#{==:#{client_pid},\(duplicate.clientPID)},"
-            + "#{&&:"
-            + "#{==:#{client_created},\(duplicate.clientCreatedAt)},"
-            + "#{&&:"
-            + "#{==:#{client_tty},\(duplicate.clientTTY)},"
-            + "#{==:#{client_session},#{session_name}}}}}"
+        let duplicateOnKeptSession = TmuxAttachedClientGuard.exactClientCondition(
+            duplicate,
+            extraCondition: "#{==:#{client_session},#{session_name}}"
+        )
         let detach = [
-            "if-shell", "-F", "#{==:#{L:#{?\(duplicateClient),1,}},1}",
+            "if-shell", "-F", duplicateOnKeptSession,
             ["detach-client", "-t", duplicate.clientTTY]
                 .map(shellQuotedCommandArgument).joined(separator: " "),
             "display-message -p " + shellQuotedCommandArgument(marker),
