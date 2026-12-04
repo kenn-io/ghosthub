@@ -661,6 +661,11 @@ final class TerminalSurfacePreviewTests: XCTestCase {
     }
 
     func testCommandPointerEventsUseLatestDraggedLocation() throws {
+        // Command bypasses a program's mouse reporting only while the
+        // program captures the mouse.
+        let originalCaptureQuery = TerminalMouseEventHandler.mouseCaptureQuery
+        TerminalMouseEventHandler.mouseCaptureQuery = { _ in true }
+        defer { TerminalMouseEventHandler.mouseCaptureQuery = originalCaptureQuery }
         let originalButtonSender = TerminalMouseEventHandler.mouseButtonSender
         let originalPositionSender =
             TerminalMouseEventHandler.mousePositionSender
@@ -794,6 +799,11 @@ final class TerminalSurfacePreviewTests: XCTestCase {
     }
 
     func testCommandMouseDownSendsPositionBeforePressWithoutMovement() throws {
+        // Command bypasses a program's mouse reporting only while the
+        // program captures the mouse.
+        let originalCaptureQuery = TerminalMouseEventHandler.mouseCaptureQuery
+        TerminalMouseEventHandler.mouseCaptureQuery = { _ in true }
+        defer { TerminalMouseEventHandler.mouseCaptureQuery = originalCaptureQuery }
         let originalButtonSender = TerminalMouseEventHandler.mouseButtonSender
         let originalPositionSender =
             TerminalMouseEventHandler.mousePositionSender

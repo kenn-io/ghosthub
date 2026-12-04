@@ -191,6 +191,9 @@ final class NativeTmuxSessionCoordinator {
     private let remoteTmuxPathProvider:
         @Sendable (SSHHostInfo, [String])
         -> Result<ResolvedTmuxBinary, TmuxBinaryError>
+    /// Leases for file-preview downloads. They only run commands, so they
+    /// must not take a terminal's place on the SSH connection.
+    private let previewConnectionProvider: TerminalPreviewSource.Provider?
     private let remoteConnectionProvider:
         @Sendable (UUID, SSHHostInfo) async throws
         -> KwtSSHConnection
@@ -203,6 +206,7 @@ final class NativeTmuxSessionCoordinator {
     private let paneSplitter: TmuxPaneSplitter
     private let paneFinder: TmuxPaneFinder
     private let imagePaster: TmuxImagePaster
+    private let linkRouter: TerminalLinkRouter
     private let terminalOperationErrorDuration: Duration
     private let clientIdentityRetryDelays: [Duration]
     private let sleep: @Sendable (Duration) async throws -> Void
@@ -275,6 +279,7 @@ final class NativeTmuxSessionCoordinator {
                     sshConnectionArguments: $1
                 )
             },
+        previewConnectionProvider: TerminalPreviewSource.Provider? = nil,
         remoteConnectionProvider:
         @escaping @Sendable (UUID, SSHHostInfo) async throws
             -> KwtSSHConnection = { _, _ in
@@ -283,6 +288,7 @@ final class NativeTmuxSessionCoordinator {
         paneSplitter: TmuxPaneSplitter = TmuxPaneSplitter(),
         paneFinder: TmuxPaneFinder = TmuxPaneFinder(),
         imagePaster: TmuxImagePaster = TmuxImagePaster(),
+        linkRouter: TerminalLinkRouter? = nil,
         terminalOperationErrorDuration: Duration = .seconds(4),
         clientIdentityRetryDelays: [Duration] = [
             .milliseconds(250), .seconds(1), .seconds(2),
@@ -308,9 +314,11 @@ final class NativeTmuxSessionCoordinator {
             appliesPresentationStyleToExistingSessionsProvider
         self.remoteTmuxPathProvider = remoteTmuxPathProvider
         self.remoteConnectionProvider = remoteConnectionProvider
+        self.previewConnectionProvider = previewConnectionProvider
         self.paneSplitter = paneSplitter
         self.paneFinder = paneFinder
         self.imagePaster = imagePaster
+        self.linkRouter = linkRouter ?? .shared
         self.terminalOperationErrorDuration = terminalOperationErrorDuration
         self.clientIdentityRetryDelays = clientIdentityRetryDelays
         self.sleep = sleep
@@ -1186,6 +1194,10 @@ final class NativeTmuxSessionCoordinator {
             deferredPresentationStyleHandles.insert(handle.id)
         }
         surface.blocksClipboardReads = attachment.host.isRemote
+        let attachmentID = attachment.id
+        surface.linkOpenHandler = linkRouter.handler { [weak self] in
+            self?.linkPreviewSource(handle: handle, attachmentID: attachmentID)
+        }
         installImagePasteHandler(
             on: surface,
             handle: handle,
@@ -1301,6 +1313,40 @@ final class NativeTmuxSessionCoordinator {
         paneSplitWorkers[handle.id] = PaneSplitWorker(
             id: workerID,
             task: task
+        )
+    }
+
+    /// Relative paths in a link use the folder of the attached client's pane,
+    /// which the fetch checks on the host against this client's server and
+    /// session.
+    private func linkPreviewSource(
+        handle: BorrowedTmuxSessionHandle,
+        attachmentID: UUID
+    ) -> TerminalPreviewSource? {
+        guard let attachment = attachments[handle.id],
+              attachment.id == attachmentID,
+              launchedAttachmentIDs[handle.id] == attachmentID
+        else { return nil }
+        let workingDirectory: TerminalPreviewWorkingDirectory =
+            paneSplitClients[handle.id].map { client in
+                .tmuxClient(TmuxPreviewClient(
+                    tmuxPath: attachment.tmuxPath,
+                    socketName: attachment.socketName,
+                    clientTTY: client.clientTTY,
+                    serverPID: client.serverPID,
+                    sessionID: client.sessionID
+                ))
+            } ?? .unavailable
+        return TerminalPreviewSource(
+            host: attachment.host,
+            connectionArguments: attachment.sshConnectionSnapshot.arguments,
+            workingDirectory: workingDirectory,
+            connect: TerminalPreviewSource.lease(
+                hostID: handle.hostID,
+                host: attachment.host,
+                routeIdentity: attachment.sshConnectionSnapshot.routeIdentity,
+                provider: previewConnectionProvider
+            )
         )
     }
 

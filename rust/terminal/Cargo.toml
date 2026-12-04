@@ -40,6 +40,7 @@ windows-sys = { version = "=0.61.2", features = [
 
 [dev-dependencies]
 ghosthub-contracts.workspace = true
+ghosthub-model.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 

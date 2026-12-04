@@ -12,6 +12,7 @@ protocol NativeSessionPaneSurfacing: AnyObject {
     var paneSplitShortcutHandler: ((TerminalPaneSplitShortcut) -> Void)? {
         get set
     }
+    var linkOpenHandler: ((TerminalLinkOpenRequest) -> Void)? { get set }
     var terminalOperationErrorMessage: String? { get set }
     var terminalFindController: TerminalFindController { get set }
     var hasEffectiveKeyboardFocus: Bool { get }
@@ -50,6 +51,11 @@ extension NativeSessionPaneSurfacing {
     }
 
     var paneSplitShortcutHandler: ((TerminalPaneSplitShortcut) -> Void)? {
+        get { nil }
+        set {}
+    }
+
+    var linkOpenHandler: ((TerminalLinkOpenRequest) -> Void)? {
         get { nil }
         set {}
     }
