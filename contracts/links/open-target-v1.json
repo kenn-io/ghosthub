@@ -1,0 +1,302 @@
+{
+  "schema_version": 1,
+  "notes": "Decides what a Command-click (macOS) or Ctrl-click (Rust) on a terminal link does. kind is unknown for text matched in terminal output and osc8 for an OSC 8 hyperlink target; both are untrusted. host is the session's host: local, remote (macOS or Linux over SSH), or remote-no-files (hosts that cannot serve file previews, such as native Windows). Text matched in output counts as a URL only for the schemes the terminal's link matcher recognizes (http, https, mailto, ftp, file, ssh, git, tel, magnet, ipfs, ipns, gemini, gopher, news); anything else is a path. An OSC 8 target must have a scheme. Local sessions open every non-file URL externally. Remote sessions open only http, https, and mailto externally. A file target resolves on the session's own host: base root means candidates are absolute paths, home means they are relative to the target account's home directory, and working-directory means they are relative to the session's current directory. Candidates are tried in order; the first regular file wins. For matched text, a trailing :line or :line:column suffix adds candidates with one, then two, numeric fields removed. file: URIs are literal: they are percent-decoded once, must be absolute, and must not carry a query or fragment. An empty or localhost authority is dropped; any other authority must name the target host and is checked there. Input over 4096 bytes, or containing NUL, other control characters, or DEL, is refused.",
+  "cases": [
+    {
+      "id": "local-https-opens-externally",
+      "kind": "unknown",
+      "host": "local",
+      "input": "https://example.com/docs?q=one",
+      "expected": { "action": "external", "url": "https://example.com/docs?q=one" }
+    },
+    {
+      "id": "remote-https-opens-externally",
+      "kind": "unknown",
+      "host": "remote",
+      "input": "https://example.com/a(b)",
+      "expected": { "action": "external", "url": "https://example.com/a(b)" }
+    },
+    {
+      "id": "remote-mailto-opens-externally",
+      "kind": "osc8",
+      "host": "remote",
+      "input": "mailto:user-a@example.com",
+      "expected": { "action": "external", "url": "mailto:user-a@example.com" }
+    },
+    {
+      "id": "remote-custom-scheme-is-refused",
+      "kind": "osc8",
+      "host": "remote",
+      "input": "vscode://file/etc/hosts",
+      "expected": { "action": "refuse", "reason": "scheme" }
+    },
+    {
+      "id": "remote-ssh-scheme-is-refused",
+      "kind": "unknown",
+      "host": "remote",
+      "input": "ssh://host-b.example/",
+      "expected": { "action": "refuse", "reason": "scheme" }
+    },
+    {
+      "id": "local-custom-scheme-opens-externally",
+      "kind": "osc8",
+      "host": "local",
+      "input": "vscode://file/tmp/a.txt",
+      "expected": { "action": "external", "url": "vscode://file/tmp/a.txt" }
+    },
+    {
+      "id": "remote-https-without-authority-is-refused",
+      "kind": "osc8",
+      "host": "remote",
+      "input": "https:relative",
+      "expected": { "action": "refuse", "reason": "invalid" }
+    },
+    {
+      "id": "osc8-without-scheme-is-refused",
+      "kind": "osc8",
+      "host": "remote",
+      "input": "/home/user-a/plot.png",
+      "expected": { "action": "refuse", "reason": "invalid" }
+    },
+    {
+      "id": "absolute-path-previews-on-session-host",
+      "kind": "unknown",
+      "host": "remote",
+      "input": "/home/user-a/out/plot.png",
+      "expected": {
+        "action": "preview",
+        "base": "root",
+        "candidates": ["/home/user-a/out/plot.png"],
+        "authority": null
+      }
+    },
+    {
+      "id": "home-path-expands-on-target",
+      "kind": "unknown",
+      "host": "remote",
+      "input": "~/reports/q3.pdf",
+      "expected": {
+        "action": "preview",
+        "base": "home",
+        "candidates": ["reports/q3.pdf"],
+        "authority": null
+      }
+    },
+    {
+      "id": "home-variable-path-expands-on-target",
+      "kind": "unknown",
+      "host": "local",
+      "input": "$HOME/notes.md",
+      "expected": {
+        "action": "preview",
+        "base": "home",
+        "candidates": ["notes.md"],
+        "authority": null
+      }
+    },
+    {
+      "id": "other-variable-path-is-refused",
+      "kind": "unknown",
+      "host": "remote",
+      "input": "$TMPDIR/plot.png",
+      "expected": { "action": "refuse", "reason": "invalid" }
+    },
+    {
+      "id": "bare-tilde-is-refused",
+      "kind": "unknown",
+      "host": "remote",
+      "input": "~/",
+      "expected": { "action": "refuse", "reason": "invalid" }
+    },
+    {
+      "id": "relative-path-uses-working-directory",
+      "kind": "unknown",
+      "host": "remote",
+      "input": "out/plot.png",
+      "expected": {
+        "action": "preview",
+        "base": "working-directory",
+        "candidates": ["out/plot.png"],
+        "authority": null
+      }
+    },
+    {
+      "id": "dot-relative-path-is-kept-literally",
+      "kind": "unknown",
+      "host": "local",
+      "input": "../shared/diagram.svg",
+      "expected": {
+        "action": "preview",
+        "base": "working-directory",
+        "candidates": ["../shared/diagram.svg"],
+        "authority": null
+      }
+    },
+    {
+      "id": "line-and-column-suffix-adds-candidates",
+      "kind": "unknown",
+      "host": "remote",
+      "input": "src/main.swift:12:3",
+      "expected": {
+        "action": "preview",
+        "base": "working-directory",
+        "candidates": ["src/main.swift:12:3", "src/main.swift:12", "src/main.swift"],
+        "authority": null
+      }
+    },
+    {
+      "id": "line-suffix-adds-one-candidate",
+      "kind": "unknown",
+      "host": "remote",
+      "input": "/var/log/app.log:40",
+      "expected": {
+        "action": "preview",
+        "base": "root",
+        "candidates": ["/var/log/app.log:40", "/var/log/app.log"],
+        "authority": null
+      }
+    },
+    {
+      "id": "non-numeric-suffix-is-literal",
+      "kind": "unknown",
+      "host": "remote",
+      "input": "/srv/a:b.txt",
+      "expected": {
+        "action": "preview",
+        "base": "root",
+        "candidates": ["/srv/a:b.txt"],
+        "authority": null
+      }
+    },
+    {
+      "id": "unmatched-scheme-like-text-is-a-path",
+      "kind": "unknown",
+      "host": "remote",
+      "input": "build.log:7",
+      "expected": {
+        "action": "preview",
+        "base": "working-directory",
+        "candidates": ["build.log:7", "build.log"],
+        "authority": null
+      }
+    },
+    {
+      "id": "file-uri-with-empty-authority",
+      "kind": "osc8",
+      "host": "remote",
+      "input": "file:///home/user-a/My%20Plot.png",
+      "expected": {
+        "action": "preview",
+        "base": "root",
+        "candidates": ["/home/user-a/My Plot.png"],
+        "authority": null
+      }
+    },
+    {
+      "id": "file-uri-localhost-authority-is-dropped",
+      "kind": "osc8",
+      "host": "local",
+      "input": "file://LocalHost/tmp/a.png",
+      "expected": {
+        "action": "preview",
+        "base": "root",
+        "candidates": ["/tmp/a.png"],
+        "authority": null
+      }
+    },
+    {
+      "id": "file-uri-host-authority-is-checked-on-target",
+      "kind": "osc8",
+      "host": "remote",
+      "input": "file://Host-A.example/srv/report.pdf",
+      "expected": {
+        "action": "preview",
+        "base": "root",
+        "candidates": ["/srv/report.pdf"],
+        "authority": "host-a.example"
+      }
+    },
+    {
+      "id": "file-uri-single-slash-form",
+      "kind": "unknown",
+      "host": "remote",
+      "input": "file:/srv/a.txt:3",
+      "expected": {
+        "action": "preview",
+        "base": "root",
+        "candidates": ["/srv/a.txt:3"],
+        "authority": null
+      }
+    },
+    {
+      "id": "file-uri-with-query-is-refused",
+      "kind": "osc8",
+      "host": "remote",
+      "input": "file:///srv/a.png?raw=1",
+      "expected": { "action": "refuse", "reason": "invalid" }
+    },
+    {
+      "id": "file-uri-with-fragment-is-refused",
+      "kind": "osc8",
+      "host": "local",
+      "input": "file:///srv/a.pdf#page=2",
+      "expected": { "action": "refuse", "reason": "invalid" }
+    },
+    {
+      "id": "file-uri-relative-path-is-refused",
+      "kind": "osc8",
+      "host": "remote",
+      "input": "file:plot.png",
+      "expected": { "action": "refuse", "reason": "invalid" }
+    },
+    {
+      "id": "file-uri-authority-without-path-is-refused",
+      "kind": "osc8",
+      "host": "remote",
+      "input": "file://host-a.example",
+      "expected": { "action": "refuse", "reason": "invalid" }
+    },
+    {
+      "id": "file-uri-bad-percent-escape-is-refused",
+      "kind": "osc8",
+      "host": "remote",
+      "input": "file:///srv/a%2.png",
+      "expected": { "action": "refuse", "reason": "invalid" }
+    },
+    {
+      "id": "file-uri-encoded-nul-is-refused",
+      "kind": "osc8",
+      "host": "remote",
+      "input": "file:///srv/a%00.png",
+      "expected": { "action": "refuse", "reason": "invalid" }
+    },
+    {
+      "id": "file-uri-invalid-utf8-is-refused",
+      "kind": "osc8",
+      "host": "remote",
+      "input": "file:///srv/%FF.png",
+      "expected": { "action": "refuse", "reason": "invalid" }
+    },
+    {
+      "id": "control-character-is-refused",
+      "kind": "unknown",
+      "host": "local",
+      "input": "/tmp/a\u001b.png",
+      "expected": { "action": "refuse", "reason": "invalid" }
+    },
+    {
+      "id": "file-on-host-without-file-support-is-refused",
+      "kind": "unknown",
+      "host": "remote-no-files",
+      "input": "C:/Users/user-a/plot.png",
+      "expected": { "action": "refuse", "reason": "host" }
+    },
+    {
+      "id": "web-link-on-host-without-file-support-opens",
+      "kind": "unknown",
+      "host": "remote-no-files",
+      "input": "https://example.com/",
+      "expected": { "action": "external", "url": "https://example.com/" }
+    }
+  ]
+}

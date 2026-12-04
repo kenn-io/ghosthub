@@ -77,6 +77,9 @@ final class NativeHerdrSessionCoordinator {
     private let terminalCoordinator: any NativeSessionSurfaceStoring
     private let herdrPathProvider:
         @Sendable (CommandHost, [String]) -> Result<String, HerdrCommandError>
+    /// Leases for file-preview downloads. They only run commands, so they
+    /// must not take a terminal's place on the SSH connection.
+    private let previewConnectionProvider: TerminalPreviewSource.Provider?
     private let remoteConnectionProvider:
         @Sendable (UUID, SSHHostInfo) async throws
         -> KwtSSHConnection
@@ -116,6 +119,7 @@ final class NativeHerdrSessionCoordinator {
                     sshConnectionArguments: $1
                 )
             },
+        previewConnectionProvider: TerminalPreviewSource.Provider? = nil,
         remoteConnectionProvider:
         @escaping @Sendable (UUID, SSHHostInfo) async throws
             -> KwtSSHConnection = { _, _ in
@@ -141,6 +145,7 @@ final class NativeHerdrSessionCoordinator {
         self.terminalCoordinator = terminalCoordinator
         self.herdrPathProvider = herdrPathProvider
         self.remoteConnectionProvider = remoteConnectionProvider
+        self.previewConnectionProvider = previewConnectionProvider
         self.paneSplitCapabilityProvider = paneSplitCapabilityProvider
         self.paneSplitter = paneSplitter
         remoteExitStatusStore = RemoteExitStatusStore(
@@ -457,6 +462,19 @@ final class NativeHerdrSessionCoordinator {
             return nil
         }
         surface.blocksClipboardReads = attachment.host.isRemote
+        surface.linkOpenHandler = TerminalLinkRouter.shared.handler(
+            source: TerminalPreviewSource(
+                host: attachment.host,
+                connectionArguments: attachment.sshConnectionSnapshot.arguments,
+                workingDirectory: .unavailable,
+                connect: TerminalPreviewSource.lease(
+                    hostID: handle.hostID,
+                    host: attachment.host,
+                    routeIdentity: attachment.sshConnectionSnapshot.routeIdentity,
+                    provider: previewConnectionProvider
+                )
+            )
+        )
         if let target = attachment.paneSplitTarget {
             installPaneSplitHandler(
                 on: surface,

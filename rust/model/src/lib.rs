@@ -1,5 +1,7 @@
 //! Pure domain values for the Rust Ghosthub application.
 
+pub mod link_policy;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DiagnosticKind {
     ExecutableNotFound,

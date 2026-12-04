@@ -280,6 +280,19 @@ def test_clipboard_write_patch_marks_both_osc52_paths(tmp_path: Path) -> None:
     assert ".data = data" in patched
 
 
+def test_raw_link_text_patch_sends_matched_text_unresolved(tmp_path: Path) -> None:
+    surface = tmp_path / "Surface.zig"
+    surface.write_text(
+        "        .open => {\n" + bootstrap.RAW_LINK_TEXT_ORIGINAL + "        },\n"
+    )
+    bootstrap.patch_raw_link_text(surface)
+    patched = surface.read_text()
+    bootstrap.patch_raw_link_text(surface)
+    assert surface.read_text() == patched
+    assert "resolvePathForOpening" not in patched
+    assert "try self.openUrl(.{ .kind = .unknown, .url = str });" in patched
+
+
 def test_patch_term_program_env_sets_ghosthub_identity(tmp_path: Path) -> None:
     path = tmp_path / "Exec.zig"
     path.write_text(

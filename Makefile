@@ -349,6 +349,13 @@ screenshot-project-recovery:
 	@GHOSTHUB_PROJECT_RECOVERY_SCREENSHOT="$(SCREENSHOT_PATH)" \
 		sh tools/run_swift_tests.sh $(SWIFT) test --filter ProjectRecoveryScreenshotTests
 
+.PHONY: screenshot-file-preview
+screenshot-file-preview:
+	@test -n "$(SCREENSHOT_DIR)" || { printf 'Set SCREENSHOT_DIR to an output directory.\n' >&2; exit 2; }
+	@mkdir -p "$(SCREENSHOT_DIR)"
+	@GHOSTHUB_FILE_PREVIEW_SCREENSHOT_DIR="$(SCREENSHOT_DIR)" \
+		sh tools/run_swift_tests.sh $(SWIFT) test --filter FilePreviewScreenshotTests
+
 .PHONY: screenshot-settings
 screenshot-settings:
 	@test -n "$(SCREENSHOT_DIR)" || { printf 'Set SCREENSHOT_DIR to an output directory.\n' >&2; exit 2; }

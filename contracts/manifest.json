@@ -49,6 +49,13 @@
       "schema_version": 1,
       "platforms": ["posix", "windows"],
       "path": "clipboard/paste-sanitize-v1.json"
+    },
+    {
+      "id": "links.open-target.v1",
+      "suite": "links-open-target",
+      "schema_version": 1,
+      "platforms": ["posix", "windows"],
+      "path": "links/open-target-v1.json"
     }
   ]
 }

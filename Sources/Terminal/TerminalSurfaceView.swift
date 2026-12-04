@@ -219,6 +219,12 @@ public final class TerminalSurfaceView: NSView, ObservableObject {
     /// remains available because libghostty labels semantic paste requests
     /// before the runtime reads the pasteboard.
     public var blocksClipboardReads = false
+    /// Installed by session coordinators so a Command-click on a link
+    /// resolves on the session's own host. Surfaces without one open links
+    /// on this Mac, relative to `configuredWorkingDirectory`.
+    public var linkOpenHandler: ((TerminalLinkOpenRequest) -> Void)?
+    /// The directory the surface's command started in.
+    public private(set) var configuredWorkingDirectory: String?
     private var isClipboardConfirmationPending = false
     private var programmaticPasteContents: String?
     private var tmuxTerminalModeTracker = AttachedTmuxTerminalModeTracker()
@@ -296,6 +302,7 @@ public final class TerminalSurfaceView: NSView, ObservableObject {
         self.commandObserver = commandObserver
         super.init(frame: NSMakeRect(0, 0, 800, 600))
         callbackToken = SurfaceCallbackToken(view: self)
+        configuredWorkingDirectory = configuration.workingDirectory
 
         let center = NotificationCenter.default
         center.addObserver(

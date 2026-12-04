@@ -129,6 +129,10 @@ public final class LibghosttyRuntime: ObservableObject,
         subsystem: "com.ghosthub.app",
         category: "clipboard"
     )
+    private static let openURLLog = OSLog(
+        subsystem: "com.ghosthub.app",
+        category: "links"
+    )
     static var osc52ClipboardWriteDiagnosticObserver:
         ((OSC52ClipboardWriteDiagnostic) -> Void)?
     static var urlOpener: (URL) -> Bool = { url in
@@ -907,7 +911,10 @@ public final class LibghosttyRuntime: ObservableObject,
             return true
 
         case GHOSTTY_ACTION_OPEN_URL:
-            handleOpenURL(action.action.open_url)
+            handleOpenURL(
+                action.action.open_url,
+                source: callbackToken(from: target)
+            )
             return true
 
         case GHOSTTY_ACTION_NEW_SPLIT:
@@ -1553,8 +1560,13 @@ public final class LibghosttyRuntime: ObservableObject,
         )
     }
 
+    /// Opens a link libghostty reports. `text` and `html` name files
+    /// libghostty wrote on this Mac, so they open here. Links from terminal
+    /// output belong to their source surface: a surface that is gone drops
+    /// the click rather than guessing a host.
     nonisolated static func handleOpenURL(
-        _ value: ghostty_action_open_url_s
+        _ value: ghostty_action_open_url_s,
+        source: SurfaceCallbackToken?
     ) {
         let rawURL = String(
             decoding: UnsafeRawBufferPointer(
@@ -1563,9 +1575,55 @@ public final class LibghosttyRuntime: ObservableObject,
             ),
             as: UTF8.self
         )
-        DispatchQueue.main.async {
-            openURL(rawURL)
+        let outputKind: TerminalLinkKind? = switch value.kind {
+        case GHOSTTY_ACTION_OPEN_URL_KIND_TEXT,
+             GHOSTTY_ACTION_OPEN_URL_KIND_HTML: nil
+        case GHOSTTY_ACTION_OPEN_URL_KIND_OSC8: .osc8
+        default: .unknown
         }
+        DispatchQueue.main.async {
+            guard let outputKind else {
+                openURL(rawURL)
+                return
+            }
+            guard let surfaceView = source?.view else {
+                os_log(
+                    "Dropped a terminal link click whose surface closed",
+                    log: openURLLog,
+                    type: .info
+                )
+                return
+            }
+            let request = TerminalLinkOpenRequest(
+                text: rawURL,
+                kind: outputKind
+            )
+            if let handler = surfaceView.linkOpenHandler {
+                handler(request)
+            } else {
+                LocalTerminalLinkOpener.open(
+                    request,
+                    workingDirectory: surfaceView.pwd
+                        ?? surfaceView.configuredWorkingDirectory,
+                    opener: urlOpener
+                )
+            }
+        }
+    }
+
+    /// The source surface's callback token, read while libghostty is still
+    /// inside the surface's callback. Holding the token, not the surface
+    /// address, keeps a later surface at the same address from inheriting
+    /// the click.
+    nonisolated static func callbackToken(
+        from target: ghostty_target_s
+    ) -> SurfaceCallbackToken? {
+        guard target.tag == GHOSTTY_TARGET_SURFACE,
+              let surface = target.target.surface,
+              let userdata = ghostty_surface_userdata(surface)
+        else { return nil }
+        return Unmanaged<SurfaceCallbackToken>.fromOpaque(userdata)
+            .takeUnretainedValue()
     }
 
     private static func openURL(_ rawURL: String) {
