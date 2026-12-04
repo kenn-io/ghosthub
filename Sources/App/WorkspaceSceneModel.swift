@@ -268,7 +268,7 @@ final class WorkspaceSceneModel: ObservableObject {
     private let t3CodeServerSearch: @Sendable (
         _ query: String,
         _ targets: [(hostID: UUID, hostKey: String, hostName: String)]
-    ) async -> [T3ServerSearchHit]
+    ) async -> T3ServerSearchResult
     private let t3WatchlistStore: T3CodeWatchlistStore
     private var t3WatchlistObserver: NSObjectProtocol?
     private(set) var watchedT3Threads: [WatchedT3Thread] = []
@@ -1552,7 +1552,7 @@ final class WorkspaceSceneModel: ObservableObject {
         t3CodeServerSearch: @escaping @Sendable (
             _ query: String,
             _ targets: [(hostID: UUID, hostKey: String, hostName: String)]
-        ) async -> [T3ServerSearchHit] = { query, targets in
+        ) async -> T3ServerSearchResult = { query, targets in
             await T3CodeHostEndpointManager.shared.searchThreads(
                 query: query,
                 targets: targets
@@ -17486,11 +17486,11 @@ extension WorkspaceSceneModel {
         scheduleT3CodeDiscovery(restarting: true)
     }
 
-    func searchT3ThreadsOnServers(query: String) async -> [T3ServerSearchHit] {
+    func searchT3ThreadsOnServers(query: String) async -> T3ServerSearchResult {
         let targets = t3FinderCatalogs
             .filter(\.isOnline)
             .map { (hostID: $0.hostID, hostKey: $0.hostKey, hostName: $0.hostName) }
-        guard !targets.isEmpty else { return [] }
+        guard !targets.isEmpty else { return T3ServerSearchResult() }
         return await t3CodeServerSearch(query, targets)
     }
 

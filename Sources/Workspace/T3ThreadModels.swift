@@ -258,6 +258,17 @@ public struct T3ServerSearchHit: Equatable, Hashable, Sendable {
     }
 }
 
+/// Result of querying online T3 Code hosts for full-text message matches.
+public struct T3ServerSearchResult: Equatable, Sendable {
+    public var hits: [T3ServerSearchHit]
+    public var failedHostNames: [String]
+
+    public init(hits: [T3ServerSearchHit] = [], failedHostNames: [String] = []) {
+        self.hits = hits
+        self.failedHostNames = failedHostNames
+    }
+}
+
 /// One row displayed in the cross-host T3 Thread Finder popover.
 public struct T3ThreadFinderItem: Identifiable, Equatable, Hashable, Sendable {
     public enum Section: String, Equatable, Hashable, Sendable {

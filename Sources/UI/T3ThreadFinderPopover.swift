@@ -6,7 +6,7 @@ import SwiftUI
 /// snapshots with debounced parallel `orchestration.searchThreads` queries.
 public struct T3ThreadFinderPopover: View {
     public typealias ServerSearchHandler =
-        @Sendable (_ query: String) async -> [T3ServerSearchHit]
+        @Sendable (_ query: String) async -> T3ServerSearchResult
 
     let catalogs: [T3ThreadFinderModel.HostCatalog]
     let watched: [WatchedT3Thread]
@@ -22,6 +22,7 @@ public struct T3ThreadFinderPopover: View {
     @State private var items: [T3ThreadFinderItem] = []
     @State private var selectedItemID: String?
     @State private var serverHits: [T3ServerSearchHit] = []
+    @State private var searchFailedHostNames: [String] = []
     @State private var isSearchingServers = false
     @State private var serverSearchTask: Task<Void, Never>?
     @FocusState private var isSearchFocused: Bool
@@ -274,13 +275,23 @@ public struct T3ThreadFinderPopover: View {
     }
 
     private var emptyState: some View {
-        VStack(spacing: 6) {
+        let copy = Self.emptyStateCopy(
+            query: query,
+            isSearchingServers: isSearchingServers,
+            searchFailedHostNames: searchFailedHostNames
+        )
+        return VStack(spacing: 6) {
             Spacer()
-            Text(query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                ? "No T3 Code threads found"
-                : "No matching T3 Code threads")
+            Text(copy.title)
                 .font(.callout.weight(.medium))
                 .foregroundStyle(.secondary)
+            if let detail = copy.detail {
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 16)
+            }
             Spacer()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -288,7 +299,13 @@ public struct T3ThreadFinderPopover: View {
 
     private var footer: some View {
         HStack(spacing: 8) {
-            if !offlineHostNames.isEmpty {
+            if !items.isEmpty,
+               let failureSummary = Self.searchUnavailableSummary(for: searchFailedHostNames) {
+                Text(failureSummary)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            } else if !offlineHostNames.isEmpty {
                 let summary = offlineHostNames.count == 1
                     ? "\(offlineHostNames[0]) offline"
                     : "\(offlineHostNames.count) hosts offline"
@@ -304,6 +321,30 @@ public struct T3ThreadFinderPopover: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
+    }
+
+    public nonisolated static func searchUnavailableSummary(for hostNames: [String]) -> String? {
+        guard !hostNames.isEmpty else { return nil }
+        if hostNames.count == 1 {
+            return "Message search unavailable on \(hostNames[0])"
+        }
+        return "Message search unavailable on \(hostNames.count) hosts"
+    }
+
+    public nonisolated static func emptyStateCopy(
+        query: String,
+        isSearchingServers: Bool,
+        searchFailedHostNames: [String]
+    ) -> (title: String, detail: String?) {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            return ("No T3 Code threads found", nil)
+        }
+        if !isSearchingServers,
+           let failureSummary = searchUnavailableSummary(for: searchFailedHostNames) {
+            return ("No matching cached titles", failureSummary)
+        }
+        return ("No matching T3 Code threads", nil)
     }
 
     private func subtitle(for item: T3ThreadFinderItem) -> String {
@@ -361,6 +402,7 @@ public struct T3ThreadFinderPopover: View {
         // Clear previous query's server hits immediately so pressing Return
         // during the debounce window can never open a stale search hit.
         serverHits = []
+        searchFailedHostNames = []
 
         let trimmed = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.count >= 2, let onSearchServers else {
@@ -372,10 +414,11 @@ public struct T3ThreadFinderPopover: View {
         serverSearchTask = Task {
             try? await Task.sleep(for: .milliseconds(180))
             guard !Task.isCancelled else { return }
-            let hits = await onSearchServers(trimmed)
+            let result = await onSearchServers(trimmed)
             guard !Task.isCancelled else { return }
             await MainActor.run {
-                serverHits = hits
+                serverHits = result.hits
+                searchFailedHostNames = result.failedHostNames
                 isSearchingServers = false
             }
         }

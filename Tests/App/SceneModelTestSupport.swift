@@ -698,7 +698,7 @@ func makeModel(
         herdrSessionDiscovery: herdrSessionDiscovery,
         backendTerminalDiscovery: backendTerminalDiscovery,
         t3CodeDiscovery: { _, _ in .unavailable },
-        t3CodeServerSearch: { _, _ in [] },
+        t3CodeServerSearch: { _, _ in T3ServerSearchResult() },
         t3WatchlistStore: T3CodeWatchlistStore(
             fileURL: FileManager.default.temporaryDirectory
                 .appendingPathComponent("ghosthub-test-t3-watchlist-\(UUID().uuidString).json")

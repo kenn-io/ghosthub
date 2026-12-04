@@ -24,19 +24,35 @@ struct T3CodeInventoryTests {
         #expect(T3CodePairOutputParser.parseToken(from: "No token here") == nil)
     }
 
-    @Test("Derives distinct deterministic WebKit data store UUIDs per host")
+    @Test("Derives distinct deterministic WebKit data store UUIDs per host, route, and environment")
     func perHostDataStoreIdentifiers() {
-        let localA = T3CodeHostDataStoreIdentifier.uuid(forHostKey: "local")
-        let localB = T3CodeHostDataStoreIdentifier.uuid(forHostKey: "local")
-        let remoteA = T3CodeHostDataStoreIdentifier.uuid(forHostKey: "ssh:host-a.example")
-        let remoteB = T3CodeHostDataStoreIdentifier.uuid(forHostKey: "ssh:host-b.example")
+        let localA = T3CodeHostDataStoreIdentifier.uuid(
+            forHostKey: "local",
+            routeIdentity: "shared-route",
+            environmentID: "shared-env"
+        )
+        let localB = T3CodeHostDataStoreIdentifier.uuid(
+            forHostKey: "local",
+            routeIdentity: "shared-route",
+            environmentID: "shared-env"
+        )
+        let remoteA = T3CodeHostDataStoreIdentifier.uuid(
+            forHostKey: "ssh:host-a.example",
+            routeIdentity: "shared-route",
+            environmentID: "shared-env"
+        )
+        let remoteB = T3CodeHostDataStoreIdentifier.uuid(
+            forHostKey: "ssh:host-b.example",
+            routeIdentity: "shared-route",
+            environmentID: "shared-env"
+        )
 
         #expect(localA == localB)
         #expect(localA != remoteA)
         #expect(remoteA != remoteB)
 
         // Scoped identifiers stay identical across forwarding port changes on the same
-        // route + environment, and diverge whenever either route or environment changes.
+        // host + route + environment, and diverge whenever host, route, or environment changes.
         let scopedA1 = T3CodeHostDataStoreIdentifier.uuid(
             forHostKey: "ssh:alias",
             routeIdentity: "route-A",
@@ -44,6 +60,11 @@ struct T3CodeInventoryTests {
         )
         let scopedA2 = T3CodeHostDataStoreIdentifier.uuid(
             forHostKey: "ssh:alias",
+            routeIdentity: "route-A",
+            environmentID: "env-A"
+        )
+        let scopedDifferentHost = T3CodeHostDataStoreIdentifier.uuid(
+            forHostKey: "ssh:other-alias",
             routeIdentity: "route-A",
             environmentID: "env-A"
         )
@@ -58,6 +79,7 @@ struct T3CodeInventoryTests {
             environmentID: "env-B"
         )
         #expect(scopedA1 == scopedA2)
+        #expect(scopedA1 != scopedDifferentHost)
         #expect(scopedA1 != scopedDifferentRoute)
         #expect(scopedA1 != scopedDifferentEnv)
         #expect(scopedDifferentRoute != scopedDifferentEnv)
@@ -557,7 +579,9 @@ struct T3CodeInventoryTests {
                 return T3PreparedWebViewEndpoint(
                     origin: URL(string: "http://127.0.0.1:\(port)")!,
                     dataStoreIdentifier: T3CodeHostDataStoreIdentifier.uuid(
-                        forHostKey: "ssh:host-a.example"
+                        forHostKey: "ssh:host-a.example",
+                        routeIdentity: "route-host-a",
+                        environmentID: "env-1"
                     ),
                     environmentID: "env-1"
                 )
@@ -612,7 +636,9 @@ struct T3CodeInventoryTests {
                 return T3PreparedWebViewEndpoint(
                     origin: server.origin,
                     dataStoreIdentifier: T3CodeHostDataStoreIdentifier.uuid(
-                        forHostKey: "spa-test"
+                        forHostKey: "spa-test",
+                        routeIdentity: "route-spa-test",
+                        environmentID: "env-1"
                     ),
                     environmentID: "env-1"
                 )
@@ -1103,8 +1129,11 @@ struct T3CodeInventoryTests {
             let origin = attempt == 1 ? serverA.origin : serverB.origin
             return T3PreparedWebViewEndpoint(
                 origin: origin,
-                dataStoreIdentifier: T3CodeHostDataStoreIdentifier
-                    .uuid(forHostKey: "remote-reconnect"),
+                dataStoreIdentifier: T3CodeHostDataStoreIdentifier.uuid(
+                    forHostKey: "remote-reconnect",
+                    routeIdentity: "route-remote-reconnect",
+                    environmentID: "env-1"
+                ),
                 environmentID: "env-1"
             )
         }
@@ -1181,7 +1210,11 @@ struct T3CodeInventoryTests {
             _ = prepareCounter.next()
             return T3PreparedWebViewEndpoint(
                 origin: server.origin,
-                dataStoreIdentifier: T3CodeHostDataStoreIdentifier.uuid(forHostKey: "spa-nav-test"),
+                dataStoreIdentifier: T3CodeHostDataStoreIdentifier.uuid(
+                    forHostKey: "spa-nav-test",
+                    routeIdentity: "route-spa-nav",
+                    environmentID: "env-1"
+                ),
                 environmentID: "env-1"
             )
         }
@@ -1266,7 +1299,11 @@ struct T3CodeInventoryTests {
         ) { _ in
             T3PreparedWebViewEndpoint(
                 origin: server.origin,
-                dataStoreIdentifier: T3CodeHostDataStoreIdentifier.uuid(forHostKey: "in-page-nav"),
+                dataStoreIdentifier: T3CodeHostDataStoreIdentifier.uuid(
+                    forHostKey: "in-page-nav",
+                    routeIdentity: "route-in-page-nav",
+                    environmentID: "env-1"
+                ),
                 environmentID: "env-1"
             )
         }
@@ -1335,7 +1372,9 @@ struct T3CodeInventoryTests {
                     T3PreparedWebViewEndpoint(
                         origin: server.origin,
                         dataStoreIdentifier: T3CodeHostDataStoreIdentifier.uuid(
-                            forHostKey: "scene-in-page-nav"
+                            forHostKey: "scene-in-page-nav",
+                            routeIdentity: "route-scene-in-page-nav",
+                            environmentID: "env-1"
                         ),
                         environmentID: "env-1"
                     )
@@ -1402,8 +1441,11 @@ struct T3CodeInventoryTests {
         ) { _ in
             T3PreparedWebViewEndpoint(
                 origin: server.origin,
-                dataStoreIdentifier: T3CodeHostDataStoreIdentifier
-                    .uuid(forHostKey: "appearance-test"),
+                dataStoreIdentifier: T3CodeHostDataStoreIdentifier.uuid(
+                    forHostKey: "appearance-test",
+                    routeIdentity: "route-appearance-test",
+                    environmentID: "env-1"
+                ),
                 environmentID: "env-1"
             )
         }
@@ -1630,9 +1672,15 @@ struct T3CodeInventoryTests {
         #expect(T3CodeHostKey.key(for: localHost) == "local")
         #expect(T3CodeHostKey.key(for: sshHostNamedLocal) == "ssh:local")
         #expect(
-            T3CodeHostDataStoreIdentifier.uuid(forHostKey: T3CodeHostKey.key(for: localHost))
+            T3CodeHostDataStoreIdentifier.uuid(
+                forHostKey: T3CodeHostKey.key(for: localHost),
+                routeIdentity: "shared-route",
+                environmentID: "shared-env"
+            )
                 != T3CodeHostDataStoreIdentifier.uuid(
-                    forHostKey: T3CodeHostKey.key(for: sshHostNamedLocal)
+                    forHostKey: T3CodeHostKey.key(for: sshHostNamedLocal),
+                    routeIdentity: "shared-route",
+                    environmentID: "shared-env"
                 )
         )
     }
@@ -1658,7 +1706,11 @@ struct T3CodeInventoryTests {
                 repairFlags.record(forceRePair)
                 return T3PreparedWebViewEndpoint(
                     origin: server.origin,
-                    dataStoreIdentifier: T3CodeHostDataStoreIdentifier.uuid(forHostKey: "loop"),
+                    dataStoreIdentifier: T3CodeHostDataStoreIdentifier.uuid(
+                        forHostKey: "loop",
+                        routeIdentity: "route-loop",
+                        environmentID: "env-1"
+                    ),
                     environmentID: "env-1"
                 )
             }
@@ -1704,7 +1756,11 @@ struct T3CodeInventoryTests {
         ) { _ in
             T3PreparedWebViewEndpoint(
                 origin: URL(string: "http://127.0.0.1:45100")!,
-                dataStoreIdentifier: T3CodeHostDataStoreIdentifier.uuid(forHostKey: "mismatch"),
+                dataStoreIdentifier: T3CodeHostDataStoreIdentifier.uuid(
+                    forHostKey: "mismatch",
+                    routeIdentity: "route-mismatch",
+                    environmentID: "env-new"
+                ),
                 environmentID: "env-new"
             )
         }
@@ -1733,7 +1789,11 @@ struct T3CodeInventoryTests {
             }
             return T3PreparedWebViewEndpoint(
                 origin: URL(string: "http://127.0.0.1:45200")!,
-                dataStoreIdentifier: T3CodeHostDataStoreIdentifier.uuid(forHostKey: "recovery"),
+                dataStoreIdentifier: T3CodeHostDataStoreIdentifier.uuid(
+                    forHostKey: "recovery",
+                    routeIdentity: "route-recovery",
+                    environmentID: "env-old"
+                ),
                 environmentID: "env-old"
             )
         }
@@ -1893,7 +1953,11 @@ struct T3CodeInventoryTests {
             _ = loadCounter.next()
             return T3PreparedWebViewEndpoint(
                 origin: server.origin,
-                dataStoreIdentifier: T3CodeHostDataStoreIdentifier.uuid(forHostKey: "same-port"),
+                dataStoreIdentifier: T3CodeHostDataStoreIdentifier.uuid(
+                    forHostKey: "same-port",
+                    routeIdentity: "route-same-port",
+                    environmentID: "env-1"
+                ),
                 environmentID: "env-1"
             )
         }
@@ -1942,7 +2006,11 @@ struct T3CodeInventoryTests {
             _ = reselectCounter.next()
             return T3PreparedWebViewEndpoint(
                 origin: failOnceMore.origin,
-                dataStoreIdentifier: T3CodeHostDataStoreIdentifier.uuid(forHostKey: "reselect"),
+                dataStoreIdentifier: T3CodeHostDataStoreIdentifier.uuid(
+                    forHostKey: "reselect",
+                    routeIdentity: "route-reselect",
+                    environmentID: "env-1"
+                ),
                 environmentID: "env-1"
             )
         }
@@ -5306,6 +5374,332 @@ struct T3CodeInventoryTests {
         } catch {
             Issue.record("Expected CancellationError after shutdownAll, got \(error)")
         }
+    }
+
+    @Test(
+        "Message search reports per-host failures while keeping cached matches and healthy host results"
+    )
+    func searchThreadsPreservesPerHostFailuresAndFinderExplainsUnavailableSearch() async throws {
+        // FakeT3BackendServer serves HTTP discovery/auth but does not upgrade
+        // /ws to WebSocket, so searchThreads experiences a disconnect/failure.
+        let server = try FakeT3BackendServer(
+            environmentID: "env-search",
+            threadID: "thread-search",
+            title: "Build pipeline",
+            expectedToken: "token-search",
+            cookieValue: "cookie-search"
+        )
+        defer { server.stop() }
+        let harness = FakeT3SSHHost(hostname: "builder", token: "token-search")
+        defer { harness.cleanUp() }
+        let endpoint = harness.makeEndpoint { remoteHost, remotePort, route in
+            FakeSSHTunnel(
+                destinationKey: harness.destinationKey,
+                routeIdentity: route,
+                remoteHost: remoteHost,
+                remotePort: remotePort,
+                localOrigin: server.origin
+            )
+        }
+        let manager = T3CodeHostEndpointManager { _ in endpoint }
+        let discovered = await manager.discoverThreads(hostKey: harness.hostKey, on: harness.host)
+        guard case .available = discovered else {
+            Issue.record("Expected initial discovery to succeed, got \(discovered)")
+            return
+        }
+
+        let builderHostID = UUID()
+        let stagingHostID = UUID()
+        let searchResult = await manager.searchThreads(
+            query: "timeout",
+            targets: [
+                (hostID: builderHostID, hostKey: harness.hostKey, hostName: "Builder"),
+                (hostID: stagingHostID, hostKey: "ssh:staging", hostName: "Staging"),
+            ]
+        )
+        #expect(searchResult.hits.isEmpty)
+        #expect(searchResult.failedHostNames == ["Builder", "Staging"])
+
+        // Finder copy distinguishes failed message search from a clean empty search.
+        let emptyQueryCopy = T3ThreadFinderPopover.emptyStateCopy(
+            query: "  ",
+            isSearchingServers: false,
+            searchFailedHostNames: ["Builder"]
+        )
+        #expect(emptyQueryCopy.title == "No T3 Code threads found")
+        #expect(emptyQueryCopy.detail == nil)
+
+        let cleanMissCopy = T3ThreadFinderPopover.emptyStateCopy(
+            query: "missing",
+            isSearchingServers: false,
+            searchFailedHostNames: []
+        )
+        #expect(cleanMissCopy.title == "No matching T3 Code threads")
+        #expect(cleanMissCopy.detail == nil)
+
+        let singleFailCopy = T3ThreadFinderPopover.emptyStateCopy(
+            query: "timeout",
+            isSearchingServers: false,
+            searchFailedHostNames: ["Builder"]
+        )
+        #expect(singleFailCopy.title == "No matching cached titles")
+        #expect(singleFailCopy.detail == "Message search unavailable on Builder")
+
+        let multiFailCopy = T3ThreadFinderPopover.emptyStateCopy(
+            query: "timeout",
+            isSearchingServers: false,
+            searchFailedHostNames: ["Builder", "Staging"]
+        )
+        #expect(multiFailCopy.title == "No matching cached titles")
+        #expect(multiFailCopy.detail == "Message search unavailable on 2 hosts")
+
+        let whileSearchingCopy = T3ThreadFinderPopover.emptyStateCopy(
+            query: "timeout",
+            isSearchingServers: true,
+            searchFailedHostNames: ["Builder"]
+        )
+        #expect(whileSearchingCopy.title == "No matching T3 Code threads")
+        #expect(whileSearchingCopy.detail == nil)
+
+        // Cached title matches and hits from another healthy host remain usable
+        // even when one host's message search fails.
+        let healthyHostID = UUID()
+        let cachedThread = T3ThreadSummary(
+            environmentID: "env-search",
+            threadID: "thread-search",
+            title: "Build pipeline",
+            serverOrigin: server.origin.absoluteString
+        )
+        let healthyHit = T3ServerSearchHit(
+            hostID: healthyHostID,
+            hostKey: "ssh:healthy",
+            hostName: "Healthy",
+            environmentID: "env-healthy",
+            threadID: "thread-body-hit",
+            title: "Other thread",
+            snippet: "matched pipeline log",
+            quality: 1.0,
+            hits: 1
+        )
+        let ranked = T3ThreadFinderModel.items(
+            catalogs: [
+                T3ThreadFinderModel.HostCatalog(
+                    hostID: builderHostID,
+                    hostKey: harness.hostKey,
+                    hostName: "Builder",
+                    threads: [cachedThread],
+                    isOnline: true
+                ),
+            ],
+            watched: [],
+            query: "pipeline",
+            serverHits: [healthyHit]
+        )
+        #expect(Set(ranked.map(\.thread.threadID)) == ["thread-search", "thread-body-hit"])
+        #expect(
+            T3ThreadFinderPopover.searchUnavailableSummary(for: ["Builder"])
+                == "Message search unavailable on Builder"
+        )
+    }
+
+    @Test(
+        "Stale old-port probes finishing after recovery never replace a healthy tunnel during discovery or pane preparation"
+    )
+    func staleOldPortProbeAfterRecoveryDoesNotReplaceHealthyTunnel() async throws {
+        let server3773 = try FakeT3BackendServer(
+            environmentID: "env-restart",
+            threadID: "thread-restart",
+            title: "Restart Thread",
+            expectedToken: "token-restart",
+            cookieValue: "cookie-restart"
+        )
+        defer { server3773.stop() }
+        let server4884 = try FakeT3BackendServer(
+            environmentID: "env-restart",
+            threadID: "thread-restart",
+            title: "Restart Thread",
+            expectedToken: "token-restart",
+            cookieValue: "cookie-restart"
+        )
+        defer { server4884.stop() }
+        let server5995 = try FakeT3BackendServer(
+            environmentID: "env-restart",
+            threadID: "thread-restart",
+            title: "Restart Thread",
+            expectedToken: "token-restart",
+            cookieValue: "cookie-restart"
+        )
+        defer { server5995.stop() }
+
+        let hostInfo = SSHHostInfo(user: nil, hostname: "restart-box", port: nil)
+        let host = CommandHost.ssh(hostInfo)
+        let destKey = T3CodeSSHTunnel.destinationKey(for: hostInfo)
+
+        let tunnel3773 = FakeSSHTunnel(
+            destinationKey: destKey,
+            routeIdentity: "route-restart",
+            remotePort: 3773,
+            localOrigin: server3773.origin
+        )
+        let tunnel4884 = FakeSSHTunnel(
+            destinationKey: destKey,
+            routeIdentity: "route-restart",
+            remotePort: 4884,
+            localOrigin: server4884.origin
+        )
+        let tunnel5995 = FakeSSHTunnel(
+            destinationKey: destKey,
+            routeIdentity: "route-restart",
+            remotePort: 5995,
+            localOrigin: server5995.origin
+        )
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("t3-stale-probe-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let probeIndex = LockedBox(0)
+        let staleDiscoveryProbeStarted = LockedBox(false)
+        let releaseStaleDiscoveryProbe = DispatchSemaphore(value: 0)
+        let stalePrepareProbeStarted = LockedBox(false)
+        let releaseStalePrepareProbe = DispatchSemaphore(value: 0)
+        let openedPorts = LockedBox<[Int]>([])
+
+        // Probe sequence:
+        // 1: initial discovery -> port 3773
+        // 2: stale discovery -> blocks, then returns old port 3773
+        // 3: recovery prepareWebViewLoad -> returns restarted port 4884
+        // 4: stale prepareWebViewLoad -> blocks, then returns old port 4884
+        // 5: concurrent discovery -> returns restarted port 5995
+        // 6: retry from prepareWebViewLoad -> returns current port 5995
+        let runner = AccountCommandRunner { _, arguments, _, _ in
+            let command = arguments.last ?? ""
+            if command.contains("server-runtime.json") {
+                let idx = probeIndex.modify { current -> Int in
+                    current += 1
+                    return current
+                }
+                let port: Int
+                switch idx {
+                case 1:
+                    port = 3773
+                case 2:
+                    staleDiscoveryProbeStarted.set(true)
+                    _ = releaseStaleDiscoveryProbe.wait(timeout: .now() + 5)
+                    port = 3773
+                case 3:
+                    port = 4884
+                case 4:
+                    stalePrepareProbeStarted.set(true)
+                    _ = releaseStalePrepareProbe.wait(timeout: .now() + 5)
+                    port = 4884
+                default:
+                    port = 5995
+                }
+                return AccountCommandOutput(
+                    status: 0,
+                    stdout: """
+                    \(T3CodeRuntimeProbe.beginMarker)
+                    {"version":1,"pid":\(port),"host":"127.0.0.1","port":\(port),"origin":"http://127.0.0.1:\(port)"}
+                    \(T3CodeRuntimeProbe.endMarker)
+                    """,
+                    stderr: ""
+                )
+            }
+            if command.contains("pair") {
+                return AccountCommandOutput(
+                    status: 0,
+                    stdout: "Token: token-restart\n",
+                    stderr: ""
+                )
+            }
+            return AccountCommandOutput(status: 1, stdout: "", stderr: "unexpected")
+        }
+
+        let endpoint = T3CodeHostEndpoint(
+            hostKey: "ssh:restart-box",
+            commandRunner: runner,
+            commandLease: KwtSSHCommandLease { _ in
+                KwtSSHConnection(
+                    arguments: ["-S", "/tmp/fake-restart.sock"],
+                    routeIdentity: "route-restart",
+                    generation: 1
+                )
+            },
+            cookieStore: T3CodeSessionCookieStore(
+                fileURL: tempDir.appendingPathComponent("restart-sessions.json")
+            ),
+            tunnelOpener: { _, _, remotePort, _, _ in
+                openedPorts.modify { $0.append(remotePort) }
+                switch remotePort {
+                case 3773: return tunnel3773
+                case 4884: return tunnel4884
+                default: return tunnel5995
+                }
+            },
+            usesWebKitCookieStore: false
+        )
+
+        // 1. Initial discovery opens tunnel on port 3773.
+        let initial = await endpoint.discoverThreads(on: host)
+        guard case .available = initial else {
+            Issue.record("Expected initial discovery to succeed, got \(initial)")
+            return
+        }
+        #expect(openedPorts.get() == [3773])
+
+        // 2. Start a slow discovery probe that will eventually report old port 3773.
+        let staleDiscoveryTask = Task { await endpoint.discoverThreads(on: host) }
+        let discStartDeadline = Date().addingTimeInterval(2.0)
+        while Date() < discStartDeadline, !staleDiscoveryProbeStarted.get() {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(staleDiscoveryProbeStarted.get())
+
+        // 3. Recovery switches cleanly to restarted port 4884.
+        let recovered = try await endpoint.prepareWebViewLoad(on: host, forceRepair: true)
+        #expect(recovered.origin == server4884.origin)
+        #expect(tunnel3773.stopCount == 1)
+        #expect(tunnel4884.stopCount == 0)
+        #expect(openedPorts.get() == [3773, 4884])
+
+        // 4. Release the stale old-port discovery probe; it must be discarded
+        //    without stopping or replacing the recovered 4884 tunnel.
+        releaseStaleDiscoveryProbe.signal()
+        #expect(await staleDiscoveryTask.value == .failure("Cancelled."))
+        #expect(tunnel4884.stopCount == 0)
+        #expect(tunnel4884.isControlSocketAlive)
+        #expect(openedPorts.get() == [3773, 4884])
+
+        // 5. Repeat in the other direction: a slow prepareWebViewLoad probe
+        //    reports old port 4884 after discovery already recovered on 5995.
+        //    prepareWebViewLoad must discard 4884, re-probe 5995, and reuse the
+        //    healthy 5995 tunnel without disconnecting it.
+        let stalePrepareTask = Task {
+            try await endpoint.prepareWebViewLoad(on: host, forceRepair: true)
+        }
+        let prepStartDeadline = Date().addingTimeInterval(2.0)
+        while Date() < prepStartDeadline, !stalePrepareProbeStarted.get() {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(stalePrepareProbeStarted.get())
+
+        let secondRecovery = await endpoint.discoverThreads(on: host)
+        guard case let .available(_, recoveredOrigin, _) = secondRecovery else {
+            Issue.record("Expected 5995 discovery recovery, got \(secondRecovery)")
+            return
+        }
+        #expect(recoveredOrigin == server5995.origin.absoluteString)
+        #expect(tunnel4884.stopCount == 1)
+        #expect(tunnel5995.stopCount == 0)
+
+        releaseStalePrepareProbe.signal()
+        let preparedAfterRetry = try await stalePrepareTask.value
+        #expect(preparedAfterRetry.origin == server5995.origin)
+        #expect(tunnel5995.stopCount == 0)
+        #expect(tunnel5995.isControlSocketAlive)
+        #expect(openedPorts.get() == [3773, 4884, 5995])
     }
 
     @Test("Coalesces concurrent unreachable SSH tunnel replacements into one shared open")

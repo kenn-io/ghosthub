@@ -106,11 +106,6 @@ struct T3CodeEnvironmentDescriptor: Codable, Equatable, Sendable {
 /// replacing a T3 environment never shares cookies with a previous peer while
 /// preserving cookie reuse when only the local forwarding port changes.
 enum T3CodeHostDataStoreIdentifier {
-    static func uuid(forHostKey hostKey: String) -> UUID {
-        let normalized = normalizedHostKey(hostKey)
-        return uuid(forInput: "ghosthub.t3code.datastore.v1:\(normalized)")
-    }
-
     static func uuid(
         forHostKey hostKey: String,
         routeIdentity: String,
@@ -2352,16 +2347,19 @@ actor T3CodeHostEndpoint {
         await retireIfDestinationChanged(for: commandHost)
 
         let destinationKey = Self.destinationKey(for: commandHost)
-        let observedGeneration = activeTunnelGeneration
-        let probe = await probeRuntimeState(on: commandHost)
+        guard let probe = await probeFreshRuntimeState(
+            on: commandHost,
+            destinationKey: destinationKey,
+            allowRetry: false
+        ) else {
+            return .failure("Cancelled.")
+        }
         guard !isShutDown, !Task.isCancelled else { return .failure("Cancelled.") }
         let runtime: T3CodeRuntimeState
         switch probe.outcome {
         case let .running(state):
             runtime = state
         case .unavailable:
-            guard !Task.isCancelled else { return .failure("Cancelled.") }
-            await releaseTunnelIfGenerationMatches(observedGeneration)
             return .unavailable
         case let .failure(message):
             return .failure(message)
@@ -2610,8 +2608,13 @@ actor T3CodeHostEndpoint {
             }
         }
 
-        let observedGeneration = activeTunnelGeneration
-        let probe = await probeRuntimeState(on: commandHost)
+        guard let probe = await probeFreshRuntimeState(
+            on: commandHost,
+            destinationKey: destinationKey,
+            allowRetry: true
+        ) else {
+            throw CancellationError()
+        }
         guard !isShutDown else { throw CancellationError() }
         let runtime: T3CodeRuntimeState
         switch probe.outcome {
@@ -2619,7 +2622,6 @@ actor T3CodeHostEndpoint {
             runtime = state
         case .unavailable:
             try Task.checkCancellation()
-            await releaseTunnelIfGenerationMatches(observedGeneration)
             throw T3CodeEndpointError.serverUnavailable
         case let .failure(message):
             try Task.checkCancellation()
@@ -2786,6 +2788,95 @@ actor T3CodeHostEndpoint {
             if let previousStoreIdentifier {
                 await clearWebKitCookiesIfEnabled(forIdentifier: previousStoreIdentifier)
             }
+        }
+    }
+
+    /// Probes runtime state and rejects results that became stale while the
+    /// probe was in flight (for example, an old-port probe finishing after a
+    /// concurrent recovery already switched to a restarted server).
+    private func probeFreshRuntimeState(
+        on commandHost: CommandHost,
+        destinationKey: String,
+        allowRetry: Bool
+    ) async -> (outcome: T3CodeRuntimeProbe.RuntimeParseOutcome, routeIdentity: String?)? {
+        for attempt in 0 ... (allowRetry ? 1 : 0) {
+            let observedEpoch = routeEpoch
+            let observedGeneration = activeTunnelGeneration
+            let observedPendingToken = pendingTunnelToken
+            let probe = await probeRuntimeState(on: commandHost)
+            guard !isShutDown, !Task.isCancelled else {
+                return (.failure("Cancelled."), nil)
+            }
+            let stateChanged = routeEpoch != observedEpoch
+                || activeTunnelGeneration != observedGeneration
+                || pendingTunnelToken != observedPendingToken
+                || activeDestinationKey != destinationKey
+            switch probe.outcome {
+            case let .running(state):
+                if !stateChanged {
+                    return probe
+                }
+                let routeIdentity = probe.routeIdentity ?? destinationKey
+                if routeEpoch == observedEpoch,
+                   matchesCurrentTunnelTarget(
+                       runtime: state,
+                       routeIdentity: routeIdentity,
+                       on: commandHost,
+                       destinationKey: destinationKey
+                   ) {
+                    return probe
+                }
+                if attempt == 0, allowRetry, activeDestinationKey == destinationKey {
+                    continue
+                }
+                return nil
+            case .unavailable:
+                if !stateChanged {
+                    await releaseTunnelIfGenerationMatches(observedGeneration)
+                    return probe
+                }
+                if attempt == 0, allowRetry, activeDestinationKey == destinationKey {
+                    continue
+                }
+                return nil
+            case .failure:
+                return probe
+            }
+        }
+        return nil
+    }
+
+    private func matchesCurrentTunnelTarget(
+        runtime: T3CodeRuntimeState,
+        routeIdentity: String,
+        on commandHost: CommandHost,
+        destinationKey: String
+    ) -> Bool {
+        guard activeDestinationKey == destinationKey,
+              activeRouteIdentity == routeIdentity
+        else {
+            return false
+        }
+        switch commandHost {
+        case .local:
+            guard let existingProxy = activeTunnel as? T3CodeLocalServerProxy else {
+                return false
+            }
+            return existingProxy.remotePort == runtime.port
+                && existingProxy.processIdentity.pid == runtime.pid
+        case let .ssh(info):
+            let destKey = T3CodeSSHTunnel.destinationKey(for: info)
+            let remoteHost = T3CodeRuntimeProbe.forwardTarget(for: runtime)
+            if let tunnel = activeTunnel,
+               tunnel.destinationKey == destKey,
+               tunnel.routeIdentity == routeIdentity,
+               tunnel.remoteHost == remoteHost,
+               tunnel.remotePort == runtime.port {
+                return true
+            }
+            let expectedPendingKey =
+                "\(routeEpoch)|\(destKey)|\(routeIdentity)|\(remoteHost.rawValue)|\(runtime.port)"
+            return pendingTunnelTask != nil && pendingTunnelKey == expectedPendingKey
         }
     }
 
@@ -3876,17 +3967,19 @@ actor T3CodeHostEndpoint {
     }
 
     /// Queries T3 Code's `orchestration.searchThreads` WebSocket RPC against
-    /// this host's active tunnel/loopback origin. Returns empty on timeout,
-    /// disconnect, or protocol mismatch without failing local search.
+    /// this host's active tunnel/loopback origin. Preserves failure status on
+    /// timeout, disconnect, or unavailable session without failing local search.
     func searchThreads(
         query: String,
         hostID: UUID,
         hostName: String,
         limit: Int = 20
-    ) async -> [T3ServerSearchHit] {
+    ) async -> T3ServerSearchResult {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.count >= 2,
-              let session = cachedSession,
+        guard trimmed.count >= 2 else {
+            return T3ServerSearchResult()
+        }
+        guard let session = cachedSession,
               session.destinationKey == activeDestinationKey,
               session.routeIdentity == activeRouteIdentity,
               let tunnel = activeTunnel,
@@ -3894,7 +3987,7 @@ actor T3CodeHostEndpoint {
               tunnel.routeIdentity == session.routeIdentity,
               let wsURL = T3CodeSearchRPC.webSocketURL(forOrigin: session.localOrigin)
         else {
-            return []
+            return T3ServerSearchResult(failedHostNames: [hostName])
         }
         let opLease: T3CodeLocalForwardListener.ViewLease?
         switch tunnel.retainViewLease() {
@@ -3903,7 +3996,7 @@ actor T3CodeHostEndpoint {
         case .notApplicable:
             opLease = nil
         case .unavailable:
-            return []
+            return T3ServerSearchResult(failedHostNames: [hostName])
         }
         defer { opLease?.release() }
         let capturedEpoch = routeEpoch
@@ -3918,7 +4011,7 @@ actor T3CodeHostEndpoint {
             query: trimmed,
             limit: limit
         ) else {
-            return []
+            return T3ServerSearchResult(failedHostNames: [hostName])
         }
 
         var request = URLRequest(url: wsURL)
@@ -3971,15 +4064,21 @@ actor T3CodeHostEndpoint {
                     guard routeEpoch == capturedEpoch,
                           activeTunnelGeneration == capturedGeneration
                     else {
-                        return []
+                        return T3ServerSearchResult(failedHostNames: [hostName])
                     }
-                    return hits
+                    return T3ServerSearchResult(hits: hits)
                 }
             }
         } catch {
-            return []
+            if Task.isCancelled {
+                return T3ServerSearchResult()
+            }
+            return T3ServerSearchResult(failedHostNames: [hostName])
         }
-        return []
+        if Task.isCancelled {
+            return T3ServerSearchResult()
+        }
+        return T3ServerSearchResult(failedHostNames: [hostName])
     }
 
     fileprivate static let ephemeralURLSession: URLSession = {
@@ -4094,33 +4193,57 @@ actor T3CodeHostEndpointManager {
         query: String,
         targets: [(hostID: UUID, hostKey: String, hostName: String)],
         limitPerHost: Int = 15
-    ) async -> [T3ServerSearchHit] {
+    ) async -> T3ServerSearchResult {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.count >= 2, !targets.isEmpty else { return [] }
-        let endpoints: [(UUID, String, String, T3CodeHostEndpoint)] = targets.compactMap { target in
+        guard trimmed.count >= 2, !targets.isEmpty else { return T3ServerSearchResult() }
+        var endpoints: [(Int, UUID, String, T3CodeHostEndpoint)] = []
+        var missingByIndex: [(Int, String)] = []
+        for (index, target) in targets.enumerated() {
             let normalized = Self.normalizedKey(target.hostKey)
-            guard let endpoint = endpointsByHostKey[normalized] else { return nil }
-            return (target.hostID, normalized, target.hostName, endpoint)
+            if let endpoint = endpointsByHostKey[normalized] {
+                endpoints.append((index, target.hostID, target.hostName, endpoint))
+            } else {
+                missingByIndex.append((index, target.hostName))
+            }
         }
-        guard !endpoints.isEmpty else { return [] }
 
-        return await withTaskGroup(of: [T3ServerSearchHit].self) { group in
-            for (hostID, _, hostName, endpoint) in endpoints {
+        let perHostResults = await withTaskGroup(
+            of: (Int, T3ServerSearchResult).self
+        ) { group in
+            for (index, hostID, hostName, endpoint) in endpoints {
                 group.addTask {
-                    await endpoint.searchThreads(
+                    let result = await endpoint.searchThreads(
                         query: trimmed,
                         hostID: hostID,
                         hostName: hostName,
                         limit: limitPerHost
                     )
+                    return (index, result)
                 }
             }
-            var combined: [T3ServerSearchHit] = []
-            for await hits in group {
-                combined.append(contentsOf: hits)
+            var collected: [(Int, T3ServerSearchResult)] = []
+            for await entry in group {
+                collected.append(entry)
             }
-            return combined
+            return collected
         }
+
+        var orderedResults: [(Int, T3ServerSearchResult)] = perHostResults
+        for (index, hostName) in missingByIndex {
+            orderedResults.append((index, T3ServerSearchResult(failedHostNames: [hostName])))
+        }
+        orderedResults.sort { $0.0 < $1.0 }
+
+        var combinedHits: [T3ServerSearchHit] = []
+        var failedHostNames: [String] = []
+        var seenFailed: Set<String> = []
+        for (_, result) in orderedResults {
+            combinedHits.append(contentsOf: result.hits)
+            for name in result.failedHostNames where seenFailed.insert(name).inserted {
+                failedHostNames.append(name)
+            }
+        }
+        return T3ServerSearchResult(hits: combinedHits, failedHostNames: failedHostNames)
     }
 
     func releaseTunnel(forHostKey hostKey: String) async {
