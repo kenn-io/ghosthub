@@ -48,12 +48,7 @@ enum TmuxAttachedClientGuard {
     ) -> String {
         let tmux = tmuxCommand(tmuxPath: tmuxPath, socketName: socketName)
         let hookName = "after-refresh-client[\(hookIndex)]"
-        let clientIdentity = "#{&&:"
-            + "#{==:#{client_pid},\(expectedClient.clientPID)},"
-            + "#{&&:"
-            + "#{==:#{client_created},\(expectedClient.clientCreatedAt)},"
-            + "#{==:#{client_tty},\(expectedClient.clientTTY)}}}"
-        let exactClient = "#{==:#{L:#{?\(clientIdentity),1,}},1}"
+        let exactClient = exactClientCondition(expectedClient)
         let sessionCondition = "#{&&:"
             + expectedClient.sessionIdentity.formatCondition
         let condition = switch scope {
@@ -88,6 +83,26 @@ enum TmuxAttachedClientGuard {
         )
         return queue + "; ghosthub_status=$?; "
             + cleanup + " >/dev/null 2>&1; exit \"$ghosthub_status\""
+    }
+
+    /// A condition that is true when exactly one client on the server
+    /// matches `client`, and `extraCondition` (when given) also holds for it.
+    ///
+    /// The client loop also visits connections that have not identified
+    /// yet, and `client_tty` crashes tmux 3.4 and 3.5 for those: they expand
+    /// both sides of `&&`, and the format reads a missing terminal name. So
+    /// this compares `client_tty` only after the pid and creation time match.
+    /// An unidentified connection reports pid 0, which never matches.
+    static func exactClientCondition(
+        _ client: TmuxAttachedClientIdentity,
+        extraCondition: String? = nil
+    ) -> String {
+        let tty = "#{==:#{client_tty},\(client.clientTTY)}"
+        let identified = extraCondition.map { "#{&&:\(tty),\($0)}" } ?? tty
+        let clientIdentity = "#{?#{==:#{client_pid},\(client.clientPID)},"
+            + "#{?#{==:#{client_created},\(client.clientCreatedAt)},"
+            + "\(identified),},}"
+        return "#{==:#{L:#{?\(clientIdentity),1,}},1}"
     }
 
     static func cleanupCommand(

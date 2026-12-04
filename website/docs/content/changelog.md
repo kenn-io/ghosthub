@@ -33,6 +33,11 @@ Windows packages ship.
   `mouse-hide-while-typing`, `copy-on-select`, and `shell-integration` once,
   inside Ghosthub's managed block, instead of also repeating them above it.
   Existing files keep their settings as written.
+- **Split Right**, **Split Down**, Find, and window sizing in tmux sessions no
+  longer crash tmux 3.4 or 3.5 servers, such as the tmux on Ubuntu 24.04.
+  Before, if another program connected to tmux while Ghosthub checked which
+  client to act on, the tmux server could crash and end every session on that
+  host.
 
 ## [0.14.0] - 2026-11-30
 
