@@ -3,6 +3,7 @@ import Combine
 import Foundation
 import GhosthubBackendTerminal
 import GhosthubHerdr
+import GhosthubPersistence
 import GhosttyKit
 @testable import GhosthubApp
 import GhosthubTestSupport
@@ -262,13 +263,59 @@ final class TerminalSurfaceViewInputTests: XCTestCase {
         reopenedWindow.orderOut(nil)
     }
 
-    /// Attaches to a block on a private Rex server through `kwt rex attach`,
-    /// types into it, detaches, and reattaches to the same running program.
-    func testRexWindowSplitView() async throws {
+    private struct RexServerFixture {
+        let rex: String
+        let kwt: String
+        let root: URL
+        let endpoint: String
+        let wrapper: URL
+
+        func rexCommand(_ arguments: [String]) -> AccountCommandOutput {
+            AccountCommandRunner.runProcess(
+                executable: rex,
+                arguments: ["-S", endpoint, "--autostart=false"] + arguments,
+                timeout: 10
+            )
+        }
+
+        func discoverTerminals() -> BackendTerminalDiscoveryResult {
+            let listed = AccountCommandRunner.runProcess(
+                executable: "/bin/sh",
+                arguments: ["-c", RexInventory.command(
+                    kwtPrelude: "ghosthub_kwt_path=\(shellQuotedCommandArgument(wrapper.path)); "
+                )],
+                timeout: 10
+            )
+            return RexInventory.parse(
+                status: listed.status, stdout: listed.stdout, stderr: listed.stderr
+            )
+        }
+
+        func listedTerminals(
+            file: StaticString = #filePath,
+            line: UInt = #line
+        ) -> [BackendTerminalSummary] {
+            let result = discoverTerminals()
+            guard case let .available(terminals) = result else {
+                XCTFail("Expected running Rex inventory, got \(result)", file: file, line: line)
+                return []
+            }
+            return terminals
+        }
+    }
+
+    private func makeRexServerFixture() throws -> RexServerFixture? {
         let environment = ProcessInfo.processInfo.environment
         guard let rex = environment["GHOSTHUB_TEST_REX_BINARY"],
               let kwt = environment["GHOSTHUB_TEST_KWT_BINARY"]
         else {
+            if environment["GHOSTHUB_TEST_REX_REQUIRED"] == "1" {
+                XCTFail(
+                    "GA Rex acceptance tests require GHOSTHUB_TEST_REX_BINARY and "
+                        + "GHOSTHUB_TEST_KWT_BINARY when GHOSTHUB_TEST_REX_REQUIRED=1."
+                )
+                return nil
+            }
             throw XCTSkip("Run make test-rex with REX_BINARY and a kwt that has rex support")
         }
         XCTAssertTrue(FileManager.default.isExecutableFile(atPath: rex))
@@ -289,11 +336,14 @@ final class TerminalSurfaceViewInputTests: XCTestCase {
         let endpoint = "unix://\(root.path)/rex.sock"
         let server = Process()
         server.executableURL = URL(fileURLWithPath: rex)
+        server.currentDirectoryURL = root.appendingPathComponent("work")
         server.arguments = [
             "server", "run", "--listen", endpoint,
             "--state-dir", root.path + "/state", "--restore=false",
         ]
         server.environment = environment.merging([
+            "SHELL": "/bin/sh",
+            "ZDOTDIR": root.path,
             "XDG_DATA_DIRS": root.path + "/data",
             "XDG_DATA_HOME": root.path + "/data",
             "XDG_CONFIG_HOME": root.path + "/config",
@@ -306,26 +356,6 @@ final class TerminalSurfaceViewInputTests: XCTestCase {
         export REX_SERVER=\(shellQuotedCommandArgument(endpoint))
         exec \(shellQuotedCommandArgument(kwt)) "$@"
         """)
-        func rexCommand(_ arguments: [String]) -> AccountCommandOutput {
-            AccountCommandRunner.runProcess(
-                executable: rex,
-                arguments: ["-S", endpoint, "--autostart=false"] + arguments,
-                timeout: 10
-            )
-        }
-        func listedTerminals() -> [BackendTerminalSummary] {
-            let listed = AccountCommandRunner.runProcess(
-                executable: "/bin/sh",
-                arguments: ["-c", RexInventory.command(
-                    kwtPrelude: "ghosthub_kwt_path=\(shellQuotedCommandArgument(wrapper.path)); "
-                )],
-                timeout: 10
-            )
-            guard case let .available(terminals) = RexInventory.parse(
-                status: listed.status, stdout: listed.stdout, stderr: listed.stderr
-            ) else { return [] }
-            return terminals
-        }
         addTeardownBlock { @MainActor [self] in
             for surface in surfaces {
                 await surface.shutdown()
@@ -338,13 +368,32 @@ final class TerminalSurfaceViewInputTests: XCTestCase {
         waitUntil(timeout: 10) {
             FileManager.default.fileExists(atPath: root.path + "/rex.sock")
         }
+        return RexServerFixture(
+            rex: rex,
+            kwt: kwt,
+            root: root,
+            endpoint: endpoint,
+            wrapper: wrapper
+        )
+    }
+
+    /// Attaches to a block on a private Rex server through `kwt rex attach`,
+    /// types into it, detaches, and reattaches to the same running program.
+    func testRexWindowSplitView() async throws {
+        guard let fixture = try makeRexServerFixture() else { return }
+        let root = fixture.root
+        let wrapper = fixture.wrapper
+        let rexCommand = fixture.rexCommand
+        let listedTerminals: () -> [BackendTerminalSummary] = { fixture.listedTerminals() }
         let created = rexCommand([
             "new", "live", "--shell=none", "-c", root.path + "/work", "--",
             "/bin/sh", "-c", "printf 'REX_READY\\n'; exec /bin/cat",
         ])
         XCTAssertEqual(created.status, 0, created.stderr)
-        let row = try XCTUnwrap(listedTerminals().first, "Rex window was not listed")
-        XCTAssertEqual(row.detail, "live · 1 pane")
+        let row = try XCTUnwrap(listedTerminals().first, "Rex session was not listed")
+        XCTAssertTrue(RexInventory.isSessionID(row.address), row.address)
+        XCTAssertEqual(row.title, "live")
+        XCTAssertEqual(row.detail, "1 window")
 
         // Build the window's view as the app does: kwt rex control for the
         // layout, kwt rex attach for each pane, all against this server.
@@ -529,7 +578,9 @@ final class TerminalSurfaceViewInputTests: XCTestCase {
 
         // New Rex Window: a window in this session, where the pane runs.
         let request = try XCTUnwrap(presentation.newWindowRequest)
-        func createWindow(label: String, sessionID: String?) throws -> String {
+        func createWindow(
+            label: String, sessionID: String?
+        ) throws -> RexInventory.CreatedWindow {
             let output = AccountCommandRunner.runProcess(
                 executable: "/bin/sh",
                 arguments: ["-c", RexInventory.newWindowCommand(
@@ -546,15 +597,18 @@ final class TerminalSurfaceViewInputTests: XCTestCase {
         presentation.stop()
         XCTAssertEqual(
             listedTerminals().map(\.address), [row.address],
-            "Closing the view must leave the window running"
+            "Closing the view must leave the session running"
         )
 
         let sibling = try createWindow(label: "second", sessionID: request.sessionID)
         let fresh = try createWindow(label: "fresh", sessionID: nil)
+        XCTAssertEqual(sibling.sessionID, row.address)
+        XCTAssertNotEqual(fresh.sessionID, row.address)
         let rows = listedTerminals()
-        XCTAssertEqual(rows.first { $0.address == sibling }?.title, "second")
-        XCTAssertEqual(rows.first { $0.address == sibling }?.detail, "live · 1 pane")
-        XCTAssertEqual(rows.first { $0.address == fresh }?.detail, "fresh · 1 pane")
+        XCTAssertEqual(rows.first { $0.address == sibling.sessionID }?.title, "live")
+        XCTAssertEqual(rows.first { $0.address == sibling.sessionID }?.detail, "2 windows")
+        XCTAssertEqual(rows.first { $0.address == fresh.sessionID }?.title, "fresh")
+        XCTAssertEqual(rows.first { $0.address == fresh.sessionID }?.detail, "1 window")
         // Its shell starts in the shown pane's directory once it runs.
         XCTAssertTrue(try XCTUnwrap(request.cwd).hasSuffix("/work"), "\(request)")
         var siblingDirectory: String?
@@ -566,13 +620,389 @@ final class TerminalSurfaceViewInputTests: XCTestCase {
             let decoded = try JSONSerialization.jsonObject(with: Data(listing.stdout.utf8))
             let terminals = (decoded as? [String: Any])?["terminals"] as? [[String: Any]] ?? []
             siblingDirectory = terminals.first {
-                $0["window_id"] as? String == sibling
+                $0["window_id"] as? String == sibling.windowID
             }?["cwd"] as? String
             if siblingDirectory == nil {
                 try await Task.sleep(for: .milliseconds(100))
             }
         }
         XCTAssertEqual(siblingDirectory, request.cwd)
+    }
+
+    /// Scene-level GA Rex acceptance test exercising multi-window tabs,
+    /// external window switching with real typing, empty-session New Rex Window,
+    /// cross-scene confirmed kill, and live OSC 7501 Program Status badges
+    /// against a real GA Rex server and kwt.
+    func testRexSessionLifecycleAndProgramStatus() async throws {
+        guard let fixture = try makeRexServerFixture() else { return }
+        let root = fixture.root
+        let wrapper = fixture.wrapper
+        let workDir = root.appendingPathComponent("work").path
+
+        // Start a session whose first window emits a pre-existing OSC 7501
+        // blocked/permission record before Ghosthub attaches.
+        let created = fixture.rexCommand([
+            "new", "live", "--shell=none", "-c", workDir, "--",
+            "/bin/sh", "-c",
+            "printf '\\033]7501;id=kwt:state=blocked:kind=permission:app=claude-code\\033\\\\REX_W1_READY\\n'; exec /bin/sh",
+        ])
+        XCTAssertEqual(created.status, 0, created.stderr)
+
+        func waitFor(
+            _ what: String,
+            timeout: Duration = .seconds(20),
+            _ condition: () -> Bool
+        ) async {
+            let deadline = ContinuousClock.now + timeout
+            while !condition(), ContinuousClock.now < deadline {
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            XCTAssertTrue(condition(), "Timed out waiting for \(what)")
+        }
+
+        // Wait until kwt rex ls --json reports the session AND its pre-existing
+        // Program Status record.
+        var initialRow: BackendTerminalSummary?
+        await waitFor("Rex session with pre-existing OSC 7501 Program Status") {
+            guard case let .available(rows) = fixture.discoverTerminals(),
+                  let row = rows.first(where: { $0.title == "live" }),
+                  row
+                  .rexAgentAttention(acknowledgedDoneStamp: nil) == .approval(agent: "claude-code")
+            else { return false }
+            initialRow = row
+            return true
+        }
+        let sessionRow = try XCTUnwrap(initialRow)
+        let sessionID = sessionRow.address
+        let window1ID = try XCTUnwrap(sessionRow.rexWindowIDs.first)
+
+        // Add a second window to the same session via kwt rex new --session.
+        let newWindowOutput = AccountCommandRunner.runProcess(
+            executable: "/bin/sh",
+            arguments: ["-c", RexInventory.newWindowCommand(
+                kwtPrelude: "ghosthub_kwt_path=\(shellQuotedCommandArgument(wrapper.path)); ",
+                label: "second",
+                sessionID: sessionID,
+                cwd: workDir
+            )],
+            timeout: 10
+        )
+        let createdWindow2 = try RexInventory.parseNewWindow(
+            status: newWindowOutput.status,
+            stdout: newWindowOutput.stdout,
+            stderr: newWindowOutput.stderr
+        ).get()
+        XCTAssertEqual(createdWindow2.sessionID, sessionID)
+        let window2ID = createdWindow2.windowID
+
+        // Focus window 1 so the scene opens on window 1 before an external switch.
+        let focusW1 = fixture.rexCommand([
+            "api", "call", "-s", sessionID, "session.focus_window",
+            #"{"window_id":"\#(window1ID)"}"#,
+        ])
+        XCTAssertEqual(focusW1.status, 0, focusW1.stderr)
+
+        let hostID = UUID()
+        let localHost = HostSummary(
+            id: hostID,
+            configKey: "local",
+            name: "This Mac",
+            kind: .selfHost,
+            platform: .macOS
+        )
+        let baseSnapshot = WorkspaceSnapshot(hosts: [localHost], projects: [], worktrees: [])
+        let sharedKillCoordinator = RexSessionKillCoordinator()
+        let rexClient = BackendTerminalInventoryClient(localKwtPath: wrapper.path)
+
+        final class SmokeNotificationService: NotificationService {
+            func requestAuthorization() async {}
+            func postAgentFinished(worktreeName _: String, projectName _: String) {}
+            func postWorktreeBecameIdle(worktreeName _: String, projectName _: String) {}
+            func postAgentsNeedAttention(worktreeName _: String, projectName _: String) {}
+            func updateDockBadge(unseenCount _: Int) {}
+            func playCompletionSound() {}
+        }
+
+        func makeRexScene(suiteSuffix: String) throws -> (
+            model: WorkspaceSceneModel,
+            attention: AgentAttentionStore,
+            suiteName: String
+        ) {
+            let suiteName = "com.ghosthub.tests.rex-smoke.\(suiteSuffix).\(UUID().uuidString)"
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+            let surfaceCoordinator = TerminalSurfaceCoordinator(runtime: retainedRuntime())
+            let model = try WorkspaceSceneModel(
+                database: WorkspaceDatabase.inMemory(),
+                terminalRuntime: retainedRuntime(),
+                notificationService: SmokeNotificationService(),
+                nativeBackendTerminalSurfaceStore: surfaceCoordinator,
+                nativeBackendTerminalExecutableProvider: { _, _, _ in .success(wrapper.path) },
+                kwtInventoryLoader: { _ in KwtHostInventory(projects: []) },
+                kwtConditionalInventoryLoader: { _, _ in KwtHostInventory(projects: []) },
+                worktreeMutationCoordinator: WorktreeMutationCoordinator(),
+                workspaceInventoryStore: WorkspaceInventoryStore(
+                    kwtLoader: { _ in KwtHostInventory(projects: []) },
+                    tmuxLoader: { _ in .success([]) },
+                    mutationCoordinator: WorktreeMutationCoordinator()
+                ),
+                herdrLifecycleCoordinator: HerdrSessionLifecycleCoordinator(),
+                zellijSessionKillCoordinator: ZellijSessionKillCoordinator(),
+                rexSessionKillCoordinator: sharedKillCoordinator,
+                tmuxSessionDiscovery: { _ in .success([]) },
+                herdrSessionDiscovery: { _ in .unavailable },
+                backendTerminalDiscovery: { host in
+                    [.rex: rexClient.discover(.rex, on: host, sshConnectionArguments: nil)]
+                },
+                backendTerminalValidationDiscovery: { host, kind, arguments in
+                    guard kind == .rex else { return .unavailable }
+                    return await BlockingTask.run(priority: .userInitiated) {
+                        rexClient.discover(.rex, on: host, sshConnectionArguments: arguments)
+                    }
+                },
+                rexWindowCreation: { host, request, arguments in
+                    await BlockingTask.run(priority: .userInitiated) {
+                        rexClient.createRexWindow(
+                            on: host, label: request.label, sessionID: request.sessionID,
+                            cwd: request.cwd, sshConnectionArguments: arguments
+                        )
+                    }
+                },
+                rexSessionRenamer: { host, sessionID, label, arguments in
+                    await BlockingTask.run(priority: .userInitiated) {
+                        rexClient.renameRexSession(
+                            on: host, sessionID: sessionID, label: label,
+                            sshConnectionArguments: arguments
+                        )
+                    }
+                },
+                rexSessionKiller: { host, sessionID, arguments in
+                    await BlockingTask.runToCompletion(priority: .userInitiated) {
+                        rexClient.killRexSession(
+                            on: host, sessionID: sessionID, sshConnectionArguments: arguments
+                        )
+                    }
+                },
+                zellijSessionDiscovery: { _ in .unavailable },
+                kwtSessionClient: KwtSessionClient(
+                    localRunner: { _ in (127, "") },
+                    remoteRunner: { _, _, _ in AccountCommandOutput(
+                        status: 127,
+                        stdout: "",
+                        stderr: ""
+                    ) }
+                ),
+                savedTmuxSessionRestores: SavedTmuxSessionRestores(),
+                sidebarOrderDefaults: defaults,
+                configuredSSHHostsProvider: { [] },
+                configuredSSHHostsPublisher: Empty(completeImmediately: false)
+                    .eraseToAnyPublisher(),
+                configuredExeHostsProvider: { [] },
+                configuredExeHostsPublisher: Empty(completeImmediately: false)
+                    .eraseToAnyPublisher(),
+                refreshExeHosts: {},
+                startExeHostInventory: {},
+                localHostID: hostID,
+                overrideSnapshot: baseSnapshot,
+                startServices: false
+            )
+            let attention = AgentAttentionStore(userDefaults: defaults)
+            model.agentAttentionStore = attention
+            return (model, attention, suiteName)
+        }
+
+        let scene1Bundle = try makeRexScene(suiteSuffix: "s1")
+        let scene2Bundle = try makeRexScene(suiteSuffix: "s2")
+        let scene1 = scene1Bundle.model
+        let scene2 = scene2Bundle.model
+        let attention1 = scene1Bundle.attention
+        addTeardownBlock { @MainActor in
+            await scene2.shutdown()
+            await scene1.shutdown()
+            UserDefaults.standard.removePersistentDomain(forName: scene1Bundle.suiteName)
+            UserDefaults.standard.removePersistentDomain(forName: scene2Bundle.suiteName)
+        }
+
+        let selection = WorkspaceBackendTerminalSelection(
+            hostID: hostID, kind: .rex, address: sessionID
+        )
+        let endpointKey = AgentAttentionStore.rexEndpointKey(hostID: hostID, sessionID: sessionID)
+
+        // (a) Discovery surfaces the two-window session and its pre-existing approval badge.
+        scene1.startHerdrSessionDiscovery()
+        await waitFor("scene1 discovers two-window Rex session with approval badge") {
+            guard let row = scene1.snapshot.host(id: hostID)?.backendTerminals
+                .first(where: { $0.address == sessionID })
+            else { return false }
+            return row.detail == "2 windows"
+                && attention1.attentionByEndpoint(in: scene1.snapshot)[endpointKey]
+                == .approval(agent: "claude-code")
+        }
+
+        try await scene1.openBackendTerminal(selection)
+        await waitFor("scene1 Rex presentation renders window 1") {
+            guard let presentation = scene1.shownRexWindow else { return false }
+            return presentation.windows.count == 2
+                && presentation.activeWindowID == window1ID
+                && presentation.tree?.paneIDs.count == 1
+        }
+        let presentation = try XCTUnwrap(scene1.shownRexWindow)
+        let window1BlockID = try XCTUnwrap(presentation.tree?.paneIDs.first)
+        var presentationChanges = 0
+        let presentationObserver = presentation.objectWillChange.sink { _ in
+            presentationChanges += 1
+        }
+        defer { presentationObserver.cancel() }
+        let hostingView = NSHostingView(
+            rootView: RexWindowContentView(
+                presentation: presentation,
+                fallback: BorrowedSessionView(
+                    sessionName: "live",
+                    disconnectedMessage: "Disconnected",
+                    hostName: "This Mac",
+                    isRemoteHost: false,
+                    connectionState: .connected,
+                    recoveryState: nil,
+                    attachmentClosure: nil,
+                    defersTerminalResize: false,
+                    surface: { nil },
+                    onCloseRequest: {},
+                    onRetryRequest: {},
+                    onReconnectNow: {},
+                    onReviewConnection: {},
+                    onHostSettingsRequest: {}
+                ),
+                defersTerminalResize: false,
+                closeRequest: .constant(nil),
+                onConfirmClose: { _ in }
+            )
+        )
+        let testWindow = makeTestWindow(
+            contentView: hostingView,
+            size: CGSize(width: 1000, height: 640)
+        )
+        defer { testWindow.orderOut(nil) }
+
+        await waitFor("window 1 terminal surface attaches") {
+            presentation.container.paneViews[window1BlockID]?.content as? TerminalSurfaceView != nil
+        }
+        let window1Surface = try XCTUnwrap(
+            presentation.container.paneViews[window1BlockID]?.content as? TerminalSurfaceView
+        )
+        await waitForViewportTextYielding("REX_W1_READY", in: window1Surface)
+
+        // (b) External window switch publishes tab strip change, clears auto-focus suppression on
+        // window 2, and typing reaches window 2.
+        let changesBeforeSwitch = presentationChanges
+        let focusW2 = fixture.rexCommand([
+            "api", "call", "-s", sessionID, "session.focus_window",
+            #"{"window_id":"\#(window2ID)"}"#,
+        ])
+        XCTAssertEqual(focusW2.status, 0, focusW2.stderr)
+
+        await waitFor("external window switch activates window 2") {
+            presentation.activeWindowID == window2ID
+                && presentation.windows.first(where: { $0.id == window2ID })?.isActive == true
+                && presentation.tree?.paneIDs.count == 1
+        }
+        XCTAssertGreaterThan(presentationChanges, changesBeforeSwitch)
+        let window2BlockID = try XCTUnwrap(presentation.tree?.paneIDs.first)
+        XCTAssertNotEqual(window2BlockID, window1BlockID)
+        await waitFor("window 2 terminal surface attaches") {
+            presentation.container.paneViews[window2BlockID]?.content as? TerminalSurfaceView != nil
+        }
+        let window2Surface = try XCTUnwrap(
+            presentation.container.paneViews[window2BlockID]?.content as? TerminalSurfaceView
+        )
+        XCTAssertFalse(window2Surface.suppressAutoFocus)
+        await waitFor("window 2 shell reaches its prompt") {
+            let proc = fixture.rexCommand([
+                "api", "call", "-s", sessionID, "com.superlogical.terminal.process",
+                #"{"block_id":"\#(window2BlockID)"}"#,
+            ])
+            return proc.stdout.contains(#""cwd""#)
+        }
+        if testWindow.isKeyWindow {
+            await waitFor("window 2 terminal takes first responder when window is key") {
+                testWindow.firstResponder === window2Surface
+            }
+        } else {
+            // A headless/background test window may not be key, which ensureFirstResponder
+            // requires.
+            testWindow.makeFirstResponder(window2Surface)
+        }
+        typeText("echo rex-pane-b\r", into: window2Surface, window: testWindow)
+        await waitForViewportTextYielding("rex-pane-b", in: window2Surface)
+        let capturedW2 = fixture.rexCommand(["capture", "-b", window2BlockID])
+        XCTAssertEqual(capturedW2.status, 0, capturedW2.stderr)
+        XCTAssertTrue(capturedW2.stdout.contains("rex-pane-b"), capturedW2.stdout)
+
+        // (e) Clearing the OSC 7501 Program Status record in window 1 removes the badge live.
+        let clearStatus = fixture.rexCommand([
+            "send", "-s", sessionID, "-b", window1BlockID,
+            "printf '\\033]7501;id=kwt:state=clear\\033\\\\'\n",
+        ])
+        XCTAssertEqual(clearStatus.status, 0, clearStatus.stderr)
+        await waitFor("clearing OSC 7501 status removes badge from scene1") {
+            attention1.attentionByEndpoint(in: scene1.snapshot)[endpointKey] == nil
+        }
+
+        // (c) Closing both windows keeps the session open in empty state, and
+        // New Rex Window creates a working window.
+        presentation.closeWindow(window2ID)
+        await waitFor("closing window 2 leaves 1 window") {
+            presentation.windows.count == 1
+        }
+        presentation.closeWindow(window1ID)
+        await waitFor("closing last window enters empty session state") {
+            presentation.hasReceivedView
+                && presentation.windows.isEmpty
+                && presentation.tree == nil
+                && !presentation.isStopped
+                && scene1.activeBackendTerminalSelection == selection
+                && scene1.snapshot.host(id: hostID)?.backendTerminals
+                .first(where: { $0.address == sessionID })?.detail == "0 windows"
+        }
+
+        presentation.newWindow()
+        await waitFor("New Rex Window creates a working window from empty state") {
+            guard presentation.windows.count == 1,
+                  let blockID = presentation.tree?.paneIDs.first
+            else { return false }
+            return presentation.container.paneViews[blockID]?.content as? TerminalSurfaceView != nil
+        }
+
+        // (d) Killing the session while a second scene is open closes both scenes cleanly.
+        scene2.startHerdrSessionDiscovery()
+        await waitFor("scene2 discovers the Rex session") {
+            scene2.snapshot.host(id: hostID)?.backendTerminals
+                .contains(where: { $0.address == sessionID }) == true
+        }
+        try await scene2.openBackendTerminal(selection)
+        await waitFor("scene2 Rex presentation is active") {
+            scene2.shownRexWindow?.hasReceivedView == true
+                && scene2.activeBackendTerminalSelection == selection
+        }
+
+        let killRequest = try await scene1.prepareRexSessionKill(selection)
+        try await scene1.killRexSession(killRequest)
+
+        await waitFor("killing Rex session closes both scenes and removes sidebar rows") {
+            scene1.activeBackendTerminalSelection == nil
+                && scene2.activeBackendTerminalSelection == nil
+                && scene1.snapshot.host(id: hostID)?.backendTerminals
+                .contains(where: { $0.address == sessionID }) == false
+                && scene2.snapshot.host(id: hostID)?.backendTerminals
+                .contains(where: { $0.address == sessionID }) == false
+        }
+        let postKillInventory = fixture.discoverTerminals()
+        guard case let .available(remainingRows) = postKillInventory else {
+            XCTFail("Expected running Rex inventory after kill, got \(postKillInventory)")
+            return
+        }
+        XCTAssertFalse(
+            remainingRows.contains(where: { $0.address == sessionID }),
+            "Killed Rex session must no longer exist on the Rex server"
+        )
     }
 
     // Retained across the entire test suite so ghostty_app_free is

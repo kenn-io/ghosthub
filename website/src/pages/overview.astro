@@ -18,9 +18,9 @@ import { RELEASES_URL } from '../config';
 
 const title = 'Ghosthub overview';
 const description =
-  'How Ghosthub manages local and remote tmux, Herdr, and Zellij sessions, '
-  + 'non-terminal multiplexers like T3 Code, experimental Rex and Herdr Core '
-  + 'terminals, SSH reconnects, and Git worktrees without touching a local shell.';
+  'How Ghosthub manages local and remote tmux, Herdr, Rex, and Zellij sessions, '
+  + 'non-terminal multiplexers like T3 Code, experimental Herdr Core terminals, '
+  + 'SSH reconnects, and Git worktrees without touching a local shell.';
 
 const imageWidths = [640, 960, 1280, 1600];
 const imageSizes = '(max-width: 900px) calc(100vw - 3rem), 900px';
@@ -55,8 +55,8 @@ const imageAlt = {
       <h1>Meet Ghosthub</h1>
       <p class="lead">
         Ghosthub is a dedicated Mac hub for local and remote multiplexers—both
-        terminal multiplexers (tmux, Herdr, Zellij, and experimental Rex and
-        Herdr Core) and non-terminal agent multiplexers like T3 Code.
+        terminal multiplexers (tmux, Herdr, Rex, Zellij, and experimental Herdr
+        Core) and non-terminal agent multiplexers like T3 Code.
       </p>
       <p>
         Ghosthub isn't just a terminal. Instead of opening a local shell, typing{' '}
@@ -81,8 +81,8 @@ const imageAlt = {
       <div class="requirements" aria-label="Requirements">
         <span>Apple Silicon</span>
         <span>macOS 15+</span>
-        <span>tmux 3.2+, Herdr 0.8+, or Zellij 0.44+</span>
-        <span>Experimental: T3 Code, Rex &amp; Herdr Core</span>
+        <span>tmux 3.2+, Herdr 0.8+, Rex 1.0+, or Zellij 0.44+</span>
+        <span>Experimental: T3 Code &amp; Herdr Core</span>
       </div>
       <InstallCommand />
     </div>
@@ -107,17 +107,17 @@ const imageAlt = {
           <h2>Every host and session in one sidebar</h2>
           <p>
             Ghosthub connects to your Mac and remote hosts and lists every tmux,
-            Herdr, and Zellij session in one sidebar, along with experimental
-            support for Rex windows and Herdr Core terminals and any registered
-            Git projects and worktrees. Click a session to attach straight to
-            it, or click the plus button next to a host to create one, with no
-            local shell needed.
+            Herdr, Rex, and Zellij session in one sidebar, along with
+            experimental support for Herdr Core terminals and any registered Git
+            projects and worktrees. Click a session to attach straight to it, or
+            click the plus button next to a host to create one, with no local
+            shell needed.
           </p>
           <p>
             Sessions started elsewhere by a shell or a coding agent show up
             automatically, with live{' '}
             <a href="/docs/sessions/#agents-waiting-for-you">agent attention badges</a>{' '}
-            and{' '}
+            for tmux and Rex sessions and{' '}
             <a href="/docs/sessions/#restore-sessions-after-a-reboot">reboot restore</a>{' '}
             for tmux sessions. Closing a view only detaches; your programs keep
             running until you confirm a kill or stop action.
@@ -397,10 +397,10 @@ const imageAlt = {
       <p class="eyebrow">No lock-in</p>
       <h2>Ordinary multiplexers underneath</h2>
       <p>
-        Ghosthub manages access to your tmux, Herdr, Zellij, and T3 Code
-        sessions, plus experimental Rex windows and Herdr Core terminals,
-        without taking them over. They keep running when Ghosthub is closed and
-        stay reachable from their own CLI and desktop clients.
+        Ghosthub manages access to your tmux, Herdr, Rex, Zellij, and T3 Code
+        sessions, plus experimental Herdr Core terminals, without taking them
+        over. They keep running when Ghosthub is closed and stay reachable from
+        their own CLI and desktop clients.
       </p>
       <a data-download href={RELEASES_URL}>Download Ghosthub <span aria-hidden="true">&rarr;</span></a>
     </div>

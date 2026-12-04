@@ -16,9 +16,15 @@ struct SSHConnectionArgumentsSnapshot: Sendable {
     let routeIdentity: String?
     let generation: UInt64?
     let cacheKey: SSHConnectionArgumentsCacheKey
+    let isFailClosed: Bool
+    let failClosedStderr: String?
     private let owner: KwtSSHConnection?
 
-    init(arguments: [String]) {
+    init(
+        arguments: [String],
+        isFailClosed: Bool = false,
+        failClosedStderr: String? = nil
+    ) {
         self.arguments = arguments
         routeIdentity = nil
         generation = nil
@@ -27,6 +33,8 @@ struct SSHConnectionArgumentsSnapshot: Sendable {
             generation: nil,
             arguments: arguments
         )
+        self.isFailClosed = isFailClosed
+        self.failClosedStderr = failClosedStderr
         owner = nil
     }
 
@@ -39,6 +47,8 @@ struct SSHConnectionArgumentsSnapshot: Sendable {
             generation: connection.generation,
             arguments: connection.arguments
         )
+        isFailClosed = false
+        failClosedStderr = nil
         owner = connection
     }
 
@@ -59,13 +69,18 @@ struct SSHConnectionArgumentsSnapshot: Sendable {
             CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "_"))
                 .contains($0)
         } ? rawCode : "ssh_connection_failed"
+        let stderr = failureMarker + code
         let proxyCommand = "/usr/bin/printf '"
-            + failureMarker + code + "\\n' >&2; exit 255"
-        return SSHConnectionArgumentsSnapshot(arguments: [
-            "-F", "/dev/null",
-            "-o", "BatchMode=yes",
-            "-o", "ProxyCommand=\(proxyCommand)",
-        ])
+            + stderr + "\\n' >&2; exit 255"
+        return SSHConnectionArgumentsSnapshot(
+            arguments: [
+                "-F", "/dev/null",
+                "-o", "BatchMode=yes",
+                "-o", "ProxyCommand=\(proxyCommand)",
+            ],
+            isFailClosed: true,
+            failClosedStderr: stderr
+        )
     }
 }
 

@@ -135,15 +135,17 @@ quitting detaches all views without killing sessions.
 
 ## Backend terminals
 
-Herdr Core and Rex expose individual backend terminals or multi-pane windows.
+Herdr Core and Rex expose backend terminals or session-scoped multi-pane views.
 Ghosthub lists Herdr desktop tabs, standalone Herdr Core terminals, and Rex
-windows in each host's unified session list (**herdr** and **rex** labels,
-distinct from **herdr tui**), with address or Rex details shown after the
+sessions in each host's unified session list (**herdr** and **rex** labels,
+distinct from **herdr tui**), with address or window count shown after the
 title. Sibling navigation walks the entire list in sidebar order and skips
 stopped Herdr sessions.
 
 - **Identity:** host, kind (`core` or `rex`), and address (`t7`, `tab:<id>`, or
-  `window:<id>`). Display names are never identity.
+  `session:<id>`). Display names are never identity. Saved 0.14 `window:<id>`
+  selections and sidebar order entries remap to their owning `session:<id>`
+  through `rexWindowIDs` once fresh discovery reports.
 - **Discovery:** runs all backends on a host over one SSH lease, independent of
   Herdr TUI discovery. Missing binaries are silent; failed backends keep their
   last listing with a host warning. Scheduled sweeps let slow runs finish;
@@ -189,22 +191,38 @@ account's default core is always targeted (upstream `ls` can start it if not
 running). Verify locally with
 `make test-herdr-core HERDR_CORE_BINARY=/absolute/path/to/herdr-core`.
 
-### Rex windows
+### Rex sessions
 
-Ghosthub accesses [Rex](https://www.superlogical.com/rex/docs) strictly through
-its pinned kwt (bundled locally; `$HOME/.ghosthub/helpers/kwt/<revision>/kwt` on
-SSH hosts, never `PATH`). kwt checks `REX_SERVER` or
-`rex whoami --autostart=false` so Ghosthub never starts a stopped Rex server.
+Ghosthub accesses [Rex](https://www.superlogical.com/rex/docs) 1.0+ strictly
+through its pinned kwt (bundled locally;
+`$HOME/.ghosthub/helpers/kwt/<revision>/kwt` on SSH hosts, never `PATH`). kwt
+checks `REX_SERVER` or `rex whoami --autostart=false` (with fallback to
+`/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex` on
+macOS) so Ghosthub never starts a stopped Rex server.
 
-- **Listing:** `kwt rex ls --json` returns one row per `window:<id>` (auto
-  `Window <id>` labels are replaced by the focused pane's title or foreground
-  program/directory such as `zsh ~`; open windows update their row live).
-- **Control and panes:** opening a window runs `kwt rex control <window-id>`
-  (without a TTY over SSH) for streaming JSON layout views and RPC requests,
-  drawing the tiled split tree plus floating layers back-to-front and attaching
-  each pane with `kwt rex attach <block-id>`. Divider drags defer terminal
-  resizes until release.
+- **Listing:** `kwt rex ls --json` returns both `sessions` (including windowless
+  sessions) and `terminals` (including per-block OSC 7501 `statuses` when
+  supported). Ghosthub surfaces one sidebar row per `session:<id>` with its
+  session label and window count (`0 windows`, `1 window`, `N windows`).
+- **Control and panes:** opening a session runs
+  `kwt rex control --session <session-id>` (without a TTY over SSH) for
+  streaming JSON session views, window tabs, Program Status updates, and RPC
+  requests, drawing the active window's tiled split tree plus floating layers
+  back-to-front and attaching only the active window's panes with
+  `kwt rex attach --session <session-id> <block-id>`. Switching windows detaches
+  the leaving window's panes before attaching the new window's panes and guards
+  queued focus requests with a window generation check. Divider drags defer
+  terminal resizes until release.
+- **Window tabs and empty sessions:** open Rex sessions render a compact top tab
+  strip (with `+`, click to focus, and right-click **Rename Window…** / **Close
+  Window…**). Default `Window <8 hex>` labels fall back to the window's focused
+  pane name. Closing the last window keeps the session open in an empty state
+  offering **New Rex Window** rather than closing the scene.
 - **RPC operations (shown once Rex reports the updated view):**
+  - Window management: `session.focus_window`, `session.focus_next_window`,
+    `session.focus_previous_window`, `session.new_window`,
+    `session.set_window_label`, `session.close_window` (confirmed, explicit
+    `window_id`), and `session.set_label`.
   - Split Right / Split Down (++cmd+d++, ++shift+cmd+d++, header buttons):
     `session.new_split` in the focused pane's foreground directory.
   - Divider release: `session.resize_pane` (snaps back if Rex refuses).
@@ -214,22 +232,34 @@ SSH hosts, never `PATH`). kwt checks `REX_SERVER` or
   - Zoom: `session.zoom_block`.
   - Close Pane (confirmed): `block.close`.
   - Floating panes (Command Palette, unbound by default):
-    `session.new_layer`, `session.float_block`, `session.move_block` (Tile),
-    `session.resize_layer`, `session.raise_layer`, and `session.set_layer_state`
-    (Minimize, disabled if no other pane would remain visible).
-- **Creating sessions and windows:** **New Rex Session…** (host **+** menu or
-  palette, optional name) and **New Rex Window** (palette, while a Rex window is
-  shown) run `kwt rex new` once, without the listing retry, because a retry
-  after a lost reply could open a second window. A new window joins the shown
-  window's session with its shell in the focused pane's directory. Ghosthub
-  then re-lists and opens the new window like a listed row. Hosts offer New Rex
-  Session only while their last listing found a running server.
-- **Detach and reconnect:** ++cmd+w++ detaches while leaving panes running.
-  Closing the window in Rex closes Ghosthub's view. Control-channel drops retry
-  with backoff on SSH (or wait for **Retry** locally); single-pane drops follow
-  backend-terminal reconnect rules. Verify (including `kwt rex new`) with
-  `make test-rex REX_BINARY=/absolute/path/to/rex` (on macOS,
-  `~/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex`).
+    `session.new_layer` (scoped to `activeWindowID`), `session.float_block`,
+    `session.move_block` (Tile), `session.resize_layer`, `session.raise_layer`,
+    and `session.set_layer_state` (Minimize, disabled if no other pane would
+    remain visible).
+- **Session lifecycle:**
+  - **New Rex Session…** (host **+** menu or palette, optional name) runs
+    `kwt rex new` once without retry, re-lists, and opens the new session.
+    **New Rex Window** (tab strip **+** or palette, including on empty sessions)
+    sends `session.new_window` directly on the open control channel.
+  - **Rename Session…** sends `session.set_label` on the open channel when shown
+    or falls back to one-shot `kwt rex rename --json <session-id> -- <label>`.
+  - **Kill Session…** (confirmed) runs `kwt rex kill --json <session-id>` on
+    the confirmed host route. Exit `0` and exit `3` (already gone) close the
+    session's views and remove its row in every window. Any other result,
+    including kwt exit `4` (the connection dropped after the destroy was
+    sent), reports the error, leaves open views attached, and lists the host
+    again. Nothing is held back while a kill runs: Rex never reuses a session
+    ID and refuses to attach to a missing session, so an open or reconnect
+    that races the kill can only fail. Ghosthub remembers the session IDs Rex
+    confirmed killing (exit `0`), so a listing read before the kill cannot put
+    the row back. Exit `3` is not remembered, because another server would
+    also answer "no such session".
+- **Detach, reconnect, and verification:** ++cmd+w++ detaches while leaving
+  windows and panes running. Ending the session in Rex closes Ghosthub's view.
+  Control-channel drops retry with backoff on SSH (or wait for **Retry**
+  locally); single-pane drops follow backend-terminal reconnect rules. Verify
+  locally with `make test-rex REX_BINARY=/absolute/path/to/rex` (on macOS,
+  `/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex`).
 
 ### T3 Code threads
 
@@ -563,8 +593,8 @@ cached rows and a retry warning (exit 255 reported as SSH failure).
 
 ### Agent attention
 
-A trailing badge on a tmux session row shows coding-agent state (replacing the
-recent-output dot):
+A trailing badge on a tmux or Rex session row shows coding-agent state
+(replacing the recent-output dot):
 
 | Agent state | Badge | Shown |
 | --- | --- | --- |
@@ -601,16 +631,27 @@ Working).
   launch. The sheet also offers the continue-interrupted-agents setting, at its
   current value (off by default). **Add a Host…** finishes the sheet and opens
   Settings → Hosts with a new host draft. **Show Welcome** in the Command Palette reopens it.
-- **Pane option and refresh:** hooks write `@kwt_agent` as
+- **Pane state and refresh:** for tmux, hooks write `@kwt_agent` as
   `<state> <unix-seconds> <agent>` (`working`, `approval`, `input`, `done`),
-  cleared on session start/end (no-op outside tmux and for subagents). POSIX
-  discovery reads `list-panes -a -f '#{@kwt_agent}'` alongside `list-sessions`
-  on activation and every 30s (not read on Windows).
-- **Priority and acknowledgement:** Approval > Input > unseen Done > Working.
-  Done clears only after querying tmux for the active client's server PID,
-  session ID, and creation time when the session is active in the key window
-  (discarding stale answers if selection or focus changed mid-query). Up to 512
-  acknowledged sessions persist in `UserDefaults`.
+  cleared on session start/end (no-op for subagents), and POSIX discovery reads
+  `list-panes -a -f '#{@kwt_agent}'` alongside `list-sessions` on activation and
+  every 30s (not read on Windows). For Rex, `kwt agent-hook` emits nonblocking
+  OSC 7501 Program Status sequences (`id=kwt`) directly to the pane TTY (never
+  nested in tmux and rejecting shared Codex app-server ancestors), and Ghosthub
+  reads all records on every pane (both native OSC 7501 emitters and `id=kwt`).
+  Open Rex sessions receive live status updates over `kwt rex control --session`.
+  When the view closes or its control connection drops, Ghosthub lists every
+  host again and drops any sweep read while the view was live. A listing that
+  an open or reconnect on the same host was already reading can still show an
+  older status until the next listing.
+- **Priority and acknowledgement:** Approval > Input > unseen Done > Working
+  (Rex `blocked`/`permission|auth` -> Approval, other `blocked` -> Input,
+  `done|error` -> Done, `working` -> Working). For tmux, Done clears only after
+  querying tmux for the active client's server PID, session ID, and creation
+  time in the key window; for Rex, Done clears only once the key window has
+  received a live control view for the session, storing exact `Int64`
+  nanosecond timestamps in a separate bounded `UserDefaults` map
+  (`rexAgentAttentionAcknowledgementsV1`, up to 512 entries per backend).
 
 ### Saved session restore
 

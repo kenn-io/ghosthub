@@ -168,8 +168,21 @@ extension WorkspaceSceneModel {
         case .minimizeFloatingWindow:
             return withShownRexWindow { $0.minimizeFloatingWindow() }
         case .newRexWindow:
-            guard newRexWindowRequest != nil else { return false }
-            return postShortcutRequest(action)
+            guard let window = shownRexWindow, window.isRexSession else { return false }
+            window.newWindow()
+            return true
+        case .nextRexWindow:
+            guard let window = shownRexWindow, window.isRexSession, window.windows.count > 1 else {
+                return false
+            }
+            window.focusNextWindow()
+            return true
+        case .previousRexWindow:
+            guard let window = shownRexWindow, window.isRexSession, window.windows.count > 1 else {
+                return false
+            }
+            window.focusPreviousWindow()
+            return true
         case .reloadConfiguration:
             reloadTerminalConfig()
             return true
@@ -305,16 +318,21 @@ extension WorkspaceSceneModel {
         if canSplitActivePane {
             actions.formUnion([.splitRight, .splitDown])
         }
-        if shownRexWindow != nil {
+        if shownRexWindow?.hasPaneLayout == true {
             actions.insert(.zoomPane)
         }
-        if let window = shownRexWindow, window.isLayoutEditable {
-            actions.formUnion([.closePane, .newFloatingPane, .toggleFloatingPane])
-            if window.canMinimizeFocusedFloatingWindow {
-                actions.insert(.minimizeFloatingWindow)
+        if let window = shownRexWindow {
+            if window.isLayoutEditable {
+                actions.formUnion([.closePane, .newFloatingPane, .toggleFloatingPane])
+                if window.canMinimizeFocusedFloatingWindow {
+                    actions.insert(.minimizeFloatingWindow)
+                }
             }
-            if newRexWindowRequest != nil {
+            if window.isRexSession {
                 actions.insert(.newRexWindow)
+                if window.windows.count > 1 {
+                    actions.formUnion([.nextRexWindow, .previousRexWindow])
+                }
             }
         }
         if let controller = activeTerminalFindController,

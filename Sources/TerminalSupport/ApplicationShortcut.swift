@@ -38,6 +38,8 @@ public enum ApplicationShortcutAction: String, CaseIterable, Sendable {
     case toggleFloatingPane = "toggle-floating-pane"
     case minimizeFloatingWindow = "minimize-floating-window"
     case newRexWindow = "new-rex-window"
+    case nextRexWindow = "next-rex-window"
+    case previousRexWindow = "previous-rex-window"
     case reloadConfiguration = "reload-configuration"
     case openApplicationLog = "open-application-log"
 
@@ -451,6 +453,8 @@ public enum ApplicationShortcutCatalog {
         definition(.toggleFloatingPane, "Float or Tile Pane", .multiplexer, nil),
         definition(.minimizeFloatingWindow, "Minimize Floating Window", .multiplexer, nil),
         definition(.newRexWindow, "New Rex Window", .multiplexer, nil),
+        definition(.nextRexWindow, "Next Rex Window", .multiplexer, nil),
+        definition(.previousRexWindow, "Previous Rex Window", .multiplexer, nil),
         definition(.reloadConfiguration, "Reload Configuration", .application, "cmd+shift+,"),
         definition(.openApplicationLog, "Open Application Log", .application, "cmd+opt+l"),
     ]

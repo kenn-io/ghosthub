@@ -14,6 +14,16 @@ Windows packages ship.
 
 ### Added
 
+- Rex is now a full first-class session backend on macOS (local and SSH hosts):
+  each Rex session appears as one sidebar row with a window tab strip inside the
+  open view, plus **New Rex Window** (including on empty sessions), **Next Rex
+  Window** and **Previous Rex Window** shortcuts, **Rename Window…**, **Close
+  Window…**, **Rename Session…**, and confirmed **Kill Session…** across open
+  Ghosthub windows.
+- Rex sessions now show live **Approval**, **Input**, **Done**, and **Working**
+  agent badges in the sidebar and native window tabs, reading both native OSC
+  7501 Program Status reports and kwt agent hooks and ranking Rex sessions
+  alongside tmux in **Needs Attention** sort.
 - **T3 Code threads (macOS, experimental):** Watch multiple T3 Code threads
   side by side across your Mac and SSH hosts in separate Ghosthub windows. Open
   the cross-host T3 Thread Finder from the **T3** sidebar button, with
@@ -41,6 +51,8 @@ Windows packages ship.
 
 ### Fixed
 
+- **Restore and Continue**, and **Continue interrupted agents after a
+  restart**, no longer restart a Claude Code turn you stopped with Esc.
 - T3 Code discovery reads the local runtime file directly without spawning a
   login shell, uses non-login SSH probes with a 5-minute cooldown for remote
   hosts that do not run T3 Code, opens the T3 Thread Finder popover cleanly

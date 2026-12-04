@@ -134,15 +134,15 @@ struct BackendTerminalInventoryClient: Sendable {
             }
     }
 
-    /// Opens a shell in a new Rex window and returns the window's ID. It
-    /// runs once: a retry after a lost reply could open a second window.
+    /// Opens a shell in a new Rex window and returns both session and window
+    /// IDs. It runs once: a retry after a lost reply could open a second window.
     func createRexWindow(
         on host: CommandHost,
         label: String?,
         sessionID: String?,
         cwd: String?,
         sshConnectionArguments: [String]?
-    ) -> Result<String, BackendTerminalCommandError> {
+    ) -> Result<RexInventory.CreatedWindow, BackendTerminalCommandError> {
         guard Self.supports(host) else { return .failure(.unsupportedPlatform(.rex)) }
         let output = run(
             RexInventory.newWindowCommand(
@@ -155,6 +155,110 @@ struct BackendTerminalInventoryClient: Sendable {
         )
         return RexInventory.parseNewWindow(
             status: output.status, stdout: output.stdout, stderr: output.stderr
+        )
+    }
+
+    /// Renames a Rex session by explicit ID and returns Rex's effective stored label.
+    func renameRexSession(
+        on host: CommandHost,
+        sessionID: String,
+        label: String,
+        sshConnectionArguments: [String]?
+    ) -> Result<String, BackendTerminalCommandError> {
+        guard Self.supports(host) else { return .failure(.unsupportedPlatform(.rex)) }
+        guard RexInventory.isSessionID(sessionID) else {
+            return .failure(.invalidAddress(.rex, address: sessionID))
+        }
+        let output = run(
+            RexInventory.renameSessionCommand(
+                kwtPrelude: kwtPrelude(for: host),
+                sessionID: sessionID,
+                label: label
+            ),
+            on: host,
+            sshConnectionArguments: sshConnectionArguments,
+            retryPolicy: .never
+        )
+        return RexInventory.parseRename(
+            status: output.status, stdout: output.stdout, stderr: output.stderr
+        )
+    }
+
+    /// Renames a Rex window by explicit ID and returns Rex's effective stored label.
+    func renameRexWindow(
+        on host: CommandHost,
+        windowID: String,
+        sessionID: String?,
+        label: String,
+        sshConnectionArguments: [String]?
+    ) -> Result<String, BackendTerminalCommandError> {
+        guard Self.supports(host) else { return .failure(.unsupportedPlatform(.rex)) }
+        guard RexInventory.isWindowID(windowID) else {
+            return .failure(.invalidAddress(.rex, address: windowID))
+        }
+        let output = run(
+            RexInventory.renameWindowCommand(
+                kwtPrelude: kwtPrelude(for: host),
+                windowID: windowID,
+                sessionID: sessionID,
+                label: label
+            ),
+            on: host,
+            sshConnectionArguments: sshConnectionArguments,
+            retryPolicy: .never
+        )
+        return RexInventory.parseRename(
+            status: output.status, stdout: output.stdout, stderr: output.stderr
+        )
+    }
+
+    /// Closes one Rex window and ends its running programs.
+    func closeRexWindow(
+        on host: CommandHost,
+        windowID: String,
+        sessionID: String?,
+        sshConnectionArguments: [String]?
+    ) -> Result<Void, BackendTerminalCommandError> {
+        guard Self.supports(host) else { return .failure(.unsupportedPlatform(.rex)) }
+        guard RexInventory.isWindowID(windowID) else {
+            return .failure(.invalidAddress(.rex, address: windowID))
+        }
+        let output = run(
+            RexInventory.closeWindowCommand(
+                kwtPrelude: kwtPrelude(for: host),
+                windowID: windowID,
+                sessionID: sessionID
+            ),
+            on: host,
+            sshConnectionArguments: sshConnectionArguments,
+            retryPolicy: .never
+        )
+        return RexInventory.parseCloseWindow(
+            status: output.status, stderr: output.stderr
+        )
+    }
+
+    /// Destroys a Rex session and all of its windows. Runs once with no automatic retry.
+    func killRexSession(
+        on host: CommandHost,
+        sessionID: String,
+        sshConnectionArguments: [String]?
+    ) -> RexInventory.KillResult {
+        guard Self.supports(host) else { return .failed(.unsupportedPlatform(.rex)) }
+        guard RexInventory.isSessionID(sessionID) else {
+            return .failed(.invalidAddress(.rex, address: sessionID))
+        }
+        let output = run(
+            RexInventory.killSessionCommand(
+                kwtPrelude: kwtPrelude(for: host),
+                sessionID: sessionID
+            ),
+            on: host,
+            sshConnectionArguments: sshConnectionArguments,
+            retryPolicy: .never
+        )
+        return RexInventory.parseKillSession(
+            status: output.status, stderr: output.stderr
         )
     }
 

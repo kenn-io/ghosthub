@@ -419,6 +419,8 @@ func makeModel(
         HerdrSessionLifecycleCoordinator(),
     zellijSessionKillCoordinator: ZellijSessionKillCoordinator =
         ZellijSessionKillCoordinator(),
+    rexSessionKillCoordinator: RexSessionKillCoordinator =
+        RexSessionKillCoordinator(),
     herdrSessionRecordReader:
     @escaping WorkspaceSceneModel.HerdrSessionRecordReading = { name, _, _ in
         .failure(.sessionMissing(name))
@@ -502,6 +504,12 @@ func makeModel(
     },
     rexWindowCreation: @escaping WorkspaceSceneModel.RexWindowCreation = { _, _, _ in
         .failure(.unavailable(.rex))
+    },
+    rexSessionRenamer: @escaping WorkspaceSceneModel.RexSessionRenamer = { _, _, _, _ in
+        .failure(.unavailable(.rex))
+    },
+    rexSessionKiller: @escaping WorkspaceSceneModel.RexSessionKiller = { _, _, _ in
+        .failed(.unavailable(.rex))
     },
     zellijSessionDiscovery: @escaping
     WorkspaceSceneModel.ZellijSessionDiscovery = { _ in .unavailable },
@@ -684,6 +692,7 @@ func makeModel(
         workspaceInventoryStore: resolvedWorkspaceInventoryStore,
         herdrLifecycleCoordinator: herdrLifecycleCoordinator,
         zellijSessionKillCoordinator: zellijSessionKillCoordinator,
+        rexSessionKillCoordinator: rexSessionKillCoordinator,
         herdrSessionRecordReader: herdrSessionRecordReader,
         herdrSessionMutator: herdrSessionMutator,
         herdrSSHConnectionSnapshotProvider:
@@ -706,6 +715,8 @@ func makeModel(
         t3WebViewModelFactory: t3WebViewModelFactory,
         backendTerminalValidationDiscovery: backendTerminalValidationDiscovery,
         rexWindowCreation: rexWindowCreation,
+        rexSessionRenamer: rexSessionRenamer,
+        rexSessionKiller: rexSessionKiller,
         zellijSessionDiscovery: zellijSessionDiscovery,
         kwtSessionClient: kwtSessionClient,
         savedTmuxSessionRestores: savedTmuxSessionRestores ?? SavedTmuxSessionRestores(),

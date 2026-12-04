@@ -7,7 +7,7 @@ icon: lucide/server
 
 Add a Mac or Linux machine over SSH to manage its sessions right alongside your
 local ones. Ghosthub lists tmux sessions, running and stopped Herdr sessions,
-Herdr desktop terminals, Rex windows, and active Zellij sessions on each host.
+Herdr desktop terminals, Rex sessions, and active Zellij sessions on each host.
 Herdr, Rex, and Zellij are optional. Native Windows hosts running psmux are
 experimental and support tmux only.
 
@@ -16,7 +16,7 @@ experimental and support tmux only.
 A remote macOS or Linux host needs:
 
 - a working OpenSSH server
-- at least one supported multiplexer: tmux 3.2+, Herdr 0.8+, or Zellij 0.44+
+- at least one supported multiplexer: tmux 3.2+, Herdr 0.8+, Rex 1.0+, or Zellij 0.44+
 - an SSH destination your Mac's OpenSSH config can reach
 
 Ghosthub checks the remote multiplexer version when it attaches. **Cmd-D** and
@@ -39,7 +39,7 @@ Ghosthub's own OpenSSH transport, trust prompts, pooling, and reconnect loop
 instead of Herdr's remote transport.
 
 If a Rex server is running under that SSH account, the macOS app lists its
-windows through Ghosthub's managed kwt helper.
+sessions through Ghosthub's managed kwt helper.
 
 If Zellij is installed, Ghosthub adds its active sessions to the host's session
 list and skips exited sessions. Attachments use Ghosthub's normal OpenSSH

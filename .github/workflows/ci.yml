@@ -276,6 +276,7 @@ jobs:
             --filter GhosthubTerminalSmokeTests \
             --skip "$GHOSTHUB_GUI_TEST_FILTER" \
             --skip TerminalSurfaceViewInputTests/testInputLatencyBenchmark \
+            --skip TerminalSurfaceViewInputTests/testRex \
             --parallel --num-workers 2 2>&1 | tee -a "$gui_test_log"
 
       - name: Run serialized GUI terminal smoke tests
@@ -296,6 +297,45 @@ jobs:
             echo "Terminal smoke tests must not skip selected coverage." >&2
             exit 1
           fi
+
+      - name: Stage GA Rex for macOS acceptance
+        shell: bash
+        run: |
+          set -euo pipefail
+          rex_root="$RUNNER_TEMP/ghosthub-rex"
+          rex_dmg="$rex_root/Rex-1.0.0-2275.dmg"
+          rex_mount="$rex_root/mnt"
+          mkdir -p "$rex_root" "$rex_mount"
+          cleanup() {
+            hdiutil detach "$rex_mount" -quiet 2>/dev/null || true
+          }
+          trap cleanup EXIT
+          curl --fail --silent --show-error --location --retry 3 --retry-all-errors \
+            "https://dl.superlogical.com/public/rex-app/stable/Rex-1.0.0-2275.dmg" \
+            --output "$rex_dmg"
+          printf '%s  %s\n' \
+            "6c3919eec1b5cca825a98fcbbcc49369d9663ae091cf3ec81db4a14d40a46dbd" \
+            "$rex_dmg" | shasum -a 256 -c -
+          hdiutil attach -readonly -nobrowse -mountpoint "$rex_mount" "$rex_dmg" >/dev/null
+          # Copy the whole signed Rex Server.rex bundle so macOS code signing stays valid.
+          ditto "$rex_mount/Rex.app/Contents/Helpers/Rex Server.rex" \
+            "$rex_root/Rex Server.rex"
+          rex_binary="$rex_root/Rex Server.rex/Contents/MacOS/rex"
+          test -x "$rex_binary"
+          echo "REX_BINARY=$rex_binary" >> "$GITHUB_ENV"
+
+      - name: Run GA Rex acceptance tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          rex_test_log="$RUNNER_TEMP/rex-tests.log"
+          make test-rex REX_BINARY="$REX_BINARY" 2>&1 | tee "$rex_test_log"
+          if grep -Ei 'Test skipped|Test Case .* skipped' "$rex_test_log"; then
+            echo "GA Rex acceptance tests must not skip in CI." >&2
+            exit 1
+          fi
+          grep -q "testRexWindowSplitView" "$rex_test_log"
+          grep -q "testRexSessionLifecycleAndProgramStatus" "$rex_test_log"
 
       - name: Run remaining XCTest suites
         # Keep deadline-sensitive monitor and lifecycle tests serialized.

@@ -9,7 +9,7 @@
 <p align="center">
   <strong>A native hub for local and remote multiplexers</strong>
   <br>
-  Manage tmux, Herdr, Zellij, and non-terminal multiplexers like T3 Code across your Mac and SSH hosts without touching a local shell.
+  Manage tmux, Herdr, Rex, Zellij, and non-terminal multiplexers like T3 Code across your Mac and SSH hosts without touching a local shell.
 </p>
 
 <p align="center">
@@ -43,7 +43,7 @@
 </p>
 
 Ghosthub is a dedicated Mac hub for local and remote multiplexers—not just a
-terminal. Alongside tmux, Herdr, Zellij, and experimental Rex and Herdr Core
+terminal. Alongside tmux, Herdr, Rex, Zellij, and experimental Herdr Core
 terminals, Ghosthub hosts non-terminal agent multiplexers like
 [T3 Code](https://github.com/pingdotgg/t3code) in native macOS windows over
 your existing SSH connections. It replaces the workflow of juggling sessions
@@ -54,8 +54,8 @@ inside it without ever touching a local shell.
 
 Keep your usual terminal emulator for quick local commands. Ghosthub focuses on
 multiplexer sessions across your Mac and SSH hosts, rendering each attached view
-with libghostty 1.4.0 while leaving tmux, Herdr, and Zellij in charge of their
-own panes, scrollback, key bindings, and running programs. If you want a
+with libghostty 1.4.0 while leaving tmux, Herdr, Rex, and Zellij in charge of
+their own panes, scrollback, key bindings, and running programs. If you want a
 separate Git checkout for each task, you can register a repository and use
 [kwt](https://kwt.sh) to create branch or pull-request worktrees with their own
 tmux sessions. Git and worktrees are optional.
@@ -66,8 +66,8 @@ requests in [GitHub issues](https://github.com/kenn-io/ghosthub/issues).
 
 ## What it does
 
-- Manage tmux, Herdr, Zellij, and watched T3 Code threads across your Mac and
-  SSH hosts in one labeled sidebar without opening a local shell.
+- Manage tmux, Herdr, Rex, Zellij, and watched T3 Code threads across your Mac
+  and SSH hosts in one labeled sidebar without opening a local shell.
 - Search live and settled T3 Code threads across all reachable hosts with
   **Command-Shift-T**, host multiple threads side by side in native windows,
   and forward remote T3 servers automatically over SSH.
@@ -105,7 +105,7 @@ Or download the [latest stable DMG](https://github.com/kenn-io/ghosthub/releases
 and drag **Ghosthub** into **Applications**.
 
 Install at least one supported multiplexer on the host where you work: tmux
-3.2+, Herdr 0.8.0+, or Zellij 0.44+. To install tmux on your Mac:
+3.2+, Herdr 0.8.0+, Rex 1.0+, or Zellij 0.44+. To install tmux on your Mac:
 
 ```sh
 brew install tmux
@@ -130,14 +130,16 @@ before switching channels.
 On macOS, Ghosthub also has experimental support for
 [Herdr desktop terminals and tabs](https://ghosthub.ai/docs/sessions/#herdr-desktop-terminals)
 (with [read-only split layouts](https://ghosthub.ai/docs/sessions/#herdr-desktop-splits))
-and [Rex windows](https://ghosthub.ai/docs/sessions/#rex-windows) on your Mac
-and SSH hosts. Native Rust apps for Linux and Windows are in development and
-not packaged for release yet; see [`docs/rust-port.md`](docs/rust-port.md).
+on your Mac and SSH hosts. See
+[Rex sessions](https://ghosthub.ai/docs/sessions/#rex-sessions) for Rex window
+tabs, splits, floating panes, and agent badges. Native Rust apps for Linux and
+Windows are in development and not packaged for release yet; see
+[`docs/rust-port.md`](docs/rust-port.md).
 
 ## Work with your agents
 
 Start a session from Ghosthub, a shell, or a coding agent, then open it from
-the sidebar. Because sessions live in tmux, Herdr, or Zellij, you and your
+the sidebar. Because sessions live in tmux, Herdr, Rex, or Zellij, you and your
 tools share the same running session from either the CLI or Ghosthub, and
 closing Ghosthub leaves everything running.
 
@@ -164,8 +166,9 @@ page, such as [sessions.md](https://ghosthub.ai/docs/sessions.md).
 | Fix a connection or session problem | [Troubleshooting](https://ghosthub.ai/docs/troubleshooting/) |
 
 Ghosthub reads your OpenSSH config and prompts for host-key checks or logins
-when needed. Remote macOS and Linux hosts work with tmux, Herdr, and Zellij.
-Connecting from macOS to native Windows hosts running psmux is experimental;
+when needed. Remote macOS and Linux hosts work with tmux, Herdr, Rex, and
+Zellij. Connecting from macOS to native Windows hosts running psmux is
+experimental;
 see [experimental Windows hosts](https://ghosthub.ai/docs/remote-hosts/#experimental-windows-hosts)
 for requirements and limits.
 

@@ -24,9 +24,12 @@ struct BackendTerminalInventoryClientTests {
         "GHOSTHUB_HC_JSON\n{\"terminals\":[{\"address\":\"t7\",\"name\":\"review\",\"state\":\"live\"}]}"
     private static let rexListing = """
     GHOSTHUB_REX_JSON
-    {"status":"running","terminals":[{"session_id":"session:a","session_label":"work",\
+    {"status":"running",\
+    "sessions":[{"session_id":"session:a","label":"work","active_window_id":"window:1",\
+    "windows":[{"window_id":"window:1","label":"editor","index":1}]}],\
+    "terminals":[{"session_id":"session:a","session_label":"work",\
     "window_id":"window:1","window_label":"editor","window_index":1,\
-    "block_id":"block:01aa","label":"shell","title":"vim","name":"vim"}]}
+    "block_id":"block:01aa","label":"shell","title":"vim","name":"vim","statuses":{}}]}
     """
 
     private func client(
@@ -57,11 +60,32 @@ struct BackendTerminalInventoryClientTests {
                     if let rexStatus {
                         return .init(
                             status: 0,
-                            stdout: "GHOSTHUB_REX_JSON\n{\"status\":\"\(rexStatus)\",\"terminals\":[]}",
+                            stdout: "GHOSTHUB_REX_JSON\n{\"status\":\"\(rexStatus)\",\"sessions\":[],\"terminals\":[]}",
                             stderr: ""
                         )
                     }
                     return .init(status: 0, stdout: Self.rexListing, stderr: "")
+                }
+                if command.contains("rex rename") {
+                    return .init(
+                        status: 0,
+                        stdout: "GHOSTHUB_REX_JSON\n{\"session_id\":\"session:a\",\"label\":\"renamed\"}\n",
+                        stderr: ""
+                    )
+                }
+                if command.contains("rex close") {
+                    return .init(
+                        status: 0,
+                        stdout: "GHOSTHUB_REX_JSON\n{\"ok\":true}\n",
+                        stderr: ""
+                    )
+                }
+                if command.contains("rex kill") {
+                    return .init(
+                        status: 0,
+                        stdout: "GHOSTHUB_REX_JSON\n{\"ok\":true}\n",
+                        stderr: ""
+                    )
                 }
                 return .init(status: 127, stdout: "", stderr: "")
             }, loginShellProvider: { "/bin/account-shell" }),
@@ -99,7 +123,8 @@ struct BackendTerminalInventoryClientTests {
         } else {
             #expect(rex == .available([
                 BackendTerminalSummary(
-                    kind: .rex, address: "window:1", title: "editor", detail: "work · 1 pane"
+                    kind: .rex, address: "session:a", title: "work", detail: "1 window",
+                    rexWindowIDs: ["window:1"], rexStatusesByBlock: ["block:01aa": [:]]
                 ),
             ]))
         }
@@ -145,5 +170,33 @@ struct BackendTerminalInventoryClientTests {
         )
         #expect(await client(commands: commands).discover(on: .ssh(host)).isEmpty)
         #expect(commands.snapshot.isEmpty)
+    }
+
+    @Test("Rex rename, close, and kill commands run over the pinned kwt helper")
+    func rexLifecycleCommands() {
+        let commands = CommandRecorder()
+        let c = client(commands: commands)
+        #expect(c.renameRexSession(
+            on: .local, sessionID: "session:a", label: "--dash", sshConnectionArguments: nil
+        ) == .success("renamed"))
+        #expect(c.renameRexWindow(
+            on: .local, windowID: "window:1", sessionID: "session:a", label: "tabs",
+            sshConnectionArguments: nil
+        ) == .success("renamed"))
+        if case .success = c.closeRexWindow(
+            on: .local, windowID: "window:1", sessionID: "session:a", sshConnectionArguments: nil
+        ) {
+            // Expected
+        } else {
+            Issue.record("expected closeRexWindow to succeed")
+        }
+        #expect(c.killRexSession(
+            on: .local, sessionID: "session:a", sshConnectionArguments: nil
+        ) == .killed)
+        #expect(commands.snapshot.count == 4)
+        #expect(commands.snapshot[0].contains("rex rename --json 'session:a' -- '--dash'"))
+        #expect(commands.snapshot[1].contains("rex rename --json --window 'window:1'"))
+        #expect(commands.snapshot[2].contains("rex close --json --session 'session:a' 'window:1'"))
+        #expect(commands.snapshot[3].contains("rex kill --json 'session:a'"))
     }
 }

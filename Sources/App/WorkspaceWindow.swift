@@ -1131,6 +1131,18 @@ struct WorkspaceWindow: View {
                         pending.request, hostID: pending.hostID
                     )
                 },
+                renameRexSession: { [sceneModel] request, label in
+                    try await sceneModel.renameRexSession(request, to: label)
+                },
+                prepareRexSessionKill: { [sceneModel] selection in
+                    try await sceneModel.prepareRexSessionKill(selection)
+                },
+                killRexSession: { [sceneModel] request in
+                    try await sceneModel.killRexSession(request)
+                },
+                cancelRexSessionKill: { [sceneModel] request in
+                    sceneModel.cancelPreparedRexSessionKill(request)
+                },
                 cancelPendingSessionOpens: { [sceneModel] in
                     sceneModel.cancelPendingSessionOpens()
                 },
@@ -1726,18 +1738,26 @@ struct WorkspaceWindow: View {
         agentAttentionStore.attentionByEndpoint(in: sceneModel.snapshot)
     }
 
-    /// Attention for the session this window is showing, for its tab: the
-    /// session tmux reports the client shows, or the selection until then.
+    /// Attention for the session this window is showing, for its tab: for tmux,
+    /// the session tmux reports the client shows (or the selection until then);
+    /// for Rex, the active Rex session row.
     private var activeSessionAgentAttention: AgentAttention? {
-        guard let selection = sceneModel.activeBorrowedTmuxSelection else {
-            return nil
+        if let selection = sceneModel.activeBorrowedTmuxSelection {
+            let shown = sceneModel.shownTmuxSession
+            return agentAttentionByEndpoint[AgentAttentionStore.endpointKey(
+                hostID: selection.hostID,
+                name: shown?.name ?? selection.name,
+                socketName: shown?.socketName ?? selection.socketName
+            )]
         }
-        let shown = sceneModel.shownTmuxSession
-        return agentAttentionByEndpoint[AgentAttentionStore.endpointKey(
-            hostID: selection.hostID,
-            name: shown?.name ?? selection.name,
-            socketName: shown?.socketName ?? selection.socketName
-        )]
+        if let selection = sceneModel.activeBackendTerminalSelection,
+           selection.kind == .rex {
+            return agentAttentionByEndpoint[AgentAttentionStore.rexEndpointKey(
+                hostID: selection.hostID,
+                sessionID: selection.address
+            )]
+        }
+        return nil
     }
 
     private var automaticWindowTitle: String {

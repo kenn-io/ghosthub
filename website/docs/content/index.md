@@ -1,5 +1,5 @@
 ---
-description: Manage local and remote tmux, Herdr, Zellij, and T3 Code sessions, plus experimental Rex and Herdr Core support, without juggling SSH tabs or touching a local shell.
+description: Manage local and remote tmux, Herdr, Rex, Zellij, and T3 Code sessions, plus experimental Herdr Core support, without juggling SSH tabs or touching a local shell.
 icon: lucide/book-open
 ---
 
@@ -11,9 +11,9 @@ Ghostty, or Kitty to SSH into machines, list sessions, and reattach after
 drops, or juggling separate web apps for remote coding agents, you pick a host
 and session in Ghosthub and land straight inside it.
 
-It works with terminal multiplexers (tmux, Herdr, Zellij, and experimental Rex
-and Herdr Core) alongside non-terminal agent multiplexers like T3 Code across
-your Mac and SSH hosts, including sessions started by coding agents. Add Git
+It works with terminal multiplexers (tmux, Herdr, Rex, Zellij, and experimental
+Herdr Core) alongside non-terminal agent multiplexers like T3 Code across your
+Mac and SSH hosts, including sessions started by coding agents. Add Git
 worktrees when you want a separate checkout and session for each task.
 
 For a quick visual tour, start with the
@@ -48,11 +48,11 @@ to pick a build.
 A multiplexer keeps your shells, programs, or agent threads running when you
 close a window or lose your connection. Ghosthub finds those sessions across
 your machines, puts them in one sidebar, and reconnects when SSH drops. You can
-run tmux, Herdr, Zellij, Rex, and T3 Code side by side on the same host.
+run tmux, Herdr, Rex, Zellij, and T3 Code side by side on the same host.
 
 - **Hosts** are your Mac and any machines you reach over SSH.
 - **Sessions** are ordinary tmux sessions, running or stopped Herdr sessions,
-  Herdr desktop terminals and tabs, Rex windows, active Zellij sessions, or
+  Herdr desktop terminals and tabs, Rex sessions, active Zellij sessions, or
   watched T3 Code threads on a host. They do not require a Git repository.
 - **Projects** are Git repositories registered with [kwt](https://kwt.sh) on a
   host.

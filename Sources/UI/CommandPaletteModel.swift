@@ -28,6 +28,8 @@ public enum WorkspaceCommandAction: Equatable, Sendable {
     case killTmuxSession(WorkspaceTmuxSessionSelection)
     case renameTmuxSession(WorkspaceTmuxSessionSelection)
     case killZellijSession(WorkspaceZellijSessionSelection)
+    case renameRexSession(WorkspaceBackendTerminalSelection)
+    case killRexSession(WorkspaceBackendTerminalSelection)
     case applyThemeToCurrentTmuxSession(
         WorkspaceTmuxSessionSelection
     )
@@ -269,6 +271,24 @@ public enum CommandPaletteModel {
                 shortcutAction: .newRexWindow,
                 shortcut: shortcuts[.newRexWindow],
                 action: .applicationShortcut(.newRexWindow)
+            ),
+            WorkspaceCommandItem(
+                id: "next-rex-window",
+                title: "Next Rex Window",
+                subtitle: "Switch to the next window in the shown Rex session.",
+                keywords: ["next", "window", "tab", "rex"],
+                shortcutAction: .nextRexWindow,
+                shortcut: shortcuts[.nextRexWindow],
+                action: .applicationShortcut(.nextRexWindow)
+            ),
+            WorkspaceCommandItem(
+                id: "previous-rex-window",
+                title: "Previous Rex Window",
+                subtitle: "Switch to the previous window in the shown Rex session.",
+                keywords: ["previous", "window", "tab", "rex"],
+                shortcutAction: .previousRexWindow,
+                shortcut: shortcuts[.previousRexWindow],
+                action: .applicationShortcut(.previousRexWindow)
             ),
             WorkspaceCommandItem(
                 id: "find-t3-thread",
@@ -950,31 +970,51 @@ public enum CommandPaletteModel {
             sessionOrderRawValue: sessionOrderRawValue
         ).flatMap { section in
             (section.sessionRows(for: .herdrTerminal) + section.sessionRows(for: .rex))
-                .compactMap { row -> WorkspaceCommandItem? in
+                .flatMap { row -> [WorkspaceCommandItem] in
                     guard case let .backendTerminal(hostID, kind, address) = row.target else {
-                        return nil
+                        return []
                     }
                     let terminal = WorkspaceBackendTerminalSelection(
                         hostID: hostID, kind: kind, address: address
                     )
                     let backend = kind == .rex ? "Rex" : "Herdr"
                     let noun = if kind == .rex {
-                        "window"
+                        "session"
                     } else if terminal.showsWindow {
                         "tab"
                     } else {
                         "terminal"
                     }
-                    return WorkspaceCommandItem(
-                        id: "open-backend-terminal-\(terminal.id)",
-                        title: "Open \(backend) \(noun): \(row.title)",
-                        subtitle: "\(row.subtitle ?? address) on \(section.host.name)",
-                        keywords: [
-                            backend.lowercased(), noun, "terminal", "open", "attach",
-                            row.title, address, section.host.name, section.row.title,
-                        ],
-                        action: .openBackendTerminal(terminal)
-                    )
+                    let keywords = [
+                        backend.lowercased(), noun, "terminal",
+                        row.title, address, section.host.name, section.row.title,
+                    ]
+                    var items = [
+                        WorkspaceCommandItem(
+                            id: "open-backend-terminal-\(terminal.id)",
+                            title: "Open \(backend) \(noun): \(row.title)",
+                            subtitle: "\(row.subtitle ?? address) on \(section.host.name)",
+                            keywords: ["open", "attach"] + keywords,
+                            action: .openBackendTerminal(terminal)
+                        ),
+                    ]
+                    if kind == .rex {
+                        items.append(WorkspaceCommandItem(
+                            id: "rename-rex-session-\(terminal.id)",
+                            title: "Rename Rex session: \(row.title)",
+                            subtitle: "Change this session's label on \(section.host.name).",
+                            keywords: ["rename", "label"] + keywords,
+                            action: .renameRexSession(terminal)
+                        ))
+                        items.append(WorkspaceCommandItem(
+                            id: "kill-rex-session-\(terminal.id)",
+                            title: "Kill Rex session: \(row.title)",
+                            subtitle: "End every window and program in this session on \(section.host.name).",
+                            keywords: ["kill", "terminate", "delete", "close"] + keywords,
+                            action: .killRexSession(terminal)
+                        ))
+                    }
+                    return items
                 }
         }
     }

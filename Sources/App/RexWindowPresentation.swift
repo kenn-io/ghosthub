@@ -1,4 +1,5 @@
 import AppKit
+@preconcurrency import Combine
 import Foundation
 import GhosthubBackendTerminal
 import GhosthubTerminal
@@ -14,31 +15,46 @@ struct RexWindowRequest: Equatable, Sendable {
     var cwd: String?
 }
 
-/// Shows one Rex window: follows its layout through `kwt rex control`,
-/// attaches each pane with `kwt rex attach`, and sends the user's layout
-/// changes to Rex. Rex owns the layout; a change shows once Rex reports it.
+/// Shows one Rex session (its window tabs and the active window's panes)
+/// through `kwt rex control --session`, attaching only the active window's
+/// panes with `kwt rex attach --session SESSION_ID BLOCK_ID`. Rex owns the
+/// session, windows, and layout; changes show once Rex reports them.
 ///
 /// It also shows a Herdr desktop tab, through `HerdrTabChannel`, with each
 /// pane attached by `herdr-core attach`. The Herdr desktop app owns that
-/// layout, so it cannot change here; focus and zoom stay in Ghosthub.
+/// layout, so it stays single-tab and read-only, without a Rex tab strip.
 @MainActor
-final class RexWindowPresentation {
-    /// The window. Its address is the Rex window ID, or the Herdr tab's
-    /// `tab:` address.
+final class RexWindowPresentation: ObservableObject {
+    /// One window entry for a Rex session's tab strip.
+    struct WindowTab: Identifiable, Equatable, Sendable {
+        let id: String
+        let title: String
+        let rawLabel: String
+        let isActive: Bool
+    }
+
+    /// For Rex, `address` is the session ID (`session:...`); for Herdr Core,
+    /// `address` is the desktop tab's `tab:` address.
     let selection: WorkspaceBackendTerminalSelection
     let container: TerminalSplitContainerView
-    private(set) var tree: TerminalSplitTree?
+    @Published private(set) var hasReceivedView = false
+    private(set) var sessionID: String?
+    @Published private(set) var activeWindowID: String?
+    @Published private(set) var windows: [WindowTab] = []
+    @Published private(set) var tree: TerminalSplitTree?
+    @Published private(set) var actionFailureMessage: String?
     private(set) var paneHandles: [String: BorrowedBackendTerminalHandle] = [:]
+    private(set) var paneStatuses: [String: [String: RexProgramStatus]]?
     private(set) var isStopped = false
 
-    /// The window or its session is gone.
+    /// The session (for Rex) or tab (for Herdr Core) is gone.
     var onWindowClosed: (() -> Void)?
     /// kwt rex control stopped without the session ending.
     var onChannelFailed: ((String) -> Void)?
     /// The user asked to close a pane. The caller confirms, then calls
     /// `closePane`.
     var onCloseRequested: ((String) -> Void)?
-    /// The panes, names, or focus changed.
+    /// The windows, panes, names, statuses, or focus changed.
     var onChange: (() -> Void)?
 
     private let host: CommandHost
@@ -47,7 +63,6 @@ final class RexWindowPresentation {
     private let coordinator: NativeBackendTerminalCoordinator
     /// The SSH session that carries `kwt rex control`, if the host is remote.
     private let sshConnection: KwtSSHConnection?
-    private var sessionID: String?
     private var paneNames: [String: String] = [:]
     private var windowLabel = ""
     private var sessionLabel = ""
@@ -58,11 +73,17 @@ final class RexWindowPresentation {
     /// The pane the user last chose, until Rex shows the session at or
     /// after the revision its focus request produced. Views and replies
     /// arrive in no fixed order, so an older view must not move keyboard
-    /// focus back to an earlier choice. kwt sends requests to Rex in order,
-    /// so a view that includes the latest one includes them all.
+    /// focus back to an earlier choice.
     private var requestedFocus: String?
     private var focusRequestCount = 0
+    private var windowGeneration = 0
     private var requestedFocusRevision: Int?
+    /// The window tab the user last chose while earlier `session.focus_window`
+    /// requests are still in flight, until Rex reports a view at or after its
+    /// reply revision.
+    private var pendingFocusedWindowID: String?
+    private var pendingFocusedWindowRevision: Int?
+    private var focusWindowRequestCount = 0
     /// The revision of the last view from Rex.
     private var viewRevision: Int?
     /// Panes waiting to attach again after a lost connection.
@@ -90,6 +111,9 @@ final class RexWindowPresentation {
         self.sshConnection = sshConnection
         self.container = container
         self.waitForReconnect = waitForReconnect
+        if selection.kind == .rex, RexInventory.isSessionID(selection.address) {
+            sessionID = selection.address
+        }
         container.isLayoutEditable = selection.kind == .rex
         channel.onView = { [weak self] view in self?.show(view) }
         channel.onExit = { [weak self] exit in self?.channelExited(exit) }
@@ -122,8 +146,16 @@ final class RexWindowPresentation {
         }
     }
 
-    /// Whether the user can split, close, float, resize, or move panes.
-    var isLayoutEditable: Bool { selection.kind == .rex }
+    /// True when this presentation owns a Rex session (supports window tabs
+    /// and session/window actions), false for read-only Herdr desktop tabs.
+    var isRexSession: Bool { selection.kind == .rex }
+
+    /// Whether the user can split, close, float, resize, or move panes in the
+    /// currently shown window. False for Herdr Core and for windowless Rex sessions.
+    var isLayoutEditable: Bool { selection.kind == .rex && tree != nil }
+
+    /// Whether pane layout tree is currently shown.
+    var hasPaneLayout: Bool { tree != nil }
 
     /// The pane that has, or is about to get, focus: the user's latest
     /// choice, else the one Rex reports.
@@ -136,37 +168,37 @@ final class RexWindowPresentation {
         return tree
     }
 
-    /// True when one of this window's panes takes the keystrokes.
+    /// True when one of the shown window's panes takes the keystrokes.
     var hasKeyboardFocus: Bool {
         paneHandles.values.contains { coordinator.hasKeyboardFocus(handle: $0) }
     }
 
-    /// The window's sidebar row as this view shows it, which can be newer
-    /// than the last inventory listing.
+    /// The sidebar row as this live view has it, which can be newer than the
+    /// last inventory listing. Available for Rex even when the session has 0 windows.
     var row: BackendTerminalSummary? {
-        guard let tree else { return nil }
+        guard hasReceivedView else { return nil }
         if selection.kind == .herdrCore {
+            guard let tree else { return nil }
             return HerdrCoreInventory.tabRow(
                 address: selection.address, name: windowLabel, spaceName: sessionLabel,
                 paneCount: tree.paneIDs.count
             )
         }
-        return RexInventory.windowRow(
-            windowID: selection.address,
-            windowLabel: windowLabel,
+        return RexInventory.sessionRow(
+            sessionID: sessionID ?? selection.address,
             sessionLabel: sessionLabel,
-            focusedPaneNames: [focusedPaneID.flatMap { paneNames[$0] }],
-            paneCount: tree.paneIDs.count
+            windowIDs: windows.map(\.id),
+            statusesByBlock: paneStatuses
         )
     }
 
-    /// A window in this window's session, with a shell where the focused
-    /// pane's program runs, once Rex has reported the session. A Herdr tab
-    /// has no Rex session.
+    /// A window in this Rex session, starting in the focused pane's directory
+    /// if any. Works on both populated and empty Rex sessions once a view has arrived.
     var newWindowRequest: RexWindowRequest? {
-        guard selection.kind == .rex, let sessionID else { return nil }
+        guard selection.kind == .rex, hasReceivedView, let sessionID else { return nil }
         return RexWindowRequest(
-            sessionID: sessionID, cwd: focusedPaneID.flatMap { paneDirectories[$0] }
+            sessionID: sessionID,
+            cwd: focusedPaneID.flatMap { paneDirectories[$0] }
         )
     }
 
@@ -174,12 +206,110 @@ final class RexWindowPresentation {
         paneNames[blockID] ?? blockID
     }
 
-    // MARK: Requests
+    // MARK: Window and session requests
+
+    func focusWindow(_ windowID: String) {
+        let effectiveActiveWindowID = pendingFocusedWindowID ?? activeWindowID
+        guard isRexSession, RexInventory.isWindowID(windowID), windowID != effectiveActiveWindowID
+        else {
+            return
+        }
+        focusWindowRequestCount += 1
+        let serial = focusWindowRequestCount
+        pendingFocusedWindowID = windowID
+        pendingFocusedWindowRevision = nil
+        request(
+            "session.focus_window",
+            ["window_id": windowID],
+            onFailure: { [weak self] in
+                guard let self, focusWindowRequestCount == serial else { return }
+                pendingFocusedWindowID = nil
+                pendingFocusedWindowRevision = nil
+            },
+            onSuccess: { [weak self] revision in
+                guard let self, focusWindowRequestCount == serial else { return }
+                if let revision {
+                    pendingFocusedWindowRevision = revision
+                    settlePendingWindowFocus()
+                } else {
+                    pendingFocusedWindowID = nil
+                    pendingFocusedWindowRevision = nil
+                }
+            }
+        )
+    }
+
+    func focusNextWindow() {
+        guard isRexSession, windows.count > 1 else { return }
+        focusWindowRequestCount += 1
+        pendingFocusedWindowID = nil
+        pendingFocusedWindowRevision = nil
+        request("session.focus_next_window", ["wrap": true])
+    }
+
+    func focusPreviousWindow() {
+        guard isRexSession, windows.count > 1 else { return }
+        focusWindowRequestCount += 1
+        pendingFocusedWindowID = nil
+        pendingFocusedWindowRevision = nil
+        request("session.focus_previous_window", ["wrap": true])
+    }
+
+    /// Opens a shell in a new window of this Rex session via the open control
+    /// channel. Works for both populated and windowless Rex sessions.
+    func newWindow() {
+        guard isRexSession, hasReceivedView else { return }
+        actionFailureMessage = nil
+        request(
+            "session.new_window",
+            [
+                "focus": true,
+                "layout": ["block": shell(startingBeside: focusedPaneID)],
+            ],
+            onError: { [weak self] error in
+                self?.actionFailureMessage = error.localizedDescription
+            }
+        )
+    }
+
+    func clearActionFailure() {
+        actionFailureMessage = nil
+    }
+
+    /// Renames one Rex window on the open control channel and awaits Rex's reply.
+    func renameWindow(_ windowID: String, to label: String) async throws {
+        guard isRexSession, !isStopped, RexInventory.isWindowID(windowID) else {
+            throw CancellationError()
+        }
+        _ = try await channel.send(
+            method: "session.set_window_label",
+            params: ["window_id": windowID, "label": label]
+        )
+    }
+
+    /// Closes one Rex window by explicit ID. The caller has confirmed.
+    func closeWindow(_ windowID: String) {
+        guard isRexSession, RexInventory.isWindowID(windowID) else { return }
+        request("session.close_window", ["window_id": windowID])
+    }
+
+    /// Renames this Rex session on the open control channel and awaits Rex's reply.
+    func renameSession(to label: String) async throws {
+        guard isRexSession, !isStopped else {
+            throw CancellationError()
+        }
+        _ = try await channel.send(
+            method: "session.set_label",
+            params: ["label": label]
+        )
+    }
+
+    // MARK: Pane requests
 
     /// Splits the focused pane, as ⌘D and ⇧⌘D do in Rex.app. The new
     /// shell starts in the anchor pane's directory.
     func split(_ direction: TerminalPaneSplitShortcut, from blockID: String? = nil) {
-        guard let anchor = blockID ?? focusedPaneID else { return }
+        guard isLayoutEditable, let anchor = blockID ?? focusedPaneID else { return }
         request("session.new_split", [
             "anchor_id": anchor,
             "direction": direction == .right ? "horizontal" : "vertical",
@@ -198,9 +328,7 @@ final class RexWindowPresentation {
         return shell
     }
 
-    /// Moves focus within this window. Rex's own focus moves act on the
-    /// session's active window, which may be another one, so the target
-    /// comes from this window's layout.
+    /// Moves focus within the currently shown window.
     @discardableResult
     func moveFocus(_ move: TerminalSplitFocusMove) -> Bool {
         guard let tree = shownTree,
@@ -212,11 +340,12 @@ final class RexWindowPresentation {
         return true
     }
 
-    /// Opens a shell in a new floating window, in the focused pane's
-    /// directory.
+    /// Opens a shell in a new floating window over the active Rex window, in
+    /// the focused pane's directory.
     func newFloatingPane() {
+        guard isLayoutEditable, let windowID = activeWindowID else { return }
         request("session.new_layer", [
-            "window_id": selection.address,
+            "window_id": windowID,
             "bounds": Self.boundsValue(newFloatingBounds()),
             "focus": true,
             "layout": ["block": shell(startingBeside: focusedPaneID)],
@@ -226,7 +355,7 @@ final class RexWindowPresentation {
     /// Moves a tiled pane into a floating window, or a floating one back
     /// into the tiled layout, as Rex.app's Float Pane does.
     func toggleFloating(_ blockID: String? = nil) {
-        guard let tree, let block = blockID ?? focusedPaneID else { return }
+        guard isLayoutEditable, let tree, let block = blockID ?? focusedPaneID else { return }
         if tree.floatingLayer(holding: block) == nil {
             request("session.float_block", [
                 "block_id": block,
@@ -245,6 +374,7 @@ final class RexWindowPresentation {
     /// Moves a pane dragged by its header beside the pane it was dropped
     /// on, or trades their places when dropped in that pane's middle.
     func dropPane(_ blockID: String, on drop: TerminalSplitPaneDrop) {
+        guard isLayoutEditable else { return }
         let zone = drop.zone
         guard zone != .center else {
             request("session.swap_blocks", ["block_id": blockID, "other_block_id": drop.paneID])
@@ -268,7 +398,8 @@ final class RexWindowPresentation {
     /// Hides the floating window that holds the pane. Its panes keep
     /// running, and its capsule shows it again.
     func minimizeFloatingWindow(_ blockID: String? = nil) {
-        guard let block = blockID ?? focusedPaneID,
+        guard isLayoutEditable,
+              let block = blockID ?? focusedPaneID,
               let layer = tree?.floatingLayer(holding: block)
         else { return }
         request("session.set_layer_state", ["layer_id": layer.id, "state": "minimized"])
@@ -281,6 +412,7 @@ final class RexWindowPresentation {
 
     /// Ends the pane's program. The caller has confirmed.
     func closePane(_ blockID: String) {
+        guard isLayoutEditable else { return }
         request("block.close", ["block_id": blockID])
     }
 
@@ -304,10 +436,18 @@ final class RexWindowPresentation {
         requestedFocusRevision = nil
         focusRequestCount += 1
         let serial = focusRequestCount
+        let originWindowID = activeWindowID
+        let originWindowGeneration = windowGeneration
         render()
         requestKeyboardFocus()
         request(
             "session.focus_block", ["block_id": blockID],
+            beforeSend: { [weak self] in
+                guard let self else { return false }
+                return windowGeneration == originWindowGeneration
+                    && activeWindowID == originWindowID
+                    && paneHandles[blockID] != nil
+            },
             onFailure: { [weak self] in
                 guard let self, focusRequestCount == serial else { return }
                 updateFocus { $0.requestedFocus = nil }
@@ -333,6 +473,16 @@ final class RexWindowPresentation {
     }
 
     /// Hands focus back to Rex once its view includes the latest request.
+    private func settlePendingWindowFocus() {
+        guard pendingFocusedWindowID != nil,
+              let revision = pendingFocusedWindowRevision,
+              let viewRevision,
+              viewRevision >= revision
+        else { return }
+        pendingFocusedWindowID = nil
+        pendingFocusedWindowRevision = nil
+    }
+
     private func settleRequestedFocus() {
         guard let revision = requestedFocusRevision, let viewRevision,
               viewRevision >= revision
@@ -361,14 +511,25 @@ final class RexWindowPresentation {
     func stop() {
         guard !isStopped else { return }
         isStopped = true
+        actionFailureMessage = nil
+        focusRequestCount += 1
+        windowGeneration += 1
+        requestedFocus = nil
+        requestedFocusRevision = nil
+        focusWindowRequestCount += 1
+        pendingFocusedWindowID = nil
+        pendingFocusedWindowRevision = nil
         channel.stop()
         reconnectTasks.values.forEach { $0.cancel() }
         reconnectTasks.removeAll()
-        for handle in paneHandles.values {
+        let handles = Array(paneHandles.values)
+        paneHandles.removeAll()
+        paneStates.removeAll()
+        paneContents.removeAll()
+        reconnectAttempts.removeAll()
+        for handle in handles {
             coordinator.detach(handle.selection)
         }
-        paneHandles.removeAll()
-        paneContents.removeAll()
         // The cards hold the terminal views; dropping them ends each pane's
         // attach client.
         container.apply(tree: nil, panes: [])
@@ -393,6 +554,14 @@ final class RexWindowPresentation {
     private func show(_ view: RexControlView) {
         guard !isStopped else { return }
         sessionID = view.sessionID
+        if selection.kind == .herdrCore {
+            showHerdrTab(view)
+            return
+        }
+        showRexSession(view)
+    }
+
+    private func showHerdrTab(_ view: RexControlView) {
         guard let window = view.windows.first(where: { $0.id == selection.address }),
               let newTree = window.tree
         else {
@@ -400,35 +569,147 @@ final class RexWindowPresentation {
             onWindowClosed?()
             return
         }
+        if !hasReceivedView {
+            hasReceivedView = true
+        }
+        if activeWindowID != window.id {
+            activeWindowID = window.id
+        }
         let previousFocus = focusedPaneID
-        tree = newTree
+        if tree != newTree {
+            tree = newTree
+        }
         viewRevision = view.revision
         paneNames = view.paneNames
         windowLabel = window.label
         sessionLabel = view.sessionLabel
         paneDirectories = view.paneDirectories
+        reconcileActiveWindowPanes(newTree, windowChanged: false, previousFocus: previousFocus)
+        onChange?()
+    }
+
+    private func showRexSession(_ view: RexControlView) {
+        if !hasReceivedView {
+            hasReceivedView = true
+        }
+        sessionLabel = view.sessionLabel
+        paneNames = view.paneNames
+        paneDirectories = view.paneDirectories
+        paneStatuses = view.paneStatuses
+        viewRevision = view.revision
+        settlePendingWindowFocus()
+
+        let activeWindow = view.activeWindowID.flatMap { activeID in
+            view.windows.first { $0.id == activeID }
+        } ?? view.windows.first
+        let nextActiveWindowID = activeWindow?.id
+
+        let nextWindows = view.windows.map { window in
+            let focusedName = window.focusedBlockID.flatMap { view.paneNames[$0] }
+            let title = RexInventory.tabDisplayName(
+                windowLabel: window.label,
+                focusedPaneNames: [focusedName]
+            )
+            return WindowTab(
+                id: window.id,
+                title: title,
+                rawLabel: window.label,
+                isActive: window.id == nextActiveWindowID
+            )
+        }
+        if windows != nextWindows {
+            windows = nextWindows
+        }
+
+        let previousFocus = focusedPaneID
+        let windowChanged = nextActiveWindowID != activeWindowID
+        if windowChanged {
+            // Invalidate any queued or in-flight focus requests and drop all
+            // leaving pane handles before detaching old surfaces so no late
+            // focus callback or paneReady can send a stale focus_block back to Rex.
+            focusRequestCount += 1
+            windowGeneration += 1
+            requestedFocus = nil
+            requestedFocusRevision = nil
+            let leavingHandles = Array(paneHandles.values)
+            paneHandles.removeAll()
+            paneStates.removeAll()
+            paneContents.removeAll()
+            reconnectTasks.values.forEach { $0.cancel() }
+            reconnectTasks.removeAll()
+            reconnectAttempts.removeAll()
+            for handle in leavingHandles {
+                coordinator.detach(handle.selection)
+            }
+        }
+
+        if activeWindowID != nextActiveWindowID {
+            activeWindowID = nextActiveWindowID
+        }
+        windowLabel = activeWindow?.label ?? ""
+
+        guard let newTree = activeWindow?.tree else {
+            if tree != nil {
+                tree = nil
+            }
+            // Keep the session view open in its empty state (offering New Rex Window).
+            if !windowChanged, !paneHandles.isEmpty {
+                let leavingHandles = Array(paneHandles.values)
+                paneHandles.removeAll()
+                paneStates.removeAll()
+                paneContents.removeAll()
+                reconnectTasks.values.forEach { $0.cancel() }
+                reconnectTasks.removeAll()
+                reconnectAttempts.removeAll()
+                for handle in leavingHandles {
+                    coordinator.detach(handle.selection)
+                }
+            }
+            container.apply(tree: nil, panes: [])
+            onChange?()
+            return
+        }
+
+        if tree != newTree {
+            tree = newTree
+        }
+        reconcileActiveWindowPanes(
+            newTree,
+            windowChanged: windowChanged,
+            previousFocus: previousFocus
+        )
+        onChange?()
+    }
+
+    private func reconcileActiveWindowPanes(
+        _ newTree: TerminalSplitTree,
+        windowChanged: Bool,
+        previousFocus: String?
+    ) {
         let blockIDs = Set(newTree.paneIDs)
         if let requested = requestedFocus, !blockIDs.contains(requested) {
             requestedFocus = nil
             requestedFocusRevision = nil
         }
         settleRequestedFocus()
-        for (blockID, handle) in paneHandles where !blockIDs.contains(blockID) {
-            coordinator.detach(handle.selection)
+        let removedEntries = paneHandles.filter { !blockIDs.contains($0.key) }
+        for (blockID, _) in removedEntries {
             paneHandles[blockID] = nil
             paneStates[blockID] = nil
             paneContents[blockID] = nil
             reconnectTasks.removeValue(forKey: blockID)?.cancel()
             reconnectAttempts[blockID] = nil
         }
+        for (_, handle) in removedEntries {
+            coordinator.detach(handle.selection)
+        }
         for blockID in newTree.paneIDs where paneHandles[blockID] == nil {
             attach(blockID)
         }
         render()
-        if focusedPaneID != previousFocus {
+        if windowChanged || focusedPaneID != previousFocus {
             requestKeyboardFocus()
         }
-        onChange?()
     }
 
     private func attach(_ blockID: String) {
@@ -437,7 +718,8 @@ final class RexWindowPresentation {
                 hostID: selection.hostID, kind: selection.kind, address: blockID
             ),
             host: host,
-            validated: validated
+            validated: validated,
+            rexSessionID: selection.kind == .rex ? sessionID : nil
         )
         paneHandles[blockID] = handle
         paneStates[blockID] = .connecting
@@ -538,8 +820,9 @@ final class RexWindowPresentation {
         guard !isStopped, tree?.paneIDs.contains(blockID) == true,
               let old = paneHandles[blockID]
         else { return }
-        coordinator.detach(old.selection)
+        paneHandles[blockID] = nil
         paneContents[blockID] = nil
+        coordinator.detach(old.selection)
         attach(blockID)
         render()
     }
@@ -573,9 +856,9 @@ final class RexWindowPresentation {
     private func moveLayer(_ layerID: String, to bounds: CGRect) {
         request("session.resize_layer", [
             "layer_id": layerID, "bounds": Self.boundsValue(bounds),
-        ]) { [weak self] in
+        ], onFailure: { [weak self] in
             self?.container.discardCommittedBounds(layerID: layerID)
-        }
+        })
     }
 
     private func showLayer(_ layerID: String) {
@@ -621,20 +904,23 @@ final class RexWindowPresentation {
             "after_block_id": divider.secondPaneID,
             "direction": divider.axis == .horizontal ? "horizontal" : "vertical",
             "ratio": ratio,
-        ]) { [weak self] in
+        ], onFailure: { [weak self] in
             self?.container.discardCommittedRatio(splitID: divider.splitID)
-        }
+        })
     }
 
     private func request(
         _ method: String,
         _ params: [String: any Sendable],
+        beforeSend: (@MainActor () -> Bool)? = nil,
         onFailure: (@MainActor () -> Void)? = nil,
+        onError: (@MainActor (any Error) -> Void)? = nil,
         onSuccess: (@MainActor (Int?) -> Void)? = nil
     ) {
         guard !isStopped else { return }
         let channel = channel
-        Task { @MainActor in
+        Task { @MainActor [weak self] in
+            guard let self, !isStopped, beforeSend?() ?? true else { return }
             do {
                 let revision = try await channel.send(method: method, params: params)
                 onSuccess?(revision)
@@ -645,6 +931,7 @@ final class RexWindowPresentation {
                     "Rex \(method) failed: \(error)", context: "rex-window"
                 )
                 onFailure?()
+                onError?(error)
             }
         }
     }

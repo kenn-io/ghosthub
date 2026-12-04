@@ -1,5 +1,5 @@
 ---
-description: Install Ghosthub and connect to a local tmux, Herdr, or Zellij session.
+description: Install Ghosthub and connect to a local tmux, Herdr, Rex, or Zellij session.
 icon: lucide/rocket
 ---
 
@@ -17,8 +17,9 @@ To run the Mac app, you need:
 - at least one supported multiplexer on the host where you work:
   - tmux 3.2 or newer
   - Herdr 0.8.0 or newer
+  - Rex 1.0 or newer
   - Zellij 0.44 or newer
-  - Rex or Herdr Core (experimental)
+  - Herdr Core (experimental)
 
 The **Cmd-D** and **Cmd-Shift-D** pane-splitting shortcuts require tmux 3.4 or
 newer or Herdr 0.8.0 or newer on the attached session. On older versions, use
@@ -140,10 +141,11 @@ checks again at the next launch.
    its backend: **tmux**, **zellij**, **herdr**, **herdr tui**, or **rex**.
 
 Ghosthub attaches straight to that session with the backend's normal client.
-Existing tmux windows and panes, Herdr workspaces, and Zellij tabs stay under
-the backend's control. Closing the window or tab only detaches; your programs
-keep running. Sessions started from a shell or a coding agent show up here too;
-see [agent sessions](sessions.md#sessions-started-by-tools-and-agents).
+Existing tmux windows and panes, Herdr workspaces, Rex windows and panes, and
+Zellij tabs stay under the backend's control. Closing the window or tab only
+detaches; your programs keep running. Sessions started from a shell or a coding
+agent show up here too; see
+[agent sessions](sessions.md#sessions-started-by-tools-and-agents).
 
 ![Ghosthub sidebar with a labeled session list under each host](/docs/assets/guide-sessions.png)
 
@@ -199,4 +201,4 @@ If you want to follow progress or build from source, see the
 
     You do not need kwt, a Git repository, or a worktree to use Ghosthub. It
     works just as well as a standalone manager for local and remote tmux, Herdr,
-    and Zellij sessions.
+    Rex, and Zellij sessions.

@@ -21,6 +21,16 @@ enum WorkspacePresentationLifecycle {
         workspaceAlert = nil
     }
 
+    static func cancelPreparedRexKill(
+        workspaceAlert: inout WorkspaceAlert?,
+        cancel: (RexSessionKillRequest) -> Void
+    ) {
+        guard case let .rexKillConfirmation(request) = workspaceAlert
+        else { return }
+        cancel(request)
+        workspaceAlert = nil
+    }
+
     static func prepareWorktreeRemoval(
         _ worktree: WorktreeSummary,
         using prepare: (UUID) async throws -> WorktreeRemovalRequest
@@ -427,6 +437,8 @@ enum WorkspaceAlert: Identifiable {
     case zellijKillFailure(session: String, message: String)
     case zellijCreationFailure(session: String, message: String)
     case rexCreationFailure(message: String)
+    case rexKillConfirmation(RexSessionKillRequest)
+    case rexKillFailure(session: String, message: String)
     case herdrLifecycleConfirmation(HerdrSessionLifecycleRequest)
     case herdrLifecycleFailure(
         session: String,
@@ -460,6 +472,10 @@ enum WorkspaceAlert: Identifiable {
             return "zellij:create:failure:\(session):\(message)"
         case let .rexCreationFailure(message):
             return "rex:create:failure:\(message)"
+        case let .rexKillConfirmation(request):
+            return "rex:confirm:\(request.session.id)"
+        case let .rexKillFailure(session, message):
+            return "rex:failure:\(session):\(message)"
         case let .herdrLifecycleConfirmation(request):
             return "herdr:confirm:\(request.session.id):\(request.action)"
         case let .herdrLifecycleFailure(session, action, message):

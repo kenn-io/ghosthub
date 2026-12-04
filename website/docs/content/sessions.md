@@ -21,7 +21,7 @@ group:
   | **zellij** | active Zellij session |
   | **herdr** | live Herdr desktop tab or terminal (macOS) |
   | **herdr tui** | running or stopped session from the older Herdr terminal app |
-  | **rex** | window on a running Rex server (experimental) |
+  | **rex** | session on a running Rex server |
   | **t3** | watched [T3 Code thread](t3-code.md) (macOS, Unreleased) |
 
 - **Projects** lists Git worktrees and registered directories backed by tmux
@@ -39,10 +39,10 @@ running programs. To change backend labels or list sorting, see
 ## Sessions started by tools and agents
 
 Ghosthub and your command-line tools share the exact same sessions. If a shell
-script or coding agent starts an ordinary tmux, Herdr, or Zellij session on any
-configured host, it shows up in Ghosthub's sidebar with no special wrapper
-command. Herdr and Zellij sessions started outside Ghosthub appear within about
-30 seconds while Ghosthub is active and the host is connected.
+script or coding agent starts an ordinary tmux, Herdr, Rex, or Zellij session on
+any configured host, it shows up in Ghosthub's sidebar with no special wrapper
+command. Herdr, Rex, and Zellij sessions started outside Ghosthub appear within
+about 30 seconds while Ghosthub is active and the host is connected.
 
 For example, create a detached tmux session on your Mac or an SSH host:
 
@@ -168,21 +168,35 @@ drawers are hidden.
 Older Herdr TUI sessions open as a single whole-session view, including any
 splits inside them.
 
-## Rex windows
+## Rex sessions
 
 ### macOS
 
-Ghosthub on macOS has experimental support for opening windows from a running
-[Rex](https://www.superlogical.com/rex/docs) server on your Mac or an SSH host,
-complete with their split panes.
+Ghosthub on macOS connects to sessions on a running
+[Rex](https://www.superlogical.com/rex/docs) 1.0+ server on your Mac or an SSH
+host, showing each session's windows as tabs and drawing each window's tiled and
+floating panes.
 
 1. Install Rex Server and start it, for example by opening Rex. Ghosthub never
    starts a stopped Rex server.
-2. Open a window in Rex, or run `rex run -- htop`.
-3. Expand the host in Ghosthub and click the window's **rex** row, or press
-   ++shift+cmd+p++ and search for it. Each row shows the window name (or its
-   focused pane's name, such as `zsh ~`) followed by its Rex session and pane
-   count.
+2. Start a session in Rex, run `rex new work`, or choose **New Rex Session…**
+   from the host's **+** menu in Ghosthub.
+3. Expand the host in Ghosthub and click the session's **rex** row, or press
+   ++shift+cmd+p++ and search for it. Each sidebar row shows the Rex session
+   name and its window count (including windowless sessions with `0 windows`).
+
+An open Rex session shows a tab strip across the top for its windows:
+
+- Click a tab to switch windows, or use **Next Rex Window** and **Previous Rex
+  Window** from the Command Palette (assign shortcuts in **Settings →
+  Keyboard**).
+- Click **+** on the tab strip, or run **New Rex Window** in the Command
+  Palette, to open a new window in the same session starting in the focused
+  pane's directory.
+- Right-click any window tab to **Rename Window…** or **Close Window…**
+  (confirmed before ending that window's programs).
+- Closing the last window leaves the session open with a **New Rex Window**
+  button so you can open a fresh window without recreating the session.
 
 Click any pane to focus it. While a pane is focused:
 
@@ -199,8 +213,8 @@ onto another pane: drop it on any half of the target pane to place it there, or
 on the center to swap the two panes. Press ++escape++ to cancel a drag. The
 focused pane's header also has split, zoom, and close buttons. **Close Pane…**
 in the header or Command Palette asks for confirmation first because it ends
-that pane's program. Every layout change goes through Rex, so Rex.app and other
-clients stay in sync both ways.
+that pane's program. Every window and layout change goes through Rex, so Rex.app
+and other clients stay in sync both ways.
 
 Rex also supports floating panes over the split layout:
 
@@ -213,21 +227,27 @@ Rex also supports floating panes over the split layout:
 - **Minimize** shrinks the floating window to a button in the lower-right
   corner; click the button to bring it back.
 
-Floating commands have no default shortcuts; assign your own in
-**Settings → Keyboard**.
+Floating commands and window-cycling commands have no default shortcuts; assign
+your own in **Settings → Keyboard**.
 
-To start a Rex session from Ghosthub, choose **New Rex Session…** from the
-host's **+** menu or the Command Palette. The name is optional; Rex picks one
-if you leave it empty. While a Rex window is shown, **New Rex Window** in the
-Command Palette opens another window in the same session, with a shell in the
-focused pane's directory. Either one opens the new window right away. The host
-offers these only while its Rex server is running.
+Manage Rex sessions from each row's **⋯** menu (or Control-click) and the
+Command Palette:
 
-Switching away or pressing ++cmd+w++ detaches and leaves every pane running.
-Press ++ctrl+tab++ or ++ctrl+shift+tab++ to move to the next or previous session
-on the host. Closing the window in Rex closes it in Ghosthub. If a single pane
-loses its connection, Ghosthub reattaches it automatically or shows **Reconnect**
-on that pane.
+- **New Rex Session…** (host **+** menu or Command Palette) creates a new
+  session while the host's Rex server is running. The name is optional; Rex
+  picks one if you leave it empty.
+- **Rename Session…** updates the session label while keeping open views
+  connected.
+- **Kill Session…** confirms the host and session, then destroys the session and
+  all of its windows across every open Ghosthub window. If the kill fails, or
+  the connection drops before Rex confirms it, Ghosthub reports that, leaves
+  your open view attached, and refreshes the session list.
+
+Switching away or pressing ++cmd+w++ detaches and leaves every window and pane
+running. Press ++ctrl+tab++ or ++ctrl+shift+tab++ to move to the next or
+previous session on the host. Ending the session in Rex closes it in Ghosthub.
+If a single pane loses its connection, Ghosthub reattaches it automatically or
+shows **Reconnect** on that pane.
 
 Ghosthub talks to Rex through its bundled kwt, so you do not need any extra
 local client. On SSH hosts, it uses the
@@ -460,8 +480,8 @@ require psmux 3.3.4 or newer.
 
 ## Agents waiting for you
 
-A tmux session running a coding agent shows a status badge at the right edge of
-its sidebar row:
+A tmux or Rex session running a coding agent shows a status badge at the right
+edge of its sidebar row:
 
 - **Approval** (amber bubble): the agent is waiting for permission.
 - **Input** (purple bubble): the agent asked a question.
@@ -494,9 +514,12 @@ In Codex, run `/hooks` once on each host to trust new hooks.
 
 Ghosthub installs hooks for each supported agent already set up on that host,
 including Claude Code, Codex, Antigravity CLI (`agy`), Gemini CLI, and Cursor.
-`agy` reports **Working** and **Done** only. Badges refresh when you switch to
-Ghosthub and roughly every 30 seconds while it stays in front. Native Windows
-hosts and Herdr and Zellij sessions do not show agent badges yet.
+`agy` reports **Working** and **Done** only. In Rex sessions, Ghosthub also
+reads native OSC 7501 Program Status reports from agents running inside Rex
+panes alongside kwt's agent hooks, and updates badges live while a Rex session
+is open. Detached badges refresh when you switch to Ghosthub and roughly every
+30 seconds while it stays in front. Native Windows hosts and Herdr and Zellij
+sessions do not show agent badges yet.
 
 ## Restore sessions after a reboot
 
@@ -548,8 +571,9 @@ Palette, to continue them this once.
 - An agent that had finished its turn, or was waiting for your approval or
   answer, restores without a prompt.
 - Claude Code turns are detected only where kwt's agent hooks are installed. A
-  Claude Code turn you stopped with Esc counts as interrupted until you send
-  that agent another prompt.
+  Claude Code turn you stopped with Esc is not continued, with two exceptions:
+  you pressed Esc before Claude replied, or something else, such as a local
+  command, followed the stop in the conversation.
 - Saved worktree and directory sessions restored by opening the workspace row
   never continue.
 - If another window is already restoring that session without continuing,
@@ -578,12 +602,13 @@ open or reopen it yourself.
 
 ## Rename a standalone session
 
-Open a standalone tmux row's **⋯** menu (or Control-click the row) and choose
-**Rename Session…**, or run **Rename tmux session** in the Command Palette. The
-new name must be unique on that host and cannot include periods, colons, or line
-breaks. Open views stay connected across every Ghosthub window and keep all
-their windows, panes, and running programs. If the session is still connecting
-in the window you rename from, wait a moment and try again.
+Open a standalone tmux or Rex row's **⋯** menu (or Control-click the row) and
+choose **Rename Session…**, or run **Rename tmux session** or **Rename Rex
+session** in the Command Palette. For tmux, the new name must be unique on that
+host and cannot include periods, colons, or line breaks. Open views stay
+connected across every Ghosthub window and keep all their windows, panes, and
+running programs. If a tmux session is still connecting in the window you rename
+from, wait a moment and try again.
 
 ![Rename tmux session sheet with the current session name ready to edit](/docs/assets/guide-session-rename.png)
 
@@ -594,9 +619,9 @@ or `kwt-workspace-`. Renaming is not available on native Windows hosts.
 ## End a session deliberately
 
 Every session row shows a **⋯** menu right after its backend label when you
-hover over it or select it. To end a standalone tmux or active Zellij session,
-open that menu (or Control-click the row) and choose **Kill Session…**. For a
-kwt worktree or directory session, open the workspace row's **…** menu and
+hover over it or select it. To end a standalone tmux, Rex, or active Zellij
+session, open that menu (or Control-click the row) and choose **Kill Session…**.
+For a kwt worktree or directory session, open the workspace row's **…** menu and
 choose **Kill Session…**.
 
 Ghosthub asks you to confirm the exact host and tmux session before sending
