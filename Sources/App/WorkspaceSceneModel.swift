@@ -16177,6 +16177,10 @@ extension WorkspaceSceneModel {
             }
             return connection
         case .unavailable:
+            if selection.kind == .rex {
+                // A Rex server that is not running has no sessions to offer.
+                replaceBackendTerminals([], kind: .rex, hostID: selection.hostID)
+            }
             throw BackendTerminalCommandError.unavailable(selection.kind)
         case .failure(.cancelled):
             throw CancellationError()
@@ -16847,11 +16851,18 @@ extension WorkspaceSceneModel {
         presentation.onWindowClosed = { [weak self] in
             guard let self, activeBackendTerminalHandle == handle else { return }
             closeBackendTerminal(handle.selection)
-            backendTerminalFreshHostIDs.remove(handle.hostID)
-            scheduleBackendTerminalDiscovery(rerunAfterCurrent: true)
+            listBackendTerminalsAgain(hostID: handle.hostID)
         }
-        presentation.onChannelFailed = { [weak self] message in
+        presentation.onChannelFailed = { [weak self, weak presentation] message in
             guard let self, activeBackendTerminalHandle == handle else { return }
+            if presentation?.hasReceivedView == true {
+                // The sidebar row followed the live view until the channel
+                // dropped. Drop any sweep read before then, as closing the
+                // view does. A reconnect that never showed a view does not
+                // restart the sweep, so a host that is down cannot keep
+                // restarting it.
+                scheduleBackendTerminalDiscovery(restarting: true)
+            }
             rexWindowFailed(handle, host: host, reason: message, retryable: host.isRemote)
         }
         presentation.onCloseRequested = { [weak self, weak presentation] blockID in

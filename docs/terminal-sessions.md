@@ -534,9 +534,10 @@ Working).
   nested in tmux and rejecting shared Codex app-server ancestors), and Ghosthub
   reads all records on every pane (both native OSC 7501 emitters and `id=kwt`).
   Open Rex sessions receive live status updates over `kwt rex control --session`.
-  Closing the view lists the host again and drops any sweep read while the
-  view was open. A listing that an open or reconnect on the same host was
-  already reading can still show an older status until the next listing.
+  When the view closes or its control connection drops, Ghosthub lists every
+  host again and drops any sweep read while the view was live. A listing that
+  an open or reconnect on the same host was already reading can still show an
+  older status until the next listing.
 - **Priority and acknowledgement:** Approval > Input > unseen Done > Working
   (Rex `blocked`/`permission|auth` -> Approval, other `blocked` -> Input,
   `done|error` -> Done, `working` -> Working). For tmux, Done clears only after

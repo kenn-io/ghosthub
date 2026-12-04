@@ -1842,34 +1842,42 @@ struct WorkspaceBackendTerminalTests {
         await model.shutdown()
     }
 
-    /// Counts listings of the host, which keep reporting `terminals`.
-    private final class CountedListing: Sendable {
+    /// Lists whatever `terminals` holds when the host is listed.
+    private final class ChangingListing: Sendable {
         let terminals: Mutex<[BackendTerminalSummary]>
-        let count = Mutex(0)
 
         init(_ terminals: [BackendTerminalSummary]) {
             self.terminals = Mutex(terminals)
         }
 
         func discover() -> [BackendTerminalKind: BackendTerminalDiscoveryResult] {
-            count.withLock { $0 += 1 }
-            return [.rex: .available(terminals.withLock { $0 })]
+            [.rex: .available(terminals.withLock { $0 })]
         }
+    }
+
+    /// Another Rex session. A test changes the listing to include one, then
+    /// waits for its row to know that listing reached the sidebar.
+    private nonisolated static func rexSession(_ name: String) -> BackendTerminalSummary {
+        BackendTerminalSummary(
+            kind: .rex, address: "session:\(name)", title: name, detail: "1 window",
+            rexWindowIDs: ["window:\(name)"]
+        )
     }
 
     private func rexRows(
         _ model: WorkspaceSceneModel,
         _ environment: Environment
-    ) -> [BackendTerminalSummary] {
+    ) -> [String] {
         model.snapshot.host(id: environment.host.id)?.backendTerminals
-            .filter { $0.kind == .rex } ?? []
+            .filter { $0.kind == .rex }.map(\.address) ?? []
     }
 
-    /// Waits for a listing that started after `count`, then gives its result
-    /// time to reach the sidebar.
-    private func waitForListing(_ listing: CountedListing, after count: Int) async throws {
-        await waitUntilMainActor { listing.count.withLock { $0 } > count }
-        try await Task.sleep(for: .milliseconds(40))
+    private func waitForRexRow(
+        _ session: BackendTerminalSummary,
+        in model: WorkspaceSceneModel,
+        _ environment: Environment
+    ) async {
+        await waitUntilMainActor { rexRows(model, environment).contains(session.address) }
     }
 
     @Test(
@@ -1878,9 +1886,9 @@ struct WorkspaceBackendTerminalTests {
     func rexSessionKillClosesEveryWindow() async throws {
         let environment = try environment(terminals: [Self.rexWindow])
         let fake = FakeHost([Self.rexWindow])
-        // The host keeps listing the session, as a listing read before the
-        // kill would.
-        let listing = CountedListing([Self.rexWindow])
+        let before = Self.rexSession("before")
+        let after = Self.rexSession("after")
+        let listing = ChangingListing([Self.rexWindow, before])
         let coordinator = RexSessionKillCoordinator()
         let storeA = RecordingNativeSessionSurfaceStore(viewPerSurface: true)
         let channelsA = RexChannels()
@@ -1888,7 +1896,12 @@ struct WorkspaceBackendTerminalTests {
             environment, store: storeA, fake: fake,
             discovery: { _ in listing.discover() },
             rexChannels: channelsA,
-            rexSessionKiller: { _, _, _ in .killed },
+            rexSessionKiller: { _, _, _ in
+                // Listings after the kill still have the session, as one read
+                // before the kill would.
+                listing.terminals.withLock { $0 = [Self.rexWindow, after] }
+                return .killed
+            },
             rexSessionKillCoordinator: coordinator
         )
         let storeB = RecordingNativeSessionSurfaceStore(viewPerSurface: true)
@@ -1904,19 +1917,20 @@ struct WorkspaceBackendTerminalTests {
         _ = try await openRexWindow(modelB, environment, channels: channelsB, store: storeB)
         modelA.startHerdrSessionDiscovery()
         modelB.startHerdrSessionDiscovery()
-        let listedBefore = listing.count.withLock { $0 }
+        await waitForRexRow(before, in: modelA, environment)
+        await waitForRexRow(before, in: modelB, environment)
 
         let request = try await modelA.prepareRexSessionKill(selection)
         try await modelA.killRexSession(request)
 
         #expect(modelA.activeBackendTerminalSelection == nil)
         #expect(modelB.activeBackendTerminalSelection == nil)
-        #expect(rexRows(modelA, environment).isEmpty)
-        #expect(rexRows(modelB, environment).isEmpty)
 
-        try await waitForListing(listing, after: listedBefore)
-        #expect(rexRows(modelA, environment).isEmpty)
-        #expect(rexRows(modelB, environment).isEmpty)
+        // Each window lists the host again. Those listings have the session.
+        await waitForRexRow(after, in: modelA, environment)
+        await waitForRexRow(after, in: modelB, environment)
+        #expect(rexRows(modelA, environment) == [after.address])
+        #expect(rexRows(modelB, environment) == [after.address])
         await #expect(throws: BackendTerminalPresentationError.self) {
             try await modelB.openBackendTerminal(selection)
         }
@@ -1961,7 +1975,7 @@ struct WorkspaceBackendTerminalTests {
         #expect(modelA.activeBackendTerminalSelection == selection)
         #expect(modelB.activeBackendTerminalSelection == selection)
         #expect(modelA.shownRexWindow != nil)
-        #expect(rexRows(modelB, environment).map(\.address) == ["session:s"])
+        #expect(rexRows(modelB, environment) == ["session:s"])
 
         let retry = try await modelB.prepareRexSessionKill(selection)
         try await modelB.killRexSession(retry)
@@ -1978,21 +1992,25 @@ struct WorkspaceBackendTerminalTests {
     func rexSessionKillUnknownOutcomeIsReported() async throws {
         let environment = try environment(terminals: [Self.rexWindow])
         let fake = FakeHost([Self.rexWindow])
-        let listing = CountedListing([Self.rexWindow])
+        let before = Self.rexSession("before")
+        let after = Self.rexSession("after")
+        let listing = ChangingListing([Self.rexWindow, before])
         let store = RecordingNativeSessionSurfaceStore(viewPerSurface: true)
         let channels = RexChannels()
         let model = try makeTerminalModel(
             environment, store: store, fake: fake,
             discovery: { _ in listing.discover() },
             rexChannels: channels,
-            rexSessionKiller: { _, _, _ in .uncertain("connection dropped after dispatch") }
+            rexSessionKiller: { _, _, _ in
+                // Rex did end the session; only the reply was lost.
+                listing.terminals.withLock { $0 = [after] }
+                return .uncertain("connection dropped after dispatch")
+            }
         )
         let selection = environment.selection(Self.rexWindow)
         _ = try await openRexWindow(model, environment, channels: channels, store: store)
         model.startHerdrSessionDiscovery()
-        let listedBefore = listing.count.withLock { $0 }
-        // Rex did end the session; only the reply was lost.
-        listing.terminals.withLock { $0 = [] }
+        await waitForRexRow(before, in: model, environment)
 
         let request = try await model.prepareRexSessionKill(selection)
         await #expect(throws: BackendTerminalPresentationError.killUnconfirmed("work")) {
@@ -2001,8 +2019,9 @@ struct WorkspaceBackendTerminalTests {
         #expect(model.activeBackendTerminalSelection == selection)
         #expect(model.shownRexWindow != nil)
 
-        try await waitForListing(listing, after: listedBefore)
-        #expect(rexRows(model, environment).isEmpty)
+        // Nothing but the failed kill lists the host after the first listing.
+        await waitForRexRow(after, in: model, environment)
+        #expect(rexRows(model, environment) == [after.address])
         await model.shutdown()
     }
 
@@ -2012,19 +2031,24 @@ struct WorkspaceBackendTerminalTests {
     func rexSessionKillAlreadyGoneIsNotRemembered() async throws {
         let environment = try environment(terminals: [Self.rexWindow])
         let fake = FakeHost([Self.rexWindow])
-        let listing = CountedListing([Self.rexWindow])
+        let before = Self.rexSession("before")
+        let after = Self.rexSession("after")
+        let listing = ChangingListing([Self.rexWindow, before])
         let store = RecordingNativeSessionSurfaceStore(viewPerSurface: true)
         let channels = RexChannels()
         let model = try makeTerminalModel(
             environment, store: store, fake: fake,
             discovery: { _ in listing.discover() },
             rexChannels: channels,
-            rexSessionKiller: { _, _, _ in .alreadyGone }
+            rexSessionKiller: { _, _, _ in
+                listing.terminals.withLock { $0 = [Self.rexWindow, after] }
+                return .alreadyGone
+            }
         )
         let selection = environment.selection(Self.rexWindow)
         _ = try await openRexWindow(model, environment, channels: channels, store: store)
         model.startHerdrSessionDiscovery()
-        let listedBefore = listing.count.withLock { $0 }
+        await waitForRexRow(before, in: model, environment)
 
         let request = try await model.prepareRexSessionKill(selection)
         try await model.killRexSession(request)
@@ -2032,8 +2056,31 @@ struct WorkspaceBackendTerminalTests {
 
         // "No such session" can come from another server, so a listing that
         // still has the session is believed.
-        try await waitForListing(listing, after: listedBefore)
-        #expect(rexRows(model, environment).map(\.address) == ["session:s"])
+        await waitForRexRow(after, in: model, environment)
+        #expect(rexRows(model, environment) == [Self.rexWindow.address, after.address])
+        await model.shutdown()
+    }
+
+    @Test("opening a Rex session after its server stopped clears the host's Rex rows")
+    func openingRexSessionAfterServerStoppedClearsRows() async throws {
+        let environment = try environment(terminals: [Self.rexWindow])
+        let fake = FakeHost([Self.rexWindow])
+        let model = try makeModel(
+            database: environment.database,
+            localHostID: environment.localHostID,
+            snapshot: environment.snapshot,
+            nativeBackendTerminalSurfaceStore: RecordingNativeSessionSurfaceStore(
+                viewPerSurface: true
+            ),
+            nativeBackendTerminalExecutableProvider: { kind, _, _ in fake.executable(kind) },
+            backendTerminalValidationDiscovery: { _, _, _ in .unavailable }
+        )
+
+        await #expect(throws: BackendTerminalCommandError.unavailable(.rex)) {
+            try await model.openBackendTerminal(environment.selection(Self.rexWindow))
+        }
+        #expect(rexRows(model, environment).isEmpty)
+        #expect(model.snapshot.host(id: environment.host.id)?.rexAvailable == false)
         await model.shutdown()
     }
 
@@ -2238,6 +2285,92 @@ struct WorkspaceBackendTerminalTests {
 
         // Poll 2 was read after the view closed, so its input badge shows.
         postHandoffPoll.release()
+        await waitUntilMainActor { currentAttention() == .input(agent: "claude-code") }
+        await model.shutdown()
+    }
+
+    @Test(
+        "a listing read before the control channel dropped cannot bring back a badge the live view had cleared"
+    )
+    func rexChannelFailureDropsListingReadWhileLive() async throws {
+        func row(_ status: RexProgramStatus) -> BackendTerminalSummary {
+            BackendTerminalSummary(
+                kind: .rex, address: "session:s", title: "work", detail: "1 window",
+                rexWindowIDs: ["window:01aa"],
+                rexStatusesByBlock: ["block:a": ["kwt": status]]
+            )
+        }
+        let stalePoll = BlockingBackendDiscovery(listing: [
+            .rex: .available([row(RexProgramStatus(
+                state: "blocked", kind: "permission", app: "codex",
+                updatedAt: "2026-06-15T12:00:04Z"
+            ))]),
+        ])
+        let laterPoll = BlockingBackendDiscovery(listing: [
+            .rex: .available([row(RexProgramStatus(
+                state: "blocked", kind: "question", app: "claude-code",
+                updatedAt: "2026-06-15T12:02:00Z"
+            ))]),
+        ])
+        let environment = try environment(terminals: [Self.rexWindow])
+        let store = RecordingNativeSessionSurfaceStore(viewPerSurface: true)
+        let channels = RexChannels()
+        let pollCount = Mutex(0)
+        let model = try makeTerminalModel(
+            environment,
+            store: store,
+            fake: FakeHost([Self.rexWindow]),
+            discovery: { _ in
+                let count = pollCount.withLock { count in
+                    count += 1
+                    return count
+                }
+                return count == 1 ? stalePoll.discover() : laterPoll.discover()
+            },
+            rexChannels: channels
+        )
+        let suite = "com.ghosthub.tests.rex-channel-drop.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let attention = AgentAttentionStore(userDefaults: defaults)
+        model.agentAttentionStore = attention
+        let endpointKey = AgentAttentionStore.rexEndpointKey(
+            hostID: environment.host.id, sessionID: "session:s"
+        )
+        func currentAttention() -> AgentAttention? {
+            attention.attentionByEndpoint(in: model.snapshot)[endpointKey]
+        }
+
+        // The live view shows an approval, then clears it while poll 1, which
+        // read the approval, is still in flight.
+        let channel = try await openRexWindow(model, environment, channels: channels, store: store)
+        let approvalLine = #"""
+        {"type":"view","terminals":{"block:a":{"name":"codex","statuses":{
+          "kwt":{"app":"codex","state":"blocked","kind":"permission","updated_at":"2026-06-15T12:00:04Z"}}}},
+         "view":{"revision":2,"session_id":"session:s","label":"work","active_window_id":"window:01aa",
+         "windows":[{"window_id":"window:01aa","label":"main","focused_block_id":"block:a",
+         "layers":[{"kind":"tiled","layout":{"block_id":"block:a"},"blocks":[]}]}]}}
+        """#
+        try channel.deliverRaw(approvalLine)
+        await waitUntilMainActor { currentAttention() == .approval(agent: "codex") }
+        model.startHerdrSessionDiscovery()
+        await waitUntilMainActor { stalePoll.starts == 1 }
+        let clearLine = #"""
+        {"type":"view","terminals":{"block:a":{"name":"zsh","statuses":{}}},
+         "view":{"revision":3,"session_id":"session:s","label":"work","active_window_id":"window:01aa",
+         "windows":[{"window_id":"window:01aa","label":"main","focused_block_id":"block:a",
+         "layers":[{"kind":"tiled","layout":{"block_id":"block:a"},"blocks":[]}]}]}}
+        """#
+        try channel.deliverRaw(clearLine)
+        await waitUntilMainActor { currentAttention() == nil }
+
+        // The connection drops. Poll 1 is dropped and poll 2 starts.
+        channel.onExit?(.failed("connection dropped"))
+        stalePoll.release()
+        await waitUntilMainActor { laterPoll.starts == 1 }
+        #expect(currentAttention() == nil)
+
+        laterPoll.release()
         await waitUntilMainActor { currentAttention() == .input(agent: "claude-code") }
         await model.shutdown()
     }
