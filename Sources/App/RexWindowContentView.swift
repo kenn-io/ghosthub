@@ -98,27 +98,46 @@ struct RexWindowContentView: View {
         var onRequestCloseWindow: (RexWindowPresentation.WindowTab) -> Void
 
         var body: some View {
-            if presentation.hasReceivedView {
-                VStack(spacing: 0) {
-                    if presentation.isRexSession {
-                        windowTabStrip
+            Group {
+                if presentation.hasReceivedView {
+                    VStack(spacing: 0) {
+                        if presentation.isRexSession {
+                            windowTabStrip
+                        }
+                        if presentation.hasPaneLayout {
+                            // A new presentation brings a new container; its own
+                            // identity makes SwiftUI show it instead of the old one.
+                            SplitContainer(
+                                container: presentation.container,
+                                defersResize: defersTerminalResize
+                            )
+                            .id(ObjectIdentifier(presentation.container))
+                            .padding(6)
+                            .background(WorkspaceSurfaceColor.chrome(backgroundAppearance))
+                        } else if presentation.isRexSession {
+                            emptySessionView
+                        }
                     }
-                    if presentation.hasPaneLayout {
-                        // A new presentation brings a new container; its own
-                        // identity makes SwiftUI show it instead of the old one.
-                        SplitContainer(
-                            container: presentation.container,
-                            defersResize: defersTerminalResize
-                        )
-                        .id(ObjectIdentifier(presentation.container))
-                        .padding(6)
-                        .background(WorkspaceSurfaceColor.chrome(backgroundAppearance))
-                    } else if presentation.isRexSession {
-                        emptySessionView
-                    }
+                } else {
+                    fallback
                 }
-            } else {
-                fallback
+            }
+            .alert(
+                "Couldn't create Rex window",
+                isPresented: Binding(
+                    get: { presentation.actionFailureMessage != nil },
+                    set: {
+                        if !$0 {
+                            presentation.clearActionFailure()
+                        }
+                    }
+                )
+            ) {
+                Button("OK", role: .cancel) {
+                    presentation.clearActionFailure()
+                }
+            } message: {
+                Text(presentation.actionFailureMessage ?? "")
             }
         }
 

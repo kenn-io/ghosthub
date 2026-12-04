@@ -866,4 +866,36 @@ struct RexWindowPresentationTests {
         #expect(tab2Renamed.title == "notes")
         #expect(tab2Renamed.rawLabel == "notes")
     }
+
+    @Test(
+        "newWindow surfaces Rex rejections as actionFailureMessage without disconnecting, including in empty sessions"
+    )
+    func newWindowRejectionSurfacesErrorWhileConnected() async throws {
+        struct RejectionError: LocalizedError {
+            var errorDescription: String? { "window limit reached" }
+        }
+        let presentation = presentation()
+        defer { presentation.stop() }
+        let emptyLine = #"""
+        {"type":"view","terminals":{},
+         "view":{"revision":1,"session_id":"session:s","label":"work","active_window_id":null,"windows":[]}}
+        """#
+        try channel.deliverRaw(emptyLine)
+        #expect(presentation.hasReceivedView)
+        #expect(!presentation.hasPaneLayout)
+
+        channel.failure = RejectionError()
+        presentation.newWindow()
+        await waitUntil { presentation.actionFailureMessage != nil }
+        #expect(presentation.actionFailureMessage == "window limit reached")
+        #expect(!presentation.isStopped)
+
+        // Retrying once Rex accepts clears the error.
+        channel.failure = nil
+        presentation.newWindow()
+        #expect(presentation.actionFailureMessage == nil)
+        await waitUntil { channel.requests.count == 2 }
+        #expect(presentation.actionFailureMessage == nil)
+        #expect(!presentation.isStopped)
+    }
 }

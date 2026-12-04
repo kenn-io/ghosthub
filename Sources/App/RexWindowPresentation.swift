@@ -42,6 +42,7 @@ final class RexWindowPresentation: ObservableObject {
     @Published private(set) var activeWindowID: String?
     @Published private(set) var windows: [WindowTab] = []
     @Published private(set) var tree: TerminalSplitTree?
+    @Published private(set) var actionFailureMessage: String?
     private(set) var paneHandles: [String: BorrowedBackendTerminalHandle] = [:]
     private(set) var paneStatuses: [String: [String: RexProgramStatus]]?
     private(set) var isStopped = false
@@ -222,10 +223,21 @@ final class RexWindowPresentation: ObservableObject {
     /// channel. Works for both populated and windowless Rex sessions.
     func newWindow() {
         guard isRexSession, hasReceivedView else { return }
-        request("session.new_window", [
-            "focus": true,
-            "layout": ["block": shell(startingBeside: focusedPaneID)],
-        ])
+        actionFailureMessage = nil
+        request(
+            "session.new_window",
+            [
+                "focus": true,
+                "layout": ["block": shell(startingBeside: focusedPaneID)],
+            ],
+            onError: { [weak self] error in
+                self?.actionFailureMessage = error.localizedDescription
+            }
+        )
+    }
+
+    func clearActionFailure() {
+        actionFailureMessage = nil
     }
 
     /// Renames one Rex window on the open control channel and awaits Rex's reply.
@@ -453,6 +465,7 @@ final class RexWindowPresentation: ObservableObject {
     func stop() {
         guard !isStopped else { return }
         isStopped = true
+        actionFailureMessage = nil
         focusRequestCount += 1
         windowGeneration += 1
         requestedFocus = nil
@@ -851,6 +864,7 @@ final class RexWindowPresentation: ObservableObject {
         _ params: [String: any Sendable],
         beforeSend: (@MainActor () -> Bool)? = nil,
         onFailure: (@MainActor () -> Void)? = nil,
+        onError: (@MainActor (any Error) -> Void)? = nil,
         onSuccess: (@MainActor (Int?) -> Void)? = nil
     ) {
         guard !isStopped else { return }
@@ -867,6 +881,7 @@ final class RexWindowPresentation: ObservableObject {
                     "Rex \(method) failed: \(error)", context: "rex-window"
                 )
                 onFailure?()
+                onError?(error)
             }
         }
     }
