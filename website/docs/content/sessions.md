@@ -237,7 +237,9 @@ Command Palette:
 - **Rename Session…** updates the session label while keeping open views
   connected.
 - **Kill Session…** confirms the host and session, then destroys the session and
-  all of its windows across every open Ghosthub window.
+  all of its windows across every open Ghosthub window. If the kill fails, or
+  the connection drops before Rex confirms it, Ghosthub reports that, leaves
+  your open view attached, and refreshes the session list.
 
 Switching away or pressing ++cmd+w++ detaches and leaves every window and pane
 running. Press ++ctrl+tab++ or ++ctrl+shift+tab++ to move to the next or

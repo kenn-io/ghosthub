@@ -1,13 +1,14 @@
 @preconcurrency import Combine
 import Foundation
-import GhosthubTransport
 
-/// Cross-window kill fence for Rex sessions, keyed by host and session ID.
-/// Unlike Zellij, raising the fence keeps open views visible while suppressing
-/// reconnects, opens, and restorations in every window. On ambiguous outcome
-/// (SSH drop/255, timeout, or `kwt` exit 4 after `session.destroy` dispatch),
-/// the fence stays active in `.reconciling` until a fresh confirmed-route
-/// `running` Rex inventory settles whether the session is gone or still alive.
+/// Tells every window when a Rex session was killed, and remembers the
+/// sessions Rex confirmed killing so a listing read before the kill cannot put
+/// one back in the sidebar.
+///
+/// Rex never reuses a session ID and refuses to attach to a missing session,
+/// so a view that opens or reconnects while a kill runs can only fail. Nothing
+/// is held back during a kill, unlike Zellij, whose attach can bring a killed
+/// session back.
 @MainActor
 final class RexSessionKillCoordinator {
     struct Key: Hashable, Sendable {
@@ -15,120 +16,57 @@ final class RexSessionKillCoordinator {
         let sessionID: String
     }
 
-    enum Phase: Equatable, Sendable {
-        case began
-        case reconciling
-        case succeeded
-        case failed
-    }
-
     enum Outcome: Equatable, Sendable {
-        case succeeded
+        /// Rex destroyed the session.
+        case killed
+        /// Rex has no such session.
+        case alreadyGone
+        /// The kill failed, or its outcome is unknown.
         case failed
-    }
-
-    struct Operation: Identifiable, Equatable, Sendable {
-        let id: UUID
-        let key: Key
-        let host: CommandHost
-        let connectionCacheKey: SSHConnectionArgumentsCacheKey
-        var reconciliationMinPollSequence: UInt64 = 0
-    }
-
-    struct Event: Equatable, Sendable {
-        let operation: Operation
-        let phase: Phase
     }
 
     static let shared = RexSessionKillCoordinator()
+    /// Bounds remembered kills; the oldest are forgotten first.
+    static let capacity = 256
 
-    private var activeOperations: [Key: Operation] = [:]
-    private var reconcilingKeys: Set<Key> = []
-    private var revisions: [Key: UInt64] = [:]
-    private var lastOutcomes: [Key: Outcome] = [:]
-    private var discoverySequence: UInt64 = 0
-    private let eventSubject = PassthroughSubject<Event, Never>()
+    private var running: Set<Key> = []
+    private var killed: [Key] = []
+    private let endedSubject = PassthroughSubject<Key, Never>()
 
-    var events: AnyPublisher<Event, Never> {
-        eventSubject.eraseToAnyPublisher()
+    /// Sessions that ended through a kill, for every window to close.
+    var ended: AnyPublisher<Key, Never> {
+        endedSubject.eraseToAnyPublisher()
     }
 
-    /// Allocates a strictly monotonic observation token shared across all
-    /// scenes so pre-kill and pre-handoff listings from any window compare on
-    /// one clock.
-    func nextDiscoverySequence() -> UInt64 {
-        discoverySequence &+= 1
-        return discoverySequence
+    /// Starts a kill. Returns false when one is already running for the
+    /// session.
+    func begin(_ key: Key) -> Bool {
+        running.insert(key).inserted
     }
 
-    func begin(
-        key: Key,
-        host: CommandHost,
-        connectionCacheKey: SSHConnectionArgumentsCacheKey
-    ) -> Operation? {
-        guard activeOperations[key] == nil else { return nil }
-        let operation = Operation(
-            id: UUID(),
-            key: key,
-            host: host,
-            connectionCacheKey: connectionCacheKey
-        )
-        activeOperations[key] = operation
-        revisions[key, default: 0] &+= 1
-        eventSubject.send(Event(operation: operation, phase: .began))
-        return operation
-    }
-
-    @discardableResult
-    func enterReconciliation(_ operation: Operation) -> UInt64 {
-        guard var active = activeOperations[operation.key], active.id == operation.id else {
-            return discoverySequence
-        }
-        let minPollSequence = nextDiscoverySequence()
-        active.reconciliationMinPollSequence = minPollSequence
-        activeOperations[operation.key] = active
-        reconcilingKeys.insert(operation.key)
-        eventSubject.send(Event(operation: active, phase: .reconciling))
-        return minPollSequence
-    }
-
-    func finish(_ operation: Operation, outcome: Outcome) {
-        guard let active = activeOperations[operation.key], active.id == operation.id else {
-            return
-        }
-        activeOperations.removeValue(forKey: operation.key)
-        reconcilingKeys.remove(operation.key)
-        lastOutcomes[operation.key] = outcome
-        eventSubject.send(Event(
-            operation: active,
-            phase: outcome == .succeeded ? .succeeded : .failed
-        ))
-    }
-
-    func isPending(_ key: Key) -> Bool {
-        activeOperations[key] != nil
-    }
-
-    func isReconciling(_ key: Key) -> Bool {
-        reconcilingKeys.contains(key)
-    }
-
-    func reconcilingOperations() -> [Operation] {
-        reconcilingKeys.compactMap { activeOperations[$0] }
-    }
-
-    func reconcilingOperations(forHostID hostID: UUID) -> [Operation] {
-        reconcilingKeys.compactMap { key in
-            guard key.hostID == hostID else { return nil }
-            return activeOperations[key]
+    func finish(_ key: Key, outcome: Outcome) {
+        guard running.remove(key) != nil else { return }
+        switch outcome {
+        case .killed:
+            // Only a kill Rex confirmed is remembered: "no such session" can
+            // also come from a different server, which must not hide a live
+            // session.
+            if !killed.contains(key) {
+                killed.append(key)
+                if killed.count > Self.capacity {
+                    killed.removeFirst(killed.count - Self.capacity)
+                }
+            }
+            endedSubject.send(key)
+        case .alreadyGone:
+            endedSubject.send(key)
+        case .failed:
+            break
         }
     }
 
-    func revision(for key: Key) -> UInt64 {
-        revisions[key, default: 0]
-    }
-
-    func lastOutcome(for key: Key) -> Outcome? {
-        lastOutcomes[key]
+    /// Whether Rex confirmed killing the session.
+    func isKilled(_ key: Key) -> Bool {
+        killed.contains(key)
     }
 }

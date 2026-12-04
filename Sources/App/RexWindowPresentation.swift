@@ -82,8 +82,6 @@ final class RexWindowPresentation: ObservableObject {
     /// Panes waiting to attach again after a lost connection.
     private var reconnectTasks: [String: Task<Void, Never>] = [:]
     private var reconnectAttempts: [String: Int] = [:]
-    private var isReconnectSuspended = false
-    private var suspendedReconnectPaneIDs: Set<String> = []
     private let waitForReconnect: @MainActor (Int) async throws -> Void
 
     init(
@@ -451,62 +449,6 @@ final class RexWindowPresentation: ObservableObject {
         coordinator.requestKeyboardFocus(handle: handle)
     }
 
-    /// Suspends automatic, manual, in-flight, and layout-driven pane
-    /// attachments while a cross-window session kill fence is active; resumes
-    /// eligible panes if the kill fails and lifts the fence.
-    func setReconnectSuspended(_ suspended: Bool) {
-        if suspended {
-            guard !isReconnectSuspended else { return }
-            isReconnectSuspended = true
-            for (blockID, task) in reconnectTasks {
-                task.cancel()
-                suspendedReconnectPaneIDs.insert(blockID)
-            }
-            reconnectTasks.removeAll()
-            var connectingHandles: [BorrowedBackendTerminalHandle] = []
-            for (blockID, state) in paneStates {
-                switch state {
-                case .connecting, .reconnecting:
-                    if let handle = paneHandles.removeValue(forKey: blockID) {
-                        connectingHandles.append(handle)
-                    }
-                    paneStates[blockID] = .disconnected(reason: nil)
-                    paneContents[blockID] = nil
-                    suspendedReconnectPaneIDs.insert(blockID)
-                case .disconnected:
-                    if let handle = paneHandles[blockID],
-                       coordinator.reconnectsAutomatically(handle) {
-                        suspendedReconnectPaneIDs.insert(blockID)
-                    }
-                case .connected:
-                    break
-                }
-            }
-            for handle in connectingHandles {
-                coordinator.detach(handle.selection)
-            }
-            render()
-            return
-        }
-        guard isReconnectSuspended else { return }
-        isReconnectSuspended = false
-        let pending = suspendedReconnectPaneIDs
-        suspendedReconnectPaneIDs.removeAll()
-        if !isStopped {
-            for blockID in pending
-                where tree?.paneIDs.contains(blockID) == true {
-                if paneHandles[blockID] == nil {
-                    attach(blockID)
-                } else if case .disconnected = paneStates[blockID],
-                          let handle = paneHandles[blockID],
-                          coordinator.reconnectsAutomatically(handle) {
-                    scheduleReconnect(blockID)
-                }
-            }
-        }
-        render()
-    }
-
     /// Closes the view. The panes keep running in Rex.
     func stop() {
         guard !isStopped else { return }
@@ -518,7 +460,6 @@ final class RexWindowPresentation: ObservableObject {
         channel.stop()
         reconnectTasks.values.forEach { $0.cancel() }
         reconnectTasks.removeAll()
-        suspendedReconnectPaneIDs.removeAll()
         let handles = Array(paneHandles.values)
         paneHandles.removeAll()
         paneStates.removeAll()
@@ -634,7 +575,6 @@ final class RexWindowPresentation: ObservableObject {
             reconnectTasks.values.forEach { $0.cancel() }
             reconnectTasks.removeAll()
             reconnectAttempts.removeAll()
-            suspendedReconnectPaneIDs.removeAll()
             for handle in leavingHandles {
                 coordinator.detach(handle.selection)
             }
@@ -658,7 +598,6 @@ final class RexWindowPresentation: ObservableObject {
                 reconnectTasks.values.forEach { $0.cancel() }
                 reconnectTasks.removeAll()
                 reconnectAttempts.removeAll()
-                suspendedReconnectPaneIDs.removeAll()
                 for handle in leavingHandles {
                     coordinator.detach(handle.selection)
                 }
@@ -697,7 +636,6 @@ final class RexWindowPresentation: ObservableObject {
             paneContents[blockID] = nil
             reconnectTasks.removeValue(forKey: blockID)?.cancel()
             reconnectAttempts[blockID] = nil
-            suspendedReconnectPaneIDs.remove(blockID)
         }
         for (_, handle) in removedEntries {
             coordinator.detach(handle.selection)
@@ -712,11 +650,6 @@ final class RexWindowPresentation: ObservableObject {
     }
 
     private func attach(_ blockID: String) {
-        if isReconnectSuspended {
-            paneStates[blockID] = .disconnected(reason: nil)
-            suspendedReconnectPaneIDs.insert(blockID)
-            return
-        }
         let handle = coordinator.attach(
             WorkspaceBackendTerminalSelection(
                 hostID: selection.hostID, kind: selection.kind, address: blockID
@@ -748,7 +681,7 @@ final class RexWindowPresentation: ObservableObject {
                     pane.overlayMessage = "Reconnecting…"
                 } else {
                     pane.overlayMessage = reason ?? "This pane is no longer attached."
-                    pane.offersReconnect = !isReconnectSuspended
+                    pane.offersReconnect = true
                 }
             }
             return pane
@@ -793,15 +726,10 @@ final class RexWindowPresentation: ObservableObject {
         switch state {
         case .connected:
             reconnectAttempts[blockID] = nil
-            suspendedReconnectPaneIDs.remove(blockID)
         case .disconnected:
             paneContents[blockID] = nil
             if coordinator.reconnectsAutomatically(handle) {
-                if isReconnectSuspended {
-                    suspendedReconnectPaneIDs.insert(blockID)
-                } else {
-                    scheduleReconnect(blockID)
-                }
+                scheduleReconnect(blockID)
             }
         default:
             break
@@ -811,10 +739,6 @@ final class RexWindowPresentation: ObservableObject {
 
     /// Attaches a pane again after a delay that grows with each attempt.
     private func scheduleReconnect(_ blockID: String) {
-        guard !isReconnectSuspended else {
-            suspendedReconnectPaneIDs.insert(blockID)
-            return
-        }
         let attempt = reconnectAttempts[blockID, default: 0]
         reconnectAttempts[blockID] = attempt + 1
         let waitForReconnect = waitForReconnect
@@ -830,7 +754,7 @@ final class RexWindowPresentation: ObservableObject {
     /// pane, so its program and screen are as it left them.
     func reconnectPane(_ blockID: String) {
         reconnectTasks.removeValue(forKey: blockID)?.cancel()
-        guard !isStopped, !isReconnectSuspended, tree?.paneIDs.contains(blockID) == true,
+        guard !isStopped, tree?.paneIDs.contains(blockID) == true,
               let old = paneHandles[blockID]
         else { return }
         paneHandles[blockID] = nil

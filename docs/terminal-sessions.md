@@ -240,13 +240,17 @@ macOS) so Ghosthub never starts a stopped Rex server.
     sends `session.new_window` directly on the open control channel.
   - **Rename Session…** sends `session.set_label` on the open channel when shown
     or falls back to one-shot `kwt rex rename --json <session-id> -- <label>`.
-  - **Kill Session…** (confirmed) runs `kwt rex kill --json <session-id>` under
-    a cross-window `RexSessionKillCoordinator` fence that keeps open views
-    visible while suppressing opens/reconnects. Exit `0` and exit `3` (already
-    gone) close views and remove the row in every window; definite failures lift
-    the fence; ambiguous outcomes (kwt exit `4`, SSH 255/drop, or timeout)
-    reconcile only against a fresh confirmed-route `status == "running"`
-    inventory.
+  - **Kill Session…** (confirmed) runs `kwt rex kill --json <session-id>` on
+    the confirmed host route. Exit `0` and exit `3` (already gone) close the
+    session's views and remove its row in every window. Any other result,
+    including kwt exit `4` (the connection dropped after the destroy was
+    sent), reports the error, leaves open views attached, and lists the host
+    again. Nothing is held back while a kill runs: Rex never reuses a session
+    ID and refuses to attach to a missing session, so an open or reconnect
+    that races the kill can only fail. Ghosthub remembers the session IDs Rex
+    confirmed killing (exit `0`), so a listing read before the kill cannot put
+    the row back. Exit `3` is not remembered, because another server would
+    also answer "no such session".
 - **Detach, reconnect, and verification:** ++cmd+w++ detaches while leaving
   windows and panes running. Ending the session in Rex closes Ghosthub's view.
   Control-channel drops retry with backoff on SSH (or wait for **Retry**
@@ -529,9 +533,10 @@ Working).
   OSC 7501 Program Status sequences (`id=kwt`) directly to the pane TTY (never
   nested in tmux and rejecting shared Codex app-server ancestors), and Ghosthub
   reads all records on every pane (both native OSC 7501 emitters and `id=kwt`).
-  Open Rex sessions receive live status updates over `kwt rex control --session`
-  with a monotonic post-handoff poll barrier so stale in-flight polls cannot
-  overwrite a live clear on disconnect.
+  Open Rex sessions receive live status updates over `kwt rex control --session`.
+  Closing the view lists the host again and drops any sweep read while the
+  view was open. A listing that an open or reconnect on the same host was
+  already reading can still show an older status until the next listing.
 - **Priority and acknowledgement:** Approval > Input > unseen Done > Working
   (Rex `blocked`/`permission|auth` -> Approval, other `blocked` -> Input,
   `done|error` -> Done, `working` -> Working). For tmux, Done clears only after
