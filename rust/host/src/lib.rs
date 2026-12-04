@@ -20,6 +20,7 @@ mod local;
 mod remote;
 mod rename;
 pub mod rex;
+mod saved_sessions;
 mod split;
 mod ssh;
 pub mod update;
@@ -42,6 +43,9 @@ pub use local::{
 pub use remote::{
     RemoteKwtTarget, RemoteSessionInventory, RemoteTmuxConfig, RemoteTmuxError, RemoteTmuxHost,
     RemoteTmuxServer, RemoteTmuxSnapshot, SshExecutable,
+};
+pub use saved_sessions::{
+    SavedTmuxSession, SavedTmuxSocket, TmuxRestoreEntry, TmuxRestorePane, TmuxRestoreReport,
 };
 pub use split::PaneSplitDirection;
 pub use ssh::{

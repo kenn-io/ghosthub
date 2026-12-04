@@ -24,6 +24,16 @@ Windows packages ship.
   agent badges in the sidebar and native window tabs, reading both native OSC
   7501 Program Status reports and kwt agent hooks and ranking Rex sessions
   alongside tmux in **Needs Attention** sort.
+- **T3 Code threads (macOS, experimental):** Watch multiple T3 Code threads
+  side by side across your Mac and SSH hosts in separate Ghosthub windows. Open
+  the cross-host T3 Thread Finder from the **T3** sidebar button, with
+  `Cmd-Shift-T`, or from the Command Palette to search active, recent, and
+  settled threads by title or message text, open a thread in the current window
+  (`Return`) or a new window (`Cmd-Return`), pin watched threads in the sidebar
+  until removed (`×`, context menu, or `Cmd-Shift-Delete`), and configure
+  embedded T3 appearance (color scheme, chat width, font sizes, diff layout,
+  and word wrap) in **Settings → Appearance → T3 Code**. See
+  [T3 Code](t3-code.md).
 - The sidebar marks a project or directory whose `.kwt.toml` kwt ignored
   because you haven't trusted it yet. Click the shield to copy the
   `kwt config trust` command to run on that host.
@@ -715,6 +725,13 @@ from source; not yet packaged as public releases).
 
 ### Added
 
+- Restore tmux sessions kwt saved before a host restarted, on this machine and
+  over SSH. Saved sessions appear as dimmed **saved** or **interrupted** rows
+  in the sidebar. Click one to restore and open it, or restore every saved
+  session on a host from its **+** menu or the Command Palette. **Restore and
+  Continue** tells agents that were mid-turn to pick up where they stopped, and
+  **Continue interrupted agents after a restart** in **Settings → Agents** does
+  that for every restore. A session you kill on purpose is not offered again.
 - Split panes right (`Ctrl+Shift+D`) or down (`Ctrl+Shift+E`) in active tmux,
   Herdr TUI, and Rex sessions in the Rust app—locally, in WSL, and over
   SSH—from the keyboard or Command Palette, with customizable bindings in

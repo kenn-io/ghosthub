@@ -459,3 +459,36 @@ hostname = "studio.example"
     );
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn agents_continue_interrupted_preference_round_trips_and_defaults_false() {
+    let root = temporary_root("agents-preferences");
+    let roots = roots_at(&root);
+
+    let mut config = ApplicationConfig::load(&roots).unwrap();
+    assert!(!config.agents().continue_interrupted_agents);
+
+    config
+        .replace_agents(
+            &roots,
+            config::AgentPreferences {
+                continue_interrupted_agents: true,
+            },
+        )
+        .unwrap();
+    let loaded = ApplicationConfig::load(&roots).unwrap();
+    assert!(loaded.agents().continue_interrupted_agents);
+
+    config
+        .replace_agents(
+            &roots,
+            config::AgentPreferences {
+                continue_interrupted_agents: false,
+            },
+        )
+        .unwrap();
+    let cleared = ApplicationConfig::load(&roots).unwrap();
+    assert!(!cleared.agents().continue_interrupted_agents);
+
+    fs::remove_dir_all(root).unwrap();
+}

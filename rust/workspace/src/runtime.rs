@@ -57,6 +57,7 @@ pub(crate) struct Runtime {
     pub(crate) host: Mutex<Option<Published<HostContext>>>,
     pub(crate) remote_hosts: Mutex<HashMap<String, RemoteEntry>>,
     pub(crate) rex_connections: crate::rex::Connections,
+    pub(crate) saved_tmux_restores: Arc<crate::saved_sessions::SavedTmuxRestoreCoordinator>,
     pub(crate) remote_runner: SharedCommandRunner,
     pub(crate) remote_controller: Option<KwtSshExecutable>,
     pub(crate) ssh_executable: Option<SshExecutable>,
@@ -447,6 +448,12 @@ pub(crate) fn set_remote_host_state(
     host.connection = connection;
     if let Some(sessions) = sessions {
         host.sessions = sessions;
+    }
+    if matches!(
+        connection,
+        HostConnectionState::Disconnected | HostConnectionState::Unavailable
+    ) {
+        host.saved_tmux_sessions.clear();
     }
     host.diagnostic = diagnostic;
     runtime.revision.fetch_add(1, Ordering::Release);

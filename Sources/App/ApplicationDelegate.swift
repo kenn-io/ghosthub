@@ -167,6 +167,7 @@ final class ApplicationDelegate: NSObject,
 
     var shutdownForTermination: @MainActor @Sendable () async -> Void = {
         await WindowRegistry.shared.shutdownAll()
+        await T3CodeHostEndpointManager.shared.shutdownAll()
         try? await KwtSSHConnectionLanes.shared.releaseAll()
     }
 

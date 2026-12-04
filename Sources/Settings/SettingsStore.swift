@@ -50,6 +50,15 @@ public final class SettingsStore: ObservableObject {
         static let sidebarRowHeight = "ghosthub.settings.sidebar.rowHeight"
         static let sshHosts = "ghosthub.settings.hosts.ssh"
         static let exeAccounts = "ghosthub.settings.hosts.exeAccounts"
+        static let t3ColorScheme = "ghosthub.settings.t3Appearance.colorScheme"
+        static let t3UsesCustomLayoutAndTypography =
+            "ghosthub.settings.t3Appearance.usesCustomLayoutAndTypography"
+        static let t3ChatWidth = "ghosthub.settings.t3Appearance.chatWidth"
+        static let t3InterfaceFontSize = "ghosthub.settings.t3Appearance.interfaceFontSize"
+        static let t3CodeFontSize = "ghosthub.settings.t3Appearance.codeFontSize"
+        static let t3DiffLayout = "ghosthub.settings.t3Appearance.diffLayout"
+        static let t3DiffColorScheme = "ghosthub.settings.t3Appearance.diffColorScheme"
+        static let t3WordWrap = "ghosthub.settings.t3Appearance.wordWrap"
     }
 
     public static let shared = SettingsStore(
@@ -105,6 +114,7 @@ public final class SettingsStore: ObservableObject {
         set
     ) var terminalAppearancePreferences: TerminalAppearancePreferences
     @Published public private(set) var terminalPreferences: TerminalPreferences
+    @Published public private(set) var t3AppearancePreferences: T3AppearancePreferences
     @Published public private(set) var sessionPreviewMode: SessionPreviewMode
     @Published public private(set) var sidebarPreferences: SidebarPreferences
     @Published public private(set) var worktreePreferences: WorktreePreferences
@@ -162,6 +172,9 @@ public final class SettingsStore: ObservableObject {
         let loadedTerminal = Self.loadTerminalPreferences(
             using: configPipeline
         )
+        let loadedT3Appearance = Self.loadT3AppearancePreferences(
+            using: userDefaults
+        )
         let loadedSessionPreviewMode = Self.loadSessionPreviewMode(
             using: userDefaults
         )
@@ -196,6 +209,7 @@ public final class SettingsStore: ObservableObject {
         notificationConfiguration = loadedNotifications
         terminalAppearancePreferences = loadedTerminalAppearance
         terminalPreferences = loadedTerminal
+        t3AppearancePreferences = loadedT3Appearance
         sessionPreviewMode = loadedSessionPreviewMode
         sidebarPreferences = loadedSidebar
         worktreePreferences = loadedWorktrees
@@ -237,6 +251,9 @@ public final class SettingsStore: ObservableObject {
             )
         terminalPreferences = Self.loadTerminalPreferences(
             using: configPipeline
+        )
+        t3AppearancePreferences = Self.loadT3AppearancePreferences(
+            using: userDefaults
         )
         sessionPreviewMode = Self.loadSessionPreviewMode(
             using: userDefaults
@@ -355,6 +372,61 @@ public final class SettingsStore: ObservableObject {
         userDefaults.set(
             preferences.rowHeight.rawValue,
             forKey: DefaultsKey.sidebarRowHeight
+        )
+    }
+
+    public func setT3AppearancePreferences(
+        _ preferences: T3AppearancePreferences
+    ) {
+        let normalized = T3AppearancePreferences(
+            colorScheme: preferences.colorScheme,
+            usesCustomLayoutAndTypography: preferences.usesCustomLayoutAndTypography,
+            chatWidth: preferences.chatWidth,
+            interfaceFontSize: preferences.interfaceFontSize,
+            codeFontSize: preferences.codeFontSize,
+            diffLayout: preferences.diffLayout,
+            diffColorScheme: preferences.diffColorScheme,
+            wordWrap: preferences.wordWrap
+        )
+        t3AppearancePreferences = normalized
+        userDefaults.set(
+            normalized.colorScheme.rawValue,
+            forKey: DefaultsKey.t3ColorScheme
+        )
+        userDefaults.set(
+            normalized.usesCustomLayoutAndTypography,
+            forKey: DefaultsKey.t3UsesCustomLayoutAndTypography
+        )
+        userDefaults.set(
+            normalized.chatWidth.rawValue,
+            forKey: DefaultsKey.t3ChatWidth
+        )
+        userDefaults.set(
+            normalized.interfaceFontSize,
+            forKey: DefaultsKey.t3InterfaceFontSize
+        )
+        userDefaults.set(
+            normalized.codeFontSize,
+            forKey: DefaultsKey.t3CodeFontSize
+        )
+        userDefaults.set(
+            normalized.diffLayout.rawValue,
+            forKey: DefaultsKey.t3DiffLayout
+        )
+        userDefaults.set(
+            normalized.diffColorScheme.rawValue,
+            forKey: DefaultsKey.t3DiffColorScheme
+        )
+        userDefaults.set(
+            normalized.wordWrap,
+            forKey: DefaultsKey.t3WordWrap
+        )
+    }
+
+    public var resolvedT3AppearancePayload: T3ResolvedAppearancePayload {
+        T3DesktopClientSettingsReader.resolvedPayload(
+            preferences: t3AppearancePreferences,
+            interfaceAppearance: interfaceAppearance
         )
     }
 
@@ -817,6 +889,42 @@ public final class SettingsStore: ObservableObject {
         )
         .flatMap(AppearancePreference.init(rawValue:))
         ?? .system
+    }
+
+    private static func loadT3AppearancePreferences(
+        using userDefaults: UserDefaults
+    ) -> T3AppearancePreferences {
+        let defaults = T3AppearancePreferences()
+        return T3AppearancePreferences(
+            colorScheme: userDefaults.string(
+                forKey: DefaultsKey.t3ColorScheme
+            ).flatMap(T3AppearanceColorScheme.init(rawValue:))
+                ?? defaults.colorScheme,
+            usesCustomLayoutAndTypography: userDefaults.object(
+                forKey: DefaultsKey.t3UsesCustomLayoutAndTypography
+            ) as? Bool ?? defaults.usesCustomLayoutAndTypography,
+            chatWidth: userDefaults.string(
+                forKey: DefaultsKey.t3ChatWidth
+            ).flatMap(T3ChatWidth.init(rawValue:))
+                ?? defaults.chatWidth,
+            interfaceFontSize: userDefaults.object(
+                forKey: DefaultsKey.t3InterfaceFontSize
+            ) as? Int ?? defaults.interfaceFontSize,
+            codeFontSize: userDefaults.object(
+                forKey: DefaultsKey.t3CodeFontSize
+            ) as? Int ?? defaults.codeFontSize,
+            diffLayout: userDefaults.string(
+                forKey: DefaultsKey.t3DiffLayout
+            ).flatMap(T3DiffLayout.init(rawValue:))
+                ?? defaults.diffLayout,
+            diffColorScheme: userDefaults.string(
+                forKey: DefaultsKey.t3DiffColorScheme
+            ).flatMap(T3DiffColorScheme.init(rawValue:))
+                ?? defaults.diffColorScheme,
+            wordWrap: userDefaults.object(
+                forKey: DefaultsKey.t3WordWrap
+            ) as? Bool ?? defaults.wordWrap
+        )
     }
 
     private static func loadSidebarPreferences(

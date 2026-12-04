@@ -25,6 +25,7 @@ public struct SessionTitlebarPresentation: Equatable, Sendable {
         activeHerdrSession: WorkspaceHerdrSessionSelection?,
         activeZellijSession: WorkspaceZellijSessionSelection? = nil,
         activeBackendTerminal: WorkspaceBackendTerminalSelection? = nil,
+        activeT3Thread: WorkspaceT3ThreadSelection? = nil,
         in snapshot: WorkspaceSnapshot
     ) -> SessionTitlebarPresentation? {
         let activeCount = [
@@ -32,9 +33,13 @@ public struct SessionTitlebarPresentation: Equatable, Sendable {
             activeHerdrSession != nil,
             activeZellijSession != nil,
             activeBackendTerminal != nil,
+            activeT3Thread != nil,
         ].filter { $0 }.count
         guard activeCount <= 1 else {
             return nil
+        }
+        if let activeT3Thread {
+            return resolve(activeT3Thread: activeT3Thread, in: snapshot)
         }
         if let activeBackendTerminal {
             return resolve(activeBackendTerminal: activeBackendTerminal, in: snapshot)
@@ -112,6 +117,21 @@ public struct SessionTitlebarPresentation: Equatable, Sendable {
                 .title ?? activeBackendTerminal.address,
             hostname: hostname(for: host),
             icon: activeBackendTerminal.kind == .rex ? .rexTerminal : .herdrTerminal
+        )
+    }
+
+    public static func resolve(
+        activeT3Thread: WorkspaceT3ThreadSelection?,
+        in snapshot: WorkspaceSnapshot
+    ) -> SessionTitlebarPresentation? {
+        guard let activeT3Thread,
+              let host = snapshot.host(id: activeT3Thread.hostID)
+        else { return nil }
+        return SessionTitlebarPresentation(
+            displayName: host.t3Threads.first { $0.matches(activeT3Thread) }?
+                .title ?? activeT3Thread.threadID,
+            hostname: hostname(for: host),
+            icon: .t3Thread
         )
     }
 

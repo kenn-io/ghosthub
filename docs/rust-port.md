@@ -28,6 +28,10 @@ rules live in [architecture.md](architecture.md) and
   bound to live session identity), Herdr (create, attach, restart, and
   confirmed stop/delete), Zellij (create, attach, and confirmed active kill),
   KWT projects/worktrees/PR imports, and remote Rex windows on Linux.
+- **Saved tmux sessions:** on the local host and connected SSH hosts, lists
+  the tmux sessions kwt saved from a server that has since stopped, restores
+  them (optionally continuing interrupted agents), and dismisses them. See
+  [Saved tmux session restore](#saved-tmux-session-restore).
 - **Herdr scope:** Herdr support in the Rust port currently covers the older
   Herdr TUI. The macOS app's `herdr-core` desktop-terminal integration remains
   separate parity work.
@@ -1369,12 +1373,32 @@ authority.
 
 ### Store and reconciliation
 
-- SQLite runs in WAL mode with a single writer task reading from a bounded
-  non-lossy `mpsc` queue. No database transaction or connection guard crosses
-  an `await` point, and UI submission never blocks on queue space or disk.
+- SQLite runs in WAL mode with one writer thread (`ghosthub-store`). No
+  database transaction or connection crosses an `await` point, and UI
+  submission never waits on queue space or disk.
 - High-frequency writes (geometry, selection, presentation history, last-viewed
-  timestamps) coalesce by stable key. Durable writes use async acknowledgement
-  off the GPUI thread, with a bounded flush on shutdown.
+  timestamps) coalesce by stable key in a bounded map; when it is full, the
+  oldest key is dropped. Durable writes wait off the GPUI thread for a slot in
+  a bounded queue and get an acknowledgement when their transaction commits.
+- Producers and the writer share one lock. The writer takes its next write,
+  and records it as in progress, in one step, so writes commit in submission
+  order across both kinds and shutdown can count what is unfinished.
+- An acknowledged write is committed to the write-ahead log with
+  `synchronous = NORMAL`, as on macOS. It survives an app crash; a power loss
+  can lose it until the next checkpoint.
+- `shutdown(timeout)` stops accepting writes, wakes producers waiting for a
+  slot, and flushes until the deadline. Its report lists every accepted write
+  not known to be committed: failed in the database, still queued or in
+  progress at the deadline, or lost with a writer that stopped early. A write
+  the writer had taken but not started is not started after the deadline. One
+  already inside its transaction may still commit after shutdown returns.
+- A failed write is not retried. A durable write's handle carries the error,
+  and `metrics()` counts lost writes of both kinds.
+- Reads open a read-only connection and do disk I/O; they belong off the GPUI
+  thread.
+- Opening a database at the current schema version writes nothing, so several
+  processes can open it at once. An older pre-release version is reset. A
+  newer version is refused and left untouched.
 - Persisted history is display-only and may hold attach-only descriptors, never
   creation, repair, or kill authority.
 - The Reconciler consumes only published inventory generations from host read
@@ -1676,9 +1700,62 @@ concurrent host reads at two, coalesces pending reads per host, and keeps the
 local timer independent of remote latency.
 
 Completed-turn badges (which require tracking the tmux client's active session,
-including switches inside tmux), protected worktree servers, Herdr, Zellij, a
-dedicated Agents settings pane, Herdr desktop terminals, worktree diff/PR/check
-status, and hidden-worktree metadata remain separate parity work.
+including switches inside tmux), protected worktree servers, Herdr, Zellij,
+hook status in the Agents settings pane, Herdr desktop terminals, worktree
+diff/PR/check status, and hidden-worktree metadata remain separate parity work.
+
+#### Saved tmux session restore
+
+The Rust app runs the same four `kwt session` commands as the macOS app; the
+command table and kwt's rules are in
+[Saved session restore](terminal-sessions.md#saved-session-restore).
+
+- **Listing:** `kwt session snapshot --json` runs through the pinned helper
+  about once a minute, on manual refresh of the local host, when an SSH host
+  connects, and after every restore, dismiss, and kill. It does not depend on
+  the project inventory succeeding. A request that arrives while a listing
+  runs discards that listing and lists again, so a row just dismissed or
+  restored cannot come back from an older answer. A host that disconnects
+  drops its list. Removing or reconnecting an SSH host cancels its listing,
+  which may be installing the kwt helper, so the old connection is released.
+- **Rows:** a saved session shows as a dimmed **saved** or **interrupted** row
+  below the running sessions. The sidebar offers only sessions from the
+  default tmux server, the newest per name, and skips worktree and directory
+  sessions, names a live session already uses, and names hidden by a worktree
+  pattern. With a configured `socket-directory`, on the local host or an SSH
+  host, only `<directory>/tmux-<uid>/default` counts: kwt also lists default
+  servers it saved elsewhere and would restore them where this host cannot
+  attach. Sibling navigation skips
+  saved rows, and dragging running rows leaves a saved row's manual position
+  alone.
+- **Restore:** clicking a row, **Restore Session**, the host **+** menu, or
+  the Command Palette runs `kwt session restore --json`. The row reads
+  **restoring…** while kwt works, and until a listing made after the restore
+  replaces it, so a second click cannot ask kwt to rebuild a session that is
+  already back. Two requests for the same saved session share one kwt run. Restoring one session opens it once the session list
+  shows it, unless the person has since asked to restore another session,
+  opened something else, or selected another host. The host-wide commands
+  restore the saved rows the sidebar shows that are not already restoring.
+  Sessions that did not come back cleanly, and pane notes, are reported in
+  kwt's wording; a non-zero exit that leaves a requested session out of kwt's
+  report is an error.
+- **Continue:** `[agents] continue-interrupted-agents` (**Settings → Agents**)
+  adds `--continue` to every restore. With it off, **Restore and Continue** on
+  an interrupted row passes it once. A continue request that joins a restore
+  already running without `--continue` does not restore again; its notice says
+  the agents were not continued.
+- **Dismiss:** **Dismiss Saved Session…** asks for confirmation, then runs
+  `kwt session dismiss`. A dismiss and a restore never act on the same saved
+  session at once: whichever starts first holds it.
+- **Kill:** a confirmed Kill Session hides that session's saved copy at once
+  and runs `kwt session forget` in the background, even if the window that
+  killed it closes first. If `forget` fails, the copy stays hidden until
+  Ghosthub quits. Kills of protected pull-request sessions
+  on SSH hosts skip this.
+
+Not yet ported: a window whose tmux session ended does not look for a saved
+copy and restore it on its own, as the macOS app does. Restore it from its
+saved row.
 
 #### Settings parity inventory
 
@@ -1690,7 +1767,7 @@ status, and hidden-worktree metadata remain separate parity work.
 | Terminal | Window-scoped font zoom, cursor shape, shell-controlled cursor permission, mouse hiding while typing, drag selection, explicit/automatic selection copying, remote clipboard writes, and atomic persistence |
 | Keyboard | Record, clear, and restore sidebar, session navigation, and font zoom shortcuts; validate conflicts; save immediately across windows; remaining actions follow their feature work |
 | Worktrees | Saved wildcard patterns hide tmux rows from the sidebar and sibling navigation; project worktrees and terminals stay available |
-| Agents | Live approval, input, and working badges; per-host hook status and explicit installation in Hosts; completion acknowledgement and the dedicated Agents pane remain unimplemented |
+| Agents | Live approval, input, and working badges; **Continue interrupted agents after a restart** in the Agents pane; per-host hook status and explicit installation in Hosts; completion acknowledgement and hook status in the Agents pane remain unimplemented |
 | Privacy | Anonymous usage-reporting preference not yet implemented |
 | Integrations | Not yet implemented |
 
@@ -1730,6 +1807,10 @@ hide-worktree-sessions = true
 hide-root-checkout = false
 session-order = [] # Saved by dragging rows in Manual mode.
 hidden-session-patterns = [] # Case-sensitive whole-name wildcards: * and ?.
+
+[agents]
+# Add --continue to every saved tmux session restore.
+continue-interrupted-agents = false
 
 [keyboard.shortcuts]
 # Overrides only; omitted actions keep their defaults. "none" disables one.

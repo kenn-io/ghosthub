@@ -82,6 +82,12 @@ impl Default for WslSettings {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct AgentPreferences {
+    pub continue_interrupted_agents: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ApplicationConfig {
     local: LocalSettings,
@@ -89,6 +95,7 @@ pub struct ApplicationConfig {
     terminal: TerminalAppearance,
     sidebar: SidebarPreferences,
     keyboard: KeyboardPreferences,
+    agents: AgentPreferences,
     ssh_hosts: Vec<SshHostSettings>,
 }
 
@@ -278,6 +285,27 @@ impl ApplicationConfig {
         &self.keyboard
     }
 
+    #[must_use]
+    pub const fn agents(&self) -> AgentPreferences {
+        self.agents
+    }
+
+    /// Save agent preferences without changing hosts or terminal settings.
+    ///
+    /// # Errors
+    /// Returns an error if configuration cannot be written.
+    pub fn replace_agents(
+        &mut self,
+        roots: &Roots,
+        agents: AgentPreferences,
+    ) -> Result<(), ConfigError> {
+        let mut candidate = self.clone();
+        candidate.agents = agents;
+        candidate.save(roots)?;
+        *self = candidate;
+        Ok(())
+    }
+
     /// Save keyboard shortcuts alongside the latest host and terminal settings.
     ///
     /// # Errors
@@ -422,6 +450,7 @@ struct ConfigFile {
     terminal: TerminalFile,
     sidebar: SidebarPreferences,
     keyboard: KeyboardPreferences,
+    agents: AgentPreferences,
     #[serde(rename = "ssh-host")]
     ssh_hosts: Vec<SshHostFile>,
 }
@@ -542,6 +571,7 @@ impl TryFrom<ConfigFile> for ApplicationConfig {
             terminal: TerminalAppearance::try_from(file.terminal)?,
             sidebar: file.sidebar,
             keyboard: file.keyboard,
+            agents: file.agents,
             ssh_hosts,
         })
     }
@@ -612,6 +642,7 @@ impl From<&ApplicationConfig> for ConfigFile {
         Self {
             sidebar: config.sidebar.clone(),
             keyboard: config.keyboard.clone(),
+            agents: config.agents,
             local: LocalFile {
                 tmux_binary: Some(config.local.tmux_binary.clone()),
                 socket_directory: config.local.socket_directory.clone(),

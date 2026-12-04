@@ -250,6 +250,9 @@ public struct SettingsView: View {
                 hostProbeErrorMessage = nil
                 remoteKwtInstallMessage = nil
             }
+            .onChange(of: draft.t3Appearance) { _, updated in
+                store.setT3AppearancePreferences(updated)
+            }
     }
 
     @ViewBuilder
@@ -884,6 +887,134 @@ public struct SettingsView: View {
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+            }
+
+            settingsSection("T3 Code") {
+                settingRow("Color scheme") {
+                    Picker("Color scheme", selection: $draft.t3Appearance.colorScheme) {
+                        ForEach(T3AppearanceColorScheme.allCases) { scheme in
+                            Text(scheme.title).tag(scheme)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 220)
+                }
+
+                Toggle(
+                    "Customize layout and typography",
+                    isOn: Binding(
+                        get: { draft.t3Appearance.usesCustomLayoutAndTypography },
+                        set: { enabled in
+                            if enabled, !draft.t3Appearance.usesCustomLayoutAndTypography {
+                                let defaults = T3AppearancePreferences()
+                                let isDefaultCustomValues =
+                                    draft.t3Appearance.chatWidth == defaults.chatWidth
+                                        && draft.t3Appearance.interfaceFontSize == defaults
+                                        .interfaceFontSize
+                                        && draft.t3Appearance.codeFontSize == defaults.codeFontSize
+                                        && draft.t3Appearance.diffLayout == defaults.diffLayout
+                                        && draft.t3Appearance.diffColorScheme == defaults
+                                        .diffColorScheme
+                                        && draft.t3Appearance.wordWrap == defaults.wordWrap
+                                if isDefaultCustomValues {
+                                    var seeded = T3DesktopClientSettingsReader.seededPreferences(
+                                        base: draft.t3Appearance
+                                    )
+                                    seeded.usesCustomLayoutAndTypography = true
+                                    draft.t3Appearance = seeded
+                                    return
+                                }
+                            }
+                            draft.t3Appearance.usesCustomLayoutAndTypography = enabled
+                        }
+                    )
+                )
+
+                if draft.t3Appearance.usesCustomLayoutAndTypography {
+                    settingRow("Chat width") {
+                        Picker("Chat width", selection: $draft.t3Appearance.chatWidth) {
+                            ForEach(T3ChatWidth.allCases) { width in
+                                Text(width.title).tag(width)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .frame(width: 240)
+                    }
+
+                    settingRow("Interface font size") {
+                        Picker(
+                            "Interface font size",
+                            selection: $draft.t3Appearance.interfaceFontSize
+                        ) {
+                            ForEach(
+                                Array(T3AppearancePreferences.interfaceFontSizeRange),
+                                id: \.self
+                            ) { size in
+                                Text("\(size) pt").tag(size)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 120)
+                    }
+
+                    settingRow("Code font size") {
+                        Picker(
+                            "Code font size",
+                            selection: $draft.t3Appearance.codeFontSize
+                        ) {
+                            ForEach(
+                                Array(T3AppearancePreferences.codeFontSizeRange),
+                                id: \.self
+                            ) { size in
+                                Text("\(size) pt").tag(size)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 120)
+                    }
+
+                    settingRow("Diff layout") {
+                        Picker("Diff layout", selection: $draft.t3Appearance.diffLayout) {
+                            ForEach(T3DiffLayout.allCases) { layout in
+                                Text(layout.title).tag(layout)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .frame(width: 200)
+                    }
+
+                    settingRow("Diff colors") {
+                        Picker("Diff colors", selection: $draft.t3Appearance.diffColorScheme) {
+                            ForEach(T3DiffColorScheme.allCases) { scheme in
+                                Text(scheme.title).tag(scheme)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .frame(width: 220)
+                    }
+
+                    Toggle(
+                        "Wrap long lines",
+                        isOn: $draft.t3Appearance.wordWrap
+                    )
+
+                    Text(
+                        "Applied across all local and remote T3 Code threads."
+                    )
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Text(
+                        "Uses ~/.t3/userdata/client-settings.json when present."
+                    )
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
             }
 
             settingsSection("Config Files") {

@@ -107,6 +107,22 @@ and stops if the session is no longer active. Ghosthub does not resurrect or
 delete exited Zellij sessions. To end an active session, choose **Kill
 Session…** and confirm.
 
+## T3 Code threads do not appear or go offline
+
+- **The **T3** button is missing:** Ghosthub hides the **T3** finder button
+  until at least one configured host has a running T3 Code server (a live PID
+  in `~/.t3/userdata/server-runtime.json`) or you have saved watched threads.
+  Start T3 Code locally or verify the remote server is running.
+- **Remote T3 threads do not appear:** Ghosthub connects directly to each
+  remote host over its own SSH connection rather than reading T3 Code Desktop's
+  encrypted host list. Add the machine in **Settings → Hosts**, confirm SSH
+  connects, and make sure `t3 serve` is running on that machine.
+- **Watched threads go **offline** when you quit T3 Code Desktop:** By default,
+  T3 Code Desktop launches remote SSH servers as `managed` and stops them when
+  quitting cleanly while online. Install T3 Code's background service
+  (`t3 service install`) on each host you want to keep running independently of
+  T3 Code Desktop and across reboots. See [T3 Code](t3-code.md).
+
 ## Reconnect needs attention
 
 Automatic reconnect pauses whenever SSH needs a password, challenge response, or

@@ -62,6 +62,7 @@ private enum WorkspaceSidebarDragItem: Equatable {
     case tmuxSession(hostID: UUID, name: String, socketName: String?)
     case herdrSession(hostID: UUID, name: String)
     case backendTerminal(hostID: UUID, kind: BackendTerminalKind, address: String)
+    case t3Thread(hostID: UUID, environmentID: String, threadID: String)
     case zellijSession(hostID: UUID, name: String)
 
     init?(rawValue: String) {
@@ -112,6 +113,21 @@ private enum WorkspaceSidebarDragItem: Equatable {
                 kind: kind == "rex" ? .rex : .herdrCore,
                 address: String(parts[2])
             )
+        case "t3":
+            guard parts.count == 3,
+                  let hostID = UUID(uuidString: String(parts[1]))
+            else { return nil }
+            let threadParts = parts[2].split(
+                separator: ":",
+                maxSplits: 1,
+                omittingEmptySubsequences: false
+            )
+            guard threadParts.count == 2 else { return nil }
+            self = .t3Thread(
+                hostID: hostID,
+                environmentID: String(threadParts[0]),
+                threadID: String(threadParts[1])
+            )
         case "zellij":
             guard parts.count == 3,
                   let hostID = UUID(uuidString: String(parts[1]))
@@ -139,6 +155,12 @@ private enum WorkspaceSidebarDragItem: Equatable {
             return WorkspaceSidebarModel.backendTerminalOrderID(
                 hostID: hostID, kind: kind, address: address
             )
+        case let .t3Thread(hostID, environmentID, threadID):
+            return WorkspaceSidebarModel.t3ThreadOrderID(
+                hostID: hostID,
+                environmentID: environmentID,
+                threadID: threadID
+            )
         case let .zellijSession(hostID, name):
             return "zellij:\(hostID.uuidString):\(name)"
         }
@@ -161,6 +183,12 @@ private enum WorkspaceSidebarDragItem: Equatable {
         case let .backendTerminal(hostID, kind, address):
             return WorkspaceSidebarModel.backendTerminalOrderID(
                 hostID: hostID, kind: kind, address: address
+            )
+        case let .t3Thread(hostID, environmentID, threadID):
+            return WorkspaceSidebarModel.t3ThreadOrderID(
+                hostID: hostID,
+                environmentID: environmentID,
+                threadID: threadID
             )
         case let .zellijSession(hostID, name):
             return WorkspaceSidebarModel.zellijSessionOrderID(
@@ -205,6 +233,7 @@ struct WorkspaceSidebarView: View {
     let activeTmuxSession: WorkspaceTmuxSessionSelection?
     let activeHerdrSession: WorkspaceHerdrSessionSelection?
     let activeBackendTerminal: WorkspaceBackendTerminalSelection?
+    let activeT3Thread: WorkspaceT3ThreadSelection?
     let activeZellijSession: WorkspaceZellijSessionSelection?
     let activeTmuxSessionIsConnected: Bool
     let connectedTmuxSessionIDs: Set<String>
@@ -221,6 +250,17 @@ struct WorkspaceSidebarView: View {
         (WorkspaceTmuxSessionSelection, WorkspaceSelection) -> Void
     let onOpenHerdrSession: (WorkspaceHerdrSessionSelection) -> Void
     let onOpenBackendTerminal: (WorkspaceBackendTerminalSelection) -> Void
+    let onOpenT3Thread: (WorkspaceT3ThreadSelection) -> Void
+    let onOpenT3ThreadWithSummary: (WorkspaceT3ThreadSelection, T3ThreadSummary) -> Void
+    let onOpenT3ThreadInNewWindow: (WorkspaceT3ThreadSelection, T3ThreadSummary?) -> Void
+    let onRemoveWatchedT3Thread: (WorkspaceT3ThreadSelection) -> Void
+    let isT3FinderAvailable: Bool
+    let t3FinderCatalogs: [T3ThreadFinderModel.HostCatalog]
+    let watchedT3Threads: [WatchedT3Thread]
+    let unwatchedT3AttentionCount: Int
+    let onSearchT3ThreadsOnServers: T3ThreadFinderPopover.ServerSearchHandler?
+    @Binding private var isT3ThreadFinderPresented: Bool
+    @State private var hoveredT3ThreadRowID: WorkspaceNavigationTarget?
     let onOpenZellijSession: (WorkspaceZellijSessionSelection) -> Void
     let pendingHerdrSessions: Set<WorkspaceHerdrSessionSelection>
     let onRestartHerdrSession: (WorkspaceHerdrSessionSelection) -> Void
@@ -307,6 +347,7 @@ struct WorkspaceSidebarView: View {
         activeTmuxSession: WorkspaceTmuxSessionSelection? = nil,
         activeHerdrSession: WorkspaceHerdrSessionSelection? = nil,
         activeBackendTerminal: WorkspaceBackendTerminalSelection? = nil,
+        activeT3Thread: WorkspaceT3ThreadSelection? = nil,
         activeZellijSession: WorkspaceZellijSessionSelection? = nil,
         activeTmuxSessionIsConnected: Bool = false,
         connectedTmuxSessionIDs: Set<String> = [],
@@ -331,6 +372,26 @@ struct WorkspaceSidebarView: View {
         onOpenBackendTerminal: @escaping (
             WorkspaceBackendTerminalSelection
         ) -> Void = { _ in },
+        onOpenT3Thread: @escaping (
+            WorkspaceT3ThreadSelection
+        ) -> Void = { _ in },
+        onOpenT3ThreadWithSummary: @escaping (
+            WorkspaceT3ThreadSelection,
+            T3ThreadSummary
+        ) -> Void = { _, _ in },
+        onOpenT3ThreadInNewWindow: @escaping (
+            WorkspaceT3ThreadSelection,
+            T3ThreadSummary?
+        ) -> Void = { _, _ in },
+        onRemoveWatchedT3Thread: @escaping (
+            WorkspaceT3ThreadSelection
+        ) -> Void = { _ in },
+        isT3FinderAvailable: Bool = false,
+        t3FinderCatalogs: [T3ThreadFinderModel.HostCatalog] = [],
+        watchedT3Threads: [WatchedT3Thread] = [],
+        unwatchedT3AttentionCount: Int = 0,
+        onSearchT3ThreadsOnServers: T3ThreadFinderPopover.ServerSearchHandler? = nil,
+        isT3ThreadFinderPresented: Binding<Bool> = .constant(false),
         onOpenZellijSession: @escaping (
             WorkspaceZellijSessionSelection
         ) -> Void = { _ in },
@@ -426,6 +487,7 @@ struct WorkspaceSidebarView: View {
         self.activeTmuxSession = activeTmuxSession
         self.activeHerdrSession = activeHerdrSession
         self.activeBackendTerminal = activeBackendTerminal
+        self.activeT3Thread = activeT3Thread
         self.activeZellijSession = activeZellijSession
         self.activeTmuxSessionIsConnected = activeTmuxSessionIsConnected
         self.connectedTmuxSessionIDs = connectedTmuxSessionIDs
@@ -439,6 +501,16 @@ struct WorkspaceSidebarView: View {
         self.onOpenTmuxSession = onOpenTmuxSession
         self.onOpenHerdrSession = onOpenHerdrSession
         self.onOpenBackendTerminal = onOpenBackendTerminal
+        self.onOpenT3Thread = onOpenT3Thread
+        self.onOpenT3ThreadWithSummary = onOpenT3ThreadWithSummary
+        self.onOpenT3ThreadInNewWindow = onOpenT3ThreadInNewWindow
+        self.onRemoveWatchedT3Thread = onRemoveWatchedT3Thread
+        self.isT3FinderAvailable = isT3FinderAvailable
+        self.t3FinderCatalogs = t3FinderCatalogs
+        self.watchedT3Threads = watchedT3Threads
+        self.unwatchedT3AttentionCount = unwatchedT3AttentionCount
+        self.onSearchT3ThreadsOnServers = onSearchT3ThreadsOnServers
+        _isT3ThreadFinderPresented = isT3ThreadFinderPresented
         self.onOpenZellijSession = onOpenZellijSession
         self.pendingHerdrSessions = pendingHerdrSessions
         self.onRestartHerdrSession = onRestartHerdrSession
@@ -976,6 +1048,61 @@ struct WorkspaceSidebarView: View {
                 .accessibilityLabel("Show workspace inventory issue")
                 .accessibilityValue(inventoryWarning)
             }
+            if isT3FinderAvailable {
+                Button {
+                    isT3ThreadFinderPresented.toggle()
+                } label: {
+                    HStack(spacing: 3) {
+                        Text("T3")
+                            .font(.caption2.weight(.semibold))
+                        if unwatchedT3AttentionCount > 0 {
+                            Circle()
+                                .fill(Color.accentColor)
+                                .frame(width: 5, height: 5)
+                        }
+                    }
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3)
+                    .background(
+                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .fill(Color.primary.opacity(
+                                isT3ThreadFinderPresented ? 0.16 : 0.08
+                            ))
+                    )
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Find T3 Thread… (⌘⇧T)")
+                .accessibilityLabel("Find T3 Thread")
+                .popover(
+                    isPresented: $isT3ThreadFinderPresented,
+                    arrowEdge: .trailing
+                ) {
+                    T3ThreadFinderPopover(
+                        catalogs: t3FinderCatalogs,
+                        watched: watchedT3Threads,
+                        onOpen: { target, summary in
+                            selection.select(
+                                .t3Thread(
+                                    hostID: target.hostID,
+                                    environmentID: target.environmentID,
+                                    threadID: target.threadID
+                                ),
+                                in: snapshot,
+                                visibility: visibility
+                            )
+                            onOpenT3ThreadWithSummary(target, summary)
+                        },
+                        onOpenInNewWindow: { target, summary in
+                            onOpenT3ThreadInNewWindow(target, summary)
+                        },
+                        onSearchServers: onSearchT3ThreadsOnServers,
+                        onDismiss: {
+                            isT3ThreadFinderPresented = false
+                        }
+                    )
+                }
+            }
             SidebarOptionsMenu(
                 preferences: sidebarPreferences,
                 hidesWorktreeSessions: tmuxSessionVisibility.hideKwtManagedSessions,
@@ -1026,6 +1153,11 @@ struct WorkspaceSidebarView: View {
             case let .backendTerminal(hostID, kind, address): .backendTerminal(
                     hostID: hostID, kind: kind, address: address
                 )
+            case let .t3Thread(hostID, environmentID, threadID): .t3Thread(
+                    hostID: hostID,
+                    environmentID: environmentID,
+                    threadID: threadID
+                )
             case let .zellijSession(hostID, name): .zellijSession(hostID: hostID, name: name)
             default: nil
             }
@@ -1047,6 +1179,8 @@ struct WorkspaceSidebarView: View {
             .herdrSession(hostID: hostID, name: name)
         case let .backendTerminal(hostID, kind, address):
             .backendTerminal(hostID: hostID, kind: kind, address: address)
+        case let .t3Thread(hostID, environmentID, threadID):
+            .t3Thread(hostID: hostID, environmentID: environmentID, threadID: threadID)
         case let .zellijSession(hostID, name):
             .zellijSession(hostID: hostID, name: name)
         default:
@@ -1195,6 +1329,7 @@ struct WorkspaceSidebarView: View {
             activeTmuxSession: activeTmuxSession,
             activeHerdrSession: activeHerdrSession,
             activeBackendTerminal: activeBackendTerminal,
+            activeT3Thread: activeT3Thread,
             activeZellijSession: activeZellijSession
         )
         let isTmuxSessionWorking = tmuxSession.map {
@@ -1234,6 +1369,16 @@ struct WorkspaceSidebarView: View {
             rexSelection: rexSelection,
             herdrActions: herdrActions
         )
+        let t3ThreadSelection: WorkspaceT3ThreadSelection? = {
+            guard case let .t3Thread(hostID, environmentID, threadID) = row.target else {
+                return nil
+            }
+            return WorkspaceT3ThreadSelection(
+                hostID: hostID,
+                environmentID: environmentID,
+                threadID: threadID
+            )
+        }()
         let hasSessionActions = showsSessionMenu && !sessionActionGroups.isEmpty
         let isActionHovered = hasSessionActions
             && hoveredSessionActionControlRowID == row.id
@@ -1243,12 +1388,23 @@ struct WorkspaceSidebarView: View {
             isActionHovered: isActionHovered,
             isSelected: isSelected
         )
+        let showsT3RemoveButton = t3ThreadSelection != nil
+            && hoveredT3ThreadRowID == row.id
         return HStack(spacing: 0) {
             Button {
                 if case let .backendTerminal(hostID, kind, address) = row.target {
                     selection.select(row.target, in: snapshot, visibility: visibility)
                     onOpenBackendTerminal(WorkspaceBackendTerminalSelection(
                         hostID: hostID, kind: kind, address: address
+                    ))
+                    return
+                }
+                if case let .t3Thread(hostID, environmentID, threadID) = row.target {
+                    selection.select(row.target, in: snapshot, visibility: visibility)
+                    onOpenT3Thread(WorkspaceT3ThreadSelection(
+                        hostID: hostID,
+                        environmentID: environmentID,
+                        threadID: threadID
                     ))
                     return
                 }
@@ -1353,7 +1509,12 @@ struct WorkspaceSidebarView: View {
                             inactiveLabel: row.inactiveLabel,
                             isSelected: isSelected
                         )
-                        .padding(.trailing, actionPresentation.reservedWidth)
+                        .padding(
+                            .trailing,
+                            showsT3RemoveButton
+                                ? max(actionPresentation.reservedWidth, 24)
+                                : actionPresentation.reservedWidth
+                        )
                     } else {
                         if let status = row.worktreeStatus {
                             SidebarWorktreeRowContent(
@@ -1438,9 +1599,34 @@ struct WorkspaceSidebarView: View {
                     WorkspaceSessionActionPresentation.trailingInset
                         + reservedTrailingActionWidth
                 )
+            } else if let t3ThreadSelection, showsT3RemoveButton {
+                Button {
+                    onRemoveWatchedT3Thread(t3ThreadSelection)
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 22, height: 22)
+                        .background(
+                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                .fill(Color.primary.opacity(0.08))
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Remove from Sidebar")
+                .accessibilityLabel("Remove \(row.title) from Sidebar")
+                .padding(.trailing, 8 + reservedTrailingActionWidth)
             }
         }
         .onHover { isHovered in
+            if t3ThreadSelection != nil {
+                if isHovered {
+                    hoveredT3ThreadRowID = row.id
+                } else if hoveredT3ThreadRowID == row.id {
+                    hoveredT3ThreadRowID = nil
+                }
+            }
             guard hasSessionActions else { return }
             if isHovered {
                 sessionActionHoverDismissTask?.cancel()
@@ -1450,6 +1636,14 @@ struct WorkspaceSidebarView: View {
             }
         }
         .contextMenu {
+            if let t3ThreadSelection {
+                Button("Open in New Window") {
+                    onOpenT3ThreadInNewWindow(t3ThreadSelection, nil)
+                }
+                Button("Remove from Sidebar") {
+                    onRemoveWatchedT3Thread(t3ThreadSelection)
+                }
+            }
             if let renamableTmuxSession {
                 Button("Rename Session…") {
                     onRequestRenameTmuxSession(renamableTmuxSession)
@@ -1478,6 +1672,14 @@ struct WorkspaceSidebarView: View {
             }
         }
         .accessibilityActions {
+            if let t3ThreadSelection {
+                Button("Open in New Window") {
+                    onOpenT3ThreadInNewWindow(t3ThreadSelection, nil)
+                }
+                Button("Remove from Sidebar") {
+                    onRemoveWatchedT3Thread(t3ThreadSelection)
+                }
+            }
             if let renamableTmuxSession {
                 Button("Rename Session") {
                     onRequestRenameTmuxSession(renamableTmuxSession)
@@ -1623,6 +1825,7 @@ struct WorkspaceSidebarView: View {
         activeTmuxSession: WorkspaceTmuxSessionSelection?,
         activeHerdrSession: WorkspaceHerdrSessionSelection?,
         activeBackendTerminal: WorkspaceBackendTerminalSelection? = nil,
+        activeT3Thread: WorkspaceT3ThreadSelection? = nil,
         activeZellijSession: WorkspaceZellijSessionSelection? = nil
     ) -> Bool {
         if case let .herdrSession(hostID, name) = row.target {
@@ -1634,6 +1837,13 @@ struct WorkspaceSidebarView: View {
         if case let .backendTerminal(hostID, kind, address) = row.target {
             return activeBackendTerminal == WorkspaceBackendTerminalSelection(
                 hostID: hostID, kind: kind, address: address
+            )
+        }
+        if case let .t3Thread(hostID, environmentID, threadID) = row.target {
+            return activeT3Thread == WorkspaceT3ThreadSelection(
+                hostID: hostID,
+                environmentID: environmentID,
+                threadID: threadID
             )
         }
         if case let .tmuxSession(hostID, name, socketName) = row.target {
@@ -1664,6 +1874,7 @@ struct WorkspaceSidebarView: View {
         return activeTmuxSession == nil
             && activeHerdrSession == nil
             && activeBackendTerminal == nil
+            && activeT3Thread == nil
             && activeZellijSession == nil
             && selection.navigationTarget == row.target
     }
@@ -1805,7 +2016,7 @@ struct WorkspaceSidebarView: View {
                 id: directoryWorkspaceID
             ) else { return nil }
             return WorkspaceSidebarModel.tmuxSessionSelection(for: workspace)
-        case .host, .project, .herdrSession, .backendTerminal, .zellijSession:
+        case .host, .project, .herdrSession, .backendTerminal, .t3Thread, .zellijSession:
             return nil
         }
     }
@@ -1863,6 +2074,7 @@ struct WorkspaceSidebarView: View {
                     activeTmuxSession: activeTmuxSession,
                     activeHerdrSession: activeHerdrSession,
                     activeBackendTerminal: activeBackendTerminal,
+                    activeT3Thread: activeT3Thread,
                     activeZellijSession: activeZellijSession
                 ),
                 isFocused: focusedWorktreeActionID == worktreeID
@@ -2621,6 +2833,13 @@ struct WorkspaceSidebarView: View {
                     hostID: host.id,
                     kind: $0.kind,
                     address: $0.address
+                )
+            }
+            ids += host.t3Threads.map {
+                WorkspaceSidebarModel.t3ThreadOrderID(
+                    hostID: host.id,
+                    environmentID: $0.environmentID,
+                    threadID: $0.threadID
                 )
             }
             ids += host.zellijSessions.map {

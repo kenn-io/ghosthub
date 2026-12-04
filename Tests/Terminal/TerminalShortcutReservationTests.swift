@@ -18,7 +18,7 @@ struct TerminalShortcutReservationTests {
             ))
         }
         for (chars, keyCode): (String, UInt16) in [
-            ("n", 45), ("p", 35), ("w", 13),
+            ("n", 45), ("p", 35), ("t", 17), ("w", 13), ("\u{7F}", 51),
         ] {
             #expect(TerminalSurfaceView.isReservedApplicationShortcut(
                 flags: [.command, .shift],
@@ -45,7 +45,7 @@ struct TerminalShortcutReservationTests {
 
     @Test("unregistered Command chords are left to the terminal")
     func unregisteredCommandsAreNotReserved() {
-        for (chars, keyCode): (String, UInt16) in [("a", 0), ("t", 17)] {
+        for (chars, keyCode): (String, UInt16) in [("a", 0), ("k", 40)] {
             #expect(!TerminalSurfaceView.isReservedApplicationShortcut(
                 flags: [.command, .shift],
                 chars: chars,
@@ -53,12 +53,6 @@ struct TerminalShortcutReservationTests {
                 hasPaneCloseHandler: false
             ))
         }
-        #expect(!TerminalSurfaceView.isReservedApplicationShortcut(
-            flags: [.command, .shift],
-            chars: "\u{7F}",
-            keyCode: 51,
-            hasPaneCloseHandler: false
-        ))
         #expect(!TerminalSurfaceView.isReservedApplicationShortcut(
             flags: [.command, .option],
             chars: "n",

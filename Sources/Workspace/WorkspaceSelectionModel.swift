@@ -15,6 +15,9 @@ public enum WorkspaceNavigationTarget: Hashable, Sendable {
     /// One Herdr Core or Rex terminal. The backend owns its layout and
     /// lifetime; Ghosthub attaches only this terminal.
     case backendTerminal(hostID: UUID, kind: BackendTerminalKind, address: String)
+    /// A T3 Code thread opened in an embedded webview pointed at T3 Code's
+    /// direct thread route.
+    case t3Thread(hostID: UUID, environmentID: String, threadID: String)
     /// A running Zellij session discovered independently of tmux and projects.
     /// Zellij owns its tabs, panes, layout, history, and process lifetime.
     case zellijSession(hostID: UUID, name: String)
@@ -92,6 +95,7 @@ public extension WorkspaceSelection {
         case let .tmuxSession(hostID, _, _),
              let .herdrSession(hostID, _),
              let .backendTerminal(hostID, _, _),
+             let .t3Thread(hostID, _, _),
              let .zellijSession(hostID, _):
             guard snapshot.host(id: hostID) != nil else {
                 return

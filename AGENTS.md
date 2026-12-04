@@ -33,12 +33,15 @@ Ghosthub treats four workflows as first-class:
 - **Hosts, sessions, and scenes:** Every machine—local Mac, Linux/macOS SSH
   host, or experimental native Windows/psmux host—is a **Host**. Under each
   host, one unified labeled session list displays standalone tmux, Herdr TUI,
-  Herdr Core, Rex, and Zellij sessions, with a **Projects** group underneath for
-  kwt-managed repositories, worktrees, and registered directories. Each window
-  or native tab (`Scene`) holds at most one active interactive view; previously
-  opened tmux clients can stay retained and noninteractive for previews without
-  opening a second client, and a host-scoped **Console Panel** stays independent
-  of the active worktree.
+  Herdr Core, Rex, Zellij, and (on macOS) watched T3 Code thread sessions, with
+  a **Projects** group underneath for kwt-managed repositories, worktrees, and
+  registered directories. On macOS, Ghosthub discovers local and SSH-forwarded
+  T3 Code servers for the compact **T3** Thread Finder (`Cmd-Shift-T`) and
+  renders explicitly watched threads (`StateHome/t3-watchlist.json`) in isolated
+  per-host `WKWebView` panes. Each window or native tab (`Scene`) holds at most
+  one active interactive view; previously opened tmux clients can stay retained
+  and noninteractive for previews without opening a second client, and a
+  host-scoped **Console Panel** stays independent of the active worktree.
 - **Why backends stay in charge:** tmux, Herdr, Zellij, and Rex own their own
   windows, tabs, panes, layouts, scrollback, key bindings, and process
   lifetimes. Ghosthub owns discovery, local/SSH client attachment, keepalives,
@@ -77,7 +80,7 @@ owning guide before editing a specialized subsystem:
 | When touching... | Read first |
 | --- | --- |
 | Product model, windows, sidebar, state ownership, full source layout | [Architecture](docs/architecture.md), [Source layout](docs/architecture.md#source-layout) |
-| Terminal ownership, tmux/Herdr/Zellij/Rex attachment, shell startup, reconnect | [Terminal sessions](docs/terminal-sessions.md), [Backend terminals](docs/terminal-sessions.md#backend-terminals) |
+| Terminal ownership, tmux/Herdr/Zellij/Rex attachment, T3 Code threads, shell startup, reconnect | [Terminal sessions](docs/terminal-sessions.md), [Backend terminals](docs/terminal-sessions.md#backend-terminals), [T3 Code threads](docs/terminal-sessions.md#t3-code-threads) |
 | Security boundaries, trust assumptions, PR workspace isolation | [Threat model](docs/threat-model.md) |
 | Windows/Linux Rust port, crate boundaries, license policy (`rust/deny.toml`) | [Windows and Linux Rust Port](docs/rust-port.md) |
 | Loopback web UI wire contract and security (Rust) | [Web UI](docs/web-ui.md) |

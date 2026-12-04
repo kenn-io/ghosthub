@@ -132,6 +132,13 @@ struct WorkspaceBackendTerminalDescriptor: Codable, Hashable, Sendable {
     var address: String
 }
 
+struct WorkspaceT3ThreadDescriptor: Codable, Hashable, Sendable {
+    var hostKey: String
+    var hostKind: HostKind? = nil
+    var environmentID: String
+    var threadID: String
+}
+
 enum WorkspaceWindowLaunchIntent: Hashable, Sendable {
     case openWorktree
 }
@@ -161,12 +168,13 @@ struct WorkspaceWindowState: Codable, Hashable, Sendable {
     var herdr: WorkspaceHerdrDescriptor? = nil
     var zellij: WorkspaceZellijDescriptor? = nil
     var backendTerminal: WorkspaceBackendTerminalDescriptor? = nil
+    var t3Thread: WorkspaceT3ThreadDescriptor? = nil
     var customTitle: String? = nil
     /// Captured immediately before an update, independently of native Resume.
     var frame: WorkspaceWindowFrame? = nil
 
     private enum CodingKeys: String, CodingKey {
-        case windowID, navigation, tmux, herdr, zellij, backendTerminal
+        case windowID, navigation, tmux, herdr, zellij, backendTerminal, t3Thread
         case customTitle, frame
     }
 
@@ -181,6 +189,7 @@ struct WorkspaceWindowState: Codable, Hashable, Sendable {
         activeHerdr: WorkspaceHerdrSessionSelection? = nil,
         activeZellij: WorkspaceZellijSessionSelection? = nil,
         activeBackendTerminal: WorkspaceBackendTerminalSelection? = nil,
+        activeT3Thread: WorkspaceT3ThreadSelection? = nil,
         snapshot: WorkspaceSnapshot
     ) -> Self {
         let host = snapshot.host(id: selection.selectedHostID)
@@ -225,6 +234,7 @@ struct WorkspaceWindowState: Codable, Hashable, Sendable {
             activeHerdr != nil,
             activeZellij != nil,
             activeBackendTerminal != nil,
+            activeT3Thread != nil,
         ].filter { $0 }.count > 1
         let tmux = activeTmux.flatMap { active -> WorkspaceTmuxDescriptor? in
             guard !hasContradictoryPresentations else { return nil }
@@ -331,13 +341,34 @@ struct WorkspaceWindowState: Codable, Hashable, Sendable {
                 address: active.address
             )
         }
+        let t3Thread = activeT3Thread.flatMap {
+            active -> WorkspaceT3ThreadDescriptor? in
+            guard !hasContradictoryPresentations,
+                  let activeHost = snapshot.host(id: active.hostID),
+                  let navigation,
+                  activeHost.id == host?.id,
+                  activeHost.configKey == navigation.hostKey,
+                  selection.selectedProjectID == nil,
+                  selection.selectedWorktreeID == nil,
+                  selection.selectedDirectoryWorkspaceID == nil,
+                  !active.environmentID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  !active.threadID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            else { return nil }
+            return WorkspaceT3ThreadDescriptor(
+                hostKey: activeHost.configKey,
+                hostKind: activeHost.kind,
+                environmentID: active.environmentID,
+                threadID: active.threadID
+            )
+        }
         return Self(
             windowID: windowID,
             navigation: navigation,
             tmux: tmux,
             herdr: herdr,
             zellij: zellij,
-            backendTerminal: backendTerminal
+            backendTerminal: backendTerminal,
+            t3Thread: t3Thread
         )
     }
 
@@ -478,6 +509,7 @@ enum WorkspaceRestoredPresentation: Equatable, Sendable {
     case herdr(WorkspaceHerdrSessionSelection)
     case zellij(WorkspaceZellijSessionSelection)
     case backendTerminal(WorkspaceBackendTerminalSelection)
+    case t3Thread(WorkspaceT3ThreadSelection)
 }
 
 enum WorkspaceRestorationResolution: Equatable, Sendable {
@@ -501,6 +533,7 @@ enum WorkspaceWindowRestorationResolver {
         herdrFreshHostIDs: Set<UUID> = [],
         zellijFreshHostIDs: Set<UUID> = [],
         backendTerminalFreshHostIDs: Set<UUID> = [],
+        t3ThreadFreshHostIDs: Set<UUID> = [],
         pendingHerdrSessions: Set<WorkspaceHerdrSessionSelection> = []
     ) -> WorkspaceRestorationResolution {
         guard let navigation = state.navigation,
@@ -522,6 +555,7 @@ enum WorkspaceWindowRestorationResolver {
             state.herdr != nil,
             state.zellij != nil,
             state.backendTerminal != nil,
+            state.t3Thread != nil,
         ].filter { $0 }.count
         guard presentationCount <= 1 else {
             return .invalid
@@ -587,8 +621,20 @@ enum WorkspaceWindowRestorationResolver {
             else { return .invalid }
         }
 
-        guard let host = snapshot.hosts.first(where: {
-            $0.configKey == navigation.hostKey
+        if let thread = state.t3Thread {
+            guard isNonblank(thread.hostKey),
+                  isNonblank(thread.environmentID),
+                  isNonblank(thread.threadID),
+                  thread.hostKey == navigation.hostKey,
+                  navigation.projectKey == nil,
+                  navigation.worktreeGeneration == nil,
+                  navigation.directoryWorkspacePath == nil
+            else { return .invalid }
+        }
+
+        guard let host = snapshot.hosts.first(where: { candidate in
+            candidate.configKey == navigation.hostKey
+                && (state.t3Thread?.hostKind == nil || candidate.kind == state.t3Thread?.hostKind)
         }) else {
             return .pending(selection: nil)
         }
@@ -694,6 +740,21 @@ enum WorkspaceWindowRestorationResolver {
             return .ready(
                 selection: selection,
                 presentation: .backendTerminal(terminalSelection)
+            )
+        }
+
+        if let thread = state.t3Thread {
+            let threadSelection = WorkspaceT3ThreadSelection(
+                hostID: host.id,
+                environmentID: thread.environmentID,
+                threadID: thread.threadID
+            )
+            guard t3ThreadFreshHostIDs.contains(host.id),
+                  host.t3Threads.contains(where: { $0.matches(threadSelection) })
+            else { return .pending(selection: selection) }
+            return .ready(
+                selection: selection,
+                presentation: .t3Thread(threadSelection)
             )
         }
 
@@ -826,6 +887,9 @@ extension WorkspaceWindowState {
         zellij = try container.decodeIfPresent(WorkspaceZellijDescriptor.self, forKey: .zellij)
         backendTerminal = try container.decodeIfPresent(
             WorkspaceBackendTerminalDescriptor.self, forKey: .backendTerminal
+        )
+        t3Thread = try container.decodeIfPresent(
+            WorkspaceT3ThreadDescriptor.self, forKey: .t3Thread
         )
         customTitle = try container.decodeIfPresent(String.self, forKey: .customTitle)
         frame = try container.decodeIfPresent(WorkspaceWindowFrame.self, forKey: .frame)

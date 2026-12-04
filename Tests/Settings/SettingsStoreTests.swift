@@ -1011,4 +1011,135 @@ final class SettingsStoreTests {
         )
     }
 
+    @Test
+    func testT3AppearancePersistsAndClampsFontSizes() {
+        let store = makeSUT()
+        store.setT3AppearancePreferences(
+            T3AppearancePreferences(
+                colorScheme: .dark,
+                usesCustomLayoutAndTypography: true,
+                chatWidth: .full,
+                interfaceFontSize: 99,
+                codeFontSize: 2,
+                diffLayout: .split,
+                diffColorScheme: .blueOrange,
+                wordWrap: false
+            )
+        )
+
+        let reloaded = makeSUT().t3AppearancePreferences
+        #expect(reloaded.colorScheme == .dark)
+        #expect(reloaded.usesCustomLayoutAndTypography)
+        #expect(reloaded.chatWidth == .full)
+        #expect(reloaded.interfaceFontSize == 20)
+        #expect(reloaded.codeFontSize == 10)
+        #expect(reloaded.diffLayout == .split)
+        #expect(reloaded.diffColorScheme == .blueOrange)
+        #expect(!reloaded.wordWrap)
+    }
+
+    @Test
+    func testT3DesktopReaderFiltersAllowlistedAppearanceKeysAndAppliesOverrides() throws {
+        let desktopSettings = tempRoot.appendingPathComponent("client-settings.json")
+        let rawJSON = """
+        {
+          "chatWidth": "full",
+          "fontSizeInterface": 15,
+          "fontSizeCode": 25,
+          "fontSizePrompt": 1e19,
+          "fontFamilySans": "Inter",
+          "appearanceContrast": 110,
+          "diffLayout": "split",
+          "diffColorScheme": "invalid-scheme",
+          "wordWrap": false,
+          "browserProfiles": ["secret-profile"],
+          "favorites": ["private-model"],
+          "voiceMicrophone": "Studio Mic"
+        }
+        """
+        try rawJSON.write(to: desktopSettings, atomically: true, encoding: .utf8)
+
+        let inherited = T3DesktopClientSettingsReader.resolvedPayload(
+            preferences: T3AppearancePreferences(
+                colorScheme: .matchGhosthub,
+                usesCustomLayoutAndTypography: false
+            ),
+            interfaceAppearance: .dark,
+            desktopSettingsFile: desktopSettings
+        )
+        #expect(inherited.appearanceMode == "dark")
+        let inheritedObject = try #require(
+            try JSONSerialization.jsonObject(
+                with: Data(inherited.clientSettingsPatchJSON.utf8)
+            ) as? [String: Any]
+        )
+        #expect(inheritedObject["chatWidth"] as? String == "full")
+        #expect(inheritedObject["fontSizeInterface"] as? Int == 15)
+        #expect(inheritedObject["fontSizeCode"] as? Int == 18)
+        #expect(inheritedObject["fontSizePrompt"] == nil)
+        #expect(inheritedObject["fontFamilySans"] as? String == "Inter")
+        #expect(inheritedObject["appearanceContrast"] as? Int == 110)
+        #expect(inheritedObject["diffLayout"] as? String == "split")
+        #expect(inheritedObject["diffColorScheme"] as? String == "red-green")
+        #expect(inheritedObject["wordWrap"] as? Bool == false)
+        #expect(inheritedObject["browserProfiles"] == nil)
+        #expect(inheritedObject["favorites"] == nil)
+        #expect(inheritedObject["voiceMicrophone"] == nil)
+
+        // Custom overrides replace the 6 Ghosthub-managed keys while keeping extra
+        // allowlisted desktop typography keys such as fontFamilySans.
+        let custom = T3DesktopClientSettingsReader.resolvedPayload(
+            preferences: T3AppearancePreferences(
+                colorScheme: .light,
+                usesCustomLayoutAndTypography: true,
+                chatWidth: .wide,
+                interfaceFontSize: 17,
+                codeFontSize: 12,
+                diffLayout: .stacked,
+                diffColorScheme: .blueOrange,
+                wordWrap: true
+            ),
+            interfaceAppearance: .dark,
+            desktopSettingsFile: desktopSettings
+        )
+        #expect(custom.appearanceMode == "light")
+        let customObject = try #require(
+            try JSONSerialization.jsonObject(
+                with: Data(custom.clientSettingsPatchJSON.utf8)
+            ) as? [String: Any]
+        )
+        #expect(customObject["chatWidth"] as? String == "wide")
+        #expect(customObject["fontSizeInterface"] as? Int == 17)
+        #expect(customObject["fontSizeCode"] as? Int == 12)
+        #expect(customObject["diffLayout"] as? String == "stacked")
+        #expect(customObject["diffColorScheme"] as? String == "blue-orange")
+        #expect(customObject["wordWrap"] as? Bool == true)
+        #expect(customObject["fontFamilySans"] as? String == "Inter")
+
+        // Without a desktop settings file, disabling custom overrides reverts the
+        // managed keys back to T3's documented defaults.
+        let missingFile = tempRoot.appendingPathComponent("missing-client-settings.json")
+        let reverted = T3DesktopClientSettingsReader.resolvedPayload(
+            preferences: T3AppearancePreferences(
+                colorScheme: .matchGhosthub,
+                usesCustomLayoutAndTypography: false,
+                chatWidth: .full
+            ),
+            interfaceAppearance: .system,
+            desktopSettingsFile: missingFile
+        )
+        #expect(reverted.appearanceMode == "system")
+        let revertedObject = try #require(
+            try JSONSerialization.jsonObject(
+                with: Data(reverted.clientSettingsPatchJSON.utf8)
+            ) as? [String: Any]
+        )
+        #expect(revertedObject["chatWidth"] as? String == "comfortable")
+        #expect(revertedObject["fontSizeInterface"] as? Int == 16)
+        #expect(revertedObject["fontSizeCode"] as? Int == 13)
+        #expect(revertedObject["diffLayout"] as? String == "stacked")
+        #expect(revertedObject["diffColorScheme"] as? String == "red-green")
+        #expect(revertedObject["wordWrap"] as? Bool == true)
+    }
+
 }
