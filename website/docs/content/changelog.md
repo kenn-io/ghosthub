@@ -703,6 +703,13 @@ from source; not yet packaged as public releases).
 
 ### Added
 
+- Restore tmux sessions kwt saved before a host restarted, on this machine and
+  over SSH. Saved sessions appear as dimmed **saved** or **interrupted** rows
+  in the sidebar. Click one to restore and open it, or restore every saved
+  session on a host from its **+** menu or the Command Palette. **Restore and
+  Continue** tells agents that were mid-turn to pick up where they stopped, and
+  **Continue interrupted agents after a restart** in **Settings → Agents** does
+  that for every restore. A session you kill on purpose is not offered again.
 - Split panes right (`Ctrl+Shift+D`) or down (`Ctrl+Shift+E`) in active tmux,
   Herdr TUI, and Rex sessions in the Rust app—locally, in WSL, and over
   SSH—from the keyboard or Command Palette, with customizable bindings in

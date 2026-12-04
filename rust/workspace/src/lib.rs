@@ -9,8 +9,10 @@ use std::sync::{Arc, Mutex, RwLock, TryLockError, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
+pub use config::{
+    AgentPreferences, CursorStyle, KeyChord, KeyboardPreferences, ShortcutAction, TerminalTheme,
+};
 use config::{ApplicationConfig, Roots, SshHostSettings, TerminalAppearance};
-pub use config::{CursorStyle, KeyChord, KeyboardPreferences, ShortcutAction, TerminalTheme};
 use host::{
     AdmissionAttacher, AttachTerm, CancellationToken, CommandRunner, HerdrInventory, HostError,
     HostSnapshot, KwtInventory, KwtPullRequestImportRequest, KwtSshExecutable, LiveSessionTarget,
@@ -18,7 +20,10 @@ use host::{
     RemoteTmuxHost, RemoteTmuxSnapshot, SshExecutable, SshLeasePrompt, SshPromptKind, SshTarget,
     StdCommandRunner, WslExecutable, ZellijInventory,
 };
-pub use host::{AgentHookAction, AgentHookStatus, KwtTmuxAttachMode, PaneSplitDirection};
+pub use host::{
+    AgentHookAction, AgentHookStatus, KwtTmuxAttachMode, PaneSplitDirection, SavedTmuxSession,
+    SavedTmuxSocket, TmuxRestoreEntry, TmuxRestorePane, TmuxRestoreReport,
+};
 pub use input::{KeyEvent, KeyInput, Modifiers, MouseAction, MouseButton, MouseInput, NamedKey};
 use model::DiagnosticKind;
 use session::HerdrLaunchTarget;
@@ -42,6 +47,7 @@ mod remote_attention;
 mod remote_herdr;
 mod remote_kwt;
 mod rex;
+mod saved_sessions;
 pub use host::rex::Direction as RexDirection;
 pub use rex::{RexDivider, RexPaneSnapshot, RexRect, RexWindowSnapshot};
 mod remote_recovery;
@@ -612,6 +618,7 @@ pub struct HostItem {
     rex_windows: Vec<host::rex::Window>,
     rex_helper: Option<String>,
     rex_diagnostic: Option<HostDiagnostic>,
+    saved_tmux_sessions: Vec<host::SavedTmuxSession>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -918,6 +925,7 @@ impl HostItem {
             rex_windows: Vec::new(),
             rex_helper: None,
             rex_diagnostic: None,
+            saved_tmux_sessions: Vec::new(),
         }
     }
 
@@ -956,6 +964,7 @@ impl HostItem {
             rex_windows: Vec::new(),
             rex_helper: None,
             rex_diagnostic: None,
+            saved_tmux_sessions: Vec::new(),
         }
     }
 
@@ -994,6 +1003,12 @@ impl HostItem {
     #[must_use]
     pub fn with_zellij_diagnostic(mut self, diagnostic: HostDiagnostic) -> Self {
         self.zellij_diagnostic = Some(diagnostic);
+        self
+    }
+
+    #[must_use]
+    pub fn with_saved_tmux_sessions(mut self, sessions: Vec<host::SavedTmuxSession>) -> Self {
+        self.saved_tmux_sessions = sessions;
         self
     }
 
@@ -1118,6 +1133,30 @@ impl HostItem {
     #[must_use]
     pub fn rex_diagnostic(&self) -> Option<&HostDiagnostic> {
         self.rex_diagnostic.as_ref()
+    }
+
+    /// Raw saved tmux sessions returned by `kwt session snapshot --json`.
+    #[must_use]
+    pub fn saved_tmux_sessions(&self) -> &[host::SavedTmuxSession] {
+        &self.saved_tmux_sessions
+    }
+
+    /// Restorable standalone saved tmux sessions on the default server (the
+    /// newest per name, excluding worktrees, `name_taken`, and live names).
+    #[must_use]
+    pub fn restorable_saved_tmux_sessions(&self) -> Vec<host::SavedTmuxSession> {
+        saved_sessions::project_restorable(self, &self.saved_tmux_sessions, None)
+    }
+
+    /// Menu title for restoring all restorable saved tmux sessions on this host.
+    #[must_use]
+    pub fn restore_saved_tmux_sessions_title(&self) -> String {
+        let count = self.restorable_saved_tmux_sessions().len();
+        if count == 1 {
+            "Restore Saved tmux Session".to_owned()
+        } else {
+            format!("Restore {count} Saved tmux Sessions")
+        }
     }
 
     #[must_use]
@@ -1528,6 +1567,12 @@ impl Drop for KwtWorktreeOpening {
 }
 
 pub enum WorkspaceEvent {
+    /// kwt rebuilt the one saved tmux session this scene asked for. The view
+    /// opens it unless the person navigated after `navigation_generation`.
+    SavedTmuxSessionRestored {
+        selection: SessionSelection,
+        navigation_generation: u64,
+    },
     AgentHooksFinished {
         host_id: String,
         operation_id: u64,
@@ -4303,6 +4348,9 @@ impl Workspace {
                     host: Mutex::new(None),
                     remote_hosts: Mutex::new(HashMap::new()),
                     rex_connections: rex::Connections::default(),
+                    saved_tmux_restores: Arc::new(
+                        saved_sessions::SavedTmuxRestoreCoordinator::new(),
+                    ),
                     remote_runner: Arc::new(StdCommandRunner),
                     remote_controller: None,
                     ssh_executable: None,
@@ -4502,6 +4550,7 @@ impl Workspace {
                 host: Mutex::new(None),
                 remote_hosts: Mutex::new(HashMap::new()),
                 rex_connections: rex::Connections::default(),
+                saved_tmux_restores: Arc::new(saved_sessions::SavedTmuxRestoreCoordinator::new()),
                 remote_runner: Arc::new(StdCommandRunner),
                 remote_controller: None,
                 ssh_executable: None,
@@ -4566,6 +4615,9 @@ impl Workspace {
                     host: Mutex::new(None),
                     remote_hosts: Mutex::new(HashMap::new()),
                     rex_connections: rex::Connections::default(),
+                    saved_tmux_restores: Arc::new(
+                        saved_sessions::SavedTmuxRestoreCoordinator::new(),
+                    ),
                     remote_runner: Arc::new(StdCommandRunner),
                     remote_controller: None,
                     ssh_executable: None,
@@ -8165,6 +8217,32 @@ impl Workspace {
         invalidate_pending_kill(&self.scene);
     }
 
+    /// Kill a local tmux session and keep its saved copy from being offered
+    /// for restore: fenced during the kill, forgotten by kwt after it.
+    fn kill_local_tmux(&self, host_id: &str, host: &RuntimeHost, target: &host::LiveSessionTarget) {
+        let session_name = target.name().to_owned();
+        let socket_name = target.socket_name().map(str::to_owned);
+        let restores = &self.scene.runtime.saved_tmux_restores;
+        restores.fence_kill(host_id, &session_name, socket_name.as_deref());
+        saved_sessions::hide_fenced_entries(&self.scene, host_id);
+        match host.kill_live_session(target, &CancellationToken::new()) {
+            Ok(()) => {
+                self.finish_session_kill(target);
+                saved_sessions::spawn_forget_local(
+                    &self.scene,
+                    host_id.to_owned(),
+                    host.clone(),
+                    target,
+                );
+            }
+            Err(error) => {
+                restores.lift_kill_fence(host_id, &session_name, socket_name.as_deref());
+                saved_sessions::refresh_local(&self.scene);
+                self.push_operation_error(error.to_string());
+            }
+        }
+    }
+
     /// Execute the identity-guarded kill approved by the user.
     ///
     /// # Errors
@@ -8233,10 +8311,7 @@ impl Workspace {
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 match &pending.target {
                     KillTarget::Tmux { host, target } => {
-                        match host.kill_live_session(target, &CancellationToken::new()) {
-                            Ok(()) => workspace.finish_session_kill(target),
-                            Err(error) => workspace.push_operation_error(error.to_string()),
-                        }
+                        workspace.kill_local_tmux(pending.selection.host_id(), host, target);
                     }
                     KillTarget::RemoteTmux(request) => {
                         if let Err(error) = workspace.kill_remote_tmux(request) {
@@ -8496,7 +8571,18 @@ impl Workspace {
                 &request.snapshot,
             )?;
         }
-        let result = if request.selection.tmux_attach_mode() == Some(KwtTmuxAttachMode::Protected) {
+        let is_protected =
+            request.selection.tmux_attach_mode() == Some(KwtTmuxAttachMode::Protected);
+        let socket_name = request.selection.tmux_socket_name().map(str::to_owned);
+        if !is_protected {
+            self.scene.runtime.saved_tmux_restores.fence_kill(
+                &request.host_id,
+                request.session.name(),
+                socket_name.as_deref(),
+            );
+            saved_sessions::hide_fenced_entries(&self.scene, &request.host_id);
+        }
+        let result = if is_protected {
             request.host.kill_protected_kwt_session(
                 &request.snapshot,
                 request
@@ -8514,8 +8600,21 @@ impl Workspace {
                 &CancellationToken::new(),
             )
         };
-        result.map_err(|error| WorkspaceError::new(error.to_string()))?;
+        if let Err(error) = result {
+            if !is_protected {
+                self.scene.runtime.saved_tmux_restores.lift_kill_fence(
+                    &request.host_id,
+                    request.session.name(),
+                    socket_name.as_deref(),
+                );
+                saved_sessions::refresh_remote(&self.scene, &request.host_id);
+            }
+            return Err(WorkspaceError::new(error.to_string()));
+        }
         self.finish_remote_tmux_kill(request);
+        if !is_protected {
+            saved_sessions::spawn_forget_remote(&self.scene, request);
+        }
         self.refresh_after_remote_tmux_kill(request, |host, snapshot, cancellation| {
             host.refresh(snapshot.lease(), cancellation)
         })

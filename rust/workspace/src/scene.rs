@@ -685,6 +685,7 @@ pub(crate) fn publish_remote_connection(
     drop(publication);
     crate::remote_kwt::start(scene, host_id);
     crate::rex::refresh(scene, host_id);
+    crate::saved_sessions::refresh_remote(scene, host_id);
     if let Some((host, snapshot, target)) = pending_reconciliation {
         reconcile_remote_constructive_after_connection(
             scene, host_id, generation, &host, snapshot, &target,
@@ -2327,6 +2328,7 @@ pub(crate) fn schedule_kwt_refresh(scene: &Arc<Scene>) -> std::io::Result<()> {
                     .collect();
                 for id in ids {
                     crate::rex::refresh(&scene, &id);
+                    crate::saved_sessions::refresh_remote(&scene, &id);
                 }
             }
             if let Err(error) = schedule_kwt_refresh(&scene) {
@@ -4301,6 +4303,7 @@ fn cancel_dropped_event(scene: &Scene, event: WorkspaceEvent) {
         | WorkspaceEvent::KwtBranchesLoaded { .. }
         | WorkspaceEvent::KwtPullRequestsLoaded { .. }
         | WorkspaceEvent::KwtWorktreeCreated { .. }
+        | WorkspaceEvent::SavedTmuxSessionRestored { .. }
         | WorkspaceEvent::RemoteSessionInterrupted(_)
         | WorkspaceEvent::Error(_) => {}
         // Dialog-settling events travel the lossless lane and are never
@@ -4437,6 +4440,7 @@ pub(crate) fn start_kwt_refresh(scene: &Arc<Scene>, supersede: bool) -> bool {
                         &task_runtime,
                         &inventory,
                     );
+                    crate::saved_sessions::refresh_local(&task_scene);
                 }
                 Ok(None) => {
                     publish_kwt_unavailable(&task_scene, generation, &task_endpoint, &task_runtime);

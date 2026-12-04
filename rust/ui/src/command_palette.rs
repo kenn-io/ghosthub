@@ -6,6 +6,18 @@ enum Action {
     Connect(String),
     Session(SessionSelection),
     RestartHerdr(SessionSelection),
+    RestoreSavedTmux {
+        host_id: String,
+        entry_ids: Vec<String>,
+        continuing: bool,
+    },
+    DismissSavedTmux {
+        host_id: String,
+        host_name: String,
+        entry_id: String,
+        session_name: String,
+    },
+    SetContinueInterruptedAgents(bool),
     Worktree(WorktreeOpenTarget),
     Settings(SettingsPane),
     CheckForUpdates,
@@ -32,6 +44,9 @@ fn entries(
     let mut rows = Vec::new();
     for host in hosts {
         for session in sidebar::sessions(host, active, retained, preferences) {
+            if session.saved_tmux().is_some() {
+                continue;
+            }
             if session.can_open() {
                 rows.push(Entry {
                     title: if session.stopped() {
@@ -155,6 +170,79 @@ fn entries(
     rows
 }
 
+fn append_saved_session_entries(
+    rows: &mut Vec<Entry>,
+    hosts: &[HostItem],
+    preferences: &workspace::SidebarPreferences,
+    continue_interrupted_agents: bool,
+) {
+    for host in hosts {
+        let restorable: Vec<_> = host
+            .restorable_saved_tmux_sessions()
+            .into_iter()
+            .filter(|entry| !entry.is_restoring && !preferences.hides_tmux_session(&entry.session))
+            .collect();
+        if restorable.is_empty() {
+            continue;
+        }
+        rows.push(Entry {
+            title: host.restore_saved_tmux_sessions_title(),
+            subtitle: format!("{} · {}", host.name(), host.endpoint()),
+            action: Action::RestoreSavedTmux {
+                host_id: host.id().into(),
+                entry_ids: restorable.iter().map(|entry| entry.id.clone()).collect(),
+                continuing: false,
+            },
+        });
+        for entry in restorable {
+            rows.push(Entry {
+                title: format!("Restore saved tmux session: {}", entry.session),
+                subtitle: format!("{} · tmux · {}", host.name(), host.endpoint()),
+                action: Action::RestoreSavedTmux {
+                    host_id: host.id().into(),
+                    entry_ids: vec![entry.id.clone()],
+                    continuing: false,
+                },
+            });
+            if entry.has_interrupted_agents() && !continue_interrupted_agents {
+                rows.push(Entry {
+                    title: format!("Restore and continue: {}", entry.session),
+                    subtitle: format!("{} · tmux · continue interrupted agents", host.name()),
+                    action: Action::RestoreSavedTmux {
+                        host_id: host.id().into(),
+                        entry_ids: vec![entry.id.clone()],
+                        continuing: true,
+                    },
+                });
+            }
+            rows.push(Entry {
+                title: format!("Dismiss saved tmux session: {}", entry.session),
+                subtitle: format!("Stop offering it for restore on {}.", host.name()),
+                action: Action::DismissSavedTmux {
+                    host_id: host.id().into(),
+                    host_name: host.name().into(),
+                    entry_id: entry.id,
+                    session_name: entry.session,
+                },
+            });
+        }
+    }
+    rows.push(Entry {
+        title: if continue_interrupted_agents {
+            "Stop Continuing Interrupted Agents After a Restart".into()
+        } else {
+            "Continue Interrupted Agents After a Restart".into()
+        },
+        subtitle: if continue_interrupted_agents {
+            "Restored agents that were mid-turn wait for your next prompt.".into()
+        } else {
+            "Restored agents that were mid-turn get a prompt to check their work and continue."
+                .into()
+        },
+        action: Action::SetContinueInterruptedAgents(!continue_interrupted_agents),
+    });
+}
+
 fn append_terminal_split_entries(
     rows: &mut Vec<Entry>,
     kind: workspace::SessionKind,
@@ -259,12 +347,23 @@ impl RootView {
             .active_selection()
             .cloned()
             .or_else(|| active_session_selection(snapshot.content()));
+        let preferences = self.workspace.configured_sidebar();
+        let continue_interrupted_agents = self
+            .workspace
+            .configured_agents()
+            .continue_interrupted_agents;
         let mut rows = entries(
             snapshot.hosts(),
             active.as_ref(),
             snapshot.retained_selections(),
-            &self.workspace.configured_sidebar(),
+            &preferences,
             self.sidebar_visible,
+        );
+        append_saved_session_entries(
+            &mut rows,
+            snapshot.hosts(),
+            &preferences,
+            continue_interrupted_agents,
         );
         if let Some(rex) = snapshot.rex_window() {
             if rex.error.is_none()
@@ -301,6 +400,7 @@ impl RootView {
             || self.settings_dialog.is_some()
             || self.renaming_session.is_some()
             || !self.ssh_prompts.is_empty()
+            || self.saved_tmux_dismiss.is_some()
             || terminal_presentation_id(self.workspace.snapshot().content())
                 .and_then(|id| self.workspace.pending_paste_id(id))
                 .is_some()
@@ -334,6 +434,31 @@ impl RootView {
         match action {
             Action::Session(selection) => self.select_session(selection, window, cx),
             Action::RestartHerdr(selection) => self.restart_herdr_session(selection, window, cx),
+            Action::RestoreSavedTmux {
+                host_id,
+                entry_ids,
+                continuing,
+            } => {
+                self.restore_saved_tmux_sessions(host_id, entry_ids.clone(), *continuing, cx);
+            }
+            Action::DismissSavedTmux {
+                host_id,
+                host_name,
+                entry_id,
+                session_name,
+            } => {
+                self.request_dismiss_saved_tmux(
+                    host_id.clone(),
+                    host_name.clone(),
+                    entry_id.clone(),
+                    session_name.clone(),
+                    window,
+                    cx,
+                );
+            }
+            Action::SetContinueInterruptedAgents(enabled) => {
+                self.set_continue_interrupted_agents(*enabled, cx);
+            }
             Action::Worktree(target) => self.select_worktree(target, window, cx),
             Action::Host(id) => {
                 self.diagnostic = self
@@ -948,5 +1073,106 @@ mod tests {
         let mut zellij_rows = Vec::new();
         append_terminal_split_entries(&mut zellij_rows, workspace::SessionKind::Zellij, "dev");
         assert!(zellij_rows.is_empty());
+    }
+
+    #[test]
+    fn saved_tmux_palette_entries_cover_restore_continue_dismiss_and_agent_toggle() {
+        let host = HostItem::ssh(
+            "ssh:studio",
+            "Studio",
+            "studio.example",
+            HostConnectionState::Ready,
+            Vec::new(),
+            None,
+        )
+        .with_saved_tmux_sessions(vec![
+            workspace::SavedTmuxSession {
+                id: "entry-int".into(),
+                socket: workspace::SavedTmuxSocket {
+                    path: "/tmp/tmux-1000/default".into(),
+                    name: Some("default".into()),
+                },
+                session: "work".into(),
+                windows: 2,
+                panes: 3,
+                agents: vec!["codex".into()],
+                interrupted: vec!["codex".into()],
+                name_taken: false,
+                worktree: false,
+                saved_at: 1_776_333_600,
+                is_restoring: false,
+            },
+            workspace::SavedTmuxSession {
+                id: "entry-busy".into(),
+                socket: workspace::SavedTmuxSocket {
+                    path: "/tmp/tmux-1000/default".into(),
+                    name: Some("default".into()),
+                },
+                session: "busy".into(),
+                windows: 1,
+                panes: 1,
+                agents: Vec::new(),
+                interrupted: Vec::new(),
+                name_taken: false,
+                worktree: false,
+                saved_at: 1_776_333_660,
+                is_restoring: true,
+            },
+        ]);
+        let prefs = workspace::SidebarPreferences::default();
+        let mut rows = Vec::new();
+        append_saved_session_entries(&mut rows, std::slice::from_ref(&host), &prefs, false);
+        assert!(rows.iter().any(|row| {
+            matches!(
+                &row.action,
+                Action::RestoreSavedTmux {
+                    host_id,
+                    entry_ids,
+                    continuing: false
+                } if host_id == "ssh:studio" && entry_ids == &["entry-int"]
+            )
+        }));
+        assert!(rows.iter().any(|row| {
+            matches!(
+                &row.action,
+                Action::RestoreSavedTmux {
+                    host_id,
+                    entry_ids,
+                    continuing: true
+                } if host_id == "ssh:studio" && entry_ids == &["entry-int"]
+            )
+        }));
+        assert!(rows.iter().any(|row| {
+            matches!(
+                &row.action,
+                Action::DismissSavedTmux {
+                    host_id,
+                    entry_id,
+                    ..
+                } if host_id == "ssh:studio" && entry_id == "entry-int"
+            )
+        }));
+        assert!(!rows.iter().any(|row| row.title.contains("busy")));
+        assert!(
+            rows.iter()
+                .any(|row| { row.action == Action::SetContinueInterruptedAgents(true) })
+        );
+
+        let mut continuing_rows = Vec::new();
+        append_saved_session_entries(&mut continuing_rows, &[host], &prefs, true);
+        assert!(!continuing_rows.iter().any(|row| {
+            matches!(
+                row.action,
+                Action::RestoreSavedTmux {
+                    continuing: true,
+                    ..
+                }
+            )
+        }));
+        assert!(
+            continuing_rows
+                .iter()
+                .any(|row| { row.action == Action::SetContinueInterruptedAgents(false) })
+        );
     }
 }

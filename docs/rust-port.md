@@ -28,6 +28,10 @@ rules live in [architecture.md](architecture.md) and
   bound to live session identity), Herdr (create, attach, restart, and
   confirmed stop/delete), Zellij (create, attach, and confirmed active kill),
   KWT projects/worktrees/PR imports, and remote Rex windows on Linux.
+- **Saved tmux sessions:** on the local host and connected SSH hosts, lists
+  the tmux sessions kwt saved from a server that has since stopped, restores
+  them (optionally continuing interrupted agents), and dismisses them. See
+  [Saved tmux session restore](#saved-tmux-session-restore).
 - **Herdr scope:** Herdr support in the Rust port currently covers the older
   Herdr TUI. The macOS app's `herdr-core` desktop-terminal integration remains
   separate parity work.
@@ -1676,9 +1680,46 @@ concurrent host reads at two, coalesces pending reads per host, and keeps the
 local timer independent of remote latency.
 
 Completed-turn badges (which require tracking the tmux client's active session,
-including switches inside tmux), protected worktree servers, Herdr, Zellij, a
-dedicated Agents settings pane, Herdr desktop terminals, worktree diff/PR/check
-status, and hidden-worktree metadata remain separate parity work.
+including switches inside tmux), protected worktree servers, Herdr, Zellij,
+hook status in the Agents settings pane, Herdr desktop terminals, worktree
+diff/PR/check status, and hidden-worktree metadata remain separate parity work.
+
+#### Saved tmux session restore
+
+The Rust app runs the same four `kwt session` commands as the macOS app; the
+command table and kwt's rules are in
+[Saved session restore](terminal-sessions.md#saved-session-restore).
+
+- **Listing:** `kwt session snapshot --json` runs through the pinned helper
+  about once a minute, on manual refresh of the local host, when an SSH host
+  connects, and after every restore, dismiss, and kill. A host that
+  disconnects drops its list.
+- **Rows:** a saved session shows as a dimmed **saved** or **interrupted** row
+  below the running sessions. The sidebar offers only sessions from the
+  default tmux server, the newest per name, and skips worktree and directory
+  sessions, names a live session already uses, and names hidden by a worktree
+  pattern. Sibling navigation and manual reordering skip saved rows.
+- **Restore:** clicking a row, **Restore Session**, the host **+** menu, or
+  the Command Palette runs `kwt session restore --json`. The row reads
+  **restoring…** while kwt works. Two requests for the same saved session
+  share one kwt run. Restoring one session opens it afterward unless the
+  person has navigated elsewhere. Sessions that did not come back cleanly, and
+  pane notes, are reported in kwt's wording.
+- **Continue:** `[agents] continue-interrupted-agents` (**Settings → Agents**)
+  adds `--continue` to every restore. With it off, **Restore and Continue** on
+  an interrupted row passes it once. A continue request that joins a restore
+  already running without `--continue` does not restore again; its notice says
+  the agents were not continued.
+- **Dismiss:** **Dismiss Saved Session…** asks for confirmation, then runs
+  `kwt session dismiss`.
+- **Kill:** a confirmed Kill Session hides that session's saved copy at once
+  and runs `kwt session forget` in the background. If `forget` fails, the copy
+  stays hidden until Ghosthub quits. Kills of protected pull-request sessions
+  on SSH hosts skip this.
+
+Not yet ported: a window whose tmux session ended does not look for a saved
+copy and restore it on its own, as the macOS app does. Restore it from its
+saved row.
 
 #### Settings parity inventory
 
@@ -1690,7 +1731,7 @@ status, and hidden-worktree metadata remain separate parity work.
 | Terminal | Window-scoped font zoom, cursor shape, shell-controlled cursor permission, mouse hiding while typing, drag selection, explicit/automatic selection copying, remote clipboard writes, and atomic persistence |
 | Keyboard | Record, clear, and restore sidebar, session navigation, and font zoom shortcuts; validate conflicts; save immediately across windows; remaining actions follow their feature work |
 | Worktrees | Saved wildcard patterns hide tmux rows from the sidebar and sibling navigation; project worktrees and terminals stay available |
-| Agents | Live approval, input, and working badges; per-host hook status and explicit installation in Hosts; completion acknowledgement and the dedicated Agents pane remain unimplemented |
+| Agents | Live approval, input, and working badges; **Continue interrupted agents after a restart** in the Agents pane; per-host hook status and explicit installation in Hosts; completion acknowledgement and hook status in the Agents pane remain unimplemented |
 | Privacy | Anonymous usage-reporting preference not yet implemented |
 | Integrations | Not yet implemented |
 
@@ -1730,6 +1771,10 @@ hide-worktree-sessions = true
 hide-root-checkout = false
 session-order = [] # Saved by dragging rows in Manual mode.
 hidden-session-patterns = [] # Case-sensitive whole-name wildcards: * and ?.
+
+[agents]
+# Add --continue to every saved tmux session restore.
+continue-interrupted-agents = false
 
 [keyboard.shortcuts]
 # Overrides only; omitted actions keep their defaults. "none" disables one.

@@ -988,6 +988,205 @@ impl<R: CommandRunner> LocalHost<R> {
             .map_err(|error| HostError::new(DiagnosticKind::MalformedOutput, error))
     }
 
+    /// Save the local host's tmux sessions and list restorable entries via the
+    /// pinned KWT helper (`kwt session snapshot --json`).
+    ///
+    /// # Errors
+    /// Returns a classified error if helper activation, command execution,
+    /// runtime validation, or JSON decoding fails.
+    pub fn discover_saved_tmux_sessions(
+        &self,
+        endpoint: &LocalEndpoint,
+        runtime: &LinuxRuntimeIdentity,
+        cancellation: &CancellationToken,
+    ) -> Result<Option<Vec<crate::SavedTmuxSession>>, HostError> {
+        let Some(bundle) = self.config.kwt_bundle() else {
+            return Ok(None);
+        };
+        self.require_runtime(endpoint, runtime, cancellation)?;
+        let helper = self.ensure_kwt_helper(endpoint, runtime, bundle, cancellation)?;
+        let output = self.run_scrubbed_with_timeout(
+            endpoint,
+            &[&helper, "session", "snapshot", "--json"],
+            cancellation,
+            Duration::from_mins(1),
+        )?;
+        if output.status != 0 {
+            return Err(classify_kwt_command_failure(
+                &output,
+                "list saved tmux sessions",
+            ));
+        }
+        self.require_runtime(endpoint, runtime, cancellation)?;
+        crate::saved_sessions::parse_saved_sessions(&output.stdout)
+            .map(Some)
+            .map_err(|error| {
+                HostError::new(
+                    DiagnosticKind::MalformedOutput,
+                    format!("KWT returned invalid saved tmux sessions: {error}"),
+                )
+            })
+    }
+
+    /// Restore one or more saved tmux sessions via `kwt session restore --json`.
+    /// kwt exits non-zero when an entry fails while still emitting the complete
+    /// JSON report on stdout.
+    ///
+    /// # Errors
+    /// Returns a classified error if entry IDs are invalid, the helper is
+    /// unavailable, execution fails without a valid report, or the runtime changed.
+    pub fn restore_saved_tmux_sessions(
+        &self,
+        endpoint: &LocalEndpoint,
+        runtime: &LinuxRuntimeIdentity,
+        ids: &[String],
+        continuing: bool,
+        cancellation: &CancellationToken,
+    ) -> Result<crate::TmuxRestoreReport, HostError> {
+        if ids.is_empty() {
+            return Ok(crate::TmuxRestoreReport::default());
+        }
+        for id in ids {
+            crate::saved_sessions::validate_saved_entry_id(id)
+                .map_err(|error| HostError::new(DiagnosticKind::MalformedOutput, error))?;
+        }
+        self.require_runtime(endpoint, runtime, cancellation)?;
+        let bundle = self.config.kwt_bundle().ok_or_else(|| {
+            HostError::new(
+                DiagnosticKind::ExecutableNotFound,
+                "This build does not include the KWT helper",
+            )
+        })?;
+        let helper = self.ensure_kwt_helper(endpoint, runtime, bundle, cancellation)?;
+        let mut command: Vec<&str> = Vec::with_capacity(ids.len() + 5);
+        command.push(&helper);
+        command.extend_from_slice(&["session", "restore", "--json"]);
+        if continuing {
+            command.push("--continue");
+        }
+        command.extend(ids.iter().map(String::as_str));
+        let output = self.run_scrubbed_with_timeout(
+            endpoint,
+            &command,
+            cancellation,
+            Duration::from_mins(1),
+        )?;
+        match crate::saved_sessions::parse_restore_report(&output.stdout) {
+            Ok(report) => Ok(report),
+            Err(parse_error) => {
+                if output.status != 0 {
+                    Err(classify_kwt_command_failure(
+                        &output,
+                        "restore saved tmux sessions",
+                    ))
+                } else {
+                    Err(HostError::new(
+                        DiagnosticKind::MalformedOutput,
+                        format!("KWT returned an invalid restore report: {parse_error}"),
+                    ))
+                }
+            }
+        }
+    }
+
+    /// Delete one or more saved tmux sessions without restoring them.
+    ///
+    /// # Errors
+    /// Returns a classified error if IDs are invalid, the helper is unavailable,
+    /// or `kwt session dismiss` fails.
+    pub fn dismiss_saved_tmux_sessions(
+        &self,
+        endpoint: &LocalEndpoint,
+        runtime: &LinuxRuntimeIdentity,
+        ids: &[String],
+        cancellation: &CancellationToken,
+    ) -> Result<(), HostError> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        for id in ids {
+            crate::saved_sessions::validate_saved_entry_id(id)
+                .map_err(|error| HostError::new(DiagnosticKind::MalformedOutput, error))?;
+        }
+        self.require_runtime(endpoint, runtime, cancellation)?;
+        let bundle = self.config.kwt_bundle().ok_or_else(|| {
+            HostError::new(
+                DiagnosticKind::ExecutableNotFound,
+                "This build does not include the KWT helper",
+            )
+        })?;
+        let helper = self.ensure_kwt_helper(endpoint, runtime, bundle, cancellation)?;
+        let mut command: Vec<&str> = Vec::with_capacity(ids.len() + 3);
+        command.push(&helper);
+        command.extend_from_slice(&["session", "dismiss"]);
+        command.extend(ids.iter().map(String::as_str));
+        let output = self.run_scrubbed_with_timeout(
+            endpoint,
+            &command,
+            cancellation,
+            Duration::from_mins(1),
+        )?;
+        if output.status == 0 {
+            Ok(())
+        } else {
+            Err(classify_kwt_command_failure(
+                &output,
+                "dismiss saved tmux session",
+            ))
+        }
+    }
+
+    /// Tell kwt to forget an intentionally killed tmux session so it is not
+    /// offered for restore later.
+    ///
+    /// # Errors
+    /// Returns a classified error if the socket name is invalid, the helper is
+    /// unavailable, or `kwt session forget` fails.
+    pub fn forget_saved_tmux_session(
+        &self,
+        endpoint: &LocalEndpoint,
+        runtime: &LinuxRuntimeIdentity,
+        socket_name: &str,
+        identity: &SessionIdentity,
+        cancellation: &CancellationToken,
+    ) -> Result<(), HostError> {
+        crate::saved_sessions::validate_forget_socket_name(socket_name)
+            .map_err(|error| HostError::new(DiagnosticKind::MalformedOutput, error))?;
+        self.require_runtime(endpoint, runtime, cancellation)?;
+        let Some(bundle) = self.config.kwt_bundle() else {
+            return Ok(());
+        };
+        let helper = self.ensure_kwt_helper(endpoint, runtime, bundle, cancellation)?;
+        let server_pid = identity.server_pid().to_string();
+        let created = identity.created_at().to_string();
+        let output = self.run_scrubbed_with_timeout(
+            endpoint,
+            &[
+                &helper,
+                "session",
+                "forget",
+                "--socket-name",
+                socket_name,
+                "--session-id",
+                identity.session_id(),
+                "--server-pid",
+                &server_pid,
+                "--created",
+                &created,
+            ],
+            cancellation,
+            Duration::from_mins(1),
+        )?;
+        if output.status == 0 {
+            Ok(())
+        } else {
+            Err(classify_kwt_command_failure(
+                &output,
+                "forget killed tmux session",
+            ))
+        }
+    }
+
     /// Resolve the current WSL instance and read only KWT inventory.
     ///
     /// This does not perform tmux admission, tmux discovery, or Herdr
@@ -2157,6 +2356,16 @@ impl<R: CommandRunner> LocalHost<R> {
         command: &[&str],
         cancellation: &CancellationToken,
     ) -> Result<CommandOutput, HostError> {
+        self.run_scrubbed_with_timeout(endpoint, command, cancellation, COMMAND_TIMEOUT)
+    }
+
+    fn run_scrubbed_with_timeout(
+        &self,
+        endpoint: &LocalEndpoint,
+        command: &[&str],
+        cancellation: &CancellationToken,
+        timeout: Duration,
+    ) -> Result<CommandOutput, HostError> {
         let mut args = pinned_prefix(endpoint);
         let kwt_home = self
             .config
@@ -2171,7 +2380,14 @@ impl<R: CommandRunner> LocalHost<R> {
             &extra_environment,
         );
         args.extend(command.iter().map(OsString::from));
-        self.run(&args, cancellation)
+        self.runner
+            .run(
+                self.local_executable.as_os_str(),
+                &args,
+                cancellation,
+                timeout,
+            )
+            .map_err(|error| classify_runner_error(&error))
     }
 
     fn run_scrubbed_with_input(

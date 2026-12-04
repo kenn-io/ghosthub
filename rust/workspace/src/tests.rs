@@ -12848,8 +12848,12 @@ fn remote_only_startup_schedules_kwt_and_rex_cadence_when_bundles_exist() {
 
     assert_eq!(
         refresh.take_work_names(),
-        vec!["ghosthub-remote-kwt", "ghosthub-rex-inventory"],
-        "remote-only KWT cadence triggers both remote KWT and Rex refreshes"
+        vec![
+            "ghosthub-remote-kwt",
+            "ghosthub-rex-inventory",
+            "ghosthub-saved-tmux-remote"
+        ],
+        "remote-only KWT cadence refreshes remote KWT, Rex, and saved tmux sessions"
     );
     assert!(
         workspace
@@ -12933,8 +12937,12 @@ fn remote_kwt_cadence_preserves_local_host_without_local_bundle() {
 
     assert_eq!(
         refresh.take_work_names(),
-        vec!["ghosthub-remote-kwt", "ghosthub-rex-inventory"],
-        "remote KWT and Rex still refresh when the local host lacks a local KWT bundle"
+        vec![
+            "ghosthub-remote-kwt",
+            "ghosthub-rex-inventory",
+            "ghosthub-saved-tmux-remote"
+        ],
+        "remote KWT, Rex, and saved tmux sessions still refresh when the local host lacks a local KWT bundle"
     );
     assert!(
         workspace.snapshot().hosts()[0].kwt_diagnostic().is_none(),

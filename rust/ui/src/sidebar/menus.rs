@@ -269,6 +269,18 @@ impl RootView {
                     self.open_new_session(&host_id, host.endpoint(), *kind, window, cx);
                 } else if index == BACKENDS.len() && host.can_add_kwt_project() {
                     self.open_add_project(&host_id, host.endpoint(), window, cx);
+                } else if index == BACKENDS.len() + 1 {
+                    let ids: Vec<String> = host
+                        .restorable_saved_tmux_sessions()
+                        .into_iter()
+                        .filter(|entry| !entry.is_restoring)
+                        .map(|entry| entry.id)
+                        .collect();
+                    if ids.is_empty() {
+                        return;
+                    }
+                    self.restore_saved_tmux_sessions(&host_id, ids, false, cx);
+                    window.focus(&self.focus);
                 } else {
                     return;
                 }
@@ -362,6 +374,15 @@ impl RootView {
                     Some("KWT is unavailable on this host.".to_owned())
                 };
                 options.push(("Add Project…".to_owned(), reason));
+                let saved = host.restorable_saved_tmux_sessions();
+                if !saved.is_empty() {
+                    let all_restoring = saved.iter().all(|entry| entry.is_restoring);
+                    options.push((
+                        host.restore_saved_tmux_sessions_title(),
+                        all_restoring
+                            .then(|| "Saved tmux sessions are already restoring.".to_owned()),
+                    ));
+                }
                 options
             }
         };

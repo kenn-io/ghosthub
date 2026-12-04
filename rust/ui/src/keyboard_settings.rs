@@ -93,7 +93,10 @@ impl RootView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.settings_dialog.is_some() || self.rex_close.is_some() {
+        if self.settings_dialog.is_some()
+            || self.rex_close.is_some()
+            || self.saved_tmux_dismiss.is_some()
+        {
             return;
         }
         self.sync_keyboard_bindings();
