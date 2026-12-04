@@ -743,11 +743,28 @@ None of those paths runs `kill-session`.
 
 - **Mouse and Command-click links:** Ghosthub best-effort enables the POSIX
   session's shared `mouse` option on attach so wheel scrolling reaches tmux
-  copy mode (leaving tmux mouse bindings intact; psmux unchanged). For
-  Command-modified pointer events, Ghosthub injects libghostty's Shift mouse
-  override at the embedded input boundary (reusing the last tracked in-window
-  pointer position on modifier changes) so link highlighting and Command-click
-  bypass tmux cleanly.
+  copy mode (leaving tmux mouse bindings intact; psmux unchanged). When the
+  program reports the mouse, Ghosthub adds libghostty's Shift mouse override to
+  Command-modified pointer events at the embedded input boundary (reusing the
+  last tracked in-window pointer position on modifier changes) so link
+  highlighting and Command-click bypass it. libghostty matches link modifiers
+  exactly, so Command alone is left unchanged when nothing captures the mouse.
+- **Link routing and file previews:** a bootstrap patch makes libghostty send
+  matched link text unresolved, and the runtime hands each Command-click to its
+  own surface's `linkOpenHandler`. Session coordinators install one
+  `TerminalLinkRouter` handler that applies `TerminalLinkPolicy` (shared with the
+  Rust port through `contracts/links/open-target-v1.json`) for the attachment's
+  host. Web links open through `NSWorkspace`; file targets go to
+  `TerminalFilePreviewFetcher`, which runs one read-only `sh` script on the
+  session's host (locally, or over its own commands-purpose kwt SSH lease on the
+  attachment's route, so it never takes a terminal's place, refused if the route changed and released when the download ends), frames
+  the bytes with a per-request marker, and writes them into a private copy
+  under `StateHome/previews/`. `TerminalFilePreviewPresenter` shows the copy in
+  a `QLPreviewView` window and deletes it on close. Relative paths use the
+  bound tmux client's pane folder, checked on the host against the client's
+  server and session and allowed only in single-pane windows; other backends
+  require absolute paths. Surfaces without a handler, such as the log viewer,
+  open local files directly.
 - **Pane splits (`Cmd-D` / `Cmd-Shift-D` and File menu):** on POSIX tmux 3.4+,
   each surface publishes its TTY under a unique token so Ghosthub binds the
   client's stable server, client, and session identity. Each serialized split

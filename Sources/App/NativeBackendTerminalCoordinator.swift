@@ -34,6 +34,9 @@ final class NativeBackendTerminalCoordinator {
 
     private let terminalCoordinator: any NativeSessionSurfaceStoring
     private let executableProvider: ExecutableProvider
+    /// Leases for file-preview downloads. They only run commands, so they
+    /// must not take a terminal's place on the SSH connection.
+    private let previewConnectionProvider: TerminalPreviewSource.Provider?
     private let remoteConnectionProvider:
         @Sendable (UUID, SSHHostInfo) async throws -> KwtSSHConnection
     private let remoteExitStatusStore: RemoteExitStatusStore
@@ -60,6 +63,7 @@ final class NativeBackendTerminalCoordinator {
                 kind, on: host, sshConnectionArguments: arguments
             )
         },
+        previewConnectionProvider: TerminalPreviewSource.Provider? = nil,
         remoteConnectionProvider:
         @escaping @Sendable (UUID, SSHHostInfo) async throws
             -> KwtSSHConnection = { _, _ in
@@ -74,6 +78,7 @@ final class NativeBackendTerminalCoordinator {
         self.terminalCoordinator = terminalCoordinator
         self.executableProvider = executableProvider
         self.remoteConnectionProvider = remoteConnectionProvider
+        self.previewConnectionProvider = previewConnectionProvider
         remoteExitStatusStore = RemoteExitStatusStore(
             directory: remoteExitStatusDirectory
         )
@@ -376,6 +381,19 @@ final class NativeBackendTerminalCoordinator {
             return nil
         }
         surface.blocksClipboardReads = attachment.host.isRemote
+        surface.linkOpenHandler = TerminalLinkRouter.shared.handler(
+            source: TerminalPreviewSource(
+                host: attachment.host,
+                connectionArguments: attachment.sshConnectionSnapshot.arguments,
+                workingDirectory: .unavailable,
+                connect: TerminalPreviewSource.lease(
+                    hostID: handle.hostID,
+                    host: attachment.host,
+                    routeIdentity: attachment.sshConnectionSnapshot.routeIdentity,
+                    provider: previewConnectionProvider
+                )
+            )
+        )
         surface.registerSurfaceCloseObserver(
             id: handle.id,
             onSurfaceClosed: { [weak self] processAlive, childExitCode in

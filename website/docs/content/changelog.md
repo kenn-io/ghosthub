@@ -34,14 +34,26 @@ Windows packages ship.
   embedded T3 appearance (color scheme, chat width, font sizes, diff layout,
   and word wrap) in **Settings → Appearance → T3 Code**. See
   [T3 Code](t3-code.md).
+- Command-click a file path or `file:` link in any session to preview it in a
+  Ghosthub window. Ghosthub reads the file from the host where the session
+  runs, so images and PDFs on remote hosts show without a browser or `scp`.
 - The sidebar marks a project or directory whose `.kwt.toml` kwt ignored
   because you haven't trusted it yet. Click the shield to copy the
   `kwt config trust` command to run on that host.
+
+### Changed
+
+- Links in remote sessions open on your Mac only when they are `http`, `https`,
+  or `mailto`. A remote program can no longer open other URL types, such as
+  app links, on your Mac.
 
 ### Fixed
 
 - **Restore and Continue**, and **Continue interrupted agents after a
   restart**, no longer restart a Claude Code turn you stopped with Esc.
+- Command-click now opens links when the program in the terminal doesn't track
+  the mouse, such as a tmux session with its `mouse` option off. Before, it
+  worked only while a program reported mouse events.
 - A remote host no longer shows "Connected, but Inventory Failed" right after
   your Mac wakes. Ghosthub now reconnects when the host's shared SSH
   connection died during sleep. A host that was working keeps its sidebar rows

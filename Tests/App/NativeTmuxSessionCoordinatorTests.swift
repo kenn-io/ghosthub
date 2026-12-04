@@ -1,6 +1,7 @@
 import GhosthubTransport
 import Foundation
 import GhosthubTerminal
+import GhosthubTerminalSupport
 import GhosthubTestSupport
 import GhosthubTmux
 import GhosthubWorkspace
@@ -137,6 +138,75 @@ struct NativeTmuxSessionCoordinatorTests {
             store.surface.programmaticPastes
                 == ["/tmp/paste-images/paste-test.png"]
         )
+        await coordinator.shutdown()
+    }
+
+    @Test("link clicks use the attachment route and the attached client's pane")
+    func linkClicksUseAttachmentRoute() async throws {
+        let host = CommandHost.ssh(SSHHostInfo(
+            user: "dev",
+            hostname: "builder.example.test",
+            port: nil
+        ))
+        let connectionArguments = ["-F", "/tmp/ghosthub ssh/config"]
+        let store = RecordingNativeSessionSurfaceStore()
+        var previews: [(TerminalFileTarget, TerminalPreviewSource)] = []
+        let coordinator = NativeTmuxSessionCoordinator(
+            terminalCoordinator: store,
+            tmuxPathProvider: { successfulTmuxResolution("/usr/bin/tmux") },
+            remoteTmuxPathProvider: { _, _ in
+                successfulTmuxResolution("/usr/local/bin/tmux")
+            },
+            previewConnectionProvider: { _, _ in
+                testKwtSSHAttachment(arguments: ["-F", "/tmp/preview ssh/config"])
+            },
+            remoteConnectionProvider: { _, _ in
+                testKwtSSHAttachment(arguments: connectionArguments)
+            },
+            paneSplitter: supportedPaneSplitter { _, _, _ in (0, coordinatorSplitClientOutput) },
+            linkRouter: TerminalLinkRouter(
+                openExternally: { _ in },
+                preview: { previews.append(($0, $1)) },
+                refuse: {}
+            )
+        )
+        var ready = false
+        coordinator.onSurfaceReady = { _ in ready = true }
+        let handle = coordinator.attach(
+            hostID: UUID(),
+            name: "agent",
+            host: host,
+            sessionIdentity: coordinatorSplitIdentity,
+            expectedAttachIdentity: coordinatorSplitIdentity
+        )
+        await waitUntilMainActor { ready }
+        _ = coordinator.surface(handle: handle)
+        let handler = try #require(store.surface.linkOpenHandler)
+
+        await waitUntilMainActor {
+            handler(TerminalLinkOpenRequest(text: "out/plot.png", kind: .unknown))
+            if case .tmuxClient = previews.last?.1.workingDirectory {
+                return true
+            }
+            return false
+        }
+
+        let (target, source) = try #require(previews.last)
+        #expect(target == TerminalFileTarget(base: .workingDirectory, candidates: ["out/plot.png"]))
+        #expect(source.host == host)
+        #expect(source.connectionArguments == connectionArguments)
+        let connect = try #require(source.connect)
+        let lease = try await connect()
+        // Previews lease through their own provider, not the terminal one.
+        #expect(lease.arguments == ["-F", "/tmp/preview ssh/config"])
+        try await lease.release()
+        #expect(source.workingDirectory == .tmuxClient(TmuxPreviewClient(
+            tmuxPath: "/usr/local/bin/tmux",
+            socketName: nil,
+            clientTTY: "/dev/ttys001",
+            serverPID: "123",
+            sessionID: "$7"
+        )))
         await coordinator.shutdown()
     }
 

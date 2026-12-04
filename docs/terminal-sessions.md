@@ -56,7 +56,10 @@ Ghosthub owns inventory, client surfaces, and connection state:
   mouse bindings intact; psmux skips this). For Command-modified pointer
   movement, modifier changes (reusing the last tracked in-window pointer
   location), and left clicks, Ghosthub injects libghostty's Shift mouse-capture
-  override internally so Command-click links bypass tmux without holding Shift.
+  override internally while the program captures the mouse, so Command-click
+  links bypass tmux without holding Shift. Clicked file links open in a preview
+  read from the session's host; see
+  [Mouse, links, splits](architecture.md#mouse-links-splits-themes-creation-and-reconnect).
 - **SSH leases and session budgeting:** remote POSIX views acquire one
   multiplexed kwt SSH lease before their first probe and hold it through exit
   (reusing the same frozen route for tmux discovery, attach, splits, and

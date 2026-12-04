@@ -321,6 +321,33 @@ on-disk state is out of scope.
   foreground/background only; never touches key tables, prefixes, mouse
   bindings, layout, or processes).
 
+#### Terminal links and file previews
+
+Terminal output controls every link a session shows, so a Command-click never
+trusts the link to name a safe target on this Mac.
+
+- **Schemes:** remote sessions may open only `http`, `https`, and `mailto` on
+  this Mac. Local sessions keep macOS's normal handling.
+- **Files stay on their host:** a path or `file:` link from any native session
+  is read from that session's host, never resolved against this Mac's files.
+  A `file://name/` authority must match the target's `hostname`, `hostname -s`,
+  `hostname -f`, or `uname -n`.
+- **Read-only fetch:** the fetch script runs as the session's account, passes
+  each path as one quoted word, writes nothing on the host, and refuses
+  folders, special files, and files over 100 MB. A random per-request marker
+  separates the file from login-shell output; Ghosthub writes exactly the
+  announced byte count and rejects oversized or missing headers.
+- **Relative paths:** tmux reports the pane folder only after the host confirms
+  the attached client's server PID and session ID and that the window has one
+  pane. Ghosthub never guesses a folder for other backends.
+- **Local copies:** each copy lives in its own `0700` folder as a `0600` file
+  created with `O_EXCL`, named only by a sanitized extension, marked with
+  `com.apple.quarantine`, and deleted when its window closes. Quick Look renders
+  it inside Ghosthub; nothing launches the file.
+- **Limit:** the session's host chooses the file contents. A malicious host can
+  show misleading content or exercise Quick Look's parsers, as any downloaded
+  file can.
+
 ### Release distribution
 
 GitHub hosting and download networks are untrusted. Packaged builds require an

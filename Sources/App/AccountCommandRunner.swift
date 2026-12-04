@@ -296,12 +296,16 @@ struct AccountCommandRunner: Sendable {
         return accountLoginShellCommand(command)
     }
 
+    /// Runs a process with captured output. A `standardOutputSink` receives
+    /// standard output as raw bytes instead of capturing it; returning false
+    /// stops the process and reports `outputExceededStatus`.
     static func runProcess(
         executable: String,
         arguments: [String],
         timeout: TimeInterval,
         environmentOverrides: [String: String] = [:],
-        maximumOutputBytes: Int = defaultMaximumOutputBytes
+        maximumOutputBytes: Int = defaultMaximumOutputBytes,
+        standardOutputSink: ((Data) -> Bool)? = nil
     ) -> AccountCommandOutput {
         var outputDescriptors = [Int32](repeating: -1, count: 2)
         guard outputDescriptors.withUnsafeMutableBufferPointer({ descriptors in
@@ -407,6 +411,7 @@ struct AccountCommandRunner: Sendable {
         var readBuffer = [UInt8](repeating: 0, count: 64 * 1_024)
         let deadline = Date().addingTimeInterval(timeout)
         var interruptedStatus: Int32?
+        var sinkRejectedOutput = false
         var waitStatus = Int32(0)
         var processFinished = false
         var outputReachedEOF = false
@@ -420,7 +425,8 @@ struct AccountCommandRunner: Sendable {
             if Date() >= deadline {
                 return timedOutStatus
             }
-            if output.didOverflow || errorOutput.didOverflow {
+            if output.didOverflow || errorOutput.didOverflow
+                || sinkRejectedOutput {
                 return outputExceededStatus
             }
             return nil
@@ -436,7 +442,15 @@ struct AccountCommandRunner: Sendable {
                 let count = read(descriptor, &readBuffer, readBuffer.count)
                 readsRemaining -= 1
                 if count > 0 {
-                    collector.append(Data(readBuffer.prefix(Int(count))))
+                    let chunk = Data(readBuffer.prefix(Int(count)))
+                    if descriptor == outputRead, let standardOutputSink {
+                        if !standardOutputSink(chunk) {
+                            sinkRejectedOutput = true
+                            break
+                        }
+                    } else {
+                        collector.append(chunk)
+                    }
                     continue
                 }
                 if count == 0 {

@@ -373,8 +373,23 @@ Press **Command-V** to paste text or images. See
 pasting, text priority, and cleanup work. **Control-V** passes straight through
 to the program inside the terminal.
 
-Hold **Command** and click any highlighted link to open it in your default macOS
-app.
+Hold **Command** and click a highlighted link. Web and email links open in your
+default macOS app. A file path or `file:` link opens in a Ghosthub preview
+window that reads the file from the host where the session runs, so you can see
+an image or PDF on a remote host without a browser or `scp`.
+
+- Paths like `~/plots/a.png` and `/srv/out/report.pdf` work in every session.
+  `notes.txt:12:3` opens `notes.txt`.
+- A relative path such as `out/plot.png` works in a tmux window with one pane,
+  where Ghosthub reads that pane's folder. In split tmux windows and in Herdr,
+  Zellij, and Rex sessions, use the full path.
+- A `file://name/path` link opens only when `name` is the session's host.
+- Previews show files up to 100 MB. The window shows why when a file is
+  missing, unreadable, a folder, or too large.
+- Ghosthub keeps a private copy in `~/.ghosthub/previews/` and deletes it when
+  you close the window.
+- Remote sessions can open only `http`, `https`, and `mailto` links on your Mac.
+  Native Windows hosts do not preview files.
 
 ## Find text in a terminal
 

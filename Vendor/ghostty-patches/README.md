@@ -24,7 +24,9 @@ pinned Ghostty commit includes that fix.
 The remaining patches cover Ghosthub's bundle and terminal identity, launcher
 environment isolation, quiet macOS login, child process status, output
 injection and child-write callbacks, clipboard classification and OSC 52 write
-origin, disabled gettext linking, and an Apple Silicon-only XCFramework target.
+origin, raw link text for Command-clicked paths (so Ghosthub resolves a path
+on the session's host instead of libghostty resolving it on this Mac),
+disabled gettext linking, and an Apple Silicon-only XCFramework target.
 Bumping the bootstrap schema invalidates cached artifacts whenever these
 patches change.
 

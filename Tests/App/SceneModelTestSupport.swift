@@ -866,6 +866,7 @@ final class RecordingNativeSessionSurfaceStore: NativeSessionSurfaceStoring {
 final class RecordingNativeSessionPaneSurface: NativeSessionPaneSurfacing {
     var blocksClipboardReads = false
     var remoteImagePasteHandler: ((TerminalClipboardImage) -> Void)?
+    var linkOpenHandler: ((TerminalLinkOpenRequest) -> Void)?
     var terminalOperationErrorMessage: String?
     var terminalFindController = TerminalFindController.unavailable
     var hasEffectiveKeyboardFocus = false
