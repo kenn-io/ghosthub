@@ -574,6 +574,30 @@ public final class TerminalSurfaceView: NSView, ObservableObject {
         return true
     }
 
+    /// Where the word under the mouse starts on the visible grid. After a
+    /// link click this is the clicked link, which tells a multiplexer view
+    /// which of its panes the click landed in. Words stop at tmux's `│`
+    /// pane border, so the start stays in the clicked pane.
+    func wordStartUnderMouse() -> TerminalGridPoint? {
+        guard let surface else { return nil }
+        let size = ghostty_surface_size(surface)
+        let columns = Int(size.columns)
+        guard columns > 0, size.rows > 0 else { return nil }
+        var text = ghostty_text_s()
+        guard ghostty_surface_quicklook_word(surface, &text) else { return nil }
+        defer { ghostty_surface_free_text(surface, &text) }
+        // libghostty reports a negative origin when the word is off screen.
+        guard text.tl_px_x >= 0 else { return nil }
+        let offset = Int(text.offset_start)
+        let point = TerminalGridPoint(
+            column: offset % columns,
+            row: offset / columns,
+            columns: columns,
+            rows: Int(size.rows)
+        )
+        return point.row < point.rows ? point : nil
+    }
+
     // MARK: - Private Helpers
 
     private func setSurfaceSize(width: UInt32, height: UInt32) {

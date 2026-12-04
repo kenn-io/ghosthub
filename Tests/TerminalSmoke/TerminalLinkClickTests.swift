@@ -55,9 +55,43 @@ final class TerminalLinkClickTests: XCTestCase {
         waitUntil { !requests.isEmpty }
 
         XCTAssertEqual(
-            requests,
-            [TerminalLinkOpenRequest(text: "out/plot.png", kind: .unknown)]
+            requests.map { [$0.text, "\($0.kind)"] },
+            [["out/plot.png", "\(TerminalLinkKind.unknown)"]]
         )
+    }
+
+    func testCommandClickReportsWhereTheLinkStarts() throws {
+        let view = try showSurface(
+            printf: #"first line\n  see out/plot.png\n"#,
+            expectedText: "see out/plot.png"
+        )
+        var requests: [TerminalLinkOpenRequest] = []
+        view.linkOpenHandler = { requests.append($0) }
+
+        try commandClick(view, column: 10, row: 1)
+        waitUntil { !requests.isEmpty }
+
+        let cell = try XCTUnwrap(requests.first?.cell)
+        XCTAssertEqual([cell.column, cell.row], [6, 1])
+        let surface = try XCTUnwrap(view.surfaceHandle)
+        let size = ghostty_surface_size(surface)
+        XCTAssertEqual([cell.columns, cell.rows], [Int(size.columns), Int(size.rows)])
+    }
+
+    func testLinkBesideTmuxPaneBorderStartsAfterTheBorder() throws {
+        // Side-by-side tmux panes put a `│` between their text.
+        let view = try showSurface(
+            printf: "left/a.txt\u{2502}out/plot.png\\n",
+            expectedText: "out/plot.png"
+        )
+        var requests: [TerminalLinkOpenRequest] = []
+        view.linkOpenHandler = { requests.append($0) }
+
+        try commandClick(view, column: 14)
+        waitUntil { !requests.isEmpty }
+
+        XCTAssertEqual(requests.first?.text, "out/plot.png")
+        XCTAssertEqual(requests.first?.cell?.column, 11)
     }
 
     func testCommandClickOpensLinkWhileProgramReportsMouse() throws {
@@ -72,8 +106,8 @@ final class TerminalLinkClickTests: XCTestCase {
         waitUntil { !requests.isEmpty }
 
         XCTAssertEqual(
-            requests,
-            [TerminalLinkOpenRequest(text: "/srv/report.pdf", kind: .unknown)]
+            requests.map { [$0.text, "\($0.kind)"] },
+            [["/srv/report.pdf", "\(TerminalLinkKind.unknown)"]]
         )
     }
 
@@ -88,8 +122,8 @@ final class TerminalLinkClickTests: XCTestCase {
         waitUntil { !requests.isEmpty }
 
         XCTAssertEqual(
-            requests,
-            [TerminalLinkOpenRequest(text: "file:///srv/a%20b.png", kind: .osc8)]
+            requests.map { [$0.text, "\($0.kind)"] },
+            [["file:///srv/a%20b.png", "\(TerminalLinkKind.osc8)"]]
         )
     }
 
@@ -219,13 +253,14 @@ final class TerminalLinkClickTests: XCTestCase {
         return String(cString: text.text)
     }
 
-    private func commandClick(_ view: TerminalSurfaceView, column: Int) throws {
-        try click(view, column: column, modifiers: [.command])
+    private func commandClick(_ view: TerminalSurfaceView, column: Int, row: Int = 0) throws {
+        try click(view, column: column, row: row, modifiers: [.command])
     }
 
     private func click(
         _ view: TerminalSurfaceView,
         column: Int,
+        row: Int = 0,
         modifiers: NSEvent.ModifierFlags
     ) throws {
         let window = try XCTUnwrap(view.window)
@@ -240,7 +275,7 @@ final class TerminalLinkClickTests: XCTestCase {
             - cellHeight * Double(size.rows)) / 2
         let point = NSPoint(
             x: paddingX + cellWidth * (Double(column) + 0.5),
-            y: view.frame.height - paddingY - cellHeight * 0.5
+            y: view.frame.height - paddingY - cellHeight * (Double(row) + 0.5)
         )
         let location = view.convert(point, to: nil)
         func event(_ type: NSEvent.EventType, _ number: Int) throws -> NSEvent {
