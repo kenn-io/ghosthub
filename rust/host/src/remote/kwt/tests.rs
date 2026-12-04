@@ -277,15 +277,22 @@ fn remote_restore_reports_each_session_when_kwt_exits_nonzero() {
     assert!(error.to_string().contains("restore stopped early"));
 
     // An ID that kwt would read as a flag never reaches the remote shell.
-    assert!(
-        host.restore_saved_tmux_sessions(
+    // This host would answer with a clean report, so only the check on the
+    // ID can refuse it.
+    let (host, snapshot, _runner) = fixture(CommandOutput {
+        status: 0,
+        stdout: br#"{"entries":[{"id":"--all","outcome":"restored"}]}"#.to_vec(),
+        stderr: Vec::new(),
+    });
+    let error = host
+        .restore_saved_tmux_sessions(
             &snapshot,
             &["--all".to_owned()],
             false,
             &CancellationToken::new(),
         )
-        .is_err()
-    );
+        .unwrap_err();
+    assert!(error.to_string().contains("invalid saved tmux session id"));
 }
 
 #[test]

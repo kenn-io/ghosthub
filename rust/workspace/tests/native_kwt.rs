@@ -1051,7 +1051,12 @@ fn saved_sessions_come_back_after_the_server_stops_unless_killed_or_dismissed() 
         .dismiss_saved_tmux_session("local", &scratch)
         .unwrap();
     fixture.wait(|| (saved_names() == ["keep"]).then_some(()));
-    assert!(!live("scratch"));
+    // Asked of tmux itself: a dismiss that restored the session would leave
+    // the saved list the same way.
+    let running = fixture
+        .tmux(&["list-sessions", "-F", "#{session_name}"])
+        .stdout;
+    assert_eq!(String::from_utf8(running).unwrap(), "work\n");
 
     // "work" is now the server's only session, so killing it stops the
     // server. kwt offers it for restore until the kill makes kwt forget it.

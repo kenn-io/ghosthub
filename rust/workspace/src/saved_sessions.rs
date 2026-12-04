@@ -1356,7 +1356,7 @@ mod tests {
         let raw = vec![
             saved_entry("old", "dev", "default", 100, false, false),
             saved_entry("new", "dev", "default", 200, false, false),
-            saved_entry("wt", "repo-main", "kwt", 300, true, false),
+            saved_entry("wt", "repo-main", "default", 300, true, false),
             saved_entry("taken", "busy", "default", 300, false, true),
             saved_entry("live", "already-live", "default", 300, false, false),
             saved_entry("fenced", "killed-sess", "default", 300, false, false),

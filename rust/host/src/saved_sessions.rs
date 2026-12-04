@@ -3,7 +3,16 @@
 
 use std::fmt::Write as _;
 
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
+
+/// kwt is written in Go, which encodes a list it never filled as `null`.
+fn null_as_empty<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Ok(Option::<Vec<T>>::deserialize(deserializer)?.unwrap_or_default())
+}
 
 /// A tmux socket recorded alongside a saved tmux session.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
@@ -25,10 +34,10 @@ pub struct SavedTmuxSession {
     pub windows: usize,
     #[serde(default)]
     pub panes: usize,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty")]
     pub agents: Vec<String>,
     /// Agent labels for panes that were mid-turn when the server stopped.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty")]
     pub interrupted: Vec<String>,
     /// True when a live tmux session already has this name.
     #[serde(default)]
@@ -100,16 +109,17 @@ pub struct TmuxRestoreEntry {
     pub outcome: String,
     #[serde(default)]
     pub reason: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty")]
     pub notes: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty")]
     pub panes: Vec<TmuxRestorePane>,
 }
 
 /// Structured result of `kwt session restore --json`.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
 pub struct TmuxRestoreReport {
-    #[serde(default)]
+    /// Required: a response without it is an error from kwt, not a report.
+    #[serde(deserialize_with = "null_as_empty")]
     pub entries: Vec<TmuxRestoreEntry>,
 }
 
@@ -172,7 +182,7 @@ impl TmuxRestoreReport {
 pub fn parse_saved_sessions(bytes: &[u8]) -> Result<Vec<SavedTmuxSession>, String> {
     #[derive(Deserialize)]
     struct Listing {
-        #[serde(default)]
+        #[serde(default, deserialize_with = "null_as_empty")]
         entries: Vec<SavedTmuxSession>,
     }
     let listing: Listing = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
@@ -314,6 +324,40 @@ mod tests {
                 "dev, window 1 pane 3: not started (missing cwd)",
             ]
         );
+    }
+
+    #[test]
+    fn lists_kwt_never_filled_decode_as_empty() {
+        let listing = br#"{"entries":[{
+            "id": "snap-1",
+            "socket": { "path": "/tmp/tmux-1000/default", "name": "default" },
+            "session": "work",
+            "agents": null,
+            "interrupted": null
+        }]}"#;
+        let entries = parse_saved_sessions(listing).expect("null lists are empty lists");
+        assert_eq!(entries.len(), 1);
+        assert!(entries[0].agents.is_empty());
+        assert!(!entries[0].has_interrupted_agents());
+        assert!(
+            parse_saved_sessions(br#"{"entries":null}"#)
+                .expect("no saved sessions")
+                .is_empty()
+        );
+
+        let report = br#"{"entries":[
+            {"id":"snap-1","session":"work","outcome":"restored","notes":null,"panes":null}
+        ]}"#;
+        let report = parse_restore_report(report).expect("null lists are empty lists");
+        assert!(report.problems().is_empty());
+    }
+
+    #[test]
+    fn a_response_without_a_session_list_is_not_a_restore_report() {
+        assert!(
+            parse_restore_report(br#"{"error":{"message":"saved state is unreadable"}}"#).is_err()
+        );
+        assert!(parse_restore_report(b"{}").is_err());
     }
 
     #[test]
