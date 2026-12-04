@@ -1410,7 +1410,19 @@ authority.
   up to two seconds. If the database cannot be opened, the app runs without
   saved window state. The desktop decides whether an app may place its
   window: Wayland never allows it, and some X11 window managers (Openbox, for
-  one) place new windows themselves. Only the size is restored there. Reopening the last session is not built yet.
+  one) place new windows themselves. Only the size is restored there.
+- **Last session:** the window saves the tmux session it shows as an
+  attach-only `scene_selection` row (host, endpoint, session, and the kwt
+  worktree path and generation or directory path), and clears it on detach.
+  It saves nothing for Herdr, Zellij, Rex, protected worktrees, or tmux
+  servers other than the default, so the row is cleared while one of those
+  is open. On launch the window reopens the saved session once the host's
+  published inventory lists it as running: a plain session in the tmux
+  inventory, or a kwt worktree or directory whose direct session is
+  available. Hosts count finished tmux inventory reads, failed or not, and
+  reopening gives up after three reads without the session, after ten
+  minutes, on any navigation, or if the host is gone or its endpoint changed.
+  There is no pending indicator or retry yet.
 - Persisted history is display-only and may hold attach-only descriptors, never
   creation, repair, or kill authority.
 - The Reconciler consumes only published inventory generations from host read

@@ -16336,3 +16336,61 @@ fn queued_remote_workspace_open_is_cancelled_by_close_and_detach() {
         });
     }
 }
+
+#[test]
+fn a_reopened_session_follows_published_local_inventory() {
+    use crate::last_session::tests_support::pending_restore;
+    use crate::scene::set_local_host_unavailable;
+
+    let (workspace, _runtime) = kwt_worktree_workspace_fixture();
+    let host_id = workspace.snapshot().hosts()[0].id().to_owned();
+    let endpoint = workspace.snapshot().hosts()[0].endpoint().to_owned();
+    let selection = SessionSelection::new(&host_id, &endpoint, "notes");
+    let mut pending = pending_restore(&selection, workspace.snapshot().hosts());
+    let now = std::time::Instant::now();
+
+    // A failed read and then the read that lists the session.
+    assert_eq!(
+        pending.step(workspace.snapshot().hosts(), now),
+        RestoreStep::Wait
+    );
+    let snapshot = HostSnapshot::test_fixture(
+        "Ubuntu",
+        "boot",
+        42,
+        vec![session::DiscoveredSession::new(
+            "notes",
+            session::SessionIdentity::new(42, "$1", 100),
+            0,
+        )],
+    );
+    set_local_host_unavailable(
+        &workspace.scene.runtime,
+        DiagnosticKind::Timeout,
+        "timed out".to_owned(),
+    );
+    assert_eq!(
+        pending.step(workspace.snapshot().hosts(), now),
+        RestoreStep::Wait
+    );
+    set_inventory_state(&workspace.scene.runtime, &ready_content(&snapshot));
+    assert_eq!(
+        pending.step(workspace.snapshot().hosts(), now),
+        RestoreStep::Open(selection.clone())
+    );
+
+    let mut gone = pending_restore(&selection, workspace.snapshot().hosts());
+    let empty = HostSnapshot::test_fixture("Ubuntu", "boot", 42, Vec::new());
+    set_inventory_state(&workspace.scene.runtime, &ready_content(&empty));
+    assert_eq!(
+        gone.step(workspace.snapshot().hosts(), now),
+        RestoreStep::Wait
+    );
+    for _ in 0..3 {
+        set_inventory_state(&workspace.scene.runtime, &ready_content(&empty));
+    }
+    assert_eq!(
+        gone.step(workspace.snapshot().hosts(), now),
+        RestoreStep::GiveUp
+    );
+}
