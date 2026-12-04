@@ -18,7 +18,7 @@ use host::{
     RemoteTmuxHost, RemoteTmuxSnapshot, SshExecutable, SshLeasePrompt, SshPromptKind, SshTarget,
     StdCommandRunner, WslExecutable, ZellijInventory,
 };
-pub use host::{AgentHookAction, AgentHookStatus, KwtTmuxAttachMode};
+pub use host::{AgentHookAction, AgentHookStatus, KwtTmuxAttachMode, PaneSplitDirection};
 pub use input::{KeyEvent, KeyInput, Modifiers, MouseAction, MouseButton, MouseInput, NamedKey};
 use model::DiagnosticKind;
 use session::HerdrLaunchTarget;
@@ -35,6 +35,7 @@ use terminal::{
 mod agent_hooks;
 mod font_zoom;
 mod keyboard;
+mod pane_split;
 pub use font_zoom::TerminalFontZoom;
 mod pump;
 mod remote_attention;
@@ -582,6 +583,7 @@ impl HostDiagnostic {
     }
 }
 
+#[allow(clippy::struct_excessive_bools)] // Independent per-backend availability.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct HostItem {
     id: String,
@@ -594,6 +596,8 @@ pub struct HostItem {
     tmux_available: bool,
     tmux_diagnostic: Option<HostDiagnostic>,
     herdr_available: bool,
+    /// This host's Herdr can split the focused pane (0.8.0+).
+    herdr_pane_split: bool,
     herdr_sessions: Vec<HerdrSessionItem>,
     herdr_diagnostic: Option<HostDiagnostic>,
     zellij_available: bool,
@@ -899,6 +903,7 @@ impl HostItem {
             tmux_available: true,
             tmux_diagnostic: None,
             herdr_available: false,
+            herdr_pane_split: false,
             herdr_sessions: Vec::new(),
             herdr_diagnostic: None,
             zellij_available: false,
@@ -936,6 +941,7 @@ impl HostItem {
             tmux_available: false,
             tmux_diagnostic: None,
             herdr_available: false,
+            herdr_pane_split: false,
             herdr_sessions: Vec::new(),
             herdr_diagnostic: None,
             zellij_available: false,
@@ -1072,6 +1078,11 @@ impl HostItem {
     #[must_use]
     pub const fn herdr_available(&self) -> bool {
         self.herdr_available
+    }
+
+    #[must_use]
+    pub const fn herdr_pane_split(&self) -> bool {
+        self.herdr_pane_split
     }
 
     #[must_use]
@@ -1260,6 +1271,9 @@ pub struct WorkspaceSnapshot {
     active_selection: Option<SessionSelection>,
     retained_selections: Vec<SessionSelection>,
     rex_window: Option<RexWindowSnapshot>,
+    /// The active tmux attachment can verify its exact client, so
+    /// client-guarded commands such as pane splits are available.
+    tmux_client_guard: bool,
 }
 
 impl WorkspaceSnapshot {
@@ -1282,6 +1296,7 @@ impl WorkspaceSnapshot {
             active_selection: None,
             retained_selections: Vec::new(),
             rex_window: None,
+            tmux_client_guard: false,
         }
     }
 
@@ -1298,6 +1313,7 @@ impl WorkspaceSnapshot {
             active_selection: None,
             retained_selections: Vec::new(),
             rex_window: None,
+            tmux_client_guard: false,
         }
     }
 
@@ -2134,6 +2150,7 @@ struct RemoteActive {
     term: AttachTerm,
     retainable: bool,
     identity_mismatch_marker: Option<String>,
+    attached_tmux_client: Option<session::TmuxClientIdentity>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -2985,6 +3002,7 @@ struct AttachRequest {
     endpoint: host::LocalEndpoint,
     runtime: host::LinuxRuntimeIdentity,
     target: AttachTarget,
+    attached_tmux_client: Option<session::AttachedTmuxClient>,
     exact_worktree_attach: bool,
     name: String,
     inventory_generation: u64,
@@ -3866,6 +3884,13 @@ impl<T> RetainedPresentations<T> {
                 .name
                 .clone_into(&mut restart.attachment.request.name);
         }
+        if resolved_request.attached_tmux_client.is_some() {
+            restart
+                .attachment
+                .request
+                .attached_tmux_client
+                .clone_from(&resolved_request.attached_tmux_client);
+        }
         self.insert(RetainedPresentation {
             key: restart.key,
             selection: restart.selection,
@@ -3950,6 +3975,7 @@ fn refreshed_session_name(
             HerdrInventory::Available {
                 executable: current_executable,
                 sessions,
+                ..
             } if current_executable == executable => sessions
                 .iter()
                 .find(|session| {
@@ -4207,6 +4233,7 @@ fn remote_constructive_target_is_present(
                     HerdrInventory::Available {
                         executable: current_executable,
                         sessions,
+                        ..
                     } if current_executable == executable
                         && sessions.iter().any(|session| {
                             herdr_launch_result_matches(precondition, name, session)
@@ -4246,6 +4273,7 @@ impl Workspace {
             active_selection: None,
             retained_selections: Vec::new(),
             rex_window: None,
+            tmux_client_guard: false,
         })
     }
 
@@ -6214,6 +6242,42 @@ impl Workspace {
         Err(first)
     }
 
+    /// The active presentation's selection, and whether its tmux attachment
+    /// can verify its exact client for client-guarded commands.
+    fn active_presentation(&self) -> (Option<SessionSelection>, bool) {
+        let remote = self
+            .scene
+            .remote_active
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .map(|active| {
+                (
+                    active.selection.clone(),
+                    active.attached_tmux_client.is_some(),
+                )
+            });
+        remote
+            .or_else(|| {
+                self.scene
+                    .attachment
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .active()
+                    .map(|active| {
+                        (
+                            active.request.selection(),
+                            active
+                                .request
+                                .attached_tmux_client
+                                .as_ref()
+                                .is_some_and(|attached| attached.client().is_some()),
+                        )
+                    })
+            })
+            .map_or((None, false), |(selection, guard)| (Some(selection), guard))
+    }
+
     #[must_use]
     pub fn snapshot(&self) -> WorkspaceSnapshot {
         read_scene_revision_consistent(&self.scene.runtime, &self.scene, |revision| {
@@ -6268,23 +6332,7 @@ impl Workspace {
                     .clone()
             }
             .or_else(|| remote_recovery::notice(&self.scene));
-            let active_selection = {
-                let remote = self
-                    .scene
-                    .remote_active
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .as_ref()
-                    .map(|active| active.selection.clone());
-                remote.or_else(|| {
-                    self.scene
-                        .attachment
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .active()
-                        .map(|active| active.request.selection())
-                })
-            };
+            let (active_selection, tmux_client_guard) = self.active_presentation();
             let retained_selections = {
                 let mut selections = self
                     .scene
@@ -6317,6 +6365,7 @@ impl Workspace {
                 active_selection,
                 retained_selections,
                 rex_window,
+                tmux_client_guard,
             }
         })
     }
@@ -6624,6 +6673,7 @@ impl Workspace {
             presentation.active.presentation_id,
             presentation.active.term,
             presentation.active.identity_mismatch_marker.clone(),
+            presentation.active.attached_tmux_client.clone(),
             None,
         ) {
             let RemotePublishError { error, worker } = *error;
@@ -10018,6 +10068,7 @@ fn resolve_remote_herdr_attach_target(
     let HerdrInventory::Available {
         executable,
         sessions,
+        ..
     } = inventory
     else {
         return Err(WorkspaceError::new(
@@ -10302,6 +10353,7 @@ fn herdr_record_is_still_running(
             HerdrInventory::Available {
                 executable,
                 sessions,
+                ..
             } if executable == expected_executable
                 && sessions.iter().any(|record| {
                     record.name() == expected.name()
@@ -10436,8 +10488,8 @@ fn wait_for_worktree_client_startup(
     cancellation: &CancellationToken,
     backoff: &[Duration],
     mut observe: impl FnMut() -> Result<TerminalStartup, WorkspaceError>,
-    mut readiness: impl FnMut() -> Result<Option<session::SessionIdentity>, WorkspaceError>,
-) -> Result<session::SessionIdentity, WorktreeClientStartupError> {
+    mut readiness: impl FnMut() -> Result<Option<session::AttachedTmuxClient>, WorkspaceError>,
+) -> Result<session::AttachedTmuxClient, WorktreeClientStartupError> {
     let mut candidate = None;
     for delay in backoff {
         match observe().map_err(WorktreeClientStartupError::Failed)? {
@@ -10533,6 +10585,7 @@ fn fresh_herdr_session(
     let HerdrInventory::Available {
         executable: current_executable,
         sessions,
+        ..
     } = snapshot.herdr()
     else {
         return None;
@@ -10702,11 +10755,17 @@ fn apply_herdr_inventory(host: &mut HostItem, inventory: &HerdrInventory) {
     match inventory {
         HerdrInventory::Unavailable => {
             host.herdr_available = false;
+            host.herdr_pane_split = false;
             host.herdr_sessions.clear();
             host.herdr_diagnostic = None;
         }
-        HerdrInventory::Available { sessions, .. } => {
+        HerdrInventory::Available {
+            sessions,
+            pane_split,
+            ..
+        } => {
             host.herdr_available = true;
+            host.herdr_pane_split = *pane_split;
             host.herdr_sessions = sessions
                 .iter()
                 .map(|session| {

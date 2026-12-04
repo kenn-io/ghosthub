@@ -89,6 +89,7 @@ fn remote_constructive_reconciliation_requires_original_authority() {
                 "/srv/herdr/agents",
                 "/srv/herdr/agents/herdr.sock",
             )],
+            pane_split: true,
         },
         ZellijInventory::Unavailable,
     );
@@ -118,6 +119,7 @@ fn remote_constructive_reconciliation_requires_original_authority() {
                 HerdrInventory::Available { sessions, .. } => sessions.clone(),
                 _ => unreachable!("matching fixture has Herdr inventory"),
             },
+            pane_split: true,
         },
         ZellijInventory::Unavailable,
     );
@@ -140,6 +142,7 @@ fn remote_constructive_reconciliation_requires_original_authority() {
                 "/srv/herdr/replacement",
                 "/srv/herdr/replacement/herdr.sock",
             )],
+            pane_split: true,
         },
         ZellijInventory::Unavailable,
     );
@@ -342,6 +345,7 @@ fn remote_herdr_attachment_requires_fresh_running_identity() {
     let available = HerdrInventory::Available {
         executable: "/usr/local/bin/herdr".to_owned(),
         sessions: vec![expected.clone()],
+        pane_split: true,
     };
 
     let (executable, session) =
@@ -378,6 +382,7 @@ fn remote_herdr_attachment_requires_fresh_running_identity() {
                 &HerdrInventory::Available {
                     executable: "/usr/local/bin/herdr".to_owned(),
                     sessions: vec![replacement],
+                    pane_split: true,
                 },
                 "/usr/local/bin/herdr",
                 &expected,
@@ -1295,7 +1300,10 @@ fn worktree_startup_retries_only_the_exact_initial_terminfo_failure() {
 #[test]
 fn worktree_startup_uses_stable_tmux_client_identity_without_alt_screen() {
     let cancellation = CancellationToken::new();
-    let identity = session::SessionIdentity::new(42, "$7", 99);
+    let identity = session::AttachedTmuxClient::new(
+        session::SessionIdentity::new(42, "$7", 99),
+        session::TmuxClientIdentity::new(4242, 100, "/dev/pts/4"),
+    );
     let mut readiness = VecDeque::from([Some(identity.clone()), Some(identity.clone())]);
 
     let observed = wait_for_worktree_client_startup(
@@ -1576,6 +1584,7 @@ fn retained_herdr_recovery_does_not_block_snapshots_during_discovery() {
             session_directory: "/tmp/herdr/review".to_owned(),
             socket_path: "/tmp/herdr/review/herdr.sock".to_owned(),
         },
+        attached_tmux_client: None,
         exact_worktree_attach: false,
         name: "review".to_owned(),
         inventory_generation: 1,
@@ -1961,7 +1970,11 @@ fn attach_request_fixture_with_runner(
         ),
         endpoint: snapshot.endpoint().clone(),
         runtime: snapshot.runtime().clone(),
-        target: AttachTarget::Tmux(identity),
+        target: AttachTarget::Tmux(identity.clone()),
+        attached_tmux_client: Some(session::AttachedTmuxClient::new(
+            identity,
+            session::TmuxClientIdentity::new(1001, 1_700_000_000, "/dev/pts/1"),
+        )),
         exact_worktree_attach: false,
         name: name.to_owned(),
         inventory_generation: 1,
@@ -1986,6 +1999,7 @@ fn herdr_attach_request_fixture(snapshot: &HostSnapshot, name: &str) -> AttachRe
             session_directory: "/tmp/herdr/review".to_owned(),
             socket_path: "/tmp/herdr/review/herdr.sock".to_owned(),
         },
+        attached_tmux_client: None,
         exact_worktree_attach: false,
         name: name.to_owned(),
         inventory_generation: 1,
@@ -2008,6 +2022,7 @@ fn zellij_attach_request_fixture(snapshot: &HostSnapshot, name: &str) -> AttachR
             executable: "/usr/bin/zellij".to_owned(),
             name: name.to_owned(),
         },
+        attached_tmux_client: None,
         exact_worktree_attach: false,
         name: name.to_owned(),
         inventory_generation: 1,
@@ -2397,6 +2412,10 @@ fn hidden_unconfirmed_client_keeps_its_identity_and_fallback_during_terminfo_ret
         endpoint: snapshot.endpoint().clone(),
         runtime: snapshot.runtime().clone(),
         target: AttachTarget::Tmux(identity.clone()),
+        attached_tmux_client: Some(session::AttachedTmuxClient::new(
+            identity.clone(),
+            session::TmuxClientIdentity::new(1002, 1_700_000_000, "/dev/pts/2"),
+        )),
         exact_worktree_attach: false,
         name: "replacement".to_owned(),
         inventory_generation: 1,
@@ -2846,6 +2865,7 @@ fn inventory_rename_preserves_a_retained_herdr_selection() {
                 "/tmp/herdr/review",
                 "/tmp/herdr/review/herdr.sock",
             )],
+            pane_split: true,
         },
     );
 
@@ -2930,6 +2950,10 @@ fn detach_invalidates_fallback_authority_before_an_async_failure() {
         endpoint: snapshot.endpoint().clone(),
         runtime: snapshot.runtime().clone(),
         target: AttachTarget::Tmux(session::SessionIdentity::new(100, "$1", 200)),
+        attached_tmux_client: Some(session::AttachedTmuxClient::new(
+            session::SessionIdentity::new(100, "$1", 200),
+            session::TmuxClientIdentity::new(1003, 1_700_000_000, "/dev/pts/3"),
+        )),
         exact_worktree_attach: false,
         name: "replacement".to_owned(),
         inventory_generation: 1,
@@ -3044,6 +3068,7 @@ fn terminfo_retry_unpublishes_terminal_and_preserves_session_kind() {
         active_selection: None,
         retained_selections: Vec::new(),
         rex_window: None,
+        tmux_client_guard: false,
     });
     *workspace.scene.pending_paste.lock().expect("pending paste") = Some(PendingPaste {
         id: 1,
@@ -4836,6 +4861,7 @@ fn herdr_workspace_with_sessions_and_term(
         HerdrInventory::Available {
             executable: "/opt/herdr/bin/herdr".to_owned(),
             sessions: herdr_sessions,
+            pane_split: true,
         },
     )
     .test_fixture_with_creation_term(term);
@@ -4922,6 +4948,7 @@ fn local_switch_waiting_on_navigation_survives_remote_suppression() {
         term: AttachTerm::Xterm256Color,
         retainable: false,
         identity_mismatch_marker: None,
+        attached_tmux_client: None,
     });
     // Hold the same lane and navigation fence as Stop's suppression callback.
     // The lane also keeps this routing test from launching a real WSL client.
@@ -5367,6 +5394,7 @@ fn a_herdr_stop_revokes_restarts_and_the_delayed_recovery_re_drives_them() {
             session_directory: "/tmp/herdr/default".to_owned(),
             socket_path: "/tmp/herdr/default/herdr.sock".to_owned(),
         },
+        attached_tmux_client: None,
         exact_worktree_attach: false,
         name: "default".to_owned(),
         inventory_generation: 1,
@@ -5864,6 +5892,7 @@ fn herdr_refresh_failure_preserves_cached_rows() {
                 "/tmp/herdr/review",
                 "/tmp/herdr/review/herdr.sock",
             )],
+            pane_split: true,
         },
     );
     set_herdr_inventory(
@@ -7184,6 +7213,7 @@ fn legacy_inventory_publication_still_updates_top_level_content() {
         active_selection: None,
         retained_selections: Vec::new(),
         rex_window: None,
+        tmux_client_guard: false,
     });
 
     set_inventory_state(
@@ -8217,6 +8247,7 @@ fn concurrent_remote_inventory_publication_settles_pending_reconciliation() {
                         "/tmp/herdr/agents",
                         "/tmp/herdr/agents/herdr.sock",
                     )],
+                    pane_split: true,
                 },
                 ZellijInventory::Unavailable,
             ),
@@ -9210,6 +9241,7 @@ fn stale_generation_remote_publication_cannot_touch_another_scenes_presentation(
         term: AttachTerm::Xterm256Color,
         retainable: true,
         identity_mismatch_marker: None,
+        attached_tmux_client: None,
     });
     let b_revision = b.snapshot().revision();
 
@@ -11115,6 +11147,7 @@ fn queued_herdr_restart_revalidates_the_stopped_record_before_launching() {
     let herdr_with = |record: &session::HerdrSessionRecord| HerdrInventory::Available {
         executable: "/usr/bin/herdr".to_owned(),
         sessions: vec![record.clone()],
+        pane_split: true,
     };
     let initial = RemoteTmuxSnapshot::test_fixture(
         "studio.example",
@@ -12367,6 +12400,7 @@ fn switching_away_from_a_non_retainable_session_retires_its_clipboard_authority(
         term: AttachTerm::Xterm256Color,
         retainable: false,
         identity_mismatch_marker: None,
+        attached_tmux_client: None,
     });
     let observed = seed_clipboard_write(&workspace, "queued before the switch");
 
@@ -12385,6 +12419,7 @@ fn switching_away_from_a_non_retainable_session_retires_its_clipboard_authority(
         snapshot.lease().clone(),
         45,
         AttachTerm::Xterm256Color,
+        None,
         None,
         None,
     );
@@ -12430,6 +12465,7 @@ fn a_remote_terminal_exit_retires_its_clipboard_authority() {
         term: AttachTerm::Xterm256Color,
         retainable: false,
         identity_mismatch_marker: None,
+        attached_tmux_client: None,
     });
     let observed = seed_clipboard_write(&workspace, "queued before exit");
 
@@ -12954,6 +12990,7 @@ fn removing_a_host_drops_other_scenes_retained_presentations() {
                 term: AttachTerm::Xterm256Color,
                 retainable: true,
                 identity_mismatch_marker: None,
+                attached_tmux_client: None,
             },
             worker: conpty_keepalive_worker("remote-retained", identity.clone()),
         });
@@ -12976,6 +13013,7 @@ fn removing_a_host_drops_other_scenes_retained_presentations() {
         term: AttachTerm::Xterm256Color,
         retainable: true,
         identity_mismatch_marker: None,
+        attached_tmux_client: None,
     });
 
     let navigation = lock_live_navigation(&initiator.scene).expect("scene is live");
@@ -13085,6 +13123,7 @@ fn removing_the_initiating_scenes_own_host_detaches_under_the_held_fence() {
         term: AttachTerm::Xterm256Color,
         retainable: true,
         identity_mismatch_marker: None,
+        attached_tmux_client: None,
     });
 
     // Hold the fence exactly as the public remove/edit paths do; the
@@ -14122,6 +14161,7 @@ fn removal_waits_for_a_scenes_navigation_before_judging_its_presentation() {
         term: AttachTerm::Xterm256Color,
         retainable: true,
         identity_mismatch_marker: None,
+        attached_tmux_client: None,
     });
     assert!(
         finished.try_recv().is_err(),
@@ -15243,6 +15283,7 @@ fn closing_a_scene_releases_worker_presentations_attempts_and_lease() {
         term: AttachTerm::Xterm256Color,
         retainable: true,
         identity_mismatch_marker: None,
+        attached_tmux_client: None,
     });
 
     // A retained local presentation with its own live worker, and a remote
@@ -15303,6 +15344,7 @@ fn closing_a_scene_releases_worker_presentations_attempts_and_lease() {
                 term: AttachTerm::Xterm256Color,
                 retainable: true,
                 identity_mismatch_marker: None,
+                attached_tmux_client: None,
             },
             worker: keepalive_worker("remote-retained", remote_retained_identity),
         });

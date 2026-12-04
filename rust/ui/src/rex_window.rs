@@ -43,8 +43,6 @@ pub(super) fn shortcut(key: &gpui::Keystroke) -> Option<PaneAction> {
         return None;
     }
     match (key.modifiers.alt, key.modifiers.shift, key.key.as_str()) {
-        (false, true, "d") => Some(PaneAction::SplitRight),
-        (false, true, "e") => Some(PaneAction::SplitDown),
         (false, true, "enter") => Some(PaneAction::Zoom),
         (false, false, "]") => Some(PaneAction::Next),
         (false, false, "[") => Some(PaneAction::Previous),
@@ -181,12 +179,29 @@ impl RootView {
                 } else {
                     pane.title.clone()
                 }));
+            let keyboard = self.workspace.configured_keyboard();
+            let split_right_tip = keyboard
+                .binding(workspace::ShortcutAction::SplitRight)
+                .map_or_else(
+                    || "Split Right".to_owned(),
+                    |binding| format!("Split Right ({})", binding.display()),
+                );
+            let split_down_tip = keyboard
+                .binding(workspace::ShortcutAction::SplitDown)
+                .map_or_else(
+                    || "Split Down".to_owned(),
+                    |binding| format!("Split Down ({})", binding.display()),
+                );
             let mut buttons = div().flex().items_center().gap_1();
             for (action, label, tip) in [
-                (PaneAction::SplitRight, "◫", "Split Right (Ctrl+Shift+D)"),
-                (PaneAction::SplitDown, "⬒", "Split Down (Ctrl+Shift+E)"),
-                (PaneAction::Zoom, "⛶", "Zoom Pane (Ctrl+Shift+Enter)"),
-                (PaneAction::Close, "×", "Close Pane…"),
+                (PaneAction::SplitRight, "◫", split_right_tip),
+                (PaneAction::SplitDown, "⬒", split_down_tip),
+                (
+                    PaneAction::Zoom,
+                    "⛶",
+                    "Zoom Pane (Ctrl+Shift+Enter)".to_owned(),
+                ),
+                (PaneAction::Close, "×", "Close Pane…".to_owned()),
             ] {
                 buttons = buttons.child(
                     div()
@@ -199,7 +214,7 @@ impl RootView {
                         .cursor_pointer()
                         .hover(|el| el.bg(rgb(0x34_3e4e)))
                         .child(label)
-                        .tooltip(move |_, cx| sidebar::tooltip(tip.into(), cx))
+                        .tooltip(move |_, cx| sidebar::tooltip(tip.clone(), cx))
                         .on_mouse_down(GpuiMouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.run_rex_action(presentation, action, window, cx);

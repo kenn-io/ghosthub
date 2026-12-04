@@ -698,6 +698,10 @@ from source; not yet packaged as public releases).
 
 ### Added
 
+- Split panes right (`Ctrl+Shift+D`) or down (`Ctrl+Shift+E`) in active tmux,
+  Herdr TUI, and Rex sessions in the Rust app—locally, in WSL, and over
+  SSH—from the keyboard or Command Palette, with customizable bindings in
+  **Settings → Keyboard**.
 - Configure per-host **Agent forwarding** (**SSH configuration**, **On**, or
   **Off**) and **SSH compression** (on by default) under **Settings → Hosts**
   in the Rust app, applied across SSH route resolution, leases, and Rex lanes.

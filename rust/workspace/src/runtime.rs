@@ -603,6 +603,7 @@ pub(crate) fn capture_remote_herdr_create_request(
     let HerdrInventory::Available {
         executable,
         sessions,
+        ..
     } = context.snapshot.herdr()
     else {
         return Err(WorkspaceError::new(
@@ -872,6 +873,7 @@ pub(crate) fn capture_remote_herdr_attach_request(
     let HerdrInventory::Available {
         executable,
         sessions,
+        ..
     } = context.snapshot.herdr()
     else {
         return Err(WorkspaceError::new(
@@ -923,6 +925,7 @@ pub(crate) fn capture_remote_herdr_restart_request(
     let HerdrInventory::Available {
         executable,
         sessions,
+        ..
     } = context.snapshot.herdr()
     else {
         return Err(WorkspaceError::new(
@@ -1685,6 +1688,7 @@ pub(crate) fn recapture_remote_herdr_create_request(
     let HerdrInventory::Available {
         executable,
         sessions,
+        ..
     } = snapshot.herdr()
     else {
         return Err(WorkspaceError::new(

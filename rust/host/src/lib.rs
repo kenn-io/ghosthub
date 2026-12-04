@@ -20,6 +20,7 @@ mod local;
 mod remote;
 mod rename;
 pub mod rex;
+mod split;
 mod ssh;
 pub mod update;
 #[cfg(windows)]
@@ -42,6 +43,7 @@ pub use remote::{
     RemoteKwtTarget, RemoteSessionInventory, RemoteTmuxConfig, RemoteTmuxError, RemoteTmuxHost,
     RemoteTmuxServer, RemoteTmuxSnapshot, SshExecutable,
 };
+pub use split::PaneSplitDirection;
 pub use ssh::{
     KwtSshExecutable, KwtSshLeaseClient, KwtSshResolver, SshError, SshExecutionProjection,
     SshHostKeyDetails, SshLease, SshLeaseEvent, SshLeaseMode, SshLeasePrompt, SshLeaseResult,

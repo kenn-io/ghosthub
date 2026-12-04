@@ -175,3 +175,50 @@ fn saved_shortcuts_take_priority_over_the_implicit_palette_default() {
     );
     assert!(ApplicationConfig::from_toml("[keyboard.shortcuts]\ntoggle-sidebar = 'ctrl+shift+p'\ncommand-palette = 'ctrl+shift+p'").is_err());
 }
+
+#[test]
+fn pane_split_shortcuts_can_be_reassigned_cleared_restored_and_yield_to_saved_bindings() {
+    let mut keyboard = ApplicationConfig::default().keyboard().clone();
+    for (action, default) in [
+        (ShortcutAction::SplitRight, "ctrl+shift+d"),
+        (ShortcutAction::SplitDown, "ctrl+shift+e"),
+    ] {
+        assert_eq!(keyboard.binding(action).unwrap().config_value(), default);
+        keyboard.set(action, Some("alt+shift+s")).unwrap();
+        assert_eq!(
+            keyboard.binding(action).unwrap().config_value(),
+            "alt+shift+s"
+        );
+        keyboard.set(action, Some("none")).unwrap();
+        assert!(keyboard.binding(action).is_none());
+        keyboard.set(action, None).unwrap();
+        assert_eq!(keyboard.binding(action).unwrap().config_value(), default);
+    }
+
+    let config = ApplicationConfig::from_toml(
+        "[keyboard.shortcuts]\ntoggle-sidebar = 'ctrl+shift+d'\nnext-session = 'ctrl+shift+e'",
+    )
+    .unwrap();
+    let mut keyboard = config.keyboard().clone();
+    assert!(keyboard.binding(ShortcutAction::SplitRight).is_none());
+    assert!(keyboard.binding(ShortcutAction::SplitDown).is_none());
+    assert!(
+        keyboard
+            .set(ShortcutAction::SplitRight, Some("ctrl+shift+d"))
+            .is_err()
+    );
+    keyboard.set(ShortcutAction::ToggleSidebar, None).unwrap();
+    assert_eq!(
+        keyboard
+            .binding(ShortcutAction::SplitRight)
+            .unwrap()
+            .config_value(),
+        "ctrl+shift+d"
+    );
+    assert!(
+        ApplicationConfig::from_toml(
+            "[keyboard.shortcuts]\ntoggle-sidebar = 'ctrl+shift+d'\nsplit-right = 'ctrl+shift+d'"
+        )
+        .is_err()
+    );
+}

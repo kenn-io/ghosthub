@@ -3523,6 +3523,19 @@ impl RootView {
         cx.notify();
     }
 
+    fn trigger_pane_split(
+        &mut self,
+        direction: workspace::PaneSplitDirection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Err(error) = self.workspace.split_active_pane(direction) {
+            self.diagnostic = Some(error.to_string());
+        }
+        window.focus(&self.focus);
+        cx.notify();
+    }
+
     fn navigation_width(&self, snapshot: &workspace::WorkspaceSnapshot) -> f32 {
         application_navigation_width(self.sidebar_visible, !snapshot.hosts().is_empty())
     }
@@ -4038,6 +4051,10 @@ impl RootView {
                     | workspace::ShortcutAction::CommandPalette
             )
         ) || is_zoom
+            || (matches!(
+                action,
+                Some(workspace::ShortcutAction::SplitRight | workspace::ShortcutAction::SplitDown)
+            ) && self.workspace.snapshot().supports_pane_split())
             || (matches!(
                 action,
                 Some(
@@ -10477,12 +10494,15 @@ mod tests {
             focused_settings_detail(&dialog),
             Some(SettingsPane::Keyboard)
         );
-        for _ in 0..21 {
+        for _ in 0..super::keyboard_settings::FIELD_COUNT {
             advance_settings_focus(&mut dialog, false, 1);
         }
         assert_eq!(dialog.sidebar_focus, Some(SettingsPane::Appearance));
         advance_settings_focus(&mut dialog, true, 1);
-        assert_eq!(dialog.keyboard_editor.focus, 20);
+        assert_eq!(
+            dialog.keyboard_editor.focus,
+            super::keyboard_settings::FIELD_COUNT - 1
+        );
         assert_eq!(
             focused_settings_detail(&dialog),
             Some(SettingsPane::Keyboard)

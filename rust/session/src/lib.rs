@@ -98,6 +98,105 @@ impl SessionIdentity {
     }
 }
 
+/// Stable identity of one attached tmux client, independent of session renames
+/// and pane focus changes.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TmuxClientIdentity {
+    pid: u32,
+    created_at: u64,
+    tty: String,
+}
+
+impl TmuxClientIdentity {
+    #[must_use]
+    pub fn new(pid: u32, created_at: u64, tty: impl Into<String>) -> Self {
+        Self {
+            pid,
+            created_at,
+            tty: tty.into(),
+        }
+    }
+
+    #[must_use]
+    pub const fn client_pid(&self) -> u32 {
+        self.pid
+    }
+
+    #[must_use]
+    pub const fn client_created_at(&self) -> u64 {
+        self.created_at
+    }
+
+    #[must_use]
+    pub fn client_tty(&self) -> &str {
+        &self.tty
+    }
+}
+
+/// Combined session and client identity captured when a tmux client attaches.
+///
+/// The client identity is present only when the tmux server can verify one
+/// exact client atomically (tmux 3.4 or newer); older servers attach normally
+/// but cannot run client-guarded commands such as pane splits.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AttachedTmuxClient {
+    session: SessionIdentity,
+    client: Option<TmuxClientIdentity>,
+}
+
+impl AttachedTmuxClient {
+    #[must_use]
+    pub const fn new(session: SessionIdentity, client: TmuxClientIdentity) -> Self {
+        Self {
+            session,
+            client: Some(client),
+        }
+    }
+
+    /// An attachment whose tmux server cannot verify an exact client.
+    #[must_use]
+    pub const fn without_client_guard(session: SessionIdentity) -> Self {
+        Self {
+            session,
+            client: None,
+        }
+    }
+
+    #[must_use]
+    pub const fn session(&self) -> &SessionIdentity {
+        &self.session
+    }
+
+    #[must_use]
+    pub const fn client(&self) -> Option<&TmuxClientIdentity> {
+        self.client.as_ref()
+    }
+
+    #[must_use]
+    pub fn into_parts(self) -> (SessionIdentity, Option<TmuxClientIdentity>) {
+        (self.session, self.client)
+    }
+}
+
+/// Whether a tmux server version (`#{version}` or `tmux -V`) can verify one
+/// exact attached client inside a hook, which client-guarded commands need.
+#[must_use]
+pub fn tmux_supports_exact_client_guard(version: &str) -> bool {
+    let version = version.trim();
+    let version = version.strip_prefix("tmux ").unwrap_or(version);
+    let version = version.strip_prefix("next-").unwrap_or(version);
+    let Some((major, rest)) = version.split_once('.') else {
+        return false;
+    };
+    let minor_end = rest
+        .find(|character: char| !character.is_ascii_digit())
+        .unwrap_or(rest.len());
+    match (major.parse::<u32>(), rest[..minor_end].parse::<u32>()) {
+        (Ok(major), Ok(minor)) => (major, minor) >= (3, 4),
+        _ => false,
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DiscoveredSession {
     name: String,
@@ -928,8 +1027,22 @@ mod tests {
         CreateOnce, HerdrLaunchOnce, HerdrLaunchTarget, HerdrSessionName, HerdrSessionNameError,
         HerdrSessionRecord, HerdrSessionState, RepairOrOpenPlan, SessionName, SessionNameError,
         ZellijLaunchOnce, ZellijSessionName, ZellijSessionNameError,
+        tmux_supports_exact_client_guard,
     };
     use static_assertions::assert_not_impl_any;
+
+    #[test]
+    fn exact_client_guard_requires_tmux_3_4() {
+        for supported in ["3.4", "3.5a", "tmux 3.6", "next-3.7", "4.0"] {
+            assert!(tmux_supports_exact_client_guard(supported), "{supported}");
+        }
+        for unsupported in ["3.2a", "3.3a", "tmux 3.3", "", "openbsd-7.4", "3"] {
+            assert!(
+                !tmux_supports_exact_client_guard(unsupported),
+                "{unsupported}"
+            );
+        }
+    }
 
     assert_not_impl_any!(CreateOnce: Clone, serde::Serialize);
     assert_not_impl_any!(HerdrLaunchOnce: Clone, serde::Serialize);

@@ -49,8 +49,7 @@ const UNCERTAIN_CLEANUP_SETTLE: Duration = Duration::from_secs(2);
 // tmux replaces tabs with underscores in the C locale.
 pub(crate) const INVENTORY_FORMAT: &str =
     "#{pid}|#{session_id}|#{session_created}|#{session_attached}|#{n:session_name}|#{session_name}";
-pub(crate) const CLIENT_READINESS_FORMAT: &str =
-    "#{client_pid}|#{pid}|#{session_id}|#{session_created}";
+pub(crate) const CLIENT_READINESS_FORMAT: &str = "#{client_pid}|#{pid}|#{session_id}|#{session_created}|#{client_created}|#{client_tty}|#{version}";
 const ADMISSION_IDENTITY_FORMAT: &str = "#{pid}|#{session_id}|#{n:session_name}|#{session_name}";
 const KILL_IDENTITY_MISMATCH_MARKER: &str = "__ghosthub_kill_identity_mismatch_v1__";
 const LINUX_RUNTIME_GUARD_SCRIPT: &str = r#"
@@ -330,6 +329,8 @@ pub enum HerdrInventory {
     Available {
         executable: String,
         sessions: Vec<HerdrSessionRecord>,
+        /// Herdr 0.8.0 or newer, which can split the focused pane.
+        pane_split: bool,
     },
     Failed(HostError),
 }
@@ -395,6 +396,18 @@ impl HerdrInventory {
             Self::Available { sessions, .. } => sessions,
             Self::Unavailable | Self::Failed(_) => &[],
         }
+    }
+
+    /// Whether this host's Herdr can split the focused pane (0.8.0+).
+    #[must_use]
+    pub const fn supports_pane_split(&self) -> bool {
+        matches!(
+            self,
+            Self::Available {
+                pane_split: true,
+                ..
+            }
+        )
     }
 
     #[must_use]
@@ -583,6 +596,7 @@ impl HostSnapshot {
         let HerdrInventory::Available {
             executable,
             sessions,
+            ..
         } = self.herdr.as_mut()
         else {
             return None;
@@ -1576,7 +1590,7 @@ impl<R: CommandRunner> LocalHost<R> {
         runtime: &LinuxRuntimeIdentity,
         readiness_path: &str,
         cancellation: &CancellationToken,
-    ) -> Result<Option<SessionIdentity>, HostError> {
+    ) -> Result<Option<session::AttachedTmuxClient>, HostError> {
         require_kwt_client_readiness_path(readiness_path)?;
         self.require_runtime(endpoint, runtime, cancellation)?;
         let receipt = self.run_scrubbed(
@@ -1649,7 +1663,7 @@ impl<R: CommandRunner> LocalHost<R> {
         readiness_path: &str,
         tmux_socket_name: &str,
         cancellation: &CancellationToken,
-    ) -> Result<Option<SessionIdentity>, HostError> {
+    ) -> Result<Option<session::AttachedTmuxClient>, HostError> {
         require_kwt_socket_name(tmux_socket_name)?;
         require_kwt_client_readiness_path(readiness_path)?;
         self.require_runtime(endpoint, runtime, cancellation)?;
@@ -2274,7 +2288,31 @@ impl<R: CommandRunner> LocalHost<R> {
             session.identity(),
             None,
             term,
+            None,
         )
+    }
+
+    /// Build an attach-only plan that records the attached client's stable
+    /// identity to a receipt file once tmux attaches.
+    ///
+    /// # Errors
+    /// Returns an error if a random receipt path cannot be generated.
+    pub fn attach_plan_with_receipt(
+        &self,
+        endpoint: &LocalEndpoint,
+        session: &DiscoveredSession,
+        term: AttachTerm,
+    ) -> Result<(AttachPlan, CreationReceipt), HostError> {
+        let receipt = creation_identity_receipt()?;
+        let plan = self.attach_identity_plan_with_term(
+            endpoint,
+            session.name(),
+            session.identity(),
+            None,
+            term,
+            Some(&receipt),
+        );
+        Ok((plan, receipt))
     }
 
     /// Build an attach-only plan for a freshly captured tmux endpoint.
@@ -2290,7 +2328,30 @@ impl<R: CommandRunner> LocalHost<R> {
             target.identity(),
             target.socket_name(),
             term,
+            None,
         )
+    }
+
+    /// Build an attach-only plan for a freshly captured tmux endpoint that also
+    /// records the attached client's stable identity to a receipt file.
+    ///
+    /// # Errors
+    /// Returns an error if a random receipt path cannot be generated.
+    pub fn attach_live_session_plan_with_receipt(
+        &self,
+        target: &LiveSessionTarget,
+        term: AttachTerm,
+    ) -> Result<(AttachPlan, CreationReceipt), HostError> {
+        let receipt = creation_identity_receipt()?;
+        let plan = self.attach_identity_plan_with_term(
+            target.endpoint(),
+            target.name(),
+            target.identity(),
+            target.socket_name(),
+            term,
+            Some(&receipt),
+        );
+        Ok((plan, receipt))
     }
 
     fn attach_identity_plan_with_term(
@@ -2300,6 +2361,7 @@ impl<R: CommandRunner> LocalHost<R> {
         identity: &SessionIdentity,
         socket_name: Option<&str>,
         term: AttachTerm,
+        receipt: Option<&CreationReceipt>,
     ) -> AttachPlan {
         let mut args = pinned_prefix(endpoint);
         append_tmux_environment(
@@ -2340,6 +2402,14 @@ impl<R: CommandRunner> LocalHost<R> {
             OsString::from(attach),
             OsString::from(format!("display-message -p {IDENTITY_MISMATCH_MARKER}")),
         ]);
+        if let Some(receipt) = receipt {
+            args.extend([
+                OsString::from(";"),
+                OsString::from("run-shell"),
+                OsString::from("-b"),
+                OsString::from(attach_receipt_command(receipt)),
+            ]);
+        }
 
         AttachPlan::attach_only(
             self.local_executable.as_os_str(),
@@ -2618,6 +2688,7 @@ impl<R: CommandRunner> LocalHost<R> {
             HerdrInventory::Available {
                 executable,
                 sessions,
+                ..
             } => (executable, sessions),
             HerdrInventory::Unavailable => {
                 return Err(HostError::new(
@@ -2722,7 +2793,7 @@ impl<R: CommandRunner> LocalHost<R> {
         receipt: &CreationReceipt,
         cancellation: &CancellationToken,
         timeout: Duration,
-    ) -> Result<SessionIdentity, HostError> {
+    ) -> Result<session::AttachedTmuxClient, HostError> {
         let deadline = Instant::now() + timeout;
         loop {
             if cancellation.is_cancelled() {
@@ -2740,47 +2811,13 @@ impl<R: CommandRunner> LocalHost<R> {
                     "timed out waiting for the ordinary tmux client identity",
                 ));
             }
-            let mut args = pinned_prefix(endpoint);
-            args.extend(
-                [
-                    "/usr/bin/env",
-                    "LC_ALL=C",
-                    "/usr/bin/cat",
-                    "--",
-                    receipt.path.as_str(),
-                ]
-                .into_iter()
-                .map(OsString::from),
-            );
-            let output = self
-                .runner
-                .run(
-                    self.local_executable.as_os_str(),
-                    &args,
-                    cancellation,
-                    remaining.min(COMMAND_TIMEOUT),
-                )
-                .map_err(|error| {
-                    HostError::new(
-                        if error.kind() == std::io::ErrorKind::TimedOut {
-                            DiagnosticKind::Timeout
-                        } else {
-                            DiagnosticKind::Transport
-                        },
-                        error.to_string(),
-                    )
-                })?;
-            if output.status == 0 {
-                self.remove_creation_receipt(endpoint, receipt);
-                return parse_creation_receipt(&output.stdout);
-            }
-            if !is_missing_creation_receipt(&output.stderr) {
-                self.remove_creation_receipt(endpoint, receipt);
-                return Err(classify_command_failure(
-                    output.status,
-                    &output.stderr,
-                    "read tmux creation identity",
-                ));
+            if let Some(client) = self.try_read_creation_receipt(
+                endpoint,
+                receipt,
+                cancellation,
+                remaining.min(COMMAND_TIMEOUT),
+            )? {
+                return Ok(client);
             }
             if cancellation.wait_cancelled(Duration::from_millis(20)) {
                 self.remove_creation_receipt(endpoint, receipt);
@@ -2792,7 +2829,65 @@ impl<R: CommandRunner> LocalHost<R> {
         }
     }
 
-    fn remove_creation_receipt(&self, endpoint: &LocalEndpoint, receipt: &CreationReceipt) {
+    /// Perform one non-looping read of a tmux client identity receipt, removing
+    /// the receipt file if present or unreadable.
+    ///
+    /// # Errors
+    /// Returns an error when the read command fails for a reason other than
+    /// the receipt not existing yet, or when the receipt is malformed.
+    pub fn try_read_creation_receipt(
+        &self,
+        endpoint: &LocalEndpoint,
+        receipt: &CreationReceipt,
+        cancellation: &CancellationToken,
+        timeout: Duration,
+    ) -> Result<Option<session::AttachedTmuxClient>, HostError> {
+        let mut args = pinned_prefix(endpoint);
+        args.extend(
+            [
+                "/usr/bin/env",
+                "LC_ALL=C",
+                "/usr/bin/cat",
+                "--",
+                receipt.path.as_str(),
+            ]
+            .into_iter()
+            .map(OsString::from),
+        );
+        let output = self
+            .runner
+            .run(
+                self.local_executable.as_os_str(),
+                &args,
+                cancellation,
+                timeout,
+            )
+            .map_err(|error| {
+                HostError::new(
+                    if error.kind() == std::io::ErrorKind::TimedOut {
+                        DiagnosticKind::Timeout
+                    } else {
+                        DiagnosticKind::Transport
+                    },
+                    error.to_string(),
+                )
+            })?;
+        if output.status == 0 {
+            self.remove_creation_receipt(endpoint, receipt);
+            return parse_creation_receipt(&output.stdout).map(Some);
+        }
+        if !is_missing_creation_receipt(&output.stderr) {
+            self.remove_creation_receipt(endpoint, receipt);
+            return Err(classify_command_failure(
+                output.status,
+                &output.stderr,
+                "read tmux creation identity",
+            ));
+        }
+        Ok(None)
+    }
+
+    pub fn remove_creation_receipt(&self, endpoint: &LocalEndpoint, receipt: &CreationReceipt) {
         let mut args = pinned_prefix(endpoint);
         args.extend(
             [
@@ -3065,6 +3160,156 @@ impl<R: CommandRunner> LocalHost<R> {
         Ok(())
     }
 
+    /// Split the active pane of one live tmux session in `direction`,
+    /// verifying the attached client's stable identity, displayed session, and
+    /// active pane atomically before mutating tmux.
+    ///
+    /// # Errors
+    /// Returns an error if the runtime, socket, client, session, or pane
+    /// changed, or if tmux refuses the split.
+    #[allow(clippy::too_many_arguments)]
+    pub fn split_tmux_pane(
+        &self,
+        endpoint: &LocalEndpoint,
+        expected_runtime: &LinuxRuntimeIdentity,
+        socket_name: Option<&str>,
+        session_name: &str,
+        expected_session: &SessionIdentity,
+        expected_client: &session::TmuxClientIdentity,
+        direction: crate::PaneSplitDirection,
+        cancellation: &CancellationToken,
+    ) -> Result<(), HostError> {
+        if session_name.is_empty() || session_name.chars().any(char::is_control) {
+            return Err(HostError::new(
+                DiagnosticKind::MalformedOutput,
+                "Invalid tmux session name for pane split",
+            ));
+        }
+        crate::split::validate_split_identities(expected_session, expected_client)?;
+        if let Some(socket) = socket_name {
+            require_kwt_socket_name(socket)?;
+        }
+        self.require_runtime(endpoint, expected_runtime, cancellation)?;
+        let probe = self.run_tmux_command(
+            endpoint,
+            cancellation,
+            socket_name,
+            &[
+                "-f",
+                "/dev/null",
+                "list-clients",
+                "-F",
+                crate::split::CLIENT_PROBE_FORMAT,
+            ],
+        )?;
+        if probe.status != 0 {
+            return Err(classify_session_command_failure(
+                probe.status,
+                &probe.stderr,
+                session_name,
+                "split",
+            ));
+        }
+        let pane_id = crate::split::parse_attached_client_pane(
+            &probe.stdout,
+            expected_session,
+            expected_client,
+        )?;
+        let hook_index = crate::split::random_hook_index()?;
+        let marker = crate::split::random_mismatch_marker()?;
+        let arguments = crate::split::guarded_split_arguments(
+            expected_session,
+            expected_client,
+            &pane_id,
+            direction,
+            &marker,
+            hook_index,
+        );
+        let args: Vec<_> = arguments.iter().map(String::as_str).collect();
+        let output = self.run_tmux_command(endpoint, cancellation, socket_name, &args);
+        let needs_cleanup = match &output {
+            Ok(out) => out.status != 0,
+            Err(_) => true,
+        };
+        if needs_cleanup {
+            let cleanup = crate::split::cleanup_hook_arguments(hook_index);
+            let cleanup_args: Vec<_> = cleanup.iter().map(String::as_str).collect();
+            let _ignored = self.run_tmux_command(
+                endpoint,
+                &CancellationToken::new(),
+                socket_name,
+                &cleanup_args,
+            );
+        }
+        let output = output?;
+        if crate::split::output_indicates_client_mismatch(&output.stdout, &output.stderr, &marker) {
+            return Err(HostError::new(
+                DiagnosticKind::Transport,
+                "The attached tmux session changed.",
+            ));
+        }
+        if output.status != 0 {
+            return Err(classify_session_command_failure(
+                output.status,
+                &output.stderr,
+                session_name,
+                "split",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Split the active pane of one running local Herdr TUI session.
+    ///
+    /// # Errors
+    /// Returns an error if the executable/socket path is invalid, the local
+    /// runtime changed, or Herdr rejects the split.
+    pub fn split_herdr_pane(
+        &self,
+        endpoint: &LocalEndpoint,
+        expected_runtime: &LinuxRuntimeIdentity,
+        executable: &str,
+        socket_path: &str,
+        direction: crate::PaneSplitDirection,
+        cancellation: &CancellationToken,
+    ) -> Result<(), HostError> {
+        if !executable.starts_with('/') || executable.chars().any(char::is_control) {
+            return Err(HostError::new(
+                DiagnosticKind::MalformedOutput,
+                "Herdr executable path must be absolute",
+            ));
+        }
+        if !socket_path.starts_with('/') || socket_path.chars().any(char::is_control) {
+            return Err(HostError::new(
+                DiagnosticKind::MalformedOutput,
+                "Herdr socket path must be absolute",
+            ));
+        }
+        self.require_runtime(endpoint, expected_runtime, cancellation)?;
+        let mut args = pinned_prefix(endpoint);
+        append_herdr_environment(&mut args);
+        args.push(OsString::from("LC_ALL=C"));
+        args.push(OsString::from(format!("HERDR_SOCKET_PATH={socket_path}")));
+        args.push(OsString::from(executable));
+        args.extend(
+            crate::split::herdr_arguments(direction)
+                .into_iter()
+                .map(OsString::from),
+        );
+        let output = self.run(&args, cancellation)?;
+        if output.status != 0 {
+            return Err(HostError::new(
+                if output.status == 127 {
+                    DiagnosticKind::ExecutableNotFound
+                } else {
+                    DiagnosticKind::Transport
+                },
+                herdr::lifecycle_error(&output.stdout, &output.stderr),
+            ));
+        }
+        Ok(())
+    }
+
     fn require_runtime(
         &self,
         endpoint: &LocalEndpoint,
@@ -3222,8 +3467,8 @@ impl<R: CommandRunner> LocalHost<R> {
         cancellation: &CancellationToken,
     ) -> HerdrInventory {
         match self.resolve_herdr_executable(endpoint, cancellation) {
-            Ok(ExecutableProbe::Available(executable)) => {
-                self.list_herdr_sessions(endpoint, cancellation, executable)
+            Ok(ExecutableProbe::Available { path, pane_split }) => {
+                self.list_herdr_sessions(endpoint, cancellation, path, pane_split)
             }
             Ok(ExecutableProbe::Unavailable) => HerdrInventory::Unavailable,
             Err(error) => HerdrInventory::Failed(error),
@@ -3331,6 +3576,7 @@ impl<R: CommandRunner> LocalHost<R> {
         endpoint: &LocalEndpoint,
         cancellation: &CancellationToken,
         executable: String,
+        pane_split: bool,
     ) -> HerdrInventory {
         let mut args = pinned_prefix(endpoint);
         append_herdr_environment(&mut args);
@@ -3357,6 +3603,7 @@ impl<R: CommandRunner> LocalHost<R> {
             Ok(sessions) => HerdrInventory::Available {
                 executable,
                 sessions,
+                pane_split,
             },
             Err(detail) => {
                 HerdrInventory::Failed(HostError::new(DiagnosticKind::MalformedOutput, detail))
@@ -4890,12 +5137,21 @@ pub(crate) fn creation_identity_receipt() -> Result<CreationReceipt, HostError> 
 
 fn creation_receipt_command(receipt: &CreationReceipt) -> String {
     format!(
-        "/bin/sh -c 'umask 077; set -C; /usr/bin/printf \"%s|%s|%s|!\" \"$1\" \"$2\" \"$3\" > \"$4\" && /usr/bin/mv -T -- \"$4\" \"$5\"' ghosthub-receipt '#{{pid}}' '#{{session_id}}' '#{{session_created}}' '{}' '{}'",
+        "/bin/sh -c 'umask 077; set -C; /usr/bin/printf \"%s|%s|%s|%s|%s|%s|%s|!\" \"$1\" \"$2\" \"$3\" \"$4\" \"$5\" \"$6\" \"$9\" > \"$7\" && /usr/bin/mv -T -- \"$7\" \"$8\"' ghosthub-receipt '#{{pid}}' '#{{session_id}}' '#{{session_created}}' '#{{client_pid}}' '#{{client_created}}' '#{{client_tty}}' '{}' '{}' '#{{version}}'",
         receipt.staging_path, receipt.path
     )
 }
 
-pub(crate) fn parse_creation_receipt(bytes: &[u8]) -> Result<SessionIdentity, HostError> {
+fn attach_receipt_command(receipt: &CreationReceipt) -> String {
+    format!(
+        "/bin/sh -c 'test \"$9\" = 1 || exit; umask 077; set -C; /usr/bin/printf \"%s|%s|%s|%s|%s|%s|%s|!\" \"$1\" \"$2\" \"$3\" \"$4\" \"$5\" \"$6\" \"${{10}}\" > \"$7\" && /usr/bin/mv -T -- \"$7\" \"$8\"' ghosthub-receipt '#{{pid}}' '#{{session_id}}' '#{{session_created}}' '#{{client_pid}}' '#{{client_created}}' '#{{client_tty}}' '{}' '{}' '#{{!=:#{{client_session}},}}' '#{{version}}' || :",
+        receipt.staging_path, receipt.path
+    )
+}
+
+pub(crate) fn parse_creation_receipt(
+    bytes: &[u8],
+) -> Result<session::AttachedTmuxClient, HostError> {
     let value = decode(bytes, "tmux creation identity")?
         .strip_suffix("|!")
         .ok_or_else(|| {
@@ -4932,13 +5188,64 @@ pub(crate) fn parse_creation_receipt(bytes: &[u8]) -> Result<SessionIdentity, Ho
                 "tmux creation identity had an invalid creation time",
             )
         })?;
+    let client_pid = fields
+        .next()
+        .and_then(|field| field.parse::<u32>().ok())
+        .filter(|pid| *pid > 0)
+        .ok_or_else(|| {
+            HostError::new(
+                DiagnosticKind::MalformedOutput,
+                "tmux creation identity had an invalid client PID",
+            )
+        })?;
+    let client_created_at = fields
+        .next()
+        .and_then(|field| field.parse::<u64>().ok())
+        .ok_or_else(|| {
+            HostError::new(
+                DiagnosticKind::MalformedOutput,
+                "tmux creation identity had an invalid client creation time",
+            )
+        })?;
+    let client_tty = fields
+        .next()
+        .filter(|tty| crate::split::is_valid_tmux_client_tty(tty))
+        .ok_or_else(|| {
+            HostError::new(
+                DiagnosticKind::MalformedOutput,
+                "tmux creation identity had an invalid client TTY",
+            )
+        })?;
+    let version = fields.next().ok_or_else(|| {
+        HostError::new(
+            DiagnosticKind::MalformedOutput,
+            "tmux creation identity had no tmux version",
+        )
+    })?;
     if fields.next().is_some() {
         return Err(HostError::new(
             DiagnosticKind::MalformedOutput,
             "tmux creation identity had extra fields",
         ));
     }
-    Ok(SessionIdentity::new(server_pid, session_id, created_at))
+    Ok(attached_tmux_client(
+        SessionIdentity::new(server_pid, session_id, created_at),
+        session::TmuxClientIdentity::new(client_pid, client_created_at, client_tty),
+        version,
+    ))
+}
+
+/// Keep the exact client identity only where the server can verify it.
+fn attached_tmux_client(
+    session: SessionIdentity,
+    client: session::TmuxClientIdentity,
+    version: &str,
+) -> session::AttachedTmuxClient {
+    if session::tmux_supports_exact_client_guard(version) {
+        session::AttachedTmuxClient::new(session, client)
+    } else {
+        session::AttachedTmuxClient::without_client_guard(session)
+    }
 }
 
 fn is_missing_creation_receipt(stderr: &[u8]) -> bool {
@@ -5029,7 +5336,7 @@ pub(crate) fn parse_kwt_client_pid(bytes: &[u8]) -> Result<u32, HostError> {
 pub(crate) fn parse_kwt_client_identity(
     bytes: &[u8],
     client_pid: u32,
-) -> Result<Option<SessionIdentity>, HostError> {
+) -> Result<Option<session::AttachedTmuxClient>, HostError> {
     let mut matched = None;
     let client_pid_text = client_pid.to_string();
     for line in decode(bytes, "KWT tmux client readiness")?.lines() {
@@ -5065,13 +5372,41 @@ pub(crate) fn parse_kwt_client_identity(
                     "KWT tmux client readiness had an invalid creation time",
                 )
             })?;
+        let client_created_at = fields
+            .next()
+            .and_then(|field| field.parse::<u64>().ok())
+            .ok_or_else(|| {
+                HostError::new(
+                    DiagnosticKind::MalformedOutput,
+                    "KWT tmux client readiness had an invalid client creation time",
+                )
+            })?;
+        let client_tty = fields
+            .next()
+            .filter(|tty| crate::split::is_valid_tmux_client_tty(tty))
+            .ok_or_else(|| {
+                HostError::new(
+                    DiagnosticKind::MalformedOutput,
+                    "KWT tmux client readiness had an invalid client TTY",
+                )
+            })?;
+        let version = fields.next().ok_or_else(|| {
+            HostError::new(
+                DiagnosticKind::MalformedOutput,
+                "KWT tmux client readiness had no tmux version",
+            )
+        })?;
         if fields.next().is_some() || matched.is_some() {
             return Err(HostError::new(
                 DiagnosticKind::MalformedOutput,
                 "KWT tmux client readiness was ambiguous",
             ));
         }
-        matched = Some(SessionIdentity::new(server_pid, session_id, created_at));
+        matched = Some(attached_tmux_client(
+            SessionIdentity::new(server_pid, session_id, created_at),
+            session::TmuxClientIdentity::new(client_pid, client_created_at, client_tty),
+            version,
+        ));
     }
     Ok(matched)
 }
@@ -6486,13 +6821,25 @@ mod tests {
 
     #[test]
     fn kwt_client_readiness_matches_only_the_recorded_process() {
-        let identity = parse_kwt_client_identity(b"8|40|$1|90\n7|42|$3|99\n", 7)
+        let attached = parse_kwt_client_identity(
+            b"8|40|$1|90|95|/dev/pts/1|3.6\n7|42|$3|99|101|/dev/pts/2|3.6\n",
+            7,
+        )
+        .expect("valid readiness inventory")
+        .expect("recorded client is attached");
+
+        assert_eq!(attached.session(), &SessionIdentity::new(42, "$3", 99));
+        assert_eq!(
+            attached.client(),
+            Some(&session::TmuxClientIdentity::new(7, 101, "/dev/pts/2"))
+        );
+        let pre_guard = parse_kwt_client_identity(b"7|42|$3|99|101|/dev/pts/2|3.3a\n", 7)
             .expect("valid readiness inventory")
             .expect("recorded client is attached");
-
-        assert_eq!(identity, SessionIdentity::new(42, "$3", 99));
+        assert_eq!(pre_guard.session(), &SessionIdentity::new(42, "$3", 99));
+        assert_eq!(pre_guard.client(), None);
         assert!(
-            parse_kwt_client_identity(b"8|40|$1|90\n", 7)
+            parse_kwt_client_identity(b"8|40|$1|90|95|/dev/pts/1|3.6\n", 7)
                 .expect("unrelated clients are valid")
                 .is_none()
         );
@@ -6534,7 +6881,9 @@ mod tests {
                         .take()
                         .unwrap_or(CommandOutput {
                             status: 0,
-                            stdout: b"8|40|$1|90\n7|42|$3|99\n".to_vec(),
+                            stdout:
+                                b"8|40|$1|90|95|/dev/pts/1|3.6\n7|42|$3|99|101|/dev/pts/2|3.6\n"
+                                    .to_vec(),
                             stderr: Vec::new(),
                         }));
                 }
@@ -6582,7 +6931,13 @@ mod tests {
                     assert_eq!(first.unwrap_err().kind(), DiagnosticKind::PermissionDenied);
                 } else {
                     assert_eq!(first.unwrap(), None, "{socket:?}: {diagnostic}");
-                    assert_eq!(query().unwrap(), Some(SessionIdentity::new(42, "$3", 99)));
+                    assert_eq!(
+                        query().unwrap(),
+                        Some(session::AttachedTmuxClient::new(
+                            SessionIdentity::new(42, "$3", 99),
+                            session::TmuxClientIdentity::new(7, 101, "/dev/pts/2"),
+                        ))
+                    );
                 }
             }
         }
@@ -6797,6 +7152,7 @@ mod tests {
             herdr: Box::new(HerdrInventory::Available {
                 executable: "/usr/bin/herdr".to_owned(),
                 sessions: vec![running.clone(), other.clone()],
+                pane_split: true,
             }),
             zellij: Box::new(ZellijInventory::Unavailable),
         };
@@ -6862,6 +7218,7 @@ mod tests {
             herdr: Box::new(HerdrInventory::Available {
                 executable: executable.to_owned(),
                 sessions: vec![session],
+                pane_split: true,
             }),
             zellij: Box::new(ZellijInventory::Unavailable),
         };
@@ -7037,7 +7394,7 @@ mod tests {
             .into_iter()
             .map(OsString::from)
             .chain([OsString::from(format!(
-                "/bin/sh -c 'umask 077; set -C; /usr/bin/printf \"%s|%s|%s|!\" \"$1\" \"$2\" \"$3\" > \"$4\" && /usr/bin/mv -T -- \"$4\" \"$5\"' ghosthub-receipt '#{{pid}}' '#{{session_id}}' '#{{session_created}}' '{}' '{}'",
+                "/bin/sh -c 'umask 077; set -C; /usr/bin/printf \"%s|%s|%s|%s|%s|%s|%s|!\" \"$1\" \"$2\" \"$3\" \"$4\" \"$5\" \"$6\" \"$9\" > \"$7\" && /usr/bin/mv -T -- \"$7\" \"$8\"' ghosthub-receipt '#{{pid}}' '#{{session_id}}' '#{{session_created}}' '#{{client_pid}}' '#{{client_created}}' '#{{client_tty}}' '{}' '{}' '#{{version}}'",
                 receipt.staging_path, receipt.path
             ))])
             .collect::<Vec<_>>()

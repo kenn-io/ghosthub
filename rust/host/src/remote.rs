@@ -701,47 +701,52 @@ impl<R: CommandRunner + Clone> RemoteTmuxHost<R> {
         lease: &SshLease,
         cancellation: &CancellationToken,
     ) -> Result<HerdrInventory, RemoteTmuxError> {
-        let result: Result<Option<(String, Vec<HerdrSessionRecord>)>, RemoteTmuxError> = (|| {
-            let probe = self.run_framed_remote_shell(
-                lease,
-                herdr::RESOLVE_SCRIPT,
-                HERDR_PROBE_PREFIX,
-                cancellation,
-            )?;
-            if probe.status != 0 && probe.status != 127 {
-                return Err(command_failure(&probe, "remote Herdr probe failed"));
-            }
-            let executable = match herdr::parse_executable(probe.status, &probe.stdout)
+        let result: Result<Option<(String, Vec<HerdrSessionRecord>, bool)>, RemoteTmuxError> =
+            (|| {
+                let probe = self.run_framed_remote_shell(
+                    lease,
+                    herdr::RESOLVE_SCRIPT,
+                    HERDR_PROBE_PREFIX,
+                    cancellation,
+                )?;
+                if probe.status != 0 && probe.status != 127 {
+                    return Err(command_failure(&probe, "remote Herdr probe failed"));
+                }
+                let (executable, pane_split) = match herdr::parse_executable(
+                    probe.status,
+                    &probe.stdout,
+                )
                 .map_err(|detail| RemoteTmuxError::new(DiagnosticKind::MalformedOutput, detail))?
-            {
-                herdr::ExecutableProbe::Available(executable) => executable,
-                herdr::ExecutableProbe::Unavailable => return Ok(None),
-            };
-            let command = multiplexer_command(
-                &herdr::CONTROL_VARIABLES,
-                RemoteCommandLocale::StableOutput,
-                None,
-                &executable,
-                ["session", "list", "--json"],
-            );
-            let output = self.run_framed_remote_shell(
-                lease,
-                &posix_command(&command),
-                HERDR_INVENTORY_PREFIX,
-                cancellation,
-            )?;
-            if output.status != 0 {
-                return Err(command_failure(&output, "remote Herdr inventory failed"));
-            }
-            let sessions = herdr::parse_inventory(&output.stdout)
-                .map_err(|detail| RemoteTmuxError::new(DiagnosticKind::MalformedOutput, detail))?;
-            Ok(Some((executable, sessions)))
-        })(
-        );
+                {
+                    herdr::ExecutableProbe::Available { path, pane_split } => (path, pane_split),
+                    herdr::ExecutableProbe::Unavailable => return Ok(None),
+                };
+                let command = multiplexer_command(
+                    &herdr::CONTROL_VARIABLES,
+                    RemoteCommandLocale::StableOutput,
+                    None,
+                    &executable,
+                    ["session", "list", "--json"],
+                );
+                let output = self.run_framed_remote_shell(
+                    lease,
+                    &posix_command(&command),
+                    HERDR_INVENTORY_PREFIX,
+                    cancellation,
+                )?;
+                if output.status != 0 {
+                    return Err(command_failure(&output, "remote Herdr inventory failed"));
+                }
+                let sessions = herdr::parse_inventory(&output.stdout).map_err(|detail| {
+                    RemoteTmuxError::new(DiagnosticKind::MalformedOutput, detail)
+                })?;
+                Ok(Some((executable, sessions, pane_split)))
+            })();
         Ok(match result {
-            Ok(Some((executable, sessions))) => HerdrInventory::Available {
+            Ok(Some((executable, sessions, pane_split))) => HerdrInventory::Available {
                 executable,
                 sessions,
+                pane_split,
             },
             Ok(None) => HerdrInventory::Unavailable,
             Err(error) => HerdrInventory::Failed(scope_backend_failure(error)?),
@@ -971,6 +976,138 @@ impl<R: CommandRunner + Clone> RemoteTmuxHost<R> {
         Ok(())
     }
 
+    /// Split the active pane of one live remote tmux session, atomically
+    /// verifying the attached client's stable identity, displayed session, and
+    /// active pane before mutating tmux.
+    ///
+    /// # Errors
+    /// Returns an error if the connection, client, session, or pane changed,
+    /// or if tmux refuses the split.
+    #[allow(clippy::too_many_arguments)]
+    pub fn split_tmux_pane(
+        &self,
+        snapshot: &RemoteTmuxSnapshot,
+        socket_name: Option<&str>,
+        session_name: &str,
+        expected_session: &SessionIdentity,
+        expected_client: &session::TmuxClientIdentity,
+        direction: crate::PaneSplitDirection,
+        cancellation: &CancellationToken,
+    ) -> Result<(), RemoteTmuxError> {
+        if session_name.is_empty() || session_name.chars().any(char::is_control) {
+            return Err(RemoteTmuxError::new(
+                DiagnosticKind::MalformedOutput,
+                "Invalid tmux session name for pane split",
+            ));
+        }
+        crate::split::validate_split_identities(expected_session, expected_client)
+            .map_err(|error| RemoteTmuxError::from_host(&error))?;
+        let probe_command = self.kwt_tmux_probe(
+            snapshot,
+            socket_name,
+            &[
+                "-f",
+                "/dev/null",
+                "list-clients",
+                "-F",
+                crate::split::CLIENT_PROBE_FORMAT,
+            ],
+        )?;
+        let probe = self.run_framed_remote_shell(
+            snapshot.lease(),
+            &probe_command,
+            "GHOSTHUB_TMUX_SPLIT_PROBE_",
+            cancellation,
+        )?;
+        if probe.status != 0 {
+            return Err(command_failure(&probe, "Remote pane split probe failed"));
+        }
+        let pane_id = crate::split::parse_attached_client_pane(
+            &probe.stdout,
+            expected_session,
+            expected_client,
+        )
+        .map_err(|error| RemoteTmuxError::from_host(&error))?;
+        let hook_index = crate::split::random_hook_index()
+            .map_err(|error| RemoteTmuxError::from_host(&error))?;
+        let marker = crate::split::random_mismatch_marker()
+            .map_err(|error| RemoteTmuxError::from_host(&error))?;
+        let arguments = crate::split::guarded_split_arguments(
+            expected_session,
+            expected_client,
+            &pane_id,
+            direction,
+            &marker,
+            hook_index,
+        );
+        let args: Vec<_> = arguments.iter().map(String::as_str).collect();
+        let split_command = self.kwt_tmux_probe(snapshot, socket_name, &args)?;
+        let cleanup = crate::split::cleanup_hook_arguments(hook_index);
+        let cleanup_args: Vec<_> = cleanup.iter().map(String::as_str).collect();
+        let cleanup_command = self.kwt_tmux_probe(snapshot, socket_name, &cleanup_args)?;
+        let command = format!(
+            "{split_command}; ghosthub_status=$?; {cleanup_command} >/dev/null 2>&1; exit \"$ghosthub_status\""
+        );
+        let output = self.run_framed_remote_shell(
+            snapshot.lease(),
+            &command,
+            "GHOSTHUB_TMUX_SPLIT_",
+            cancellation,
+        )?;
+        if crate::split::output_indicates_client_mismatch(&output.stdout, &output.stderr, &marker) {
+            return Err(RemoteTmuxError::new(
+                DiagnosticKind::Transport,
+                "The attached tmux session changed.",
+            ));
+        }
+        if output.status != 0 {
+            return Err(command_failure(&output, "Remote pane split failed"));
+        }
+        Ok(())
+    }
+
+    /// Split the active pane of one live remote Herdr TUI session.
+    ///
+    /// # Errors
+    /// Returns an error if the executable/socket path is invalid, the SSH
+    /// lease expired, or Herdr rejects the split.
+    pub fn split_herdr_pane(
+        &self,
+        snapshot: &RemoteTmuxSnapshot,
+        executable: &str,
+        socket_path: &str,
+        direction: crate::PaneSplitDirection,
+        cancellation: &CancellationToken,
+    ) -> Result<(), RemoteTmuxError> {
+        require_absolute("remote Herdr executable", executable)?;
+        require_absolute("remote Herdr socket path", socket_path)?;
+        let mut command = vec!["/usr/bin/env".to_owned()];
+        for variable in herdr::CONTROL_VARIABLES {
+            command.extend(["-u".to_owned(), variable.to_owned()]);
+        }
+        command.push("LC_ALL=C".to_owned());
+        command.push(format!("HERDR_SOCKET_PATH={socket_path}"));
+        command.push(executable.to_owned());
+        command.extend(
+            crate::split::herdr_arguments(direction)
+                .into_iter()
+                .map(str::to_owned),
+        );
+        let output = self.run_framed_remote_shell(
+            snapshot.lease(),
+            &posix_command(&command),
+            "GHOSTHUB_HERDR_SPLIT_",
+            cancellation,
+        )?;
+        if output.status != 0 {
+            return Err(RemoteTmuxError::new(
+                DiagnosticKind::Transport,
+                herdr::lifecycle_error(&output.stdout, &output.stderr),
+            ));
+        }
+        Ok(())
+    }
+
     /// Build an ordinary PTY client plan over the existing KWT lease.
     ///
     /// The returned marker is unique to this attachment and is the only
@@ -999,7 +1136,7 @@ impl<R: CommandRunner + Clone> RemoteTmuxHost<R> {
         // Cancellation can remove the staging file mid-write. A failed receipt
         // must not make run-shell cover a shared pane with its error output.
         let report = format!(
-            "/bin/sh -c 'test \"$6\" = 1 || exit; umask 077; set -C; printf \"%s|%s|%s|!\" \"$1\" \"$2\" \"$3\" > \"$4\" && mv -f \"$4\" \"$5\"' ghosthub-receipt '#{{pid}}' '#{{session_id}}' '#{{session_created}}' '{}' '{}' '#{{!=:#{{client_session}},}}' || :",
+            "/bin/sh -c 'test \"$9\" = 1 || exit; umask 077; set -C; printf \"%s|%s|%s|%s|%s|%s|%s|!\" \"$1\" \"$2\" \"$3\" \"$4\" \"$5\" \"$6\" \"${{10}}\" > \"$7\" && mv -f \"$7\" \"$8\"' ghosthub-receipt '#{{pid}}' '#{{session_id}}' '#{{session_created}}' '#{{client_pid}}' '#{{client_created}}' '#{{client_tty}}' '{}' '{}' '#{{!=:#{{client_session}},}}' '#{{version}}' || :",
             receipt.staging_path, receipt.path
         );
         let identity = session.identity();
@@ -1119,6 +1256,7 @@ impl<R: CommandRunner + Clone> RemoteTmuxHost<R> {
             HerdrInventory::Available {
                 executable,
                 sessions,
+                ..
             } => (executable, sessions),
             HerdrInventory::Unavailable => {
                 return Err(RemoteTmuxError::new(
@@ -1207,7 +1345,7 @@ impl<R: CommandRunner + Clone> RemoteTmuxHost<R> {
         // Use POSIX tools on both Linux and macOS; these paths contain only a
         // fixed prefix and a random hexadecimal nonce.
         let report = format!(
-            "/bin/sh -c 'umask 077; set -C; printf \"%s|%s|%s|!\" \"$1\" \"$2\" \"$3\" > \"$4\" && mv -f \"$4\" \"$5\"' ghosthub-receipt '#{{pid}}' '#{{session_id}}' '#{{session_created}}' '{}' '{}'",
+            "/bin/sh -c 'umask 077; set -C; printf \"%s|%s|%s|%s|%s|%s|%s|!\" \"$1\" \"$2\" \"$3\" \"$4\" \"$5\" \"$6\" \"$9\" > \"$7\" && mv -f \"$7\" \"$8\"' ghosthub-receipt '#{{pid}}' '#{{session_id}}' '#{{session_created}}' '#{{client_pid}}' '#{{client_created}}' '#{{client_tty}}' '{}' '{}' '#{{version}}'",
             receipt.staging_path, receipt.path
         );
         let mut command = tmux_command(
@@ -1256,7 +1394,7 @@ impl<R: CommandRunner + Clone> RemoteTmuxHost<R> {
         receipt: &CreationReceipt,
         cancellation: &CancellationToken,
         timeout: Duration,
-    ) -> Result<SessionIdentity, RemoteTmuxError> {
+    ) -> Result<session::AttachedTmuxClient, RemoteTmuxError> {
         let deadline = Instant::now() + timeout;
         let command = format!(
             "if test -f {path}; then cat {path}; else exit 3; fi",

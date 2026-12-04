@@ -51,7 +51,9 @@ pub(super) fn font_zoom(action: ShortcutAction) -> Option<workspace::TerminalFon
         ShortcutAction::CommandPalette
         | ShortcutAction::ToggleSidebar
         | ShortcutAction::NextSession
-        | ShortcutAction::PreviousSession => None,
+        | ShortcutAction::PreviousSession
+        | ShortcutAction::SplitRight
+        | ShortcutAction::SplitDown => None,
     }
 }
 
@@ -106,13 +108,30 @@ impl RootView {
                 return;
             }
             self.apply_font_zoom(command, window, cx);
+        } else if matches!(
+            action,
+            ShortcutAction::SplitRight | ShortcutAction::SplitDown
+        ) {
+            if !self.workspace.snapshot().supports_pane_split() {
+                return;
+            }
+            if !event.is_held {
+                let direction = if action == ShortcutAction::SplitRight {
+                    workspace::PaneSplitDirection::Right
+                } else {
+                    workspace::PaneSplitDirection::Down
+                };
+                self.trigger_pane_split(direction, window, cx);
+            }
         } else if !event.is_held {
             match action {
                 ShortcutAction::CommandPalette => self.open_command_palette(window, cx),
                 ShortcutAction::ToggleSidebar => self.toggle_sidebar(window, cx),
                 ShortcutAction::NextSession => self.cycle_session(false, window, cx),
                 ShortcutAction::PreviousSession => self.cycle_session(true, window, cx),
-                ShortcutAction::IncreaseFontSize
+                ShortcutAction::SplitRight
+                | ShortcutAction::SplitDown
+                | ShortcutAction::IncreaseFontSize
                 | ShortcutAction::DecreaseFontSize
                 | ShortcutAction::ResetFontSize => {}
             }
@@ -337,7 +356,7 @@ impl RootView {
                     .child("Ctrl+Shift+C"),
             )
             .child(div().mt_8().text_sm().text_color(rgb(0x8f_96a3)).child(
-                "Rex pane shortcuts are fixed. Configure other pane shortcuts in tmux, Herdr, or Zellij.",
+                "Other Rex pane shortcuts are fixed. Configure remaining pane shortcuts in tmux, Herdr, or Zellij.",
             ))
             .into_any_element()
     }
@@ -487,5 +506,30 @@ mod tests {
                 "{value}"
             );
         }
+    }
+
+    #[test]
+    fn split_pane_shortcuts_match_defaults_and_respect_remapping_or_clearing() {
+        let mut preferences = KeyboardPreferences::default();
+        assert_eq!(
+            matches(&preferences, "ctrl-shift-d"),
+            Some(ShortcutAction::SplitRight)
+        );
+        assert_eq!(
+            matches(&preferences, "ctrl-shift-e"),
+            Some(ShortcutAction::SplitDown)
+        );
+        preferences
+            .set(ShortcutAction::SplitRight, Some("alt+d"))
+            .unwrap();
+        assert_eq!(matches(&preferences, "ctrl-shift-d"), None);
+        assert_eq!(
+            matches(&preferences, "alt-d"),
+            Some(ShortcutAction::SplitRight)
+        );
+        preferences
+            .set(ShortcutAction::SplitDown, Some("none"))
+            .unwrap();
+        assert_eq!(matches(&preferences, "ctrl-shift-e"), None);
     }
 }
