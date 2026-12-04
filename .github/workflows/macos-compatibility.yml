@@ -104,10 +104,47 @@ jobs:
           DEVELOPER_DIR=/Applications/Xcode_16.4.app/Contents/Developer \
             xcrun -sdk macosx metal --version
 
+      # A rebuild downloads Ghostty's Zig dependencies from several hosts, and
+      # one unreachable host fails the job. The bootstrap reuses a variant
+      # whose manifest matches the Ghostty pin, bootstrap version, Zig, target,
+      # and optimize mode. The key adds the inputs the manifest does not
+      # record: Ghosthub's patches (in the tool and Vendor/ghostty-patches)
+      # and the Xcode 16.4 build that supplies the Metal compiler. The 2 GB
+      # Ghostty checkout is left out; a rebuild clones it again.
+      - name: Read libghostty cache key
+        id: libghostty
+        shell: bash
+        env:
+          DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+        run: |
+          {
+            echo "xcode=$(xcodebuild -version | awk '/Build version/ { print $3 }')"
+            echo "zig=$("$LIBGHOSTTY_ZIG" version)"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Restore libghostty
+        id: libghostty-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .build/libghostty-variants/*
+            !.build/libghostty-variants/*/source
+          key: libghostty-release-${{ runner.os }}-${{ runner.arch }}-xcode${{ steps.libghostty.outputs.xcode }}-zig${{ steps.libghostty.outputs.zig }}-${{ env.LIBGHOSTTY_XCFRAMEWORK_TARGET }}-${{ hashFiles('Vendor/ghostty.version.json', 'Vendor/ghostty-patches/**', 'tools/libghostty_bootstrap.py') }}
+
       - name: Build libghostty with Xcode 16.4 Metal compiler
         env:
           DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
         run: make bootstrap-libghostty-release
+
+      # Saved before the bundle build so a later failure does not discard it.
+      - name: Save libghostty
+        if: steps.libghostty-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .build/libghostty-variants/*
+            !.build/libghostty-variants/*/source
+          key: ${{ steps.libghostty-cache.outputs.cache-primary-key }}
 
       - name: Build release bundle on Sequoia
         run: make release-app
