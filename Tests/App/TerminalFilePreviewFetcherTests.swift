@@ -1,5 +1,7 @@
 import Foundation
 import GhosthubTerminalSupport
+import GhosthubTestSupport
+import GhosthubTmux
 import GhosthubTransport
 import Testing
 @testable import GhosthubApp
@@ -94,7 +96,6 @@ private final class FetchFixture {
         return await fetcher.fetch(target, from: source, into: handle)
     }
 
-    /// A stand-in tmux that answers the pane probe with fixed fields.
     /// A tmux stand-in that reports one client. With `socketDirectory`, it
     /// finds no server unless TMUX_TMPDIR names that folder, as real tmux does.
     func fakeTmux(
@@ -109,7 +110,8 @@ private final class FetchFixture {
         let script = try write(
             "bin/tmux",
             Data(("#!/bin/sh\n" + guardLine
-                    + "printf '4242\\t%s\\t%s\\t%s\\n' '\(session)' '\(panes)' '\(path)'\n")
+                    + "printf '/dev/ttys009\\t4242\\t%s\\t%s\\t%s\\n' "
+                    + "'\(session)' '\(panes)' '\(path)'\n")
                 .utf8)
         )
         try FileManager.default.setAttributes(
@@ -291,6 +293,63 @@ struct TerminalFilePreviewFetcherTests {
         )
 
         #expect(result.failureReason == .sessionChanged)
+    }
+
+    @Test("reads the clicked client's folder after another session was used")
+    func tmuxClientAmongSeveral() async throws {
+        guard case let .success(tmuxPath) = TmuxBinaryResolver().resolveTmuxPath() else {
+            return
+        }
+        let fixture = try FetchFixture()
+        let first = fixture.root.appendingPathComponent("first")
+        let second = fixture.root.appendingPathComponent("second")
+        try fixture.write("first/plot.txt", Data("first".utf8))
+        try fixture.write("second/plot.txt", Data("second".utf8))
+        let server = try TestTmuxServer(tmuxPath: tmuxPath, socket: .runOwned(purpose: "preview"))
+        defer { server.stop() }
+        for (name, folder) in [("first", first), ("second", second)] {
+            try server.createSession(
+                name,
+                command: "cd \(shellQuotedCommandArgument(folder.path)) && exec sleep 600"
+            )
+        }
+        // Attaching the second client last makes it tmux's most recent one.
+        var clients: [TestTmuxClient] = []
+        defer { clients.forEach { $0.stop() } }
+        var ttys: [String] = []
+        for name in ["first", "second"] {
+            let client = try TestTmuxClient(
+                tmuxPath: tmuxPath,
+                socketName: server.socketName,
+                sessionName: name,
+                clientToken: UUID().uuidString.lowercased()
+            )
+            clients.append(client)
+            await ttys.append(try client.publishedTTY())
+        }
+        let identity = AccountCommandRunner.runProcess(
+            executable: tmuxPath,
+            arguments: [
+                "-L", server.socketName, "display-message", "-p", "-t", "=first:",
+                "#{pid}\t#{session_id}",
+            ],
+            timeout: 5
+        ).stdout.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "\t")
+        let previewClient = try TmuxPreviewClient(
+            tmuxPath: tmuxPath,
+            socketName: server.socketName,
+            clientTTY: ttys[0],
+            serverPID: String(#require(identity.first)),
+            sessionID: String(#require(identity.last))
+        )
+
+        let (result, data) = try await fixture.fetch(
+            target(.workingDirectory, ["plot.txt"]),
+            workingDirectory: .tmuxClient(previewClient)
+        )
+
+        #expect(throws: Never.self) { try result.get() }
+        #expect(data == Data("first".utf8))
     }
 
     @Test("local reads see tmux settings from login startup")

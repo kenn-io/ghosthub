@@ -298,16 +298,26 @@ struct TerminalFilePreviewFetcher: Sendable {
                 if let socket = client.socketName, !socket.isEmpty {
                     tmux += ["-L", socket]
                 }
+                // list-clients reads each client's own session and pane.
+                // display-message -c only picks where to show a message and
+                // reads the most recently used session.
                 let probe = (tmux + [
-                    "display-message", "-p", "-c", client.clientTTY,
-                    "#{pid}\t#{session_id}\t#{window_panes}\t#{pane_current_path}",
+                    "list-clients", "-F",
+                    "#{client_tty}\t#{pid}\t#{session_id}\t#{window_panes}\t#{pane_current_path}",
                 ]).map(shellQuotedCommandArgument).joined(separator: " ")
                 lines.append("""
                 ghosthub_probe=$(\(probe) 2>/dev/null) || exit 81
                 ghosthub_tab=$(printf '\\t')
-                IFS="$ghosthub_tab" read -r ghosthub_pid ghosthub_session ghosthub_panes ghosthub_base <<GHOSTHUB_PROBE
+                ghosthub_found=0
+                while IFS="$ghosthub_tab" read -r ghosthub_tty ghosthub_pid ghosthub_session ghosthub_panes ghosthub_base; do
+                  if [ "$ghosthub_tty" = \(shellQuotedCommandArgument(client.clientTTY)) ]; then
+                    ghosthub_found=1
+                    break
+                  fi
+                done <<GHOSTHUB_PROBE
                 $ghosthub_probe
                 GHOSTHUB_PROBE
+                [ "$ghosthub_found" = 1 ] || exit 81
                 [ "$ghosthub_pid" = \(shellQuotedCommandArgument(client.serverPID)) ] || exit 81
                 [ "$ghosthub_session" = \(shellQuotedCommandArgument(client.sessionID)) ] || exit 81
                 [ "$ghosthub_panes" = 1 ] || exit 82
