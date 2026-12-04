@@ -219,6 +219,40 @@ struct AccountCommandRunner: Sendable {
         }
     }
 
+    /// Runs a lightweight POSIX `sh -c` command over an existing kwt SSH lease
+    /// without starting either a local or remote login shell. Use for cheap
+    /// periodic probes (like checking a runtime state file) that do not rely
+    /// on login-shell `PATH` setup.
+    func runRemoteNonLoginShell(
+        host: SSHHostInfo,
+        connectionArguments: [String],
+        command: String,
+        timeout: TimeInterval,
+        retryPolicy: RemoteRetryPolicy = .never
+    ) -> AccountCommandOutput {
+        let retryRefusal = if case .idempotent = retryPolicy {
+            true
+        } else {
+            false
+        }
+        return sessionBudget.run(
+            arguments: connectionArguments,
+            timeout: timeout,
+            retryRefusal: retryRefusal
+        ) { connectionArguments in
+            var arguments = ["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]
+            arguments.append(contentsOf: connectionArguments)
+            if let port = host.port {
+                arguments.append(contentsOf: ["-p", String(port)])
+            }
+            let target = host.user.map { "\($0)@\(host.hostname)" } ?? host.hostname
+            arguments.append(contentsOf: [
+                "--", target, "sh -c \(shellQuotedCommandArgument(command))",
+            ])
+            return processRunner("/usr/bin/ssh", arguments, timeout, [:])
+        }
+    }
+
     static func loginShell() -> String {
         if let pw = getpwuid(getuid()), let shell = pw.pointee.pw_shell {
             let value = String(cString: shell)

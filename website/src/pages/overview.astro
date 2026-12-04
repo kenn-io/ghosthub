@@ -9,6 +9,8 @@ import nativeTabs from '../assets/guide-native-tabs.png';
 import commandPalette from '../assets/guide-quick-launch.png';
 import sessionPreviews from '../assets/guide-session-previews.png';
 import sessions from '../assets/guide-sessions.png';
+import t3Code from '../assets/guide-t3-code.png';
+import t3Finder from '../assets/guide-t3-finder.png';
 import terminal from '../assets/guide-terminal.png';
 import worktree from '../assets/guide-worktree.png';
 import worktreeChanges from '../assets/guide-worktree-changes.png';
@@ -17,14 +19,18 @@ import { RELEASES_URL } from '../config';
 const title = 'Ghosthub overview';
 const description =
   'How Ghosthub manages local and remote tmux, Herdr, and Zellij sessions, '
-  + 'experimental Rex and Herdr Core terminals, SSH reconnects, and Git '
-  + 'worktrees without touching a local shell.';
+  + 'non-terminal multiplexers like T3 Code, experimental Rex and Herdr Core '
+  + 'terminals, SSH reconnects, and Git worktrees without touching a local shell.';
 
 const imageWidths = [640, 960, 1280, 1600];
 const imageSizes = '(max-width: 900px) calc(100vw - 3rem), 900px';
 const imageAlt = {
   sessions:
     'Ghosthub workspace showing tmux, Herdr, and Zellij sessions for local and remote hosts',
+  t3Code:
+    'Ghosthub window hosting a remote T3 Code thread over SSH alongside local and remote tmux, Herdr, Zellij, and Rex sessions',
+  t3Finder:
+    'Ghosthub T3 Thread Finder popover searching active and recent threads across local and remote hosts',
   sessionPreviews:
     'Ghosthub sidebar with Always Live previews expanded for discovered tmux sessions',
   hosts: 'Ghosthub Hosts settings with a configured remote GPU host',
@@ -48,17 +54,17 @@ const imageAlt = {
       <p class="eyebrow">Five-minute tour</p>
       <h1>Meet Ghosthub</h1>
       <p class="lead">
-        Ghosthub is a dedicated Mac app for managing local and remote terminal
-        multiplexers. It is an alternative to juggling tmux, Herdr, and Zellij
-        sessions inside a general-purpose terminal like iTerm2, Ghostty, or
-        Kitty, with experimental support for Rex and Herdr Core.
+        Ghosthub is a dedicated Mac hub for local and remote multiplexers—both
+        terminal multiplexers (tmux, Herdr, Zellij, and experimental Rex and
+        Herdr Core) and non-terminal agent multiplexers like T3 Code.
       </p>
       <p>
-        Instead of opening a local shell, typing <code>ssh</code>, listing
-        sessions, and reattaching every time Wi-Fi drops, you pick a host and
-        session in Ghosthub and land straight inside it. Each multiplexer keeps
-        its own panes, history, key bindings, and running programs; Ghosthub
-        handles discovery, switching, live previews, and automatic reconnect.
+        Ghosthub isn't just a terminal. Instead of opening a local shell, typing{' '}
+        <code>ssh</code>, listing sessions, or juggling separate web apps for
+        remote coding agents, you pick a host and session in Ghosthub and land
+        straight inside it. Each backend keeps its own panes, threads, history,
+        key bindings, and running programs; Ghosthub handles discovery,
+        switching, live previews, and automatic reconnect.
       </p>
       <p class="docs-callout">
         Looking for setup steps or limits? Go to the <a href="/docs/">Docs</a>.
@@ -76,7 +82,7 @@ const imageAlt = {
         <span>Apple Silicon</span>
         <span>macOS 15+</span>
         <span>tmux 3.2+, Herdr 0.8+, or Zellij 0.44+</span>
-        <span>Experimental: Rex &amp; Herdr Core</span>
+        <span>Experimental: T3 Code, Rex &amp; Herdr Core</span>
       </div>
       <InstallCommand />
     </div>
@@ -84,12 +90,13 @@ const imageAlt = {
 
   <nav class="contents container" aria-label="On this page">
     <a href="#sessions"><b>01</b> Sessions</a>
-    <a href="#session-previews"><b>02</b> Previews</a>
-    <a href="#hosts"><b>03</b> Mac and SSH</a>
-    <a href="#worktrees"><b>04</b> Worktrees</a>
-    <a href="#command-palette"><b>05</b> Quick jump</a>
-    <a href="#command-center"><b>06</b> Windows &amp; tabs</a>
-    <a href="#terminal"><b>07</b> Terminal setup</a>
+    <a href="#t3-code"><b>02</b> T3 Code</a>
+    <a href="#session-previews"><b>03</b> Previews</a>
+    <a href="#hosts"><b>04</b> Mac and SSH</a>
+    <a href="#worktrees"><b>05</b> Worktrees</a>
+    <a href="#command-palette"><b>06</b> Quick jump</a>
+    <a href="#command-center"><b>07</b> Windows &amp; tabs</a>
+    <a href="#terminal"><b>08</b> Terminal setup</a>
   </nav>
 
   <ol class="steps">
@@ -131,9 +138,54 @@ const imageAlt = {
       </figure>
     </li>
 
-    <li id="session-previews">
+    <li id="t3-code">
       <div class="container step-copy">
         <p class="number">02</p>
+        <div>
+          <h2>Beyond terminals: host T3 Code threads across machines</h2>
+          <p>
+            A multiplexer doesn't have to be a terminal.{' '}
+            <a href="https://github.com/pingdotgg/t3code">T3 Code</a>{' '}
+            multiplexes parallel coding-agent threads the way tmux multiplexes
+            shells, so Ghosthub treats each host's T3 Code server as a
+            first-class backend right beside tmux, Herdr, Zellij, and Rex.
+          </p>
+          <p>
+            Press <code>Shift-Command-T</code> to search active and settled
+            threads across your Mac and SSH hosts, pin watched threads in the
+            sidebar, and open several threads side by side in separate native
+            windows. Ghosthub forwards remote T3 servers over your existing SSH
+            connections, isolates browser data per host, and reconnects after
+            network drops. If you do not run T3 Code, nothing extra appears.{' '}
+            <a href="/docs/t3-code/">Read the T3 Code guide</a>.
+          </p>
+        </div>
+      </div>
+      <figure class="container window">
+        <ZoomableImage label={imageAlt.t3Code}>
+          <Image
+            src={t3Code}
+            alt={imageAlt.t3Code}
+            widths={imageWidths}
+            sizes={imageSizes}
+          />
+        </ZoomableImage>
+      </figure>
+      <figure class="container window">
+        <ZoomableImage label={imageAlt.t3Finder}>
+          <Image
+            src={t3Finder}
+            alt={imageAlt.t3Finder}
+            widths={imageWidths}
+            sizes={imageSizes}
+          />
+        </ZoomableImage>
+      </figure>
+    </li>
+
+    <li id="session-previews">
+      <div class="container step-copy">
+        <p class="number">03</p>
         <div>
           <h2>Check on tmux sessions without switching</h2>
           <p>
@@ -161,7 +213,7 @@ const imageAlt = {
 
     <li id="hosts">
       <div class="container step-copy">
-        <p class="number">03</p>
+        <p class="number">04</p>
         <div>
           <h2>Manage remote SSH hosts alongside your Mac</h2>
           <p>
@@ -196,7 +248,7 @@ const imageAlt = {
 
     <li id="worktrees">
       <div class="container step-copy">
-        <p class="number">04</p>
+        <p class="number">05</p>
         <div>
           <h2>Spin up Git worktrees from the sidebar</h2>
           <p>
@@ -244,7 +296,7 @@ const imageAlt = {
 
     <li id="command-palette">
       <div class="container step-copy">
-        <p class="number">05</p>
+        <p class="number">06</p>
         <div>
           <h2>Jump anywhere from the keyboard</h2>
           <p>
@@ -269,7 +321,7 @@ const imageAlt = {
 
     <li id="command-center">
       <div class="container step-copy">
-        <p class="number">06</p>
+        <p class="number">07</p>
         <div>
           <h2>Organize sessions in native windows and tabs</h2>
           <p>
@@ -311,7 +363,7 @@ const imageAlt = {
 
     <li id="terminal">
       <div class="container step-copy">
-        <p class="number">07</p>
+        <p class="number">08</p>
         <div>
           <h2>libghostty rendering with your own config</h2>
           <p>
@@ -342,10 +394,10 @@ const imageAlt = {
       <p class="eyebrow">No lock-in</p>
       <h2>Ordinary multiplexers underneath</h2>
       <p>
-        Ghosthub manages access to your tmux, Herdr, and Zellij sessions, plus
-        experimental Rex windows and Herdr Core terminals, without taking them
-        over. They keep running when Ghosthub is closed and stay reachable from
-        their own CLI clients.
+        Ghosthub manages access to your tmux, Herdr, Zellij, and T3 Code
+        sessions, plus experimental Rex windows and Herdr Core terminals,
+        without taking them over. They keep running when Ghosthub is closed and
+        stay reachable from their own CLI and desktop clients.
       </p>
       <a data-download href={RELEASES_URL}>Download Ghosthub <span aria-hidden="true">&rarr;</span></a>
     </div>
@@ -460,7 +512,7 @@ const imageAlt = {
 
   .contents {
     display: grid;
-    grid-template-columns: repeat(7, 1fr);
+    grid-template-columns: repeat(8, 1fr);
     border: 1px solid var(--line);
     border-radius: 14px;
     overflow: hidden;

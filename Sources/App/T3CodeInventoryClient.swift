@@ -239,6 +239,39 @@ enum T3CodeRuntimeProbe {
         return .running(state)
     }
 
+    /// Reads the local Mac's T3 Code `server-runtime.json` directly in-process
+    /// and checks PID liveness with `kill(pid, 0)`, avoiding a login-shell
+    /// subprocess on every periodic inventory tick when T3 Code is not in use.
+    static func probeLocalRuntimeDirectly(
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
+        isProcessAlive: (Int32) -> Bool = { pid in
+            Darwin.kill(pid, 0) == 0 || errno == EPERM
+        }
+    ) -> RuntimeParseOutcome {
+        let t3Home: URL = if let rawHome = environment["T3CODE_HOME"]?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+            !rawHome.isEmpty {
+            URL(fileURLWithPath: rawHome, isDirectory: true)
+        } else {
+            homeDirectory.appendingPathComponent(".t3", isDirectory: true)
+        }
+        let runtimeFile = t3Home
+            .appendingPathComponent("userdata", isDirectory: true)
+            .appendingPathComponent("server-runtime.json", isDirectory: false)
+        guard let data = try? Data(contentsOf: runtimeFile),
+              let state = try? JSONDecoder().decode(T3CodeRuntimeState.self, from: data),
+              state.pid > 0,
+              (1 ... 65535).contains(state.port),
+              let originURL = URL(string: state.origin),
+              isLoopbackOrigin(originURL),
+              isProcessAlive(state.pid)
+        else {
+            return .unavailable
+        }
+        return .running(state)
+    }
+
     static func isLoopbackOrigin(_ url: URL) -> Bool {
         guard let scheme = url.scheme?.lowercased(),
               scheme == "http" || scheme == "https",
@@ -2190,6 +2223,9 @@ actor T3CodeHostEndpoint {
     private let localProcessVerifier: any T3CodeLocalProcessVerifying
     private let usesWebKitCookieStore: Bool
     private let websiteDataStoreProvider: WebsiteDataStoreProvider
+    private let localRuntimeProbe: (@Sendable () -> T3CodeRuntimeProbe.RuntimeParseOutcome)?
+    private let now: @Sendable () -> Date
+    private let unavailableProbeCooldown: TimeInterval
 
     private var activeTunnel: (any T3CodeSSHTunneling)?
     private var activeTunnelGeneration: UInt64 = 0
@@ -2197,6 +2233,8 @@ actor T3CodeHostEndpoint {
     private var activeRouteIdentity: String?
     private var routeEpoch: UInt64 = 0
     private var isShutDown = false
+    private var hasObservedRunningServer = false
+    private var unavailableProbeCooldownUntil: Date?
     private var pendingTunnelTask: Task<
         (tunnel: any T3CodeSSHTunneling, generation: UInt64),
         Error
@@ -2210,16 +2248,19 @@ actor T3CodeHostEndpoint {
 
     init(
         hostKey: String,
-        commandRunner: AccountCommandRunner = AccountCommandRunner(),
+        commandRunner: AccountCommandRunner? = nil,
         commandLease: KwtSSHCommandLease = KwtSSHCommandLease(),
         cookieStore: T3CodeSessionCookieStore = .shared,
         tunnelOpener: @escaping TunnelOpener = T3CodeSSHTunnel.open,
         localProcessVerifier: any T3CodeLocalProcessVerifying = T3CodeLocalProcessVerifier(),
         usesWebKitCookieStore: Bool = true,
-        websiteDataStoreProvider: WebsiteDataStoreProvider? = nil
+        websiteDataStoreProvider: WebsiteDataStoreProvider? = nil,
+        localRuntimeProbe: (@Sendable () -> T3CodeRuntimeProbe.RuntimeParseOutcome)? = nil,
+        now: @escaping @Sendable () -> Date = Date.init,
+        unavailableProbeCooldown: TimeInterval = 300
     ) {
         self.hostKey = hostKey
-        self.commandRunner = commandRunner
+        self.commandRunner = commandRunner ?? AccountCommandRunner()
         self.commandLease = commandLease
         self.cookieStore = cookieStore
         self.tunnelOpener = tunnelOpener
@@ -2228,6 +2269,19 @@ actor T3CodeHostEndpoint {
         self.websiteDataStoreProvider = websiteDataStoreProvider ?? { identifier in
             T3CodeHostEndpointManager.websiteDataStore(forIdentifier: identifier)
         }
+        // Default production local discovery reads `server-runtime.json`
+        // directly in Swift without spawning a login shell. Tests injecting a
+        // custom `commandRunner` keep exercising their fake shell runner unless
+        // they also inject `localRuntimeProbe`.
+        if let localRuntimeProbe {
+            self.localRuntimeProbe = localRuntimeProbe
+        } else if commandRunner == nil {
+            self.localRuntimeProbe = { T3CodeRuntimeProbe.probeLocalRuntimeDirectly() }
+        } else {
+            self.localRuntimeProbe = nil
+        }
+        self.now = now
+        self.unavailableProbeCooldown = unavailableProbeCooldown
     }
 
     private func dataStoreIdentifier(
@@ -2341,10 +2395,27 @@ actor T3CodeHostEndpoint {
         return assignedEpoch
     }
 
-    func discoverThreads(on commandHost: CommandHost) async -> T3CodeDiscoveryResult {
+    func clearUnavailableCooldown() {
+        unavailableProbeCooldownUntil = nil
+    }
+
+    func discoverThreads(
+        on commandHost: CommandHost,
+        forceProbe: Bool = false
+    ) async -> T3CodeDiscoveryResult {
         guard Self.supports(commandHost) else { return .unavailable }
         guard !isShutDown, !Task.isCancelled else { return .failure("Cancelled.") }
         await retireIfDestinationChanged(for: commandHost)
+
+        if case .ssh = commandHost,
+           !forceProbe,
+           !hasObservedRunningServer,
+           activeTunnel == nil,
+           cachedSession == nil,
+           let cooldownUntil = unavailableProbeCooldownUntil,
+           now() < cooldownUntil {
+            return .unavailable
+        }
 
         let destinationKey = Self.destinationKey(for: commandHost)
         guard let probe = await probeFreshRuntimeState(
@@ -2358,8 +2429,15 @@ actor T3CodeHostEndpoint {
         let runtime: T3CodeRuntimeState
         switch probe.outcome {
         case let .running(state):
+            hasObservedRunningServer = true
+            unavailableProbeCooldownUntil = nil
             runtime = state
         case .unavailable:
+            if case .ssh = commandHost,
+               !hasObservedRunningServer,
+               unavailableProbeCooldown > 0 {
+                unavailableProbeCooldownUntil = now().addingTimeInterval(unavailableProbeCooldown)
+            }
             return .unavailable
         case let .failure(message):
             return .failure(message)
@@ -2619,6 +2697,8 @@ actor T3CodeHostEndpoint {
         let runtime: T3CodeRuntimeState
         switch probe.outcome {
         case let .running(state):
+            hasObservedRunningServer = true
+            unavailableProbeCooldownUntil = nil
             runtime = state
         case .unavailable:
             try Task.checkCancellation()
@@ -2782,6 +2862,8 @@ actor T3CodeHostEndpoint {
         lastCommittedWebKitCookieKey = nil
         activeDestinationKey = nil
         activeRouteIdentity = nil
+        hasObservedRunningServer = false
+        unavailableProbeCooldownUntil = nil
         await releaseTunnel()
         if removePersistedCookie {
             await cookieStore.removeCookie(forHostKey: hostKey)
@@ -2884,24 +2966,36 @@ actor T3CodeHostEndpoint {
         on commandHost: CommandHost
     ) async -> (outcome: T3CodeRuntimeProbe.RuntimeParseOutcome, routeIdentity: String?) {
         guard !Task.isCancelled else { return (.failure("Cancelled."), nil) }
+        if case .local = commandHost, let localRuntimeProbe {
+            let outcome = localRuntimeProbe()
+            return (outcome, "local")
+        }
         do {
-            return try await commandLease.withConnection(on: commandHost) { connection in
-                try Task.checkCancellation()
-                let output = await self.runShellCommand(
-                    T3CodeRuntimeProbe.runtimeStateCommand,
-                    on: commandHost,
-                    connection: connection,
-                    timeout: 8
-                )
-                try Task.checkCancellation()
-                let outcome = T3CodeRuntimeProbe.parseRuntimeState(
-                    status: output.status,
-                    stdout: output.stdout,
-                    stderr: output.stderr
-                )
-                let route = commandHost == .local ? "local" : connection?.routeIdentity
-                return (outcome, route)
-            }
+            return try await commandLease
+                .withReconnectingConnection(on: commandHost) { connection in
+                    try Task.checkCancellation()
+                    let output = await self.runProbeShellCommand(
+                        T3CodeRuntimeProbe.runtimeStateCommand,
+                        on: commandHost,
+                        connection: connection,
+                        timeout: 8
+                    )
+                    if case .ssh = commandHost,
+                       SSHConnectionFailure.indicatesUnusableConnection(
+                           status: output.status,
+                           output: output.stderr
+                       ) {
+                        await connection?.invalidate()
+                    }
+                    try Task.checkCancellation()
+                    let outcome = T3CodeRuntimeProbe.parseRuntimeState(
+                        status: output.status,
+                        stdout: output.stdout,
+                        stderr: output.stderr
+                    )
+                    let route = commandHost == .local ? "local" : connection?.routeIdentity
+                    return (outcome, route)
+                }
         } catch {
             return (.failure(error.localizedDescription), nil)
         }
@@ -3832,6 +3926,31 @@ actor T3CodeHostEndpoint {
         return token
     }
 
+    private func runProbeShellCommand(
+        _ command: String,
+        on commandHost: CommandHost,
+        connection: KwtSSHConnection?,
+        timeout: TimeInterval
+    ) async -> AccountCommandOutput {
+        let runner = commandRunner
+        switch commandHost {
+        case .local:
+            return await BlockingTask.run {
+                runner.runLocalLoginShell(command: command, timeout: timeout)
+            }
+        case let .ssh(info):
+            return await commandLease.runCommand(using: connection) { arguments in
+                runner.runRemoteNonLoginShell(
+                    host: info,
+                    connectionArguments: arguments,
+                    command: command,
+                    timeout: timeout,
+                    retryPolicy: .never
+                )
+            }
+        }
+    }
+
     private func runShellCommand(
         _ command: String,
         on commandHost: CommandHost,
@@ -4156,16 +4275,24 @@ actor T3CodeHostEndpointManager {
     /// one window cancelling its poll must not fail the others.
     func discoverThreads(
         hostKey: String,
-        on commandHost: CommandHost
+        on commandHost: CommandHost,
+        forceProbe: Bool = false
     ) async -> T3CodeDiscoveryResult {
         guard !isShutDown else { return .failure("Cancelled.") }
         let key = Self.normalizedKey(hostKey)
-        if let flight = discoveryFlightsByHostKey[key], flight.commandHost == commandHost {
+        if !forceProbe,
+           let flight = discoveryFlightsByHostKey[key],
+           flight.commandHost == commandHost {
             return await flight.task.value
         }
         let endpoint = endpoint(forHostKey: key)
+        if forceProbe {
+            await endpoint.clearUnavailableCooldown()
+        }
         let flightID = UUID()
-        let task = Task { await endpoint.discoverThreads(on: commandHost) }
+        let task = Task {
+            await endpoint.discoverThreads(on: commandHost, forceProbe: forceProbe)
+        }
         discoveryFlightsByHostKey[key] = DiscoveryFlight(
             id: flightID,
             commandHost: commandHost,
@@ -4178,6 +4305,12 @@ actor T3CodeHostEndpointManager {
             discoveryFlightsByHostKey[key] = nil
         }
         return result
+    }
+
+    func clearUnavailableCooldowns() async {
+        for endpoint in endpointsByHostKey.values {
+            await endpoint.clearUnavailableCooldown()
+        }
     }
 
     func prepareWebViewLoad(

@@ -30,6 +30,11 @@ Windows packages ship.
 
 ### Fixed
 
+- T3 Code discovery reads the local runtime file directly without spawning a
+  login shell, uses non-login SSH probes with a 5-minute cooldown for remote
+  hosts that do not run T3 Code, opens the T3 Thread Finder popover cleanly
+  below the sidebar button, and keeps the T3 Appearance controls aligned inside
+  Settings.
 - A remote host no longer shows "Connected, but Inventory Failed" right after
   your Mac wakes. Ghosthub now reconnects when the host's shared SSH
   connection died during sleep. A host that was working keeps its sidebar rows

@@ -5639,6 +5639,189 @@ struct T3CodeInventoryTests {
     }
 
     @Test(
+        "Direct local runtime probe reads server-runtime.json in-process without spawning a shell"
+    )
+    func directLocalRuntimeProbeReadsFileAndChecksLiveness() throws {
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("t3-direct-local-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        // Missing file -> .unavailable immediately.
+        #expect(
+            T3CodeRuntimeProbe.probeLocalRuntimeDirectly(
+                environment: [:],
+                homeDirectory: tempRoot
+            ) == .unavailable
+        )
+
+        // Valid runtime file under default ~/.t3 with live PID -> .running.
+        let defaultUserdata = tempRoot
+            .appendingPathComponent(".t3/userdata", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: defaultUserdata,
+            withIntermediateDirectories: true
+        )
+        let validJSON = """
+        {"version":1,"pid":4242,"host":"127.0.0.1","port":3773,"origin":"http://127.0.0.1:3773","serverVersion":"0.1.14"}
+        """
+        try Data(validJSON.utf8).write(
+            to: defaultUserdata.appendingPathComponent("server-runtime.json")
+        )
+        let liveOutcome = T3CodeRuntimeProbe.probeLocalRuntimeDirectly(
+            environment: [:],
+            homeDirectory: tempRoot,
+            isProcessAlive: { $0 == 4242 }
+        )
+        guard case let .running(state) = liveOutcome else {
+            Issue.record("Expected running state, got \(liveOutcome)")
+            return
+        }
+        #expect(state.pid == 4242)
+        #expect(state.port == 3773)
+
+        // Dead PID -> .unavailable.
+        #expect(
+            T3CodeRuntimeProbe.probeLocalRuntimeDirectly(
+                environment: [:],
+                homeDirectory: tempRoot,
+                isProcessAlive: { _ in false }
+            ) == .unavailable
+        )
+
+        // T3CODE_HOME override takes precedence over homeDirectory.
+        let customHome = tempRoot.appendingPathComponent("custom-t3", isDirectory: true)
+        let customUserdata = customHome.appendingPathComponent("userdata", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: customUserdata,
+            withIntermediateDirectories: true
+        )
+        let customJSON = """
+        {"version":1,"pid":9001,"host":"::1","port":4884,"origin":"http://[::1]:4884"}
+        """
+        try Data(customJSON.utf8).write(
+            to: customUserdata.appendingPathComponent("server-runtime.json")
+        )
+        let customOutcome = T3CodeRuntimeProbe.probeLocalRuntimeDirectly(
+            environment: ["T3CODE_HOME": customHome.path],
+            homeDirectory: tempRoot,
+            isProcessAlive: { $0 == 9001 }
+        )
+        guard case let .running(customState) = customOutcome else {
+            Issue.record("Expected custom T3CODE_HOME state, got \(customOutcome)")
+            return
+        }
+        #expect(customState.port == 4884)
+    }
+
+    @Test("Remote SSH probes use non-login sh and back off on hosts where T3 Code is absent")
+    func remoteSSHProbeUsesNonLoginShellAndBacksOffWhenAbsent() async throws {
+        let hostInfo = SSHHostInfo(user: "dev", hostname: "quiet-box", port: nil)
+        let host = CommandHost.ssh(hostInfo)
+        let invocations = LockedBox<[(executable: String, arguments: [String])]>([])
+        let clock = LockedBox(Date(timeIntervalSince1970: 1000))
+
+        let runner = AccountCommandRunner { executable, arguments, _, _ in
+            invocations.modify { $0.append((executable, arguments)) }
+            return AccountCommandOutput(status: 10, stdout: "", stderr: "")
+        }
+        let lease = KwtSSHCommandLease { _ in
+            KwtSSHConnection(
+                arguments: ["-S", "/tmp/fake-quiet.sock"],
+                routeIdentity: "route-quiet",
+                generation: 1
+            )
+        }
+        let endpoint = T3CodeHostEndpoint(
+            hostKey: "ssh:quiet-box",
+            commandRunner: runner,
+            commandLease: lease,
+            usesWebKitCookieStore: false,
+            now: { clock.get() },
+            unavailableProbeCooldown: 300
+        )
+
+        // First probe runs direct /usr/bin/ssh with non-login `sh -c`.
+        #expect(await endpoint.discoverThreads(on: host) == .unavailable)
+        let firstCall = try #require(invocations.get().first)
+        #expect(firstCall.executable == "/usr/bin/ssh")
+        #expect(firstCall.arguments.last?.hasPrefix("sh -c ") == true)
+        #expect(invocations.get().count == 1)
+
+        // Subsequent background tick within 5 minutes skips SSH completely.
+        clock.set(Date(timeIntervalSince1970: 1120))
+        #expect(await endpoint.discoverThreads(on: host) == .unavailable)
+        #expect(invocations.get().count == 1)
+
+        // Manual refresh (`forceProbe: true`) probes immediately.
+        #expect(await endpoint.discoverThreads(on: host, forceProbe: true) == .unavailable)
+        #expect(invocations.get().count == 2)
+
+        // After the cooldown elapses, background polling probes again.
+        clock.set(Date(timeIntervalSince1970: 1500))
+        #expect(await endpoint.discoverThreads(on: host) == .unavailable)
+        #expect(invocations.get().count == 3)
+    }
+
+    @Test(
+        "Environment mismatch during pending load cancels loadTask so delayed preparation cannot revive the old pane"
+    )
+    @MainActor
+    func environmentMismatchCancelsInFlightLoadTask() async throws {
+        let server = try LocalSPATestServer(mode: .normalSPA)
+        defer { server.stop() }
+        let prepareStarted = LockedBox(false)
+        let releasePrepare = LockedBox(false)
+
+        let selection = WorkspaceT3ThreadSelection(
+            hostID: UUID(),
+            environmentID: "env-old",
+            threadID: "thread-race"
+        )
+        let model = T3ThreadWebViewModel(
+            selection: selection,
+            hostKey: "local",
+            title: "Env Race",
+            websiteDataStoreProvider: { _ in .nonPersistent() }
+        ) { _ in
+            prepareStarted.set(true)
+            let deadline = Date().addingTimeInterval(3.0)
+            while Date() < deadline, !releasePrepare.get() {
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            return T3PreparedWebViewEndpoint(
+                origin: server.origin,
+                dataStoreIdentifier: T3CodeHostDataStoreIdentifier.uuid(
+                    forHostKey: "local",
+                    routeIdentity: "local",
+                    environmentID: "env-old"
+                ),
+                environmentID: "env-old"
+            )
+        }
+        defer { model.shutdown() }
+
+        model.ensureLoaded()
+        let startDeadline = Date().addingTimeInterval(2.0)
+        while Date() < startDeadline, !prepareStarted.get() {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(prepareStarted.get())
+
+        // Discovery reports a new environment while the old loadTask is still awaiting prepare.
+        model.reconcileServerOrigin(server.origin, discoveredEnvironmentID: "env-new")
+        releasePrepare.set(true)
+        try await Task.sleep(for: .milliseconds(80))
+
+        #expect(model.webView == nil)
+        if case let .failed(message) = model.loadState {
+            #expect(message.contains("environment changed"))
+        } else {
+            Issue.record("Expected environment-change failure to remain, got \(model.loadState)")
+        }
+    }
+
+    @Test(
         "Stale old-port probes finishing after recovery never replace a healthy tunnel during discovery or pane preparation"
     )
     func staleOldPortProbeAfterRecoveryDoesNotReplaceHealthyTunnel() async throws {

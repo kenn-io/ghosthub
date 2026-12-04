@@ -1,19 +1,20 @@
 ---
-description: Manage local and remote tmux, Herdr, and Zellij sessions, plus experimental Rex and Herdr Core support, without juggling SSH tabs or touching a local shell.
+description: Manage local and remote tmux, Herdr, Zellij, and T3 Code sessions, plus experimental Rex and Herdr Core support, without juggling SSH tabs or touching a local shell.
 icon: lucide/book-open
 ---
 
 # Ghosthub documentation
 
-Ghosthub is a native Mac hub for local and remote terminal multiplexers. Instead
-of opening tabs in a general-purpose terminal like iTerm2, Ghostty, or Kitty to
-SSH into machines, list sessions, and reattach after drops, you pick a host and
-session in Ghosthub and land straight inside it.
+Ghosthub is a native Mac hub for local and remote multiplexers—not just a
+terminal. Instead of opening tabs in a general-purpose terminal like iTerm2,
+Ghostty, or Kitty to SSH into machines, list sessions, and reattach after
+drops, or juggling separate web apps for remote coding agents, you pick a host
+and session in Ghosthub and land straight inside it.
 
-It works with tmux, Herdr, and Zellij across your Mac and SSH hosts, with
-experimental support for Rex and Herdr Core, including sessions started by
-coding agents. Add Git worktrees when you want a separate checkout and session
-for each task.
+It works with terminal multiplexers (tmux, Herdr, Zellij, and experimental Rex
+and Herdr Core) alongside non-terminal agent multiplexers like T3 Code across
+your Mac and SSH hosts, including sessions started by coding agents. Add Git
+worktrees when you want a separate checkout and session for each task.
 
 For a quick visual tour, start with the
 [five-minute overview](https://ghosthub.ai/overview/).
@@ -43,15 +44,15 @@ to pick a build.
 
 ## How Ghosthub organizes your work
 
-A terminal multiplexer keeps your shells and programs running when you close a
-window or lose your connection. Ghosthub finds those sessions across your
-machines, puts them in one sidebar, and reconnects when SSH drops. You can run
-tmux, Herdr, and Zellij side by side on the same host.
+A multiplexer keeps your shells, programs, or agent threads running when you
+close a window or lose your connection. Ghosthub finds those sessions across
+your machines, puts them in one sidebar, and reconnects when SSH drops. You can
+run tmux, Herdr, Zellij, Rex, and T3 Code side by side on the same host.
 
 - **Hosts** are your Mac and any machines you reach over SSH.
 - **Sessions** are ordinary tmux sessions, running or stopped Herdr sessions,
-  Herdr desktop terminals and tabs, Rex windows, or active Zellij sessions on a
-  host. They do not require a Git repository.
+  Herdr desktop terminals and tabs, Rex windows, active Zellij sessions, or
+  watched T3 Code threads on a host. They do not require a Git repository.
 - **Projects** are Git repositories registered with [kwt](https://kwt.sh) on a
   host.
 - **Worktrees** are separate branch checkouts inside a project, each paired with

@@ -470,6 +470,10 @@ final class T3ThreadWebViewModel: ObservableObject {
            !discoveredEnvironmentID.isEmpty,
            !selection.environmentID.isEmpty,
            discoveredEnvironmentID != selection.environmentID {
+            loadTask?.cancel()
+            loadTask = nil
+            repairResetTask?.cancel()
+            repairResetTask = nil
             teardownWebView()
             loadedOrigin = nil
             isRecoverableLoadFailure = false

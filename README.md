@@ -9,7 +9,7 @@
 <p align="center">
   <strong>A native hub for local and remote multiplexers</strong>
   <br>
-  Manage tmux, Herdr, and Zellij across your Mac and SSH hosts without touching a local shell.
+  Manage tmux, Herdr, Zellij, and non-terminal multiplexers like T3 Code across your Mac and SSH hosts without touching a local shell.
 </p>
 
 <p align="center">
@@ -42,9 +42,12 @@
   >
 </p>
 
-Ghosthub is a dedicated Mac app for managing local and remote tmux, Herdr, and
-Zellij sessions. It replaces the workflow of juggling multiplexer sessions in a
-general-purpose terminal like iTerm2, Ghostty, or Kitty: opening a local shell,
+Ghosthub is a dedicated Mac hub for local and remote multiplexers—not just a
+terminal. Alongside tmux, Herdr, Zellij, and experimental Rex and Herdr Core
+terminals, Ghosthub hosts non-terminal agent multiplexers like
+[T3 Code](https://github.com/pingdotgg/t3code) in native macOS windows over
+your existing SSH connections. It replaces the workflow of juggling sessions
+across a general-purpose terminal and browser tabs: opening a local shell,
 running `ssh`, listing sessions, and reattaching by hand whenever a connection
 drops. In Ghosthub, you pick a host and session in the sidebar and land straight
 inside it without ever touching a local shell.
@@ -63,8 +66,11 @@ requests in [GitHub issues](https://github.com/kenn-io/ghosthub/issues).
 
 ## What it does
 
-- Manage tmux, Herdr, and Zellij sessions across your Mac and SSH hosts in one
-  labeled sidebar without opening a local shell.
+- Manage tmux, Herdr, Zellij, and watched T3 Code threads across your Mac and
+  SSH hosts in one labeled sidebar without opening a local shell.
+- Search live and settled T3 Code threads across all reachable hosts with
+  **Command-Shift-T**, host multiple threads side by side in native windows,
+  and forward remote T3 servers automatically over SSH.
 - Open local and remote sessions side by side in native Mac windows and tabs,
   and reconnect automatically after ordinary SSH drops.
 - See when coding agents need attention (**Approval**, **Input**, **Done**, or
