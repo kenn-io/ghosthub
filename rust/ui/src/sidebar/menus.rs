@@ -270,10 +270,9 @@ impl RootView {
                 } else if index == BACKENDS.len() && host.can_add_kwt_project() {
                     self.open_add_project(&host_id, host.endpoint(), window, cx);
                 } else if index == BACKENDS.len() + 1 {
-                    let ids: Vec<String> = host
-                        .restorable_saved_tmux_sessions()
+                    let preferences = self.workspace.configured_sidebar();
+                    let ids: Vec<String> = super::restorable_saved(host, &preferences)
                         .into_iter()
-                        .filter(|entry| !entry.is_restoring)
                         .map(|entry| entry.id)
                         .collect();
                     if ids.is_empty() {
@@ -374,14 +373,9 @@ impl RootView {
                     Some("KWT is unavailable on this host.".to_owned())
                 };
                 options.push(("Add Project…".to_owned(), reason));
-                let saved = host.restorable_saved_tmux_sessions();
-                if !saved.is_empty() {
-                    let all_restoring = saved.iter().all(|entry| entry.is_restoring);
-                    options.push((
-                        host.restore_saved_tmux_sessions_title(),
-                        all_restoring
-                            .then(|| "Saved tmux sessions are already restoring.".to_owned()),
-                    ));
+                let restorable = super::restorable_saved(host, &preferences).len();
+                if restorable > 0 {
+                    options.push((super::restore_saved_title(restorable), None));
                 }
                 options
             }

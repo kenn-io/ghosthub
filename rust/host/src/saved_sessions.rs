@@ -114,6 +114,12 @@ pub struct TmuxRestoreReport {
 }
 
 impl TmuxRestoreReport {
+    /// Whether the report says what happened to every requested session.
+    pub(crate) fn covers(&self, ids: &[String]) -> bool {
+        ids.iter()
+            .all(|id| self.entries.iter().any(|entry| &entry.id == id))
+    }
+
     /// One line per session that did not come back cleanly and per pane note,
     /// in kwt's wording. Empty when every session was restored cleanly.
     #[must_use]

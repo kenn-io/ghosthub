@@ -7010,8 +7010,8 @@ fn failed_mutation_spawn_starts_deferred_kwt_refresh_for_replaced_runtime() {
     assert!(snapshot.hosts()[0].kwt_refreshing());
     assert_eq!(
         runtime.work.lock().expect("work queue").len(),
-        1,
-        "settlement schedules the initial KWT refresh for the replacement runtime"
+        2,
+        "settlement schedules the initial KWT refresh, and with it the saved-session listing, for the replacement runtime"
     );
 }
 

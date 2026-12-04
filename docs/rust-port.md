@@ -1692,29 +1692,42 @@ command table and kwt's rules are in
 
 - **Listing:** `kwt session snapshot --json` runs through the pinned helper
   about once a minute, on manual refresh of the local host, when an SSH host
-  connects, and after every restore, dismiss, and kill. A host that
-  disconnects drops its list.
+  connects, and after every restore, dismiss, and kill. It does not depend on
+  the project inventory succeeding. A request that arrives while a listing
+  runs discards that listing and lists again, so a row just dismissed or
+  restored cannot come back from an older answer. A host that disconnects
+  drops its list.
 - **Rows:** a saved session shows as a dimmed **saved** or **interrupted** row
   below the running sessions. The sidebar offers only sessions from the
   default tmux server, the newest per name, and skips worktree and directory
   sessions, names a live session already uses, and names hidden by a worktree
-  pattern. Sibling navigation and manual reordering skip saved rows.
+  pattern. With a configured `socket-directory`, only the default server under
+  that directory counts: kwt also lists default servers it saved elsewhere and
+  would restore them where this host cannot attach. Sibling navigation skips
+  saved rows, and dragging running rows leaves a saved row's manual position
+  alone.
 - **Restore:** clicking a row, **Restore Session**, the host **+** menu, or
   the Command Palette runs `kwt session restore --json`. The row reads
   **restoring…** while kwt works. Two requests for the same saved session
-  share one kwt run. Restoring one session opens it afterward unless the
-  person has navigated elsewhere. Sessions that did not come back cleanly, and
-  pane notes, are reported in kwt's wording.
+  share one kwt run. Restoring one session opens it once the session list
+  shows it, unless the person has since asked to restore another session,
+  opened something else, or selected another host. The host-wide commands
+  restore the saved rows the sidebar shows that are not already restoring.
+  Sessions that did not come back cleanly, and pane notes, are reported in
+  kwt's wording; a non-zero exit that leaves a requested session out of kwt's
+  report is an error.
 - **Continue:** `[agents] continue-interrupted-agents` (**Settings → Agents**)
   adds `--continue` to every restore. With it off, **Restore and Continue** on
   an interrupted row passes it once. A continue request that joins a restore
   already running without `--continue` does not restore again; its notice says
   the agents were not continued.
 - **Dismiss:** **Dismiss Saved Session…** asks for confirmation, then runs
-  `kwt session dismiss`.
+  `kwt session dismiss`. A dismiss and a restore never act on the same saved
+  session at once: whichever starts first holds it.
 - **Kill:** a confirmed Kill Session hides that session's saved copy at once
-  and runs `kwt session forget` in the background. If `forget` fails, the copy
-  stays hidden until Ghosthub quits. Kills of protected pull-request sessions
+  and runs `kwt session forget` in the background, even if the window that
+  killed it closes first. If `forget` fails, the copy stays hidden until
+  Ghosthub quits. Kills of protected pull-request sessions
   on SSH hosts skip this.
 
 Not yet ported: a window whose tmux session ended does not look for a saved

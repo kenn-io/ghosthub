@@ -96,6 +96,8 @@ pub(crate) struct Scene {
     pub(crate) state: RwLock<WorkspaceContent>,
     pub(crate) selected_host: RwLock<Option<String>>,
     pub(crate) navigation_generation: AtomicU64,
+    /// The latest request to restore one saved tmux session and open it.
+    pub(crate) saved_restore_intent: AtomicU64,
     /// Whether this scene's client wants automatic inventory reads; the
     /// shared cadence runs while any live scene wants them.
     pub(crate) inventory_polling_enabled: AtomicBool,
@@ -171,6 +173,7 @@ pub(crate) fn attach_scene(
         state: RwLock::new(state),
         selected_host: RwLock::new(selected_host),
         navigation_generation: AtomicU64::new(0),
+        saved_restore_intent: AtomicU64::new(0),
         inventory_polling_enabled: AtomicBool::new(false),
         navigation: Mutex::new(()),
         #[cfg(test)]
@@ -4376,6 +4379,9 @@ pub(crate) fn broadcast_event(runtime: &Runtime, event: impl Fn() -> WorkspaceEv
 }
 
 pub(crate) fn start_kwt_refresh(scene: &Arc<Scene>, supersede: bool) -> bool {
+    // Saved sessions come from their own kwt command, so a failing project
+    // inventory must not hide them.
+    crate::saved_sessions::refresh_local(scene);
     let Some(refresh) = reserve_kwt_refresh(scene, supersede) else {
         return false;
     };
@@ -4440,7 +4446,6 @@ pub(crate) fn start_kwt_refresh(scene: &Arc<Scene>, supersede: bool) -> bool {
                         &task_runtime,
                         &inventory,
                     );
-                    crate::saved_sessions::refresh_local(&task_scene);
                 }
                 Ok(None) => {
                     publish_kwt_unavailable(&task_scene, generation, &task_endpoint, &task_runtime);

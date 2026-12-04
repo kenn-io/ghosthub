@@ -1148,17 +1148,6 @@ impl HostItem {
         saved_sessions::project_restorable(self, &self.saved_tmux_sessions, None)
     }
 
-    /// Menu title for restoring all restorable saved tmux sessions on this host.
-    #[must_use]
-    pub fn restore_saved_tmux_sessions_title(&self) -> String {
-        let count = self.restorable_saved_tmux_sessions().len();
-        if count == 1 {
-            "Restore Saved tmux Session".to_owned()
-        } else {
-            format!("Restore {count} Saved tmux Sessions")
-        }
-    }
-
     #[must_use]
     pub fn projects(&self) -> &[ProjectItem] {
         &self.projects
@@ -1566,12 +1555,22 @@ impl Drop for KwtWorktreeOpening {
     }
 }
 
+/// Where the person was when they asked to restore one saved tmux session.
+/// The restored session opens only if they have not asked for another one,
+/// opened something else, or selected another host since.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SavedRestoreIntent {
+    id: u64,
+    navigation_generation: u64,
+    selected_host: Option<String>,
+}
+
 pub enum WorkspaceEvent {
     /// kwt rebuilt the one saved tmux session this scene asked for. The view
-    /// opens it unless the person navigated after `navigation_generation`.
+    /// opens it while `Workspace::saved_restore_intent_is_current` holds.
     SavedTmuxSessionRestored {
         selection: SessionSelection,
-        navigation_generation: u64,
+        intent: SavedRestoreIntent,
     },
     AgentHooksFinished {
         host_id: String,
@@ -7733,6 +7732,19 @@ impl Workspace {
 
     fn begin_navigation(&self) -> u64 {
         begin_scene_navigation(&self.scene)
+    }
+
+    /// Whether a restored saved session should still open.
+    #[must_use]
+    pub fn saved_restore_intent_is_current(&self, intent: &SavedRestoreIntent) -> bool {
+        self.scene.saved_restore_intent.load(Ordering::Acquire) == intent.id
+            && self.navigation_intent_is_current(intent.navigation_generation)
+            && *self
+                .scene
+                .selected_host
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                == intent.selected_host
     }
 
     #[must_use]

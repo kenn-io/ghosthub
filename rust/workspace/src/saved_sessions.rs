@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use host::{CancellationToken, SavedTmuxSession, TmuxRestoreReport};
@@ -62,8 +62,13 @@ impl InFlightRestore {
 #[derive(Default)]
 struct CoordinatorState {
     active: HashMap<RestoreKey, Arc<InFlightRestore>>,
+    /// Entries a dismiss is deleting. A restore must not rebuild one: kwt
+    /// would delete its launch records while its panes start.
+    dismissing: HashSet<RestoreKey>,
     fenced: HashMap<FenceKey, usize>,
-    refreshes_in_flight: HashSet<String>,
+    /// Hosts with a listing running. The flag records a request that arrived
+    /// during it, whose result may predate that request's change.
+    refreshes_in_flight: HashMap<String, bool>,
 }
 
 /// Shared across all scenes on one `Runtime`: deduplicates overlapping restores
@@ -174,26 +179,56 @@ impl SavedTmuxRestoreCoordinator {
             .contains_key(&key)
     }
 
+    /// Claim the host's listing. A caller that finds one running asks it to
+    /// list again when it finishes and returns false.
     fn begin_refresh(&self, host_id: &str) -> bool {
-        self.state
+        let mut state = self
+            .state
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .refreshes_in_flight
-            .insert(host_id.to_owned())
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(again) = state.refreshes_in_flight.get_mut(host_id) {
+            *again = true;
+            return false;
+        }
+        state.refreshes_in_flight.insert(host_id.to_owned(), false);
+        true
     }
 
-    fn end_refresh(&self, host_id: &str) {
+    /// Release the host's listing. True when a request arrived while it ran,
+    /// so its result may be stale and the host must be listed again.
+    fn end_refresh(&self, host_id: &str) -> bool {
         self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .refreshes_in_flight
-            .remove(host_id);
+            .remove(host_id)
+            .unwrap_or(false)
+    }
+
+    /// Reserve an entry for deletion. False when a restore or another
+    /// dismiss already holds it.
+    fn begin_dismiss(&self, host_id: &str, entry_id: &str) -> bool {
+        let key = (host_id.to_owned(), entry_id.to_owned());
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        !state.active.contains_key(&key) && state.dismissing.insert(key)
+    }
+
+    fn end_dismiss(&self, host_id: &str, entry_id: &str) {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .dismissing
+            .remove(&(host_id.to_owned(), entry_id.to_owned()));
     }
 
     /// Restore `entry_ids` on `host_id`, deduplicating any entries already being
-    /// restored by another caller/window. `on_claim` runs once the new claim is
-    /// registered (so UI rows can show `restoring…`) and `run` executes `kwt
-    /// session restore` for only the newly claimed IDs outside the lock.
+    /// restored by another caller/window and leaving out any a dismiss is
+    /// deleting. `on_claim` runs once the new claim is registered (so UI rows
+    /// can show `restoring…`) and `run` executes `kwt session restore` for only
+    /// the newly claimed IDs outside the lock.
     pub(crate) fn restore(
         &self,
         host_id: &str,
@@ -213,6 +248,9 @@ impl SavedTmuxRestoreCoordinator {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             for entry_id in entry_ids {
                 let key = (host_id.to_owned(), entry_id.clone());
+                if state.dismissing.contains(&key) {
+                    continue;
+                }
                 if let Some(existing) = state.active.get(&key) {
                     if !joined.iter().any(|item| Arc::ptr_eq(item, existing)) {
                         joined.push(Arc::clone(existing));
@@ -292,7 +330,11 @@ pub(crate) fn project_restorable(
 
     let mut newest: BTreeMap<&str, SavedTmuxSession> = BTreeMap::new();
     for entry in raw {
-        if !entry.is_on_default_server() || entry.worktree || entry.name_taken {
+        if !entry.is_on_default_server()
+            || !on_listed_server(host, entry)
+            || entry.worktree
+            || entry.name_taken
+        {
             continue;
         }
         let fenced =
@@ -313,6 +355,14 @@ pub(crate) fn project_restorable(
         }
     }
     newest.into_values().collect()
+}
+
+/// kwt also lists default servers it saved from other socket directories and
+/// restores each on the path it recorded. With a configured socket directory,
+/// only the server under it is the one this host lists and attaches.
+fn on_listed_server(host: &HostItem, entry: &SavedTmuxSession) -> bool {
+    host.socket_directory()
+        .is_none_or(|directory| std::path::Path::new(&entry.socket.path).starts_with(directory))
 }
 
 pub(crate) fn sync_restoring_flags(scene: &Scene, host_id: &str) {
@@ -365,7 +415,15 @@ fn publish_saved_sessions(scene: &Scene, host_id: &str, sessions: Vec<SavedTmuxS
         .hosts
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(host) = hosts.iter_mut().find(|host| host.id() == host_id) {
+    // A disconnect clears the list under this same lock; a listing that was
+    // still running then must not put it back.
+    if let Some(host) = hosts.iter_mut().find(|host| {
+        host.id() == host_id
+            && !matches!(
+                host.connection(),
+                crate::HostConnectionState::Disconnected | crate::HostConnectionState::Unavailable
+            )
+    }) {
         let projected: Vec<SavedTmuxSession> = sessions
             .into_iter()
             .filter(|entry| {
@@ -381,6 +439,20 @@ fn publish_saved_sessions(scene: &Scene, host_id: &str, sessions: Vec<SavedTmuxS
             scene.runtime.revision.fetch_add(1, Ordering::Release);
         }
     }
+}
+
+/// The scene that started a background task, or another live scene when that
+/// one has closed. Saved sessions and kill fences belong to the host, which
+/// every scene shows, so their follow-up work must outlive one window.
+fn surviving_scene(
+    scene: &Weak<Scene>,
+    runtime: &Weak<crate::runtime::Runtime>,
+) -> Option<Arc<Scene>> {
+    let live = |scene: &Arc<Scene>| !scene.closed.load(Ordering::Acquire);
+    scene.upgrade().filter(live).or_else(|| {
+        let runtime = runtime.upgrade()?;
+        crate::runtime::live_scenes(&runtime).into_iter().find(live)
+    })
 }
 
 pub(crate) fn refresh_local(scene: &Arc<Scene>) {
@@ -422,6 +494,7 @@ pub(crate) fn refresh_local(scene: &Arc<Scene>) {
         return;
     }
     let weak_scene = Arc::downgrade(scene);
+    let weak_runtime = Arc::downgrade(&scene.runtime);
     let restores = Arc::clone(&scene.runtime.saved_tmux_restores);
     let task_host_id = host_id.clone();
     let spawn_result = scene.runtime.refresh_runtime.spawn(
@@ -431,10 +504,13 @@ pub(crate) fn refresh_local(scene: &Arc<Scene>) {
                 host.discover_saved_tmux_sessions(&endpoint, &runtime, &CancellationToken::new());
             // The coordinator outlives this scene, so the next listing must
             // not stay blocked when the scene closed during this one.
-            restores.end_refresh(&task_host_id);
-            if let Some(scene) = weak_scene.upgrade()
-                && let Ok(Some(sessions)) = result
-            {
+            let stale = restores.end_refresh(&task_host_id);
+            let Some(scene) = surviving_scene(&weak_scene, &weak_runtime) else {
+                return;
+            };
+            if stale {
+                refresh_local(&scene);
+            } else if let Ok(Some(sessions)) = result {
                 publish_saved_sessions(&scene, &task_host_id, sessions);
             }
         }),
@@ -469,14 +545,20 @@ pub(crate) fn refresh_remote(scene: &Arc<Scene>, host_id: &str) {
         return;
     }
     let weak_scene = Arc::downgrade(scene);
+    let weak_runtime = Arc::downgrade(&scene.runtime);
     let restores = Arc::clone(&scene.runtime.saved_tmux_restores);
     let task_host_id = host_id.to_owned();
     let spawn_result = scene.runtime.refresh_runtime.spawn(
         "ghosthub-saved-tmux-remote",
         Box::new(move || {
             let result = host.discover_saved_tmux_sessions(&snapshot, &CancellationToken::new());
-            restores.end_refresh(&task_host_id);
-            if let Some(scene) = weak_scene.upgrade() {
+            let stale = restores.end_refresh(&task_host_id);
+            let Some(scene) = surviving_scene(&weak_scene, &weak_runtime) else {
+                return;
+            };
+            if stale {
+                refresh_remote(&scene, &task_host_id);
+            } else {
                 let still_current = scene
                     .runtime
                     .remote_hosts
@@ -502,6 +584,8 @@ pub(crate) fn spawn_forget_local(
     target: &host::LiveSessionTarget,
 ) {
     let weak_scene = Arc::downgrade(scene);
+    let weak_runtime = Arc::downgrade(&scene.runtime);
+    let restores = Arc::clone(&scene.runtime.saved_tmux_restores);
     let endpoint = target.endpoint().clone();
     let runtime = target.runtime().clone();
     let session_name = target.name().to_owned();
@@ -518,15 +602,13 @@ pub(crate) fn spawn_forget_local(
                 &identity,
                 &CancellationToken::new(),
             );
-            if let Some(scene) = weak_scene.upgrade() {
-                // Only lift the kill fence when kwt confirms it forgot the saved copy.
-                if result.is_ok() {
-                    scene.runtime.saved_tmux_restores.lift_kill_fence(
-                        &host_id,
-                        &session_name,
-                        socket_name.as_deref(),
-                    );
-                }
+            // Lift the fence only when kwt confirms it forgot the saved copy.
+            // The fence is shared by every window, so lift it even when the
+            // window that killed the session has closed.
+            if result.is_ok() {
+                restores.lift_kill_fence(&host_id, &session_name, socket_name.as_deref());
+            }
+            if let Some(scene) = surviving_scene(&weak_scene, &weak_runtime) {
                 refresh_local(&scene);
             }
         }),
@@ -542,6 +624,8 @@ pub(crate) fn spawn_forget_remote(scene: &Arc<Scene>, request: &RemoteTmuxAttach
     let kwt_socket = socket_name.as_deref().unwrap_or("default").to_owned();
     let identity = request.session.identity().clone();
     let weak_scene = Arc::downgrade(scene);
+    let weak_runtime = Arc::downgrade(&scene.runtime);
+    let restores = Arc::clone(&scene.runtime.saved_tmux_restores);
     let _ = scene.runtime.refresh_runtime.spawn(
         "ghosthub-saved-tmux-forget-remote",
         Box::new(move || {
@@ -551,14 +635,10 @@ pub(crate) fn spawn_forget_remote(scene: &Arc<Scene>, request: &RemoteTmuxAttach
                 &identity,
                 &CancellationToken::new(),
             );
-            if let Some(scene) = weak_scene.upgrade() {
-                if result.is_ok() {
-                    scene.runtime.saved_tmux_restores.lift_kill_fence(
-                        &host_id,
-                        &session_name,
-                        socket_name.as_deref(),
-                    );
-                }
+            if result.is_ok() {
+                restores.lift_kill_fence(&host_id, &session_name, socket_name.as_deref());
+            }
+            if let Some(scene) = surviving_scene(&weak_scene, &weak_runtime) {
                 refresh_remote(&scene, &host_id);
             }
         }),
@@ -651,54 +731,103 @@ fn finish_restore_report(
     target: &SavedTarget,
     host_id: &str,
     endpoint_name: &str,
-    navigation_generation: u64,
-    single_target: Option<SavedTmuxSession>,
+    opening: Option<(SavedTmuxSession, crate::SavedRestoreIntent)>,
     report: &TmuxRestoreReport,
 ) {
     let scene = &workspace.scene;
-    let problems = report.problems();
-    if !problems.is_empty() {
-        scene::push_operation_event(scene, WorkspaceEvent::Error(problems.join("\n")));
-    }
     if is_local_host_id(host_id) {
         let _ = workspace.refresh_reanchored();
         refresh_local(scene);
     } else {
         if let SavedTarget::Remote {
-            host,
             snapshot,
             connection_generation,
             ..
         } = target
         {
-            let cancellation = CancellationToken::new();
-            if let Ok(inventory) = host.refresh(snapshot.lease(), &cancellation) {
-                let _ = scene::publish_remote_inventory(
-                    scene,
-                    host_id,
-                    *connection_generation,
-                    snapshot,
-                    &cancellation,
-                    inventory,
-                );
-            }
+            refresh_remote_inventory(scene, host_id, *connection_generation, snapshot);
         }
         refresh_remote(scene, host_id);
     }
-    if let Some(entry) = single_target
+    if let Some((entry, intent)) = opening
         && report.entries.iter().any(|item| {
             item.id == entry.id
                 && matches!(item.outcome.as_str(), "restored" | "partially restored")
         })
-        && wait_until_listed(scene, host_id, &entry.session)
     {
-        scene::push_operation_event(
+        if wait_until_listed(scene, host_id, &entry.session) {
+            scene::push_operation_event(
+                scene,
+                WorkspaceEvent::SavedTmuxSessionRestored {
+                    selection: SessionSelection::new(host_id, endpoint_name, &entry.session),
+                    intent,
+                },
+            );
+        } else if !scene.closed.load(Ordering::Acquire) {
+            scene::push_operation_event(
+                scene,
+                WorkspaceEvent::Error(format!(
+                    "Restored “{}”, but the session list does not show it yet.",
+                    entry.session
+                )),
+            );
+        }
+    }
+    // Reported after the open request: opening a session clears the notice,
+    // and what did not come back cleanly must stay visible.
+    let problems = report.problems();
+    if !problems.is_empty() {
+        scene::push_operation_event(scene, WorkspaceEvent::Error(problems.join("\n")));
+    }
+}
+
+/// Record where the person is as they ask to restore one session.
+fn begin_restore_intent(scene: &Scene) -> crate::SavedRestoreIntent {
+    crate::SavedRestoreIntent {
+        id: scene.saved_restore_intent.fetch_add(1, Ordering::AcqRel) + 1,
+        navigation_generation: scene.navigation_generation.load(Ordering::Acquire),
+        selected_host: scene
+            .selected_host
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone(),
+    }
+}
+
+/// Publish a fresh session list for the connection the restore ran on.
+/// Another restore or a background reconciliation can publish in between,
+/// which rejects this read; read again against the list it published.
+fn refresh_remote_inventory(
+    scene: &Scene,
+    host_id: &str,
+    connection_generation: u64,
+    expected: &host::RemoteTmuxSnapshot,
+) {
+    for _ in 0..3 {
+        let Ok((host, snapshot)) = crate::runtime::recapture_remote_attachment_context(
+            &scene.runtime,
+            host_id,
+            connection_generation,
+            expected,
+        ) else {
+            return;
+        };
+        let cancellation = CancellationToken::new();
+        let Ok(inventory) = host.refresh(snapshot.lease(), &cancellation) else {
+            return;
+        };
+        if scene::publish_remote_inventory(
             scene,
-            WorkspaceEvent::SavedTmuxSessionRestored {
-                selection: SessionSelection::new(host_id, endpoint_name, &entry.session),
-                navigation_generation,
-            },
-        );
+            host_id,
+            connection_generation,
+            &snapshot,
+            &cancellation,
+            inventory,
+        )
+        .is_ok()
+        {
+            return;
+        }
     }
 }
 
@@ -791,10 +920,12 @@ impl Workspace {
         }
         let target = resolve_saved_target(&self.scene, host_id)?;
         let continuing = continuing || self.configured_agents().continue_interrupted_agents;
-        let navigation_generation = self.scene.navigation_generation.load(Ordering::Acquire);
         let host_id = host_id.to_owned();
         let ids: Vec<String> = valid_entries.iter().map(|entry| entry.id.clone()).collect();
-        let single_target = (valid_entries.len() == 1).then(|| valid_entries[0].clone());
+        // Asking for one session supersedes an earlier request still
+        // running, so only the latest one opens.
+        let opening = (valid_entries.len() == 1)
+            .then(|| (valid_entries[0].clone(), begin_restore_intent(&self.scene)));
         let workspace = self.clone();
 
         self.scene
@@ -847,8 +978,7 @@ impl Workspace {
                             &target,
                             &host_id,
                             &endpoint_name,
-                            navigation_generation,
-                            single_target,
+                            opening,
                             &report,
                         ),
                         Err(message) => {
@@ -896,6 +1026,12 @@ impl Workspace {
             .spawn(
                 "ghosthub-saved-tmux-dismiss",
                 Box::new(move || {
+                    // Reserved under the lock a restore claims with, so a
+                    // restore that started first keeps its launch records.
+                    let restores = &scene.runtime.saved_tmux_restores;
+                    if !restores.begin_dismiss(&host_id, &entry_id) {
+                        return;
+                    }
                     let result = match &target {
                         SavedTarget::Local {
                             host,
@@ -918,6 +1054,7 @@ impl Workspace {
                             )
                             .map_err(|error| error.to_string()),
                     };
+                    restores.end_dismiss(&host_id, &entry_id);
                     if let Err(message) = result {
                         scene::push_operation_event(&scene, WorkspaceEvent::Error(message));
                     }
@@ -1041,6 +1178,10 @@ mod tests {
         });
 
         while handles() <= before_join {
+            if thread_b.is_finished() {
+                release.wait();
+                panic!("the second restore ended without joining the first");
+            }
             thread::yield_now();
         }
         release.wait();
@@ -1054,6 +1195,131 @@ mod tests {
         assert_eq!(
             report_b.entries[0].notes,
             vec!["another window restored it without continuing its agents"]
+        );
+    }
+
+    fn restored(id: &str) -> TmuxRestoreEntry {
+        TmuxRestoreEntry {
+            id: id.to_owned(),
+            session: Some(id.to_owned()),
+            outcome: "restored".to_owned(),
+            reason: None,
+            notes: Vec::new(),
+            panes: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_dismiss_and_a_restore_never_hold_the_same_entry() {
+        let coordinator = SavedTmuxRestoreCoordinator::new();
+        let ids = ["gone".to_owned(), "kept".to_owned()];
+
+        // An entry being dismissed is left out of a restore that starts later.
+        assert!(coordinator.begin_dismiss("local", "gone"));
+        assert!(!coordinator.begin_dismiss("local", "gone"));
+        let report = coordinator
+            .restore(
+                "local",
+                &ids,
+                false,
+                || {},
+                |claimed| {
+                    assert_eq!(claimed, ["kept"]);
+                    // An entry being restored cannot be dismissed.
+                    assert!(!coordinator.begin_dismiss("local", "kept"));
+                    Ok(TmuxRestoreReport {
+                        entries: vec![restored("kept")],
+                    })
+                },
+            )
+            .expect("restore of the entry not being dismissed");
+        assert_eq!(report.entries, [restored("kept")]);
+
+        // Both are free again once each operation ends.
+        coordinator.end_dismiss("local", "gone");
+        assert!(coordinator.begin_dismiss("local", "gone"));
+        assert!(coordinator.begin_dismiss("local", "kept"));
+    }
+
+    #[test]
+    fn a_listing_asked_for_while_one_runs_marks_that_one_stale() {
+        let coordinator = SavedTmuxRestoreCoordinator::new();
+        assert!(coordinator.begin_refresh("local"));
+        assert!(
+            !coordinator.end_refresh("local"),
+            "nothing changed while it ran"
+        );
+
+        assert!(coordinator.begin_refresh("local"));
+        assert!(
+            !coordinator.begin_refresh("local"),
+            "one listing per host at a time"
+        );
+        assert!(coordinator.begin_refresh("ssh:studio"));
+        assert!(
+            coordinator.end_refresh("local"),
+            "a request during the listing means its result may be old"
+        );
+        assert!(!coordinator.end_refresh("ssh:studio"));
+    }
+
+    #[test]
+    fn only_the_latest_restore_request_on_the_selected_host_opens() {
+        let workspace = Workspace::preview(crate::WorkspaceSnapshot::ready(
+            crate::Appearance::default(),
+            "Ubuntu",
+            Vec::new(),
+        ));
+        let first = begin_restore_intent(&workspace.scene);
+        assert!(workspace.saved_restore_intent_is_current(&first));
+
+        let second = begin_restore_intent(&workspace.scene);
+        assert!(!workspace.saved_restore_intent_is_current(&first));
+        assert!(workspace.saved_restore_intent_is_current(&second));
+
+        *workspace.scene.selected_host.write().unwrap() = Some("ssh:studio".to_owned());
+        assert!(!workspace.saved_restore_intent_is_current(&second));
+
+        let third = begin_restore_intent(&workspace.scene);
+        workspace
+            .scene
+            .navigation_generation
+            .fetch_add(1, Ordering::AcqRel);
+        assert!(!workspace.saved_restore_intent_is_current(&third));
+    }
+
+    #[test]
+    fn a_configured_socket_directory_limits_restore_to_its_own_default_server() {
+        let host = HostItem::wsl(
+            "Ubuntu",
+            Some("/run/user/1000/tmux".to_owned()),
+            crate::HostConnectionState::Ready,
+            Vec::new(),
+            None,
+        );
+        let mut here = saved_entry("here", "work", "default", 100, false, false);
+        here.socket.path = "/run/user/1000/tmux/tmux-1000/default".to_owned();
+        // kwt restores each entry on the path it recorded, so this newer copy
+        // would come back on a server this host does not list.
+        let elsewhere = saved_entry("elsewhere", "work", "default", 200, false, false);
+        assert_eq!(elsewhere.socket.path, "/tmp/tmux-1000/default");
+
+        let projected = project_restorable(&host, &[here, elsewhere.clone()], None);
+        assert_eq!(
+            projected.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+            ["here"]
+        );
+
+        let unconfigured = HostItem::wsl(
+            "Ubuntu",
+            None,
+            crate::HostConnectionState::Ready,
+            Vec::new(),
+            None,
+        );
+        assert_eq!(
+            project_restorable(&unconfigured, &[elsewhere], None).len(),
+            1
         );
     }
 

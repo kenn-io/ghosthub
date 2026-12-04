@@ -281,6 +281,26 @@ pub(super) fn sessions(
     rows
 }
 
+/// The saved sessions a host-wide restore acts on: the saved rows the
+/// sidebar shows, without any that are already restoring.
+pub(super) fn restorable_saved(
+    host: &HostItem,
+    preferences: &SidebarPreferences,
+) -> Vec<workspace::SavedTmuxSession> {
+    host.restorable_saved_tmux_sessions()
+        .into_iter()
+        .filter(|entry| !entry.is_restoring && !preferences.hides_tmux_session(&entry.session))
+        .collect()
+}
+
+pub(super) fn restore_saved_title(count: usize) -> String {
+    if count == 1 {
+        "Restore Saved tmux Session".to_owned()
+    } else {
+        format!("Restore {count} Saved tmux Sessions")
+    }
+}
+
 fn move_session(
     preferences: &mut SidebarPreferences,
     rows: &[SidebarSession],
@@ -291,6 +311,15 @@ fn move_session(
         return;
     }
     let mut ids: Vec<_> = rows.iter().map(|row| order_id(row.selection())).collect();
+    // Saved and stopped rows are shown last whatever their saved position.
+    // Reorder within the saved order so they keep their place.
+    ids.sort_by_key(|id| {
+        preferences
+            .session_order
+            .iter()
+            .position(|saved| saved == id)
+            .unwrap_or(usize::MAX)
+    });
     let (Some(from), Some(to)) = (
         ids.iter().position(|id| id == source),
         ids.iter().position(|id| id == target),

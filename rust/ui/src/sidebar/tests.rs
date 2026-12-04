@@ -678,3 +678,93 @@ fn saved_tmux_rows_sort_after_live_sessions_skip_navigation_and_gate_continue_ac
     assert!(!rows[3].can_open());
     assert!(rows[3].actions(&host, false).is_empty());
 }
+
+fn saved_session(id: &str, name: &str, is_restoring: bool) -> workspace::SavedTmuxSession {
+    workspace::SavedTmuxSession {
+        id: id.into(),
+        socket: workspace::SavedTmuxSocket {
+            path: "/tmp/tmux-1000/default".into(),
+            name: Some("default".into()),
+        },
+        session: name.into(),
+        windows: 1,
+        panes: 1,
+        agents: Vec::new(),
+        interrupted: Vec::new(),
+        name_taken: false,
+        worktree: false,
+        saved_at: 1_776_333_600,
+        is_restoring,
+    }
+}
+
+#[test]
+fn dragging_running_sessions_keeps_a_saved_session_in_its_saved_position() {
+    let host = HostItem::ssh(
+        "studio",
+        "Studio",
+        "studio.example",
+        HostConnectionState::Ready,
+        vec![
+            workspace::SessionItem::new("api", 0),
+            workspace::SessionItem::new("docs", 0),
+        ],
+        None,
+    )
+    .with_saved_tmux_sessions(vec![saved_session("entry-notes", "notes", false)]);
+    let id = |name: &str| order_id(&SessionSelection::new("studio", "studio.example", name));
+    let mut preferences = SidebarPreferences {
+        session_order: vec![id("notes"), id("api"), id("docs")],
+        ..SidebarPreferences::default()
+    };
+    // The saved session is shown last although it is first in the saved order.
+    let rows = sessions(&host, None, &[], &preferences);
+    assert_eq!(
+        rows.iter()
+            .map(|row| row.selection().session())
+            .collect::<Vec<_>>(),
+        ["api", "docs", "notes"]
+    );
+
+    move_session(&mut preferences, &rows, &id("docs"), &id("api"));
+
+    assert_eq!(
+        preferences.session_order,
+        [id("notes"), id("docs"), id("api")]
+    );
+}
+
+#[test]
+fn a_host_wide_restore_covers_the_saved_rows_shown_and_not_already_restoring() {
+    let host = HostItem::ssh(
+        "studio",
+        "Studio",
+        "studio.example",
+        HostConnectionState::Ready,
+        Vec::new(),
+        None,
+    )
+    .with_saved_tmux_sessions(vec![
+        saved_session("entry-notes", "notes", false),
+        saved_session("entry-busy", "busy", true),
+        saved_session("entry-hidden", "scratch-1", false),
+    ]);
+    let preferences = SidebarPreferences {
+        hidden_session_patterns: vec!["scratch-*".to_owned()],
+        ..SidebarPreferences::default()
+    };
+
+    let restorable = restorable_saved(&host, &preferences);
+
+    assert_eq!(
+        restorable
+            .iter()
+            .map(|entry| entry.id.as_str())
+            .collect::<Vec<_>>(),
+        ["entry-notes"]
+    );
+    assert_eq!(
+        restore_saved_title(restorable.len()),
+        "Restore Saved tmux Session"
+    );
+}

@@ -177,16 +177,12 @@ fn append_saved_session_entries(
     continue_interrupted_agents: bool,
 ) {
     for host in hosts {
-        let restorable: Vec<_> = host
-            .restorable_saved_tmux_sessions()
-            .into_iter()
-            .filter(|entry| !entry.is_restoring && !preferences.hides_tmux_session(&entry.session))
-            .collect();
+        let restorable = sidebar::restorable_saved(host, preferences);
         if restorable.is_empty() {
             continue;
         }
         rows.push(Entry {
-            title: host.restore_saved_tmux_sessions_title(),
+            title: sidebar::restore_saved_title(restorable.len()),
             subtitle: format!("{} · {}", host.name(), host.endpoint()),
             action: Action::RestoreSavedTmux {
                 host_id: host.id().into(),

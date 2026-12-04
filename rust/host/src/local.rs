@@ -1072,7 +1072,13 @@ impl<R: CommandRunner> LocalHost<R> {
             Duration::from_mins(1),
         )?;
         match crate::saved_sessions::parse_restore_report(&output.stdout) {
-            Ok(report) => Ok(report),
+            // kwt exits non-zero when a session fails, with each one in the
+            // report. A failure that leaves a session out is in stderr only.
+            Ok(report) if output.status == 0 || report.covers(ids) => Ok(report),
+            Ok(_) => Err(classify_kwt_command_failure(
+                &output,
+                "restore saved tmux sessions",
+            )),
             Err(parse_error) => {
                 if output.status != 0 {
                     Err(classify_kwt_command_failure(

@@ -4051,14 +4051,8 @@ impl RootView {
                     }
                 }
                 // Paste and recovery notices read their current workspace state.
-                WorkspaceEvent::SavedTmuxSessionRestored {
-                    selection,
-                    navigation_generation,
-                } => {
-                    if self
-                        .workspace
-                        .navigation_intent_is_current(navigation_generation)
-                    {
+                WorkspaceEvent::SavedTmuxSessionRestored { selection, intent } => {
+                    if self.workspace.saved_restore_intent_is_current(&intent) {
                         self.open_restored_session(&selection);
                     }
                 }

@@ -259,6 +259,23 @@ fn remote_restore_reports_each_session_when_kwt_exits_nonzero() {
         .unwrap_err();
     assert!(error.to_string().contains("saved state is unreadable"));
 
+    // A failure that leaves a requested session out of the report must not
+    // read as a clean restore of the others.
+    let (host, snapshot, _runner) = fixture(CommandOutput {
+        status: 1,
+        stdout: br#"{"entries":[{"id":"entry-a","session":"work","outcome":"restored"}]}"#.to_vec(),
+        stderr: b"kwt: restore stopped early\n".to_vec(),
+    });
+    let error = host
+        .restore_saved_tmux_sessions(
+            &snapshot,
+            &["entry-a".to_owned(), "entry-b".to_owned()],
+            false,
+            &CancellationToken::new(),
+        )
+        .unwrap_err();
+    assert!(error.to_string().contains("restore stopped early"));
+
     // An ID that kwt would read as a flag never reaches the remote shell.
     assert!(
         host.restore_saved_tmux_sessions(
