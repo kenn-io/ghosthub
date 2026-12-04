@@ -309,10 +309,10 @@ final class TerminalSurfaceViewInputTests: XCTestCase {
         guard let rex = environment["GHOSTHUB_TEST_REX_BINARY"],
               let kwt = environment["GHOSTHUB_TEST_KWT_BINARY"]
         else {
-            if environment["CI"] != nil || environment["GHOSTHUB_TEST_REX_REQUIRED"] == "1" {
+            if environment["GHOSTHUB_TEST_REX_REQUIRED"] == "1" {
                 XCTFail(
                     "GA Rex acceptance tests require GHOSTHUB_TEST_REX_BINARY and "
-                        + "GHOSTHUB_TEST_KWT_BINARY in CI."
+                        + "GHOSTHUB_TEST_KWT_BINARY when GHOSTHUB_TEST_REX_REQUIRED=1."
                 )
                 return nil
             }

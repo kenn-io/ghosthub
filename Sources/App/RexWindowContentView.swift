@@ -149,6 +149,7 @@ struct RexWindowContentView: View {
                                     .foregroundStyle(tab.isActive ? .primary : .secondary)
                             }
                             .buttonStyle(.plain)
+                            .accessibilityAddTraits(tab.isActive ? .isSelected : [])
                             .accessibilityIdentifier("rex-window-tab-\(tab.id)")
                             .contextMenu {
                                 Button("Rename Window…") {
