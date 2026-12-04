@@ -87,7 +87,8 @@ make screenshot-settings SCREENSHOT_DIR=/tmp/ghosthub-website-assets
 make screenshot-project-recovery SCREENSHOT_PATH=/tmp/ghosthub-website-assets/guide-project-recovery.png
 make screenshot-worktree-flags SCREENSHOT_DIR=/tmp/ghosthub-worktree-flags
 make screenshot-directory-browser SCREENSHOT_DIR=/tmp/ghosthub-directory-browser
-make screenshot-t3 SCREENSHOT_DIR=/tmp/ghosthub-website-assets
+GHOSTHUB_T3_DEMO_BASE_DIR=/tmp/t3-demo/t3-home GHOSTHUB_T3_DEMO_THREAD_ID=<thread-id> \
+  make screenshot-t3 SCREENSHOT_DIR=/tmp/ghosthub-website-assets
 website/demo/render-launch-profile.sh /tmp/ghosthub-website-assets/docs-launch-profiles.png
 ```
 

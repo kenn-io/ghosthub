@@ -78,8 +78,9 @@ requests in [GitHub issues](https://github.com/kenn-io/ghosthub/issues).
 - Bring tmux sessions back after a host reboot and resume Claude Code, Codex,
   and Antigravity CLI (`agy`) conversations inside them.
 - Paste Mac clipboard images with **Command-V** into local or remote tmux
-  sessions, search scrollback with **Command-F**, and preview tmux sessions in
-  the sidebar.
+  sessions, **Command-click** local or remote file paths to preview images,
+  PDFs, and files in a Ghosthub Quick Look window without `scp`, search
+  scrollback with **Command-F**, and preview tmux sessions in the sidebar.
 - Create Git worktrees from branches or pull requests, register plain
   directories to browse nested folders, inspect changed files, and flag work to
   come back to.

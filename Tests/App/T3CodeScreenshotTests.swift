@@ -17,10 +17,20 @@ struct T3CodeScreenshotTests {
     @MainActor
     @Test("exports T3 Code workspace, thread finder, and appearance screenshots")
     func exportT3Screenshots() async throws {
-        guard let directory = ProcessInfo.processInfo
-            .environment["GHOSTHUB_T3_SCREENSHOT_DIR"],
-            !directory.isEmpty
+        let env = ProcessInfo.processInfo.environment
+        guard let directory = env["GHOSTHUB_T3_SCREENSHOT_DIR"],
+              !directory.isEmpty
         else { return }
+
+        let baseDir = try #require(
+            env["GHOSTHUB_T3_DEMO_BASE_DIR"].flatMap { $0.isEmpty ? nil : $0 },
+            "Set GHOSTHUB_T3_DEMO_BASE_DIR to an isolated running t3 serve --base-dir directory."
+        )
+        let threadID = try #require(
+            env["GHOSTHUB_T3_DEMO_THREAD_ID"].flatMap { $0.isEmpty ? nil : $0 },
+            "Set GHOSTHUB_T3_DEMO_THREAD_ID to a thread ID on the isolated t3 server."
+        )
+        let openDiff = env["GHOSTHUB_T3_DEMO_OPEN_DIFF"] == "1"
 
         let outputDirectory = URL(fileURLWithPath: directory, isDirectory: true)
         try FileManager.default.createDirectory(
@@ -28,11 +38,18 @@ struct T3CodeScreenshotTests {
             withIntermediateDirectories: true
         )
 
-        let fixture = try SyntheticWorkspaceFixture()
+        let liveServer = try await LiveIsolatedT3Session.connect(
+            baseDir: baseDir,
+            threadID: threadID
+        )
+
+        let fixture = try SyntheticWorkspaceFixture(liveThreadID: threadID)
         defer { fixture.cleanup() }
 
         try await captureWorkspaceAndFinder(
             fixture: fixture,
+            liveServer: liveServer,
+            openDiff: openDiff,
             workspacePath: outputDirectory
                 .appendingPathComponent("guide-t3-code.png").path,
             finderPath: outputDirectory
@@ -49,29 +66,53 @@ struct T3CodeScreenshotTests {
     @MainActor
     private func captureWorkspaceAndFinder(
         fixture: SyntheticWorkspaceFixture,
+        liveServer: LiveIsolatedT3Session,
+        openDiff: Bool,
         workspacePath: String,
         finderPath: String
     ) async throws {
-        let loader = SyntheticWebViewLoader()
+        let loader = LiveWebViewLoader()
         let state = ScreenshotWorkspaceState(
             selection: fixture.initialSelection,
             isFinderPresented: false
         )
+
+        var appearance = T3AppearancePreferences()
+        appearance.colorScheme = .dark
+        appearance.usesCustomLayoutAndTypography = true
+        appearance.chatWidth = .wide
+        appearance.interfaceFontSize = 13
+        appearance.codeFontSize = 12
+        appearance.diffLayout = .stacked
+        appearance.diffColorScheme = .redGreen
+        appearance.wordWrap = true
+        let appearancePayload = T3DesktopClientSettingsReader.resolvedPayload(
+            preferences: appearance,
+            interfaceAppearance: .dark,
+            desktopSettingsFile: URL(fileURLWithPath: "/nonexistent/client-settings.json")
+        )
+
+        let dataStore = WKWebsiteDataStore.nonPersistent()
+        for cookie in liveServer.cookies {
+            await dataStore.httpCookieStore.setCookie(cookie)
+        }
 
         let rootView = ScreenshotRootHost(
             display: fixture.displayState,
             settingsStore: fixture.settingsStore,
             worktreeFlagStore: fixture.flagStore,
             state: state,
-            webViewLoader: loader,
-            html: Self.syntheticT3ThreadHTML
+            dataStore: dataStore,
+            threadURL: liveServer.threadURL,
+            appearancePayload: appearancePayload,
+            webViewLoader: loader
         )
         .defaultAppStorage(fixture.defaults)
         .preferredColorScheme(.dark)
 
         let hostingController = NSHostingController(rootView: rootView)
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 1280, height: 800),
+            contentRect: NSRect(x: 0, y: 0, width: 1360, height: 840),
             styleMask: [
                 .titled, .closable, .miniaturizable, .resizable,
                 .fullSizeContentView,
@@ -82,7 +123,7 @@ struct T3CodeScreenshotTests {
         window.isReleasedWhenClosed = false
         window.appearance = NSAppearance(named: .darkAqua)
         window.contentViewController = hostingController
-        window.setContentSize(NSSize(width: 1280, height: 800))
+        window.setContentSize(NSSize(width: 1360, height: 840))
         window.center()
 
         let titlebarController = CompactWorkspaceTitlebarController()
@@ -106,13 +147,30 @@ struct T3CodeScreenshotTests {
             onNewWorktree: {}
         )
 
-        window.makeKeyAndOrderFront(nil)
+        window.orderFrontRegardless()
         defer { window.close() }
 
-        try await loader.waitUntilFinished(timeout: 8)
-        await settleAsync(window: window, duration: .milliseconds(450))
+        try await loader.waitUntilFinished(timeout: 15)
+        let webView = try #require(loader.webView)
+        try await waitForT3ThreadContent(in: webView, timeout: 15)
 
-        let workspaceImage = try captureWindowComposite(window)
+        if openDiff {
+            await openDiffPanelIfAvailable(in: webView)
+            try await waitForDiffContent(in: webView, timeout: 12)
+            await expandAllDiffsIfAvailable(in: webView)
+            await settleAsync(window: window, duration: .milliseconds(900))
+        } else {
+            await settleAsync(window: window, duration: .milliseconds(700))
+        }
+
+        // Force WebKit to flush composited scroll tiles (such as T3 Code's
+        // virtualized message timeline) and composite the snapshot cleanly.
+        let webSnapshot = try await webView.takeSnapshot(configuration: nil)
+        let workspaceImage = try captureWindowComposite(
+            window,
+            webView: webView,
+            webSnapshot: webSnapshot
+        )
         try writePNG(workspaceImage, to: workspacePath)
 
         state.isFinderPresented = true
@@ -126,12 +184,126 @@ struct T3CodeScreenshotTests {
             "Expected T3ThreadFinderPopover to present a visible child window"
         )
         popoverWindow.appearance = NSAppearance(named: .darkAqua)
-        await settleAsync(window: window, duration: .milliseconds(400))
+        await settleAsync(window: window, duration: .milliseconds(450))
         popoverWindow.contentView?.layoutSubtreeIfNeeded()
         popoverWindow.displayIfNeeded()
 
-        let finderImage = try captureWindowComposite(window)
+        let finderImage = try captureWindowComposite(
+            window,
+            webView: webView,
+            webSnapshot: webSnapshot
+        )
         try writePNG(finderImage, to: finderPath)
+    }
+
+    @MainActor
+    private func waitForT3ThreadContent(
+        in webView: WKWebView,
+        timeout: TimeInterval
+    ) async throws {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            let result = try? await webView.evaluateJavaScript("""
+            (() => {
+              const text = (document.body && document.body.innerText) || "";
+              const path = window.location.pathname || "";
+              if (path.startsWith("/pair")) return "PAIRING";
+              if (text.includes("NextDelay") && text.includes("Ask anything") && !text.includes("Connecting to server")) {
+                const container = document.querySelector(".legend-list-content-container");
+                if (container) {
+                  for (const child of container.children) {
+                    if (child.innerText && child.innerText.includes("NextDelay")) {
+                      if (getComputedStyle(child).opacity !== "1") {
+                        // Headless swiftpm-testing-helper throttles WebKit rAF
+                        // so LegendList's initial opacity:0 fade-in never fires.
+                        child.style.opacity = "1";
+                      }
+                    }
+                  }
+                }
+                return "READY:" + text.length;
+              }
+              return "WAITING:" + path + ":" + text.length;
+            })();
+            """)
+            if let status = result as? String {
+                if status.hasPrefix("READY:") {
+                    return
+                }
+                if status == "PAIRING" {
+                    throw NSError(
+                        domain: "T3CodeScreenshotTests",
+                        code: 1,
+                        userInfo: [
+                            NSLocalizedDescriptionKey:
+                                "T3 Code redirected to /pair instead of loading the authenticated thread.",
+                        ]
+                    )
+                }
+            }
+            try? await Task.sleep(for: .milliseconds(250))
+        }
+        let snapshotText = await (try? webView.evaluateJavaScript(
+            "document.body ? document.body.innerText.slice(0, 600) : ''"
+        )) as? String ?? ""
+        throw NSError(
+            domain: "T3CodeScreenshotTests",
+            code: 2,
+            userInfo: [
+                NSLocalizedDescriptionKey:
+                    "Timed out waiting for T3 Code thread messages to render. Body: \(snapshotText)",
+            ]
+        )
+    }
+
+    @MainActor
+    private func waitForDiffContent(
+        in webView: WKWebView,
+        timeout: TimeInterval
+    ) async throws {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            let ready = await (try? webView.evaluateJavaScript("""
+            (() => {
+              const text = (document.body && document.body.innerText) || "";
+              return text.includes("Diff") && text.includes("reconnect.go") && text.includes("reconnect_test.go");
+            })();
+            """)) as? Bool ?? false
+            if ready {
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(250))
+        }
+    }
+
+    @MainActor
+    private func openDiffPanelIfAvailable(in webView: WKWebView) async {
+        // Trigger T3 Code's Diff toggle via Cmd-D only (never click arbitrary
+        // buttons that might launch an external editor).
+        _ = try? await webView.evaluateJavaScript("""
+        (() => {
+          window.dispatchEvent(new KeyboardEvent('keydown', { key: 'd', metaKey: true, bubbles: true }));
+          return true;
+        })();
+        """)
+    }
+
+    @MainActor
+    private func expandAllDiffsIfAvailable(in webView: WKWebView) async {
+        _ = try? await webView.evaluateJavaScript("""
+        (() => {
+          const buttons = Array.from(document.querySelectorAll('button'));
+          const expandBtn = buttons.find((b) => {
+            const meta = ((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '')).toLowerCase();
+            return meta.includes('expand') && !meta.includes('open') && !meta.includes('editor') && !meta.includes('cursor');
+          });
+          if (expandBtn) {
+            expandBtn.click();
+            return true;
+          }
+          return false;
+        })();
+        """)
     }
 
     @MainActor
@@ -183,8 +355,6 @@ struct T3CodeScreenshotTests {
                     0,
                     documentView.bounds.height - detailScroll.contentView.bounds.height
                 )
-                // Frame the Cursor and T3 Code sections while keeping the
-                // temporary test config path card below the viewport.
                 let targetY = max(0, maxY - 170)
                 detailScroll.contentView.scroll(to: NSPoint(x: 0, y: targetY))
                 detailScroll.reflectScrolledClipView(detailScroll.contentView)
@@ -250,12 +420,18 @@ struct T3CodeScreenshotTests {
     }
 
     @MainActor
-    private func captureWindowComposite(_ window: NSWindow) throws -> CGImage {
+    private func captureWindowComposite(
+        _ window: NSWindow,
+        webView: WKWebView? = nil,
+        webSnapshot: NSImage? = nil
+    ) throws -> CGImage {
         let baseImage = try captureSingleWindow(window)
         let visibleChildren = (window.childWindows ?? []).filter {
             $0.isVisible && $0.frame.width >= 100 && $0.frame.height >= 100
         }
-        guard !visibleChildren.isEmpty else { return baseImage }
+        guard !visibleChildren.isEmpty || (webView != nil && webSnapshot != nil) else {
+            return baseImage
+        }
 
         let scaleX = CGFloat(baseImage.width) / max(1, window.frame.width)
         let scaleY = CGFloat(baseImage.height) / max(1, window.frame.height)
@@ -273,6 +449,19 @@ struct T3CodeScreenshotTests {
             baseImage,
             in: CGRect(x: 0, y: 0, width: baseImage.width, height: baseImage.height)
         )
+
+        if let webView,
+           let webSnapshot,
+           let webCGImage = webSnapshot.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+            let webRectInWindow = webView.convert(webView.bounds, to: nil)
+            let rect = CGRect(
+                x: webRectInWindow.minX * scaleX,
+                y: webRectInWindow.minY * scaleY,
+                width: webRectInWindow.width * scaleX,
+                height: webRectInWindow.height * scaleY
+            )
+            context.draw(webCGImage, in: rect)
+        }
 
         for child in visibleChildren {
             guard let childImage = try? captureSingleWindow(child) else { continue }
@@ -297,6 +486,124 @@ struct T3CodeScreenshotTests {
     }
 }
 
+private struct LiveIsolatedT3Session: Sendable {
+    let origin: URL
+    let environmentID: String
+    let threadURL: URL
+    let cookies: [HTTPCookie]
+
+    static func connect(
+        baseDir: String,
+        threadID: String
+    ) async throws -> LiveIsolatedT3Session {
+        let probe = T3CodeRuntimeProbe.probeLocalRuntimeDirectly(
+            environment: ["T3CODE_HOME": baseDir]
+        )
+        guard case let .running(runtime) = probe,
+              let origin = URL(string: runtime.origin)
+        else {
+            throw NSError(
+                domain: "T3CodeScreenshotTests",
+                code: 10,
+                userInfo: [
+                    NSLocalizedDescriptionKey:
+                        "Isolated t3 serve is not running under \(baseDir).",
+                ]
+            )
+        }
+
+        let envIDPath = URL(fileURLWithPath: baseDir)
+            .appendingPathComponent("userdata/environment-id")
+        let environmentID = try String(contentsOf: envIDPath, encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let t3Path = ProcessInfo.processInfo.environment["GHOSTHUB_T3_BINARY"]
+            ?? "\(NSHomeDirectory())/.local/bin/t3"
+        let pairProcess = Process()
+        pairProcess.executableURL = URL(fileURLWithPath: t3Path)
+        pairProcess.arguments = [
+            "pair", "--base-dir", baseDir, "--ttl", "5m", "--label", "ghosthub-screenshot",
+        ]
+        var pairEnv = ProcessInfo.processInfo.environment
+        pairEnv["T3CODE_HOME"] = baseDir
+        pairProcess.environment = pairEnv
+        let stdout = Pipe()
+        pairProcess.standardOutput = stdout
+        pairProcess.standardError = Pipe()
+        try pairProcess.run()
+        pairProcess.waitUntilExit()
+        let pairOutput = String(
+            decoding: stdout.fileHandleForReading.readDataToEndOfFile(),
+            as: UTF8.self
+        )
+        guard let token = T3CodePairOutputParser.parseToken(from: pairOutput) else {
+            throw NSError(
+                domain: "T3CodeScreenshotTests",
+                code: 11,
+                userInfo: [
+                    NSLocalizedDescriptionKey:
+                        "Failed to parse pairing token from t3 pair output: \(pairOutput)",
+                ]
+            )
+        }
+
+        let exchangeURL = origin.appendingPathComponent("api/auth/browser-session")
+        var request = URLRequest(url: exchangeURL)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 8
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(["credential": token])
+
+        let config = URLSessionConfiguration.ephemeral
+        config.httpCookieAcceptPolicy = .never
+        config.httpShouldSetCookies = false
+        let session = URLSession(configuration: config)
+        let (_, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse,
+              (200 ..< 300).contains(http.statusCode)
+        else {
+            throw NSError(
+                domain: "T3CodeScreenshotTests",
+                code: 12,
+                userInfo: [
+                    NSLocalizedDescriptionKey: "Failed to exchange T3 pairing token for session cookie.",
+                ]
+            )
+        }
+        var headerFields: [String: String] = [:]
+        for (key, value) in http.allHeaderFields {
+            if let k = key as? String, let v = value as? String {
+                headerFields[k] = v
+            }
+        }
+        let cookies = HTTPCookie.cookies(
+            withResponseHeaderFields: headerFields,
+            for: exchangeURL
+        )
+        guard !cookies.isEmpty,
+              let threadURL = T3ThreadSummary.threadURL(
+                  origin: origin,
+                  environmentID: environmentID,
+                  threadID: threadID
+              )
+        else {
+            throw NSError(
+                domain: "T3CodeScreenshotTests",
+                code: 13,
+                userInfo: [
+                    NSLocalizedDescriptionKey: "Missing session cookie or invalid thread URL.",
+                ]
+            )
+        }
+        return LiveIsolatedT3Session(
+            origin: origin,
+            environmentID: environmentID,
+            threadURL: threadURL,
+            cookies: cookies
+        )
+    }
+}
+
 @MainActor
 private final class ScreenshotWorkspaceState: ObservableObject {
     @Published var selection: WorkspaceSelection
@@ -309,7 +616,8 @@ private final class ScreenshotWorkspaceState: ObservableObject {
 }
 
 @MainActor
-private final class SyntheticWebViewLoader: NSObject, WKNavigationDelegate {
+private final class LiveWebViewLoader: NSObject, WKNavigationDelegate {
+    weak var webView: WKWebView?
     private var finished = false
     private var continuations: [CheckedContinuation<Void, Error>] = []
 
@@ -342,18 +650,34 @@ private final class SyntheticWebViewLoader: NSObject, WKNavigationDelegate {
     }
 }
 
-private struct SyntheticT3WebView: NSViewRepresentable {
-    let html: String
-    let loader: SyntheticWebViewLoader
+private struct LiveT3WebView: NSViewRepresentable {
+    let dataStore: WKWebsiteDataStore
+    let threadURL: URL
+    let appearancePayload: T3ResolvedAppearancePayload
+    let loader: LiveWebViewLoader
 
     func makeNSView(context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = .nonPersistent()
+        configuration.websiteDataStore = dataStore
+        configuration.userContentController.addUserScript(
+            T3ThreadWebViewModel.pinnedThreadUserScript()
+        )
+        configuration.userContentController.addUserScript(
+            WKUserScript(
+                source: T3ThreadWebViewModel.appearanceApplyScript(
+                    for: appearancePayload,
+                    dispatchStorageEvents: false
+                ),
+                injectionTime: .atDocumentStart,
+                forMainFrameOnly: true
+            )
+        )
         let webView = WKWebView(frame: .zero, configuration: configuration)
         webView.navigationDelegate = loader
         webView.appearance = NSAppearance(named: .darkAqua)
         webView.setValue(false, forKey: "drawsBackground")
-        webView.loadHTMLString(html, baseURL: URL(string: "http://127.0.0.1/"))
+        loader.webView = webView
+        webView.load(URLRequest(url: threadURL))
         return webView
     }
 
@@ -365,8 +689,10 @@ private struct ScreenshotRootHost: View {
     let settingsStore: SettingsStore
     let worktreeFlagStore: WorktreeFlagStore
     @ObservedObject var state: ScreenshotWorkspaceState
-    let webViewLoader: SyntheticWebViewLoader
-    let html: String
+    let dataStore: WKWebsiteDataStore
+    let threadURL: URL
+    let appearancePayload: T3ResolvedAppearancePayload
+    let webViewLoader: LiveWebViewLoader
 
     var body: some View {
         RootView(
@@ -374,8 +700,10 @@ private struct ScreenshotRootHost: View {
             content: ContentBuilders(
                 t3ThreadContentBuilder: { _, _ in
                     AnyView(
-                        SyntheticT3WebView(
-                            html: html,
+                        LiveT3WebView(
+                            dataStore: dataStore,
+                            threadURL: threadURL,
+                            appearancePayload: appearancePayload,
                             loader: webViewLoader
                         )
                     )
@@ -401,7 +729,7 @@ private final class SyntheticWorkspaceFixture {
     let initialSelection: WorkspaceSelection
     let displayState: WorkspaceDisplayState
 
-    init() throws {
+    init(liveThreadID: String) throws {
         let fm = FileManager.default
         configDirectory = fm.temporaryDirectory
             .appendingPathComponent("ghosthub-t3-shot-cfg-\(UUID().uuidString)", isDirectory: true)
@@ -473,15 +801,15 @@ private final class SyntheticWorkspaceFixture {
 
         let remoteBackoffThread = T3ThreadSummary(
             environmentID: "env-remote-gpu01",
-            threadID: "thr-stream-backoff",
+            threadID: liveThreadID,
             title: "Stream backoff",
             projectName: "dispatch",
             serverOrigin: remoteOrigin,
             isPinned: true,
             isSettled: false,
-            isRunning: true,
+            isRunning: false,
             needsApproval: false,
-            pullRequestCount: 1,
+            pullRequestCount: 0,
             branch: "fix/stream-backoff",
             updatedAt: "2026-12-04T14:38:00Z"
         )
@@ -492,7 +820,7 @@ private final class SyntheticWorkspaceFixture {
             projectName: "dispatch",
             serverOrigin: remoteOrigin,
             isSettled: false,
-            isRunning: false,
+            isRunning: true,
             needsApproval: false,
             branch: "perf/zero-copy",
             updatedAt: "2026-12-04T13:20:00Z"
@@ -631,7 +959,7 @@ private final class SyntheticWorkspaceFixture {
                 hostID: remoteHostID,
                 hostKey: "gpu-01",
                 hostName: "gpu-01",
-                threads: [remoteBackoffThread, remoteFuzzThread, remoteBenchThread],
+                threads: [remoteFuzzThread, remoteBenchThread, remoteBackoffThread],
                 isOnline: true
             ),
             T3ThreadFinderModel.HostCatalog(
@@ -660,555 +988,4 @@ private final class SyntheticWorkspaceFixture {
         defaults.removePersistentDomain(forName: defaultsSuiteName)
         try? FileManager.default.removeItem(at: configDirectory)
     }
-}
-
-private extension T3CodeScreenshotTests {
-    static let syntheticT3ThreadHTML = """
-    <!doctype html>
-    <html lang="en" class="dark">
-    <head>
-      <meta charset="utf-8" />
-      <meta name="color-scheme" content="dark" />
-      <style>
-        :root {
-          --bg: #121316;
-          --surface: #181a1f;
-          --surface-2: #1e2128;
-          --border: rgba(255, 255, 255, 0.085);
-          --border-strong: rgba(255, 255, 255, 0.14);
-          --text: #eceef2;
-          --text-dim: #9aa1ae;
-          --text-faint: #6c7382;
-          --accent: #66b8ff;
-          --green: #4ade80;
-          --green-bg: rgba(74, 222, 128, 0.12);
-          --red: #f87171;
-          --red-bg: rgba(248, 113, 113, 0.12);
-          --amber: #fbbf24;
-          --amber-bg: rgba(251, 191, 36, 0.13);
-          --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", sans-serif;
-          --font-mono: "SF Mono", "JetBrains Mono", ui-monospace, monospace;
-        }
-        * { box-sizing: border-box; }
-        html, body {
-          margin: 0;
-          padding: 0;
-          width: 100%;
-          height: 100%;
-          background: var(--bg);
-          color: var(--text);
-          font-family: var(--font-sans);
-          font-size: 13.5px;
-          line-height: 1.5;
-          -webkit-font-smoothing: antialiased;
-          overflow: hidden;
-        }
-        .shell {
-          display: flex;
-          flex-direction: column;
-          height: 100vh;
-          width: 100vw;
-        }
-        .topbar {
-          height: 46px;
-          padding: 0 18px;
-          border-bottom: 1px solid var(--border);
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-          gap: 12px;
-          background: #14161a;
-          flex-shrink: 0;
-        }
-        .topbar-left {
-          display: flex;
-          align-items: center;
-          gap: 10px;
-          min-width: 0;
-        }
-        .thread-title {
-          font-size: 13.5px;
-          font-weight: 600;
-          color: var(--text);
-          white-space: nowrap;
-        }
-        .pill {
-          display: inline-flex;
-          align-items: center;
-          gap: 5px;
-          height: 22px;
-          padding: 0 8px;
-          border-radius: 999px;
-          font-size: 11.5px;
-          font-weight: 500;
-          border: 1px solid var(--border);
-          background: var(--surface);
-          color: var(--text-dim);
-          white-space: nowrap;
-        }
-        .pill.mono { font-family: var(--font-mono); font-size: 11px; }
-        .pill.green {
-          background: var(--green-bg);
-          border-color: rgba(74, 222, 128, 0.25);
-          color: #86efac;
-        }
-        .pill.blue {
-          background: rgba(102, 184, 255, 0.12);
-          border-color: rgba(102, 184, 255, 0.28);
-          color: #93c5fd;
-        }
-        .dot {
-          width: 6px;
-          height: 6px;
-          border-radius: 50%;
-          display: inline-block;
-        }
-        .dot.green { background: var(--green); }
-        .dot.blue { background: var(--accent); box-shadow: 0 0 8px var(--accent); }
-        .topbar-right {
-          display: flex;
-          align-items: center;
-          gap: 8px;
-        }
-        .body-grid {
-          display: grid;
-          grid-template-columns: minmax(0, 1fr) 316px;
-          flex: 1;
-          min-height: 0;
-        }
-        .chat-column {
-          display: flex;
-          flex-direction: column;
-          min-height: 0;
-          border-right: 1px solid var(--border);
-        }
-        .timeline {
-          flex: 1;
-          overflow: hidden;
-          padding: 18px 24px 14px;
-          display: flex;
-          flex-direction: column;
-          gap: 14px;
-        }
-        .user-msg {
-          align-self: flex-end;
-          max-width: 82%;
-          background: #222631;
-          border: 1px solid rgba(102, 184, 255, 0.2);
-          border-radius: 12px;
-          padding: 10px 14px;
-          color: #f3f5f8;
-          font-size: 13px;
-          line-height: 1.48;
-        }
-        .agent-block {
-          display: flex;
-          flex-direction: column;
-          gap: 10px;
-        }
-        .thought-chip {
-          display: inline-flex;
-          align-items: center;
-          gap: 6px;
-          font-size: 11.5px;
-          color: var(--text-faint);
-        }
-        .agent-text {
-          color: #dde1e9;
-          font-size: 13px;
-          line-height: 1.52;
-          margin: 0;
-        }
-        .agent-text code {
-          font-family: var(--font-mono);
-          font-size: 11.8px;
-          background: rgba(255, 255, 255, 0.06);
-          border: 1px solid var(--border);
-          border-radius: 4px;
-          padding: 1px 5px;
-          color: #dbeafe;
-        }
-        .tool-stack {
-          display: flex;
-          flex-direction: column;
-          gap: 7px;
-        }
-        .tool-row {
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-          padding: 7px 11px;
-          border-radius: 8px;
-          background: var(--surface);
-          border: 1px solid var(--border);
-          font-size: 12px;
-          color: var(--text-dim);
-        }
-        .tool-row-left {
-          display: flex;
-          align-items: center;
-          gap: 8px;
-          min-width: 0;
-        }
-        .tool-tag {
-          font-size: 11px;
-          font-weight: 600;
-          color: var(--text-faint);
-          text-transform: uppercase;
-          letter-spacing: 0.04em;
-        }
-        .tool-path {
-          font-family: var(--font-mono);
-          font-size: 11.5px;
-          color: var(--text);
-        }
-        .stat-add { color: var(--green); font-family: var(--font-mono); font-size: 11.5px; }
-        .stat-del { color: var(--red); font-family: var(--font-mono); font-size: 11.5px; }
-        .diff-card {
-          border-radius: 9px;
-          border: 1px solid var(--border);
-          background: #15171c;
-          overflow: hidden;
-        }
-        .diff-header {
-          padding: 7px 12px;
-          background: var(--surface);
-          border-bottom: 1px solid var(--border);
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-          font-family: var(--font-mono);
-          font-size: 11.5px;
-        }
-        .diff-lines {
-          margin: 0;
-          padding: 6px 0;
-          font-family: var(--font-mono);
-          font-size: 11.5px;
-          line-height: 1.52;
-        }
-        .dl {
-          display: grid;
-          grid-template-columns: 36px 18px 1fr;
-          padding: 0 12px;
-          white-space: pre;
-        }
-        .dl.ctx { color: #8c95a6; }
-        .dl.del { background: var(--red-bg); color: #fca5a5; }
-        .dl.add { background: var(--green-bg); color: #bbf7d0; }
-        .ln { color: #575e6c; user-select: none; }
-        .test-card {
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-          padding: 8px 12px;
-          border-radius: 8px;
-          background: rgba(74, 222, 128, 0.07);
-          border: 1px solid rgba(74, 222, 128, 0.22);
-          font-size: 12px;
-        }
-        .test-cmd {
-          font-family: var(--font-mono);
-          font-size: 11.5px;
-          color: #d1fae5;
-        }
-        .test-result {
-          font-family: var(--font-mono);
-          font-size: 11px;
-          color: #86efac;
-          font-weight: 600;
-        }
-        .working-banner {
-          display: flex;
-          align-items: center;
-          gap: 8px;
-          font-size: 12px;
-          color: #93c5fd;
-          padding: 2px 2px 0;
-        }
-        .composer-wrap {
-          padding: 10px 20px 16px;
-          border-top: 1px solid var(--border);
-          background: #131519;
-          flex-shrink: 0;
-        }
-        .composer {
-          border: 1px solid var(--border-strong);
-          border-radius: 12px;
-          background: var(--surface);
-          padding: 10px 12px 9px;
-          display: flex;
-          flex-direction: column;
-          gap: 10px;
-        }
-        .composer-placeholder {
-          color: var(--text-faint);
-          font-size: 13px;
-        }
-        .composer-bar {
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-        }
-        .composer-pills {
-          display: flex;
-          align-items: center;
-          gap: 6px;
-        }
-        .send-btn {
-          height: 26px;
-          padding: 0 11px;
-          border-radius: 7px;
-          background: #eceef2;
-          color: #111317;
-          font-size: 11.5px;
-          font-weight: 600;
-          display: inline-flex;
-          align-items: center;
-          gap: 5px;
-        }
-        .inspector {
-          background: #14161b;
-          padding: 16px;
-          display: flex;
-          flex-direction: column;
-          gap: 14px;
-          overflow: hidden;
-        }
-        .panel-card {
-          background: var(--surface);
-          border: 1px solid var(--border);
-          border-radius: 10px;
-          padding: 12px 13px;
-          display: flex;
-          flex-direction: column;
-          gap: 9px;
-        }
-        .card-kicker {
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-          font-size: 11px;
-          font-weight: 600;
-          text-transform: uppercase;
-          letter-spacing: 0.05em;
-          color: var(--text-faint);
-        }
-        .pr-title {
-          font-size: 13px;
-          font-weight: 600;
-          color: var(--text);
-          line-height: 1.35;
-        }
-        .pr-meta {
-          font-family: var(--font-mono);
-          font-size: 11px;
-          color: var(--text-dim);
-        }
-        .checks {
-          display: flex;
-          flex-direction: column;
-          gap: 5px;
-          padding-top: 4px;
-          border-top: 1px solid var(--border);
-        }
-        .check-row {
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-          font-size: 11.8px;
-          color: var(--text-dim);
-        }
-        .check-ok {
-          color: var(--green);
-          font-family: var(--font-mono);
-          font-size: 11px;
-        }
-        .file-list {
-          display: flex;
-          flex-direction: column;
-          gap: 6px;
-        }
-        .file-row {
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-          gap: 8px;
-          font-family: var(--font-mono);
-          font-size: 11.2px;
-          padding: 5px 7px;
-          border-radius: 6px;
-          background: rgba(255, 255, 255, 0.025);
-        }
-        .file-row.active {
-          background: rgba(102, 184, 255, 0.1);
-          border: 1px solid rgba(102, 184, 255, 0.22);
-        }
-        .file-name {
-          color: var(--text);
-          overflow: hidden;
-          text-overflow: ellipsis;
-          white-space: nowrap;
-        }
-        .host-note {
-          margin-top: auto;
-          padding: 10px 12px;
-          border-radius: 9px;
-          border: 1px solid var(--border);
-          background: rgba(255, 255, 255, 0.02);
-          display: flex;
-          flex-direction: column;
-          gap: 4px;
-        }
-        .host-note-title {
-          font-size: 11.5px;
-          font-weight: 600;
-          color: var(--text-dim);
-        }
-        .host-note-sub {
-          font-family: var(--font-mono);
-          font-size: 11px;
-          color: var(--text-faint);
-        }
-      </style>
-    </head>
-    <body>
-      <div class="shell">
-        <header class="topbar">
-          <div class="topbar-left">
-            <span class="thread-title">Stream backoff</span>
-            <span class="pill mono">acme/dispatch</span>
-            <span class="pill mono">fix/stream-backoff</span>
-            <span class="pill green"><span class="dot green"></span>PR #184</span>
-          </div>
-          <div class="topbar-right">
-            <span class="pill blue"><span class="dot blue"></span>Working</span>
-            <span class="pill mono">Diff</span>
-          </div>
-        </header>
-
-        <div class="body-grid">
-          <main class="chat-column">
-            <div class="timeline">
-              <div class="user-msg">
-                Remote SSH tunnels drop silently when Wi-Fi switches networks. Add exponential backoff with jitter and preserve frame order across reconnects.
-              </div>
-
-              <div class="agent-block">
-                <div class="thought-chip">
-                  <span>&#9662;</span>
-                  <span>Thought for 14s &middot; Inspected reconnect loop and frame queue</span>
-                </div>
-
-                <p class="agent-text">
-                  Added bounded exponential backoff with deterministic jitter in <code>ReconnectPolicy</code> and switched the outbound ring buffer to drain sequence-numbered frames before resuming live writes after tunnel recovery.
-                </p>
-
-                <div class="tool-stack">
-                  <div class="tool-row">
-                    <div class="tool-row-left">
-                      <span class="tool-tag">Read</span>
-                      <span class="tool-path">src/tunnel/reconnect.rs, src/tunnel/buffer.rs</span>
-                    </div>
-                    <span>2 files</span>
-                  </div>
-
-                  <div class="diff-card">
-                    <div class="diff-header">
-                      <span>src/tunnel/reconnect.rs</span>
-                      <span><span class="stat-add">+42</span> <span class="stat-del">-11</span></span>
-                    </div>
-                    <div class="diff-lines">
-                      <div class="dl ctx"><span class="ln">84</span><span> </span><span>pub fn next_delay(&amp;mut self) -&gt; Duration {</span></div>
-                      <div class="dl del"><span class="ln">85</span><span>-</span><span>    Duration::from_secs(2)</span></div>
-                      <div class="dl add"><span class="ln">85</span><span>+</span><span>    let exp = self.base_ms.saturating_mul(1u64 &lt;&lt; self.attempt.min(5));</span></div>
-                      <div class="dl add"><span class="ln">86</span><span>+</span><span>    let capped = exp.min(self.max_ms);</span></div>
-                      <div class="dl add"><span class="ln">87</span><span>+</span><span>    let jitter = self.jitter_source.sample(capped / 4);</span></div>
-                      <div class="dl add"><span class="ln">88</span><span>+</span><span>    self.attempt = self.attempt.saturating_add(1);</span></div>
-                      <div class="dl add"><span class="ln">89</span><span>+</span><span>    Duration::from_millis(capped.saturating_add(jitter))</span></div>
-                      <div class="dl ctx"><span class="ln">90</span><span> </span><span>}</span></div>
-                    </div>
-                  </div>
-
-                  <div class="test-card">
-                    <span class="test-cmd">$ cargo test --package dispatch-tunnel</span>
-                    <span class="test-result">&#10003; 18 passed &middot; 0.42s</span>
-                  </div>
-                </div>
-
-                <div class="working-banner">
-                  <span class="dot blue"></span>
-                  <span>Running reconnect soak test across simulated Wi-Fi drop&hellip;</span>
-                </div>
-              </div>
-            </div>
-
-            <div class="composer-wrap">
-              <div class="composer">
-                <div class="composer-placeholder">Ask for follow-up changes or press &#8984;&#8629; to send&hellip;</div>
-                <div class="composer-bar">
-                  <div class="composer-pills">
-                    <span class="pill mono">GPT-5.3 Codex &middot; High</span>
-                    <span class="pill">Full Access</span>
-                    <span class="pill mono">fix/stream-backoff</span>
-                  </div>
-                  <div class="send-btn">Send &#8984;&#8629;</div>
-                </div>
-              </div>
-            </div>
-          </main>
-
-          <aside class="inspector">
-            <div class="panel-card">
-              <div class="card-kicker">
-                <span>Pull Request #184</span>
-                <span class="pill green" style="height:19px;font-size:10.5px;">Open</span>
-              </div>
-              <div class="pr-title">Fix SSH tunnel reconnect ordering and backoff</div>
-              <div class="pr-meta">fix/stream-backoff &rarr; main &middot; <span class="stat-add">+89</span> <span class="stat-del">-24</span></div>
-              <div class="checks">
-                <div class="check-row"><span>cargo-test (linux)</span><span class="check-ok">&#10003; 42s</span></div>
-                <div class="check-row"><span>clippy &amp; rustfmt</span><span class="check-ok">&#10003; 19s</span></div>
-                <div class="check-row"><span>reconnect-sim</span><span class="check-ok">&#10003; 1m 08s</span></div>
-              </div>
-            </div>
-
-            <div class="panel-card">
-              <div class="card-kicker">
-                <span>Changed Files</span>
-                <span>3 files</span>
-              </div>
-              <div class="file-list">
-                <div class="file-row active">
-                  <span class="file-name">src/tunnel/reconnect.rs</span>
-                  <span><span class="stat-add">+42</span> <span class="stat-del">-11</span></span>
-                </div>
-                <div class="file-row">
-                  <span class="file-name">src/tunnel/buffer.rs</span>
-                  <span><span class="stat-add">+29</span> <span class="stat-del">-9</span></span>
-                </div>
-                <div class="file-row">
-                  <span class="file-name">tests/reconnect_order.rs</span>
-                  <span><span class="stat-add">+18</span> <span class="stat-del">-4</span></span>
-                </div>
-              </div>
-            </div>
-
-            <div class="panel-card" style="margin-top:auto;">
-              <div class="card-kicker">
-                <span>Plan</span>
-                <span>2 / 3</span>
-              </div>
-              <div class="checks" style="border-top:0;padding-top:0;">
-                <div class="check-row"><span>Bounded jittered backoff</span><span class="check-ok">&#10003;</span></div>
-                <div class="check-row"><span>Drain ordered frames on reconnect</span><span class="check-ok">&#10003;</span></div>
-                <div class="check-row" style="color:var(--text);"><span>Soak test Wi-Fi switchover</span><span class="dot blue"></span></div>
-              </div>
-            </div>
-          </aside>
-        </div>
-      </div>
-    </body>
-    </html>
-    """
 }
