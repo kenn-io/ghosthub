@@ -1594,9 +1594,12 @@ public final class LibghosttyRuntime: ObservableObject,
                 )
                 return
             }
+            // libghostty holds its renderer lock while it reports the click,
+            // so the clicked cell is read here, after the report returns.
             let request = TerminalLinkOpenRequest(
                 text: rawURL,
-                kind: outputKind
+                kind: outputKind,
+                cell: surfaceView.wordStartUnderMouse()
             )
             if let handler = surfaceView.linkOpenHandler {
                 handler(request)

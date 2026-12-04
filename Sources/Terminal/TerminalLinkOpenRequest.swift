@@ -7,10 +7,28 @@ public struct TerminalLinkOpenRequest: Equatable, Sendable {
     /// The matched text or OSC 8 target, exactly as the terminal saw it.
     public var text: String
     public var kind: TerminalLinkKind
+    /// Where the clicked link starts on screen, when the terminal can say.
+    public var cell: TerminalGridPoint?
 
-    public init(text: String, kind: TerminalLinkKind) {
+    public init(text: String, kind: TerminalLinkKind, cell: TerminalGridPoint? = nil) {
         self.text = text
         self.kind = kind
+        self.cell = cell
+    }
+}
+
+/// A cell on the visible terminal grid, with the grid's size when it was read.
+public struct TerminalGridPoint: Equatable, Sendable {
+    public var column: Int
+    public var row: Int
+    public var columns: Int
+    public var rows: Int
+
+    public init(column: Int, row: Int, columns: Int, rows: Int) {
+        self.column = column
+        self.row = row
+        self.columns = columns
+        self.rows = rows
     }
 }
 

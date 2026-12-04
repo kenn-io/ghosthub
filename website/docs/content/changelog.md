@@ -27,6 +27,8 @@ Windows packages ship.
 - Command-click a file path or `file:` link in any session to preview it in a
   Ghosthub window. Ghosthub reads the file from the host where the session
   runs, so images and PDFs on remote hosts show without a browser or `scp`.
+  In tmux, relative paths such as `out/plot.png` use the folder of the pane
+  you clicked, including in split windows.
 - The sidebar marks a project or directory whose `.kwt.toml` kwt ignored
   because you haven't trusted it yet. Click the shield to copy the
   `kwt config trust` command to run on that host.

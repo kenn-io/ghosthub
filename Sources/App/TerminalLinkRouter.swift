@@ -59,6 +59,8 @@ final class TerminalLinkRouter {
             }
             openExternally(url)
         case let .preview(target):
+            var source = source
+            source.clickedCell = request.cell
             preview(target, source)
         case .refuse:
             refuse()
