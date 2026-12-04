@@ -1998,6 +1998,7 @@ final class WorkspaceSceneModel: ObservableObject {
             appliesPresentationStyleToExistingSessionsProvider:
             appliesTmuxPresentationStyleToExistingSessionsProvider,
             remoteTmuxPathProvider: remoteTmuxPathProvider,
+            previewConnectionProvider: previewSSHConnectionProvider,
             remoteConnectionProvider: { [weak self] hostID, info in
                 guard let self else { throw CancellationError() }
                 return try await acquirePresentationSSHConnection(
@@ -2032,6 +2033,7 @@ final class WorkspaceSceneModel: ObservableObject {
                     sshConnectionArguments: arguments
                 )
             },
+            previewConnectionProvider: previewSSHConnectionProvider,
             remoteConnectionProvider: { [weak self] hostID, info in
                 guard let self else { throw CancellationError() }
                 return try await acquirePresentationSSHConnection(
@@ -2066,6 +2068,7 @@ final class WorkspaceSceneModel: ObservableObject {
             terminalCoordinator: nativeZellijSurfaceStore
                 ?? terminalCoordinator,
             zellijPathProvider: zellijExecutableResolver,
+            previewConnectionProvider: previewSSHConnectionProvider,
             remoteConnectionProvider: { [weak self] hostID, info in
                 guard let self else { throw CancellationError() }
                 return try await acquirePresentationSSHConnection(
@@ -2085,6 +2088,7 @@ final class WorkspaceSceneModel: ObservableObject {
             terminalCoordinator: nativeBackendTerminalSurfaceStore
                 ?? terminalCoordinator,
             executableProvider: backendTerminalExecutableProvider,
+            previewConnectionProvider: previewSSHConnectionProvider,
             remoteConnectionProvider: { [weak self] hostID, info in
                 guard let self else { throw CancellationError() }
                 return try await acquirePresentationSSHConnection(
@@ -7053,6 +7057,18 @@ final class WorkspaceSceneModel: ObservableObject {
             presentationSSHSessionID,
             cancel: true
         )
+    }
+
+    /// Leases for file-preview downloads, which only run commands.
+    private var previewSSHConnectionProvider: TerminalPreviewSource.Provider {
+        { [weak self] hostID, info in
+            guard let self else { throw CancellationError() }
+            return try await acquirePresentationSSHConnection(
+                hostID: hostID,
+                info: info,
+                purpose: .commands
+            )
+        }
     }
 
     /// Leases a connection for a presentation. Terminals reserve a place on
@@ -16919,6 +16935,7 @@ extension WorkspaceSceneModel {
         NativeBackendTerminalCoordinator(
             terminalCoordinator: backendTerminalSurfaceStore ?? terminalCoordinator,
             executableProvider: backendTerminalExecutableProvider,
+            previewConnectionProvider: previewSSHConnectionProvider,
             remoteConnectionProvider: { [weak self] hostID, info in
                 guard let self else { throw CancellationError() }
                 return try await acquirePresentationSSHConnection(

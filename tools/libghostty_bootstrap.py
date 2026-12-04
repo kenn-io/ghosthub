@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-GHOSTHUB_BOOTSTRAP_VERSION = 29
+GHOSTHUB_BOOTSTRAP_VERSION = 30
 GHOSTHUB_GHOSTTY_BUNDLE_ID = "com.ghosthub"
 GHOSTHUB_TERM_PROGRAM = "ghosthub"
 SOURCE_FETCH_ATTEMPTS = 3
@@ -390,6 +390,7 @@ def apply_ghosthub_source_patches(paths: BootstrapPaths, *, git: str = "git") ->
     patch_child_write_message(paths.source_checkout_root / "src" / "apprt" / "surface.zig")
     patch_child_write_dispatch(paths.source_checkout_root / "src" / "Surface.zig")
     patch_clipboard_write_origin(paths.source_checkout_root / "src" / "Surface.zig")
+    patch_raw_link_text(paths.source_checkout_root / "src" / "Surface.zig")
     patch_child_write_embedded(paths.source_checkout_root / "src" / "apprt" / "embedded.zig")
     patch_child_write_termio(paths.source_checkout_root / "src" / "termio" / "Termio.zig")
     patch_macos_login_quiet(paths.source_checkout_root / "src" / "termio" / "Exec.zig")
@@ -784,6 +785,36 @@ def patch_clipboard_write_origin(path: Path) -> None:
             already_applied=replacement,
             description="Ghostty OSC 52 write origin marker",
         )
+
+
+RAW_LINK_TEXT_ORIGINAL = """            const resolved_path = try self.resolvePathForOpening(str);
+            defer if (resolved_path) |p| self.alloc.free(p);
+
+            const url_to_open = resolved_path orelse str;
+            try self.openUrl(.{ .kind = .unknown, .url = url_to_open });
+"""
+
+RAW_LINK_TEXT_REPLACEMENT = """            // Ghosthub resolves matched paths on the session's own host, so
+            // it needs the text exactly as matched, not a Mac-local guess.
+            try self.openUrl(.{ .kind = .unknown, .url = str });
+"""
+
+
+def patch_raw_link_text(path: Path) -> None:
+    """Deliver regex link matches unresolved.
+
+    Upstream joins a relative match to the terminal's working directory and
+    sends the joined path when that file exists on this Mac. A remote session
+    starts in the Mac home directory, so a relative path printed on a remote
+    host could turn into an unrelated local path.
+    """
+    patch_source_file(
+        path,
+        original=RAW_LINK_TEXT_ORIGINAL,
+        replacement=RAW_LINK_TEXT_REPLACEMENT,
+        already_applied=RAW_LINK_TEXT_REPLACEMENT,
+        description="Ghostty raw link text",
+    )
 
 
 def patch_child_write_embedded(path: Path) -> None:

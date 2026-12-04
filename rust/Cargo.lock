@@ -2209,6 +2209,7 @@ dependencies = [
  "crossbeam-channel",
  "ghosthub-contracts",
  "ghosthub-input",
+ "ghosthub-model",
  "ghosthub-session",
  "ghosthub-surface",
  "libc",

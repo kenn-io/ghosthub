@@ -35,6 +35,10 @@ struct TerminalMouseEventHandler {
     ) -> Void = { surface, x, y, mods in
         ghostty_surface_mouse_pos(surface, x, y, mods)
     }
+    /// Whether the program in the terminal asked for mouse reports.
+    static var mouseCaptureQuery: (ghostty_surface_t) -> Bool = { surface in
+        ghostty_surface_mouse_captured(surface)
+    }
     static var mousePressureSender: (
         ghostty_surface_t,
         UInt32,
@@ -58,11 +62,15 @@ struct TerminalMouseEventHandler {
         guard let surface = delegate?.surfaceHandle else { return }
         let bypassesApplicationMouseReporting =
             leftGestureBypassesApplicationMouseReporting
-                ?? Self.bypassesApplicationMouseReporting(event.modifierFlags)
+                ?? Self.bypassesApplicationMouseReporting(
+                    event.modifierFlags,
+                    mouseCaptured: Self.mouseCaptureQuery(surface)
+                )
         leftGestureBypassesApplicationMouseReporting =
             bypassesApplicationMouseReporting
         let mods = Self.pointerModifiers(
             event.modifierFlags,
+            mouseCaptured: Self.mouseCaptureQuery(surface),
             bypassesApplicationMouseReporting:
             bypassesApplicationMouseReporting
         )
@@ -88,6 +96,7 @@ struct TerminalMouseEventHandler {
         guard let surface = delegate?.surfaceHandle else { return }
         let mods = Self.pointerModifiers(
             event.modifierFlags,
+            mouseCaptured: Self.mouseCaptureQuery(surface),
             bypassesApplicationMouseReporting:
             bypassesApplicationMouseReporting
         )
@@ -156,7 +165,10 @@ struct TerminalMouseEventHandler {
         if NSEvent.pressedMouseButtons != 0 {
             return
         }
-        let mods = Self.pointerModifiers(event.modifierFlags)
+        let mods = Self.pointerModifiers(
+            event.modifierFlags,
+            mouseCaptured: Self.mouseCaptureQuery(surface)
+        )
         Self.mousePositionSender(surface, -1, -1, mods)
     }
 
@@ -300,6 +312,7 @@ struct TerminalMouseEventHandler {
         let pos = delegate.convert(locationInWindow, from: nil)
         let mods = Self.pointerModifiers(
             modifiers,
+            mouseCaptured: Self.mouseCaptureQuery(surface),
             bypassesApplicationMouseReporting:
             bypassesApplicationMouseReporting
         )
@@ -310,6 +323,7 @@ struct TerminalMouseEventHandler {
 
     private static func pointerModifiers(
         _ modifiers: NSEvent.ModifierFlags,
+        mouseCaptured: Bool,
         bypassesApplicationMouseReporting: Bool? = nil
     ) -> ghostty_input_mods_e {
         var modifiers = modifiers
@@ -318,9 +332,11 @@ struct TerminalMouseEventHandler {
             modifiers.insert(.shift)
         case false:
             modifiers.remove(.shift)
-        case nil where modifiers.contains(.command):
+        case nil where modifiers.contains(.command) && mouseCaptured:
             // Libghostty uses Shift to bypass application mouse reporting and
-            // removes it again before matching the Command link binding.
+            // removes it again before matching the Command link binding. It
+            // keeps Shift when nothing reports the mouse, so adding it then
+            // would stop Command-click from matching links.
             modifiers.insert(.shift)
         case nil:
             break
@@ -329,8 +345,10 @@ struct TerminalMouseEventHandler {
     }
 
     private static func bypassesApplicationMouseReporting(
-        _ modifiers: NSEvent.ModifierFlags
+        _ modifiers: NSEvent.ModifierFlags,
+        mouseCaptured: Bool
     ) -> Bool {
-        modifiers.contains(.shift) || modifiers.contains(.command)
+        modifiers.contains(.shift)
+            || (modifiers.contains(.command) && mouseCaptured)
     }
 }

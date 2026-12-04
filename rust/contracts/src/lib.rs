@@ -19,6 +19,7 @@ const CONSUMER_REGISTRY: &[(&str, &[PlatformTag])] = &[
     ("clipboard-osc52", POSIX_AND_WINDOWS),
     ("clipboard-gesture", POSIX_AND_WINDOWS),
     ("clipboard-paste", POSIX_AND_WINDOWS),
+    ("links-open-target", POSIX_AND_WINDOWS),
 ];
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]

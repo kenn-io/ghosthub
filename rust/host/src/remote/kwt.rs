@@ -269,6 +269,164 @@ impl<R: CommandRunner + Clone> RemoteTmuxHost<R> {
             .map_err(|error| RemoteTmuxError::new(DiagnosticKind::MalformedOutput, error))
     }
 
+    /// Save the remote host's tmux sessions and list restorable entries via the
+    /// managed KWT helper (`kwt session snapshot --json`).
+    ///
+    /// # Errors
+    /// Returns a helper, SSH, command, or JSON decoding error.
+    pub fn discover_saved_tmux_sessions(
+        &self,
+        snapshot: &RemoteTmuxSnapshot,
+        cancellation: &CancellationToken,
+    ) -> Result<Vec<crate::SavedTmuxSession>, RemoteTmuxError> {
+        let helper = self.ensure_kwt(snapshot.lease(), cancellation)?;
+        let output = self.kwt_command(
+            snapshot.lease(),
+            &helper,
+            &["session", "snapshot", "--json"],
+            CommandKind::Provider,
+            cancellation,
+        )?;
+        crate::saved_sessions::parse_saved_sessions(&output.stdout).map_err(|error| {
+            RemoteTmuxError::new(
+                DiagnosticKind::MalformedOutput,
+                format!("KWT returned invalid saved tmux sessions: {error}"),
+            )
+        })
+    }
+
+    /// Restore one or more saved tmux sessions on this SSH host via
+    /// `kwt session restore --json [--continue] <ids...>`. Decodes the JSON
+    /// report even when kwt exits non-zero because one entry failed.
+    ///
+    /// # Errors
+    /// Returns an error if IDs are invalid, the helper is unavailable, SSH fails,
+    /// or stdout is not a valid restore report.
+    pub fn restore_saved_tmux_sessions(
+        &self,
+        snapshot: &RemoteTmuxSnapshot,
+        ids: &[String],
+        continuing: bool,
+        cancellation: &CancellationToken,
+    ) -> Result<crate::TmuxRestoreReport, RemoteTmuxError> {
+        if ids.is_empty() {
+            return Ok(crate::TmuxRestoreReport::default());
+        }
+        for id in ids {
+            crate::saved_sessions::validate_saved_entry_id(id)
+                .map_err(|error| RemoteTmuxError::new(DiagnosticKind::MalformedOutput, error))?;
+        }
+        let helper = self.ensure_kwt(snapshot.lease(), cancellation)?;
+        let mut args: Vec<&str> = Vec::with_capacity(ids.len() + 4);
+        args.extend_from_slice(&["session", "restore", "--json"]);
+        if continuing {
+            args.push("--continue");
+        }
+        args.extend(ids.iter().map(String::as_str));
+        let command = posix_command(&tmux_command(
+            &self.config,
+            &helper,
+            RemoteCommandLocale::Login,
+            args.iter().copied(),
+        ));
+        let output = self.run_framed_remote_shell_with_timeout(
+            snapshot.lease(),
+            &command,
+            "GHOSTHUB_KWT_RESTORE_",
+            cancellation,
+            Duration::from_mins(1),
+        )?;
+        match crate::saved_sessions::parse_restore_report(&output.stdout) {
+            // kwt exits non-zero when a session fails, with each one in the
+            // report. A failure that leaves a session out is in stderr only.
+            Ok(report) if output.status == 0 || report.covers(ids) => Ok(report),
+            Ok(_) => {
+                require_kwt_output(&output)?;
+                Err(RemoteTmuxError::new(
+                    DiagnosticKind::MalformedOutput,
+                    "KWT did not report every restored session",
+                ))
+            }
+            Err(parse_error) => {
+                if output.status != 0 {
+                    require_kwt_output(&output)?;
+                }
+                Err(RemoteTmuxError::new(
+                    DiagnosticKind::MalformedOutput,
+                    format!("KWT returned an invalid restore report: {parse_error}"),
+                ))
+            }
+        }
+    }
+
+    /// Delete one or more saved tmux sessions on this SSH host without restoring.
+    ///
+    /// # Errors
+    /// Returns a helper, validation, SSH, or command error.
+    pub fn dismiss_saved_tmux_sessions(
+        &self,
+        snapshot: &RemoteTmuxSnapshot,
+        ids: &[String],
+        cancellation: &CancellationToken,
+    ) -> Result<(), RemoteTmuxError> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        for id in ids {
+            crate::saved_sessions::validate_saved_entry_id(id)
+                .map_err(|error| RemoteTmuxError::new(DiagnosticKind::MalformedOutput, error))?;
+        }
+        let helper = self.ensure_kwt(snapshot.lease(), cancellation)?;
+        let mut args: Vec<&str> = Vec::with_capacity(ids.len() + 2);
+        args.extend_from_slice(&["session", "dismiss"]);
+        args.extend(ids.iter().map(String::as_str));
+        let _output = self.kwt_command(
+            snapshot.lease(),
+            &helper,
+            &args,
+            CommandKind::Mutation,
+            cancellation,
+        )?;
+        Ok(())
+    }
+
+    /// Tell remote kwt to forget an intentionally killed tmux session.
+    ///
+    /// # Errors
+    /// Returns a validation, helper, SSH, or command error.
+    pub fn forget_saved_tmux_session(
+        &self,
+        snapshot: &RemoteTmuxSnapshot,
+        socket_name: &str,
+        identity: &session::SessionIdentity,
+        cancellation: &CancellationToken,
+    ) -> Result<(), RemoteTmuxError> {
+        crate::saved_sessions::validate_forget_socket_name(socket_name)
+            .map_err(|error| RemoteTmuxError::new(DiagnosticKind::MalformedOutput, error))?;
+        let helper = self.ensure_kwt(snapshot.lease(), cancellation)?;
+        let server_pid = identity.server_pid().to_string();
+        let created = identity.created_at().to_string();
+        let _output = self.kwt_command(
+            snapshot.lease(),
+            &helper,
+            &[
+                "session",
+                "forget",
+                "--socket-name",
+                socket_name,
+                "--session-id",
+                identity.session_id(),
+                "--server-pid",
+                &server_pid,
+                "--created",
+                &created,
+            ],
+            CommandKind::Mutation,
+            cancellation,
+        )?;
+        Ok(())
+    }
+
     /// Register one explicit remote repository path through the pinned helper.
     ///
     /// # Errors

@@ -4,6 +4,10 @@ use workspace::{BackendLabel, SidebarPreferences, SidebarRowHeight, SidebarSort}
 #[derive(Clone)]
 pub(super) enum SidebarSession {
     Session(TreeSession),
+    SavedTmux {
+        selection: SessionSelection,
+        entry: workspace::SavedTmuxSession,
+    },
     Herdr(TreeHerdrSession),
     Rex {
         selection: SessionSelection,
@@ -22,7 +26,7 @@ impl SidebarSession {
         let show_endpoint = match self {
             Self::Session(row) => row.show_endpoint,
             Self::Herdr(row) => row.show_endpoint,
-            Self::Rex { .. } => false,
+            Self::SavedTmux { .. } | Self::Rex { .. } => false,
         };
         let selection = self.selection();
         if show_endpoint {
@@ -35,16 +39,23 @@ impl SidebarSession {
     pub(super) fn selection(&self) -> &SessionSelection {
         match self {
             Self::Session(row) => &row.selection,
+            Self::SavedTmux { selection, .. } | Self::Rex { selection, .. } => selection,
             Self::Herdr(row) => &row.selection,
-            Self::Rex { selection, .. } => selection,
         }
     }
 
     fn action_selection(&self) -> &SessionSelection {
         match self {
             Self::Session(row) => &row.kill_selection,
+            Self::SavedTmux { selection, .. } | Self::Rex { selection, .. } => selection,
             Self::Herdr(row) => &row.selection,
-            Self::Rex { selection, .. } => selection,
+        }
+    }
+
+    pub(super) fn saved_tmux(&self) -> Option<&workspace::SavedTmuxSession> {
+        match self {
+            Self::SavedTmux { entry, .. } => Some(entry),
+            Self::Session(_) | Self::Herdr(_) | Self::Rex { .. } => None,
         }
     }
 
@@ -52,9 +63,14 @@ impl SidebarSession {
         matches!(self, Self::Herdr(row) if row.inventory.as_ref().is_some_and(|item| item.state() == HerdrSessionState::Stopped))
     }
 
+    fn is_inactive(&self) -> bool {
+        self.stopped() || self.saved_tmux().is_some()
+    }
+
     fn active(&self) -> bool {
         match self {
             Self::Session(row) => row.state.is_active(),
+            Self::SavedTmux { .. } => false,
             Self::Herdr(row) => row.active,
             Self::Rex { active, .. } => *active,
         }
@@ -63,6 +79,7 @@ impl SidebarSession {
     fn can_navigate(&self) -> bool {
         match self {
             Self::Session(row) => row.state.can_open(),
+            Self::SavedTmux { .. } => false,
             Self::Rex {
                 available, active, ..
             } => *available || *active,
@@ -80,13 +97,14 @@ impl SidebarSession {
 
     pub(super) fn can_open(&self) -> bool {
         self.can_navigate()
+            || matches!(self, Self::SavedTmux { entry, .. } if !entry.is_restoring)
             || matches!(self, Self::Herdr(item) if self.stopped() && item.access.can_restart() && item.inventory.as_ref().and_then(herdr_operation_label).is_none())
     }
 
     fn activity(&self) -> Option<&workspace::AgentActivity> {
         match self {
             Self::Session(row) => row.agent_activity.as_ref(),
-            Self::Herdr(_) | Self::Rex { .. } => None,
+            Self::SavedTmux { .. } | Self::Herdr(_) | Self::Rex { .. } => None,
         }
     }
 
@@ -98,7 +116,7 @@ impl SidebarSession {
         }
     }
 
-    fn actions(&self, host: &HostItem) -> Vec<SessionRowAction> {
+    fn actions(&self, host: &HostItem, continue_interrupted_agents: bool) -> Vec<SessionRowAction> {
         match self {
             Self::Rex { active, .. } => {
                 if *active {
@@ -112,6 +130,26 @@ impl SidebarSession {
                 if workspace::can_rename_session(host, &row.selection) {
                     actions.insert(usize::from(row.state.is_active()), SessionRowAction::Rename);
                 }
+                actions
+            }
+            Self::SavedTmux { entry, .. } => {
+                if entry.is_restoring {
+                    return Vec::new();
+                }
+                let mut actions = vec![SessionRowAction::RestoreSavedTmux {
+                    entry_id: entry.id.clone(),
+                    continuing: false,
+                }];
+                if entry.has_interrupted_agents() && !continue_interrupted_agents {
+                    actions.push(SessionRowAction::RestoreSavedTmux {
+                        entry_id: entry.id.clone(),
+                        continuing: true,
+                    });
+                }
+                actions.push(SessionRowAction::DismissSavedTmux {
+                    entry_id: entry.id.clone(),
+                    host_name: host.name().to_owned(),
+                });
                 actions
             }
             Self::Herdr(row) => herdr_session_menu_actions(
@@ -190,6 +228,15 @@ pub(super) fn sessions(
                     .map(SidebarSession::Herdr),
             )
             .collect();
+    rows.extend(
+        host.restorable_saved_tmux_sessions()
+            .into_iter()
+            .filter(|entry| !preferences.hides_tmux_session(&entry.session))
+            .map(|entry| SidebarSession::SavedTmux {
+                selection: SessionSelection::new(host.id(), host.endpoint(), &entry.session),
+                entry,
+            }),
+    );
     rows.extend(host.rex_windows().iter().map(|window| {
         let selection = SessionSelection::rex(host.id(), host.endpoint(), &window.id);
         let is_active = active == Some(&selection);
@@ -230,8 +277,28 @@ pub(super) fn sessions(
     if preferences.session_sort == SidebarSort::Attention {
         rows.sort_by_key(SidebarSession::attention_rank);
     }
-    rows.sort_by_key(SidebarSession::stopped);
+    rows.sort_by_key(SidebarSession::is_inactive);
     rows
+}
+
+/// The saved sessions a host-wide restore acts on: the saved rows the
+/// sidebar shows, without any that are already restoring.
+pub(super) fn restorable_saved(
+    host: &HostItem,
+    preferences: &SidebarPreferences,
+) -> Vec<workspace::SavedTmuxSession> {
+    host.restorable_saved_tmux_sessions()
+        .into_iter()
+        .filter(|entry| !entry.is_restoring && !preferences.hides_tmux_session(&entry.session))
+        .collect()
+}
+
+pub(super) fn restore_saved_title(count: usize) -> String {
+    if count == 1 {
+        "Restore Saved tmux Session".to_owned()
+    } else {
+        format!("Restore {count} Saved tmux Sessions")
+    }
 }
 
 fn move_session(
@@ -244,6 +311,15 @@ fn move_session(
         return;
     }
     let mut ids: Vec<_> = rows.iter().map(|row| order_id(row.selection())).collect();
+    // Saved and stopped rows are shown last whatever their saved position.
+    // Reorder within the saved order so they keep their place.
+    ids.sort_by_key(|id| {
+        preferences
+            .session_order
+            .iter()
+            .position(|saved| saved == id)
+            .unwrap_or(usize::MAX)
+    });
     let (Some(from), Some(to)) = (
         ids.iter().position(|id| id == source),
         ids.iter().position(|id| id == target),
@@ -342,7 +418,11 @@ fn content(row: &SidebarSession, preferences: &SidebarPreferences) -> gpui::AnyE
                 .flex_1()
                 .truncate()
                 .text_size(px(13.0))
-                .text_color(rgb(if row.stopped() { 0x84_8c9a } else { 0xd4_dae4 }))
+                .text_color(rgb(if row.is_inactive() {
+                    0x84_8c9a
+                } else {
+                    0xd4_dae4
+                }))
                 .child(row.title()),
         );
     if let SidebarSession::Rex { detail, .. } = row {
@@ -359,6 +439,21 @@ fn content(row: &SidebarSession, preferences: &SidebarPreferences) -> gpui::AnyE
                 .text_size(px(11.0))
                 .text_color(rgb(0x84_8c9a))
                 .child("stopped"),
+        );
+    }
+    if let Some(saved) = row.saved_tmux() {
+        let (status, color) = if saved.is_restoring {
+            ("restoring…", 0x84_8c9a)
+        } else if saved.has_interrupted_agents() {
+            ("interrupted", 0xe8_ad66)
+        } else {
+            ("saved", 0x84_8c9a)
+        };
+        body = body.child(
+            div()
+                .text_size(px(11.0))
+                .text_color(rgb(color))
+                .child(status),
         );
     }
     if let SidebarSession::Herdr(row) = row
@@ -426,13 +521,19 @@ impl RootView {
         row: &SidebarSession,
         host: &HostItem,
         preferences: &SidebarPreferences,
+        continue_interrupted_agents: bool,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let selection = row.selection().clone();
-        let group = format!("session-{}", order_id(&selection));
-        let actions = row.actions(host);
+        let row_id = row.saved_tmux().map_or_else(
+            || order_id(&selection),
+            |entry| format!("saved-tmux-{}", entry.id),
+        );
+        let group = format!("session-{row_id}");
+        let actions = row.actions(host, continue_interrupted_agents);
         let interactive = row.can_open();
         let stopped = row.stopped();
+        let saved_entry_id = row.saved_tmux().map(|entry| entry.id.clone());
         let mut hint = format!(
             "{} · {} · {}",
             backend_label(selection.kind()),
@@ -443,12 +544,22 @@ impl RootView {
             hint.push_str(" · ");
             hint.push_str(socket);
         }
+        if let Some(saved) = row.saved_tmux() {
+            hint.push_str(" · ");
+            hint.push_str(if saved.is_restoring {
+                "restoring…"
+            } else if saved.has_interrupted_agents() {
+                "saved · interrupted agents"
+            } else {
+                "saved"
+            });
+        }
         if let Some(activity) = row.activity() {
             hint.push_str(" · ");
             hint.push_str(&activity.label());
         }
         let mut element = div()
-            .id(gpui::SharedString::from(order_id(&selection)))
+            .id(gpui::SharedString::from(row_id.clone()))
             .group(group.clone())
             .relative()
             .mx_1()
@@ -490,7 +601,7 @@ impl RootView {
                     div().absolute().right(px(2.0)).child(
                         Self::session_action_menu_button(
                             0,
-                            order_id(&selection),
+                            row_id,
                             action_selection,
                             actions,
                             group,
@@ -502,7 +613,7 @@ impl RootView {
                     ),
                 );
         }
-        if preferences.session_sort == SidebarSort::Manual {
+        if preferences.session_sort == SidebarSort::Manual && saved_entry_id.is_none() {
             let target = selection.clone();
             element = element
                 .on_drag(
@@ -547,7 +658,14 @@ impl RootView {
         element
             .when(interactive, |el| {
                 el.on_click(cx.listener(move |this, _, window, cx| {
-                    if stopped {
+                    if let Some(entry_id) = &saved_entry_id {
+                        this.restore_saved_tmux_sessions(
+                            selection.host_id(),
+                            vec![entry_id.clone()],
+                            false,
+                            cx,
+                        );
+                    } else if stopped {
                         this.restart_herdr_session(&selection, window, cx);
                     } else {
                         this.select_session(&selection, window, cx);
@@ -575,6 +693,7 @@ impl RootView {
             || self.sidebar_menu.is_some()
             || self.session_action_menu.is_some()
             || !self.ssh_prompts.is_empty()
+            || self.saved_tmux_dismiss.is_some()
             || self.workspace.session_kill_confirmation().is_some()
             || self.workspace.herdr_lifecycle_confirmation().is_some()
         {

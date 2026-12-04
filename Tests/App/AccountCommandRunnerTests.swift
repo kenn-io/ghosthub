@@ -296,4 +296,39 @@ struct AccountCommandRunnerTests {
         #expect(accepted.status == 0)
         #expect(accepted.stdout == "123456789")
     }
+
+    @Test("a standard output sink receives every byte, including NUL")
+    func standardOutputSinkReceivesBinary() {
+        let received = Mutex(Data())
+        let result = AccountCommandRunner.runProcess(
+            executable: "/bin/sh",
+            arguments: ["-c", "printf 'a\\000b'; head -c 200000 /dev/zero"],
+            timeout: 5,
+            maximumOutputBytes: 16,
+            standardOutputSink: { chunk in
+                received.withLock { $0.append(chunk) }
+                return true
+            }
+        )
+
+        #expect(result.status == 0)
+        #expect(result.stdout.isEmpty)
+        let bytes = received.withLock { $0 }
+        #expect(bytes.count == 200_003)
+        #expect(Array(bytes.prefix(3)) == [0x61, 0x00, 0x62])
+    }
+
+    @Test("a sink that refuses output stops the process")
+    func standardOutputSinkStopsProcess() {
+        let started = Date()
+        let result = AccountCommandRunner.runProcess(
+            executable: "/bin/sh",
+            arguments: ["-c", "printf start; exec sleep 30"],
+            timeout: 20,
+            standardOutputSink: { _ in false }
+        )
+
+        #expect(result.status == AccountCommandRunner.outputExceededStatus)
+        #expect(Date().timeIntervalSince(started) < 10)
+    }
 }

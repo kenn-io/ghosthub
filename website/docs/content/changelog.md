@@ -24,9 +24,18 @@ Windows packages ship.
   embedded T3 appearance (color scheme, chat width, font sizes, diff layout,
   and word wrap) in **Settings → Appearance → T3 Code**. See
   [T3 Code](t3-code.md).
+- Command-click a file path or `file:` link in any session to preview it in a
+  Ghosthub window. Ghosthub reads the file from the host where the session
+  runs, so images and PDFs on remote hosts show without a browser or `scp`.
 - The sidebar marks a project or directory whose `.kwt.toml` kwt ignored
   because you haven't trusted it yet. Click the shield to copy the
   `kwt config trust` command to run on that host.
+
+### Changed
+
+- Links in remote sessions open on your Mac only when they are `http`, `https`,
+  or `mailto`. A remote program can no longer open other URL types, such as
+  app links, on your Mac.
 
 ### Fixed
 
@@ -35,6 +44,9 @@ Windows packages ship.
   hosts that do not run T3 Code, opens the T3 Thread Finder popover cleanly
   below the sidebar button, and keeps the T3 Appearance controls aligned inside
   Settings.
+- Command-click now opens links when the program in the terminal doesn't track
+  the mouse, such as a tmux session with its `mouse` option off. Before, it
+  worked only while a program reported mouse events.
 - A remote host no longer shows "Connected, but Inventory Failed" right after
   your Mac wakes. Ghosthub now reconnects when the host's shared SSH
   connection died during sleep. A host that was working keeps its sidebar rows
@@ -718,6 +730,13 @@ from source; not yet packaged as public releases).
 
 ### Added
 
+- Restore tmux sessions kwt saved before a host restarted, on this machine and
+  over SSH. Saved sessions appear as dimmed **saved** or **interrupted** rows
+  in the sidebar. Click one to restore and open it, or restore every saved
+  session on a host from its **+** menu or the Command Palette. **Restore and
+  Continue** tells agents that were mid-turn to pick up where they stopped, and
+  **Continue interrupted agents after a restart** in **Settings → Agents** does
+  that for every restore. A session you kill on purpose is not offered again.
 - Split panes right (`Ctrl+Shift+D`) or down (`Ctrl+Shift+E`) in active tmux,
   Herdr TUI, and Rex sessions in the Rust app—locally, in WSL, and over
   SSH—from the keyboard or Command Palette, with customizable bindings in
