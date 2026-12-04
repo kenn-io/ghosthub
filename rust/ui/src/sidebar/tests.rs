@@ -24,7 +24,7 @@ fn mixed_backend_rows_keep_their_own_lifecycle_actions() {
             (
                 row.selection().kind(),
                 row.selection().session(),
-                row.actions(&host),
+                row.actions(&host, false),
             )
         })
         .collect();
@@ -263,7 +263,7 @@ fn showing_worktree_sessions_preserves_the_exact_open_and_kill_target() {
         &SessionSelection::new("preview", "studio.example", "atlas/main")
     );
     assert!(row.can_navigate());
-    assert_eq!(row.actions(&host), [SessionRowAction::KillSession]);
+    assert_eq!(row.actions(&host, false), [SessionRowAction::KillSession]);
 }
 
 #[test]
@@ -290,7 +290,7 @@ fn unregistered_worktree_reopens_its_client_but_kills_the_discovered_session() {
         .unwrap();
     assert!(row.can_navigate());
     assert_eq!(row.selection(), &retained);
-    assert_eq!(row.actions(&host), [SessionRowAction::KillSession]);
+    assert_eq!(row.actions(&host, false), [SessionRowAction::KillSession]);
     assert_eq!(
         row.action_selection(),
         &SessionSelection::new("preview", "studio.example", "atlas/main")
@@ -326,7 +326,7 @@ fn retained_session_navigation_survives_missing_inventory() {
         adjacent_session(&rows, Some(&retained), false),
         Some(second)
     );
-    assert_eq!(rows[0].actions(&host), [] as [SessionRowAction; 0]);
+    assert_eq!(rows[0].actions(&host, false), [] as [SessionRowAction; 0]);
 }
 
 #[test]
@@ -355,7 +355,7 @@ fn visible_worktree_session_keeps_its_active_presentation_without_a_duplicate_ro
     assert_eq!(matching[0].action_selection(), &active);
     assert!(matching[0].active());
     assert_eq!(
-        matching[0].actions(&host),
+        matching[0].actions(&host, false),
         [SessionRowAction::Detach, SessionRowAction::KillSession]
     );
 }
@@ -431,7 +431,8 @@ fn rename_actions_exclude_kwt_owned_and_unavailable_sessions() {
             .find(|row| row.selection().session() == name)
             .unwrap();
         assert_eq!(
-            row.actions(&host).contains(&SessionRowAction::Rename),
+            row.actions(&host, false)
+                .contains(&SessionRowAction::Rename),
             name == "review"
         );
     }
@@ -446,7 +447,7 @@ fn rename_actions_exclude_kwt_owned_and_unavailable_sessions() {
     let rows = sessions(&unavailable, None, &[], &preferences);
     assert!(
         !rows[0]
-            .actions(&unavailable)
+            .actions(&unavailable, false)
             .contains(&SessionRowAction::Rename)
     );
 }
@@ -576,5 +577,194 @@ fn unavailable_hosts_do_not_present_cached_hook_activity() {
         sessions(&host, None, &[], &SidebarPreferences::default())[0]
             .activity()
             .is_none()
+    );
+}
+
+#[test]
+fn saved_tmux_rows_sort_after_live_sessions_skip_navigation_and_gate_continue_action() {
+    let make_saved = |id: &str, name: &str, interrupted: bool, is_restoring: bool| {
+        let agents = if interrupted {
+            vec!["claude".to_owned()]
+        } else {
+            Vec::new()
+        };
+        workspace::SavedTmuxSession {
+            id: id.into(),
+            socket: workspace::SavedTmuxSocket {
+                path: "/tmp/tmux-1000/default".into(),
+                name: Some("default".into()),
+            },
+            session: name.into(),
+            windows: 1,
+            panes: 1,
+            agents: agents.clone(),
+            interrupted: agents,
+            name_taken: false,
+            worktree: false,
+            saved_at: 1_776_333_600,
+            is_restoring,
+        }
+    };
+    let host = HostItem::ssh(
+        "studio",
+        "Studio",
+        "studio.example",
+        HostConnectionState::Ready,
+        vec![workspace::SessionItem::new("live", 0)],
+        None,
+    )
+    .with_saved_tmux_sessions(vec![
+        make_saved("entry-plain", "alpha", false, false),
+        make_saved("entry-int", "beta", true, false),
+        make_saved("entry-busy", "gamma", true, true),
+    ]);
+    let rows = sessions(&host, None, &[], &SidebarPreferences::default());
+    assert_eq!(
+        rows.iter()
+            .map(|row| row.selection().session())
+            .collect::<Vec<_>>(),
+        ["live", "alpha", "beta", "gamma"]
+    );
+    assert_eq!(
+        adjacent_session(&rows, Some(rows[0].selection()), false),
+        None
+    );
+
+    assert!(rows[1].can_open());
+    assert!(!rows[1].can_navigate());
+    assert_eq!(
+        rows[1].actions(&host, false),
+        vec![
+            SessionRowAction::RestoreSavedTmux {
+                entry_id: "entry-plain".into(),
+                continuing: false,
+            },
+            SessionRowAction::DismissSavedTmux {
+                entry_id: "entry-plain".into(),
+                host_name: "Studio".into(),
+            },
+        ]
+    );
+    assert_eq!(
+        rows[2].actions(&host, false),
+        vec![
+            SessionRowAction::RestoreSavedTmux {
+                entry_id: "entry-int".into(),
+                continuing: false,
+            },
+            SessionRowAction::RestoreSavedTmux {
+                entry_id: "entry-int".into(),
+                continuing: true,
+            },
+            SessionRowAction::DismissSavedTmux {
+                entry_id: "entry-int".into(),
+                host_name: "Studio".into(),
+            },
+        ]
+    );
+    assert_eq!(
+        rows[2].actions(&host, true),
+        vec![
+            SessionRowAction::RestoreSavedTmux {
+                entry_id: "entry-int".into(),
+                continuing: false,
+            },
+            SessionRowAction::DismissSavedTmux {
+                entry_id: "entry-int".into(),
+                host_name: "Studio".into(),
+            },
+        ]
+    );
+    assert!(!rows[3].can_open());
+    assert!(rows[3].actions(&host, false).is_empty());
+}
+
+fn saved_session(id: &str, name: &str, is_restoring: bool) -> workspace::SavedTmuxSession {
+    workspace::SavedTmuxSession {
+        id: id.into(),
+        socket: workspace::SavedTmuxSocket {
+            path: "/tmp/tmux-1000/default".into(),
+            name: Some("default".into()),
+        },
+        session: name.into(),
+        windows: 1,
+        panes: 1,
+        agents: Vec::new(),
+        interrupted: Vec::new(),
+        name_taken: false,
+        worktree: false,
+        saved_at: 1_776_333_600,
+        is_restoring,
+    }
+}
+
+#[test]
+fn dragging_running_sessions_keeps_a_saved_session_in_its_saved_position() {
+    let host = HostItem::ssh(
+        "studio",
+        "Studio",
+        "studio.example",
+        HostConnectionState::Ready,
+        vec![
+            workspace::SessionItem::new("api", 0),
+            workspace::SessionItem::new("docs", 0),
+        ],
+        None,
+    )
+    .with_saved_tmux_sessions(vec![saved_session("entry-notes", "notes", false)]);
+    let id = |name: &str| order_id(&SessionSelection::new("studio", "studio.example", name));
+    let mut preferences = SidebarPreferences {
+        session_order: vec![id("notes"), id("api"), id("docs")],
+        ..SidebarPreferences::default()
+    };
+    // The saved session is shown last although it is first in the saved order.
+    let rows = sessions(&host, None, &[], &preferences);
+    assert_eq!(
+        rows.iter()
+            .map(|row| row.selection().session())
+            .collect::<Vec<_>>(),
+        ["api", "docs", "notes"]
+    );
+
+    move_session(&mut preferences, &rows, &id("docs"), &id("api"));
+
+    assert_eq!(
+        preferences.session_order,
+        [id("notes"), id("docs"), id("api")]
+    );
+}
+
+#[test]
+fn a_host_wide_restore_covers_the_saved_rows_shown_and_not_already_restoring() {
+    let host = HostItem::ssh(
+        "studio",
+        "Studio",
+        "studio.example",
+        HostConnectionState::Ready,
+        Vec::new(),
+        None,
+    )
+    .with_saved_tmux_sessions(vec![
+        saved_session("entry-notes", "notes", false),
+        saved_session("entry-busy", "busy", true),
+        saved_session("entry-hidden", "scratch-1", false),
+    ]);
+    let preferences = SidebarPreferences {
+        hidden_session_patterns: vec!["scratch-*".to_owned()],
+        ..SidebarPreferences::default()
+    };
+
+    let restorable = restorable_saved(&host, &preferences);
+
+    assert_eq!(
+        restorable
+            .iter()
+            .map(|entry| entry.id.as_str())
+            .collect::<Vec<_>>(),
+        ["entry-notes"]
+    );
+    assert_eq!(
+        restore_saved_title(restorable.len()),
+        "Restore Saved tmux Session"
     );
 }

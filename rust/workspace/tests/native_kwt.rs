@@ -972,3 +972,107 @@ fn rename_rejects_replacement_collision_and_kwt_owned_names() {
     assert!(!output.status.success());
     fixture.tmux(&["has-session", "-t", "=original:"]);
 }
+
+#[test]
+#[ignore = "requires a staged pinned Linux KWT helper; run make rust-test-kwt-live"]
+fn saved_sessions_come_back_after_the_server_stops_unless_killed_or_dismissed() {
+    let Some(fixture) = isolated_fixture(
+        "saved_sessions_come_back_after_the_server_stops_unless_killed_or_dismissed",
+        false,
+    ) else {
+        return;
+    };
+    let saved_names = || {
+        let mut names: Vec<String> = fixture.workspace.snapshot().hosts()[0]
+            .restorable_saved_tmux_sessions()
+            .into_iter()
+            .map(|entry| entry.session)
+            .collect();
+        names.sort();
+        names
+    };
+    let saved_id = |name: &str| {
+        fixture.workspace.snapshot().hosts()[0]
+            .restorable_saved_tmux_sessions()
+            .into_iter()
+            .find(|entry| entry.session == name)
+            .map(|entry| entry.id)
+    };
+    let live = |name: &str| {
+        fixture.workspace.snapshot().hosts()[0]
+            .sessions()
+            .iter()
+            .any(|session| session.name() == name)
+    };
+    let stop_server_like_a_reboot = || {
+        fixture.kwt(&["session", "snapshot"]);
+        fixture.tmux(&["kill-server"]);
+        fixture.workspace.refresh().unwrap();
+    };
+
+    for name in ["work", "scratch"] {
+        fixture.tmux(&["new-session", "-d", "-s", name, "/bin/sh"]);
+    }
+    fixture.workspace.refresh().unwrap();
+    fixture.wait(|| live("scratch").then_some(()));
+    // A live session is never offered for restore.
+    assert_eq!(saved_names(), Vec::<String>::new());
+
+    stop_server_like_a_reboot();
+    fixture.wait(|| (saved_names() == ["keep", "scratch", "work"]).then_some(()));
+
+    // Restoring one session rebuilds it and asks the view to open it.
+    let work = saved_id("work").unwrap();
+    fixture
+        .workspace
+        .restore_saved_tmux_sessions("local", vec![work], false)
+        .unwrap();
+    let restored = fixture.event(|event| match event {
+        WorkspaceEvent::SavedTmuxSessionRestored { selection, .. } => Some(selection),
+        WorkspaceEvent::Error(error) => panic!("restore failed: {error}"),
+        _ => None,
+    });
+    assert_eq!(restored.session(), "work");
+    // The view opens the session as soon as it hears about it.
+    fixture.workspace.attach(&restored).unwrap();
+    fixture.wait(|| (live("work") && saved_names() == ["keep", "scratch"]).then_some(()));
+    fixture.wait(|| {
+        matches!(
+            fixture.workspace.snapshot().content(),
+            WorkspaceContent::Terminal { session, .. } if session == "work"
+        )
+        .then_some(())
+    });
+
+    // A dismissed session is deleted without being rebuilt.
+    let scratch = saved_id("scratch").unwrap();
+    fixture
+        .workspace
+        .dismiss_saved_tmux_session("local", &scratch)
+        .unwrap();
+    fixture.wait(|| (saved_names() == ["keep"]).then_some(()));
+    // Asked of tmux itself: a dismiss that restored the session would leave
+    // the saved list the same way.
+    let running = fixture
+        .tmux(&["list-sessions", "-F", "#{session_name}"])
+        .stdout;
+    assert_eq!(String::from_utf8(running).unwrap(), "work\n");
+
+    // "work" is now the server's only session, so killing it stops the
+    // server. kwt offers it for restore until the kill makes kwt forget it.
+    let kwt_offers = |name: &str| {
+        let listing = fixture.kwt(&["session", "snapshot", "--json"]).stdout;
+        let listing: serde_json::Value = serde_json::from_slice(&listing).unwrap();
+        listing["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["session"] == name)
+    };
+    fixture.workspace.request_session_kill(&restored).unwrap();
+    fixture.wait(|| fixture.workspace.session_kill_confirmation());
+    fixture.workspace.confirm_session_kill().unwrap();
+    fixture.wait(|| (!live("work") && !kwt_offers("work")).then_some(()));
+    assert!(kwt_offers("keep"));
+    assert_eq!(saved_names(), ["keep"]);
+}

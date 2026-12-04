@@ -269,6 +269,17 @@ impl RootView {
                     self.open_new_session(&host_id, host.endpoint(), *kind, window, cx);
                 } else if index == BACKENDS.len() && host.can_add_kwt_project() {
                     self.open_add_project(&host_id, host.endpoint(), window, cx);
+                } else if index == BACKENDS.len() + 1 {
+                    let preferences = self.workspace.configured_sidebar();
+                    let ids: Vec<String> = super::restorable_saved(host, &preferences)
+                        .into_iter()
+                        .map(|entry| entry.id)
+                        .collect();
+                    if ids.is_empty() {
+                        return;
+                    }
+                    self.restore_saved_tmux_sessions(&host_id, ids, false, cx);
+                    window.focus(&self.focus);
                 } else {
                     return;
                 }
@@ -362,6 +373,10 @@ impl RootView {
                     Some("KWT is unavailable on this host.".to_owned())
                 };
                 options.push(("Add Project…".to_owned(), reason));
+                let restorable = super::restorable_saved(host, &preferences).len();
+                if restorable > 0 {
+                    options.push((super::restore_saved_title(restorable), None));
+                }
                 options
             }
         };

@@ -392,6 +392,10 @@ pub struct RootView {
     rex_paint: HashMap<u64, SurfacePaintCache>,
     rex_dimensions: (f32, f32),
     rex_close: Option<(u64, String, bool)>,
+    saved_tmux_dismiss: Option<PendingSavedTmuxDismiss>,
+    /// A session opened from an event, where no window is at hand to size
+    /// its terminal. The next render does it.
+    resize_after_open: bool,
     rex_drag: Option<(workspace::RexDivider, f64)>,
     terminal_metrics: TerminalMetrics,
     measured_font: (String, u16),
@@ -418,6 +422,15 @@ pub struct RootView {
     pending_worktree_navigation: Option<u64>,
     session_action_menu: Option<SessionActionMenu>,
     restore_focus: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct PendingSavedTmuxDismiss {
+    host_id: String,
+    host_name: String,
+    entry_id: String,
+    session_name: String,
+    confirm_focused: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -522,17 +535,19 @@ enum SettingsPane {
     Terminal,
     Keyboard,
     Worktrees,
+    Agents,
     Hosts,
     About,
 }
 
 impl SettingsPane {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::Appearance,
         Self::Sidebar,
         Self::Terminal,
         Self::Keyboard,
         Self::Worktrees,
+        Self::Agents,
         Self::Hosts,
         Self::About,
     ];
@@ -544,6 +559,7 @@ impl SettingsPane {
             Self::Terminal => "Terminal",
             Self::Keyboard => "Keyboard",
             Self::Worktrees => "Worktrees",
+            Self::Agents => "Agents",
             Self::Hosts => "Hosts",
             Self::About => "About",
         }
@@ -553,6 +569,7 @@ impl SettingsPane {
         match self {
             Self::Appearance => "Choose a terminal theme and installed monospace font.",
             Self::Sidebar | Self::Keyboard | Self::Worktrees | Self::Hosts | Self::About => "",
+            Self::Agents => "Choose how Ghosthub resumes interrupted agents after a restart.",
             Self::Terminal => "Control cursor, pointer, and remote clipboard behavior.",
         }
     }
@@ -561,9 +578,10 @@ impl SettingsPane {
         match (self, reverse) {
             (Self::Sidebar, false) | (Self::Keyboard, true) => Some(Self::Terminal),
             (Self::Appearance, false) | (Self::Terminal, true) => Some(Self::Sidebar),
-            (Self::Keyboard, false) | (Self::Hosts, true) => Some(Self::Worktrees),
+            (Self::Keyboard, false) | (Self::Agents, true) => Some(Self::Worktrees),
             (Self::Terminal, false) | (Self::Worktrees, true) => Some(Self::Keyboard),
-            (Self::Worktrees, false) | (Self::About, true) => Some(Self::Hosts),
+            (Self::Worktrees, false) | (Self::Hosts, true) => Some(Self::Agents),
+            (Self::Agents, false) | (Self::About, true) => Some(Self::Hosts),
             (Self::Hosts, false) => Some(Self::About),
             (Self::About, false) | (Self::Appearance, true) => None,
             (Self::Sidebar, true) => Some(Self::Appearance),
@@ -771,6 +789,7 @@ fn focus_settings_detail(dialog: &mut SettingsDialog, reverse: bool, about_actio
             dialog.worktrees_editor.clear_focused = reverse;
             true
         }
+        SettingsPane::Agents => true,
         SettingsPane::Sidebar => {
             dialog.sidebar_field = if reverse {
                 sidebar::settings::FIELD_COUNT - 1
@@ -855,6 +874,9 @@ fn advance_settings_focus(dialog: &mut SettingsDialog, reverse: bool, about_acti
             if dialog.worktrees_editor.advance_focus(reverse) {
                 dialog.sidebar_focus = edge;
             }
+        }
+        SettingsPane::Agents => {
+            dialog.sidebar_focus = edge;
         }
         SettingsPane::Sidebar => {
             if (reverse && dialog.sidebar_field == 0)
@@ -1184,7 +1206,7 @@ struct SessionActionMenu {
     anchor_y: f32,
 }
 
-const SESSION_ACTION_MENU_WIDTH: f32 = 148.0;
+const SESSION_ACTION_MENU_WIDTH: f32 = 188.0;
 const SESSION_ACTION_MENU_ITEM_HEIGHT: f32 = 26.0;
 const SESSION_ACTION_MENU_VERTICAL_CHROME: f32 = 8.0;
 const SESSION_ACTION_MENU_MARGIN: f32 = 4.0;
@@ -1975,6 +1997,8 @@ impl RootView {
             rex_paint: HashMap::new(),
             rex_dimensions: (800.0, 600.0),
             rex_close: None,
+            saved_tmux_dismiss: None,
+            resize_after_open: false,
             rex_drag: None,
             terminal_metrics,
             measured_font: (appearance.font_family().to_owned(), appearance.font_size()),
@@ -2126,6 +2150,35 @@ impl RootView {
             window.focus(&self.focus);
         }
         cx.notify();
+    }
+
+    /// Open a saved session kwt just rebuilt, replacing the terminal on
+    /// screen the way a sidebar click would.
+    fn open_restored_session(&mut self, selection: &SessionSelection) {
+        let switching = matches!(
+            self.workspace.snapshot().content(),
+            WorkspaceContent::Attaching { .. } | WorkspaceContent::Terminal { .. }
+        );
+        let result = self
+            .workspace
+            .select_host(selection.host_id())
+            .and_then(|()| {
+                if switching {
+                    self.workspace.switch_session(selection)
+                } else {
+                    self.workspace.attach(selection)
+                }
+            });
+        if let Err(error) = result {
+            self.diagnostic = Some(error.to_string());
+        } else {
+            self.diagnostic = None;
+            self.observed_presentation_id = None;
+            self.clear_terminal_input();
+            self.paint_cache.clear();
+            self.restore_focus = true;
+            self.resize_after_open = true;
+        }
     }
 
     fn open_worktree(&self, target: &WorktreeOpenTarget) -> Result<(), workspace::WorkspaceError> {
@@ -2633,6 +2686,18 @@ impl RootView {
         }
         if detail_pane == Some(SettingsPane::Worktrees) && key != "tab" {
             self.edit_worktree_patterns(event, cx);
+            return;
+        }
+        if detail_pane == Some(SettingsPane::Agents)
+            && matches!(key.as_str(), "enter" | "space" | "left" | "right")
+            && !event.is_held
+        {
+            let next = !self
+                .workspace
+                .configured_agents()
+                .continue_interrupted_agents;
+            self.set_continue_interrupted_agents(next, cx);
+            cx.stop_propagation();
             return;
         }
         if detail_pane == Some(SettingsPane::Sidebar) && key != "tab" {
@@ -3991,6 +4056,11 @@ impl RootView {
                     }
                 }
                 // Paste and recovery notices read their current workspace state.
+                WorkspaceEvent::SavedTmuxSessionRestored { selection, intent } => {
+                    if self.workspace.saved_restore_intent_is_current(&intent) {
+                        self.open_restored_session(&selection);
+                    }
+                }
                 WorkspaceEvent::ConfirmPaste | WorkspaceEvent::RemoteSessionInterrupted(_) => {}
                 WorkspaceEvent::SessionRenamed {
                     operation_id,
@@ -4186,6 +4256,7 @@ impl RootView {
     ) {
         if self.workspace.snapshot().rex_window().is_some()
             && self.rex_close.is_none()
+            && self.saved_tmux_dismiss.is_none()
             && let Err(e) = self.workspace.focus_rex_pane(presentation_id)
         {
             if !e.is_stale_input() {
@@ -6760,6 +6831,101 @@ impl RootView {
             .into_any_element()
     }
 
+    fn settings_agents_editor(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let enabled = self
+            .workspace
+            .configured_agents()
+            .continue_interrupted_agents;
+        let keyboard_focused = self.settings_dialog.as_ref().is_some_and(|dialog| {
+            dialog.pane == SettingsPane::Agents && dialog.sidebar_focus.is_none()
+        });
+        let error = self
+            .settings_dialog
+            .as_ref()
+            .and_then(|dialog| dialog.error.clone());
+        let toggle = div()
+            .id("agents-continue-interrupted")
+            .w_full()
+            .px_4()
+            .py_3()
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(if keyboard_focused {
+                0x4a_8f_cf
+            } else {
+                0x2a_2f39
+            }))
+            .bg(rgb(0x13_161c))
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_4()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child("Continue interrupted agents after a restart"),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(0x8f_96_a3))
+                            .child(
+                                "Agents that were mid-turn get a prompt to check their work and continue. Worktree and directory sessions don't continue. Claude Code needs agent hooks.",
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(38.0))
+                    .h(px(22.0))
+                    .p(px(3.0))
+                    .flex()
+                    .justify_end()
+                    .when(!enabled, gpui::Styled::justify_start)
+                    .rounded_full()
+                    .bg(rgb(if enabled { 0x2b_72aa } else { 0x3a_404c }))
+                    .child(div().size(px(16.0)).rounded_full().bg(rgb(0xf1_f4f8))),
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if let Some(dialog) = &mut this.settings_dialog {
+                    dialog.sidebar_focus = None;
+                }
+                window.focus(&this.settings_focus);
+                this.set_continue_interrupted_agents(!enabled, cx);
+            }))
+            .into_any_element();
+        let mut form = div()
+            .w_full()
+            .max_w(px(900.0))
+            .flex()
+            .flex_col()
+            .gap_6()
+            .child(Self::terminal_settings_section("After a Restart", toggle));
+        if let Some(error) = error {
+            form = form.child(div().text_xs().text_color(rgb(0xd0_7070)).child(error));
+        }
+        div()
+            .id("settings-agents-editor")
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .overflow_y_scroll()
+            .px_6()
+            .py_5()
+            .child(form)
+            .into_any_element()
+    }
+
     fn settings_sidebar(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let active = self
             .settings_dialog
@@ -7197,6 +7363,7 @@ impl RootView {
             SettingsPane::Sidebar => self.settings_sidebar_editor(cx),
             SettingsPane::Keyboard => self.settings_keyboard_editor(window, cx),
             SettingsPane::Worktrees => self.settings_worktrees_editor(cx),
+            SettingsPane::Agents => self.settings_agents_editor(cx),
             SettingsPane::Hosts => div()
                 .flex_1()
                 .min_h_0()
@@ -7585,6 +7752,189 @@ impl RootView {
         Some(self.session_kill_overlay(&confirmation, cx))
     }
 
+    fn restore_saved_tmux_sessions(
+        &mut self,
+        host_id: &str,
+        entry_ids: Vec<String>,
+        continuing: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.diagnostic = self
+            .workspace
+            .restore_saved_tmux_sessions(host_id, entry_ids, continuing)
+            .err()
+            .map(|error| error.to_string());
+        cx.notify();
+    }
+
+    fn request_dismiss_saved_tmux(
+        &mut self,
+        host_id: String,
+        host_name: String,
+        entry_id: String,
+        session_name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.sidebar_menu = None;
+        self.session_action_menu = None;
+        self.saved_tmux_dismiss = Some(PendingSavedTmuxDismiss {
+            host_id,
+            host_name,
+            entry_id,
+            session_name,
+            confirm_focused: false,
+        });
+        window.focus(&self.kill_focus);
+        cx.notify();
+    }
+
+    fn confirm_dismiss_saved_tmux(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(pending) = self.saved_tmux_dismiss.take() {
+            self.diagnostic = self
+                .workspace
+                .dismiss_saved_tmux_session(&pending.host_id, &pending.entry_id)
+                .err()
+                .map(|error| error.to_string());
+        }
+        window.focus(&self.focus);
+        cx.notify();
+    }
+
+    fn set_continue_interrupted_agents(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        let result = self.workspace.update_agents(|preferences| {
+            preferences.continue_interrupted_agents = enabled;
+        });
+        let error = result.err().map(|error| error.to_string());
+        if let Some(dialog) = &mut self.settings_dialog {
+            dialog.error.clone_from(&error);
+        }
+        if error.is_some() {
+            self.diagnostic = error;
+        }
+        cx.notify();
+    }
+
+    #[allow(clippy::too_many_lines)] // Confirmation modal keeps keyboard and button handlers together.
+    fn pending_saved_tmux_dismiss_overlay(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        let pending = self.saved_tmux_dismiss.as_ref()?;
+        if !self.kill_focus.is_focused(window) {
+            window.focus(&self.kill_focus);
+        }
+        let confirm = pending.confirm_focused;
+        let title = format!("Dismiss “{}”?", pending.session_name);
+        let body = format!(
+            "kwt forgets this saved session on {}, so it can no longer be restored with its layout and agent conversations.",
+            pending.host_name
+        );
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .occlude()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(rgba(0x0000_00a8))
+                .on_mouse_down(GpuiMouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    div()
+                        .id("saved-tmux-dismiss-dialog")
+                        .track_focus(&self.kill_focus)
+                        .w(px(420.0))
+                        .p_5()
+                        .rounded_lg()
+                        .bg(rgb(0x1b_202a))
+                        .border_1()
+                        .border_color(rgb(0x35_3f50))
+                        .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                            if !event.is_held {
+                                match event.keystroke.key.as_str() {
+                                    "escape" => {
+                                        this.saved_tmux_dismiss = None;
+                                        window.focus(&this.focus);
+                                    }
+                                    "tab" | "left" | "right" => {
+                                        if let Some(pending) = &mut this.saved_tmux_dismiss {
+                                            pending.confirm_focused = !pending.confirm_focused;
+                                        }
+                                    }
+                                    "enter" | "space" => {
+                                        let confirmed = this
+                                            .saved_tmux_dismiss
+                                            .as_ref()
+                                            .is_some_and(|pending| pending.confirm_focused);
+                                        if confirmed {
+                                            this.confirm_dismiss_saved_tmux(window, cx);
+                                        } else {
+                                            this.saved_tmux_dismiss = None;
+                                            window.focus(&this.focus);
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                                cx.notify();
+                            }
+                            cx.stop_propagation();
+                        }))
+                        .child(div().text_lg().mb_3().child(title))
+                        .child(div().text_sm().text_color(rgb(0xad_b6c6)).child(body))
+                        .child(
+                            div()
+                                .flex()
+                                .justify_end()
+                                .gap_3()
+                                .mt_5()
+                                .child(
+                                    div()
+                                        .id("saved-tmux-dismiss-cancel")
+                                        .border_1()
+                                        .border_color(rgb(if confirm {
+                                            0x2a_3240
+                                        } else {
+                                            0x78_a7e2
+                                        }))
+                                        .px_3()
+                                        .py_1()
+                                        .rounded_md()
+                                        .bg(rgb(0x2a_3240))
+                                        .cursor_pointer()
+                                        .child("Cancel")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.saved_tmux_dismiss = None;
+                                            window.focus(&this.focus);
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    div()
+                                        .id("saved-tmux-dismiss-confirm")
+                                        .border_1()
+                                        .border_color(rgb(if confirm {
+                                            0xf0_a1ad
+                                        } else {
+                                            0x8f_3544
+                                        }))
+                                        .px_3()
+                                        .py_1()
+                                        .rounded_md()
+                                        .bg(rgb(0x8f_3544))
+                                        .cursor_pointer()
+                                        .child("Dismiss Session")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.confirm_dismiss_saved_tmux(window, cx);
+                                        })),
+                                ),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+
     fn herdr_lifecycle_overlay(
         &self,
         confirmation: &workspace::HerdrLifecycleConfirmation,
@@ -7796,6 +8146,19 @@ impl RootView {
             SessionRowAction::Herdr(HerdrRowAction::Delete) => {
                 ("herdr-action-delete", "Delete Session…", 0xd6_747a)
             }
+            SessionRowAction::RestoreSavedTmux {
+                continuing: false, ..
+            } => ("saved-tmux-restore", "Restore Session", 0x87_b9e8),
+            SessionRowAction::RestoreSavedTmux {
+                continuing: true, ..
+            } => (
+                "saved-tmux-restore-continue",
+                "Restore and Continue",
+                0x87_b9e8,
+            ),
+            SessionRowAction::DismissSavedTmux { .. } => {
+                ("saved-tmux-dismiss", "Dismiss Saved Session…", 0xd6_747a)
+            }
         };
         div()
             .id(id)
@@ -7834,6 +8197,30 @@ impl RootView {
                             workspace::HerdrLifecycleAction::Delete,
                             cx,
                         ),
+                    SessionRowAction::RestoreSavedTmux {
+                        entry_id,
+                        continuing,
+                    } => {
+                        this.restore_saved_tmux_sessions(
+                            selection.host_id(),
+                            vec![entry_id.clone()],
+                            *continuing,
+                            cx,
+                        );
+                    }
+                    SessionRowAction::DismissSavedTmux {
+                        entry_id,
+                        host_name,
+                    } => {
+                        this.request_dismiss_saved_tmux(
+                            selection.host_id().to_owned(),
+                            host_name.clone(),
+                            entry_id.clone(),
+                            selection.session().to_owned(),
+                            window,
+                            cx,
+                        );
+                    }
                 }
                 cx.stop_propagation();
             }))
@@ -8020,9 +8407,19 @@ impl RootView {
             return tree.into_any_element();
         }
         let preferences = self.workspace.configured_sidebar();
+        let continue_interrupted_agents = self
+            .workspace
+            .configured_agents()
+            .continue_interrupted_agents;
         let rows = sidebar::sessions(host, active, retained, &preferences);
         for row in &rows {
-            tree = tree.child(Self::flat_session_row(row, host, &preferences, cx));
+            tree = tree.child(Self::flat_session_row(
+                row,
+                host,
+                &preferences,
+                continue_interrupted_agents,
+                cx,
+            ));
         }
         if rows.is_empty() && host.connection() == HostConnectionState::Ready {
             tree = tree.child(
@@ -8885,6 +9282,8 @@ enum SessionRowAction {
     KillSession,
     RemoveWorktree(Box<WorktreeRemoveTarget>),
     Herdr(HerdrRowAction),
+    RestoreSavedTmux { entry_id: String, continuing: bool },
+    DismissSavedTmux { entry_id: String, host_name: String },
 }
 
 fn herdr_lifecycle_copy(
@@ -9405,6 +9804,9 @@ impl Render for RootView {
             }
         }
         self.sync_terminal_font(window, snapshot.appearance());
+        if std::mem::take(&mut self.resize_after_open) {
+            self.resize_for_window(window);
+        }
         if self.restore_focus {
             window.focus(if self.palette.is_some() {
                 &self.palette_focus
@@ -9430,6 +9832,7 @@ impl Render for RootView {
         let session_action_menu = self.session_action_menu_overlay(window, cx);
         let sidebar_menu = self.sidebar_menu_overlay(window, cx);
         let kill_overlay = self.pending_session_kill_overlay(window, cx);
+        let saved_tmux_dismiss_overlay = self.pending_saved_tmux_dismiss_overlay(window, cx);
         let herdr_lifecycle_overlay = self.pending_herdr_lifecycle_overlay(window, cx);
         let (chrome_background, chrome_foreground) =
             chrome_palette_for_terminal_theme(snapshot.appearance().theme());
@@ -9465,6 +9868,7 @@ impl Render for RootView {
             .children(session_action_menu)
             .children(sidebar_menu)
             .children(kill_overlay)
+            .children(saved_tmux_dismiss_overlay)
             .children(herdr_lifecycle_overlay);
 
         if let Some(notice) = self.terminal_notice.visible() {
@@ -10417,6 +10821,7 @@ mod tests {
                 SettingsPane::Terminal,
                 SettingsPane::Keyboard,
                 SettingsPane::Worktrees,
+                SettingsPane::Agents,
                 SettingsPane::Hosts,
                 SettingsPane::About,
             ]
@@ -10460,6 +10865,8 @@ mod tests {
         assert_eq!(dialog.sidebar_focus, Some(SettingsPane::Keyboard));
         advance_settings_focus(&mut dialog, false, 1);
         assert_eq!(dialog.sidebar_focus, Some(SettingsPane::Worktrees));
+        advance_settings_focus(&mut dialog, false, 1);
+        assert_eq!(dialog.sidebar_focus, Some(SettingsPane::Agents));
         advance_settings_focus(&mut dialog, false, 1);
         assert_eq!(dialog.sidebar_focus, Some(SettingsPane::Hosts));
         advance_settings_focus(&mut dialog, false, 1);
@@ -12226,7 +12633,7 @@ mod tests {
     fn session_action_menus_open_upward_and_stay_inside_the_viewport() {
         let (left, top) = session_action_menu_position(325.0, 695.0, 1_100.0, 720.0, 4);
 
-        assert!((left - 177.0).abs() <= f32::EPSILON);
+        assert!((left - (325.0 - super::SESSION_ACTION_MENU_WIDTH)).abs() <= f32::EPSILON);
         assert!((top - 580.0).abs() <= f32::EPSILON);
         assert!(top + 112.0 <= 716.0);
 

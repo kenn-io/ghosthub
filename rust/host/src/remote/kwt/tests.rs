@@ -60,6 +60,13 @@ impl CommandRunner for KwtRunner {
                     )
                 }
             }
+        } else if marker.starts_with("GHOSTHUB_KWT_RESTORE_") {
+            assert!(command.contains("restore") && command.contains("--json"));
+            (
+                self.mutation.status,
+                self.mutation.stdout.as_slice(),
+                self.mutation.stderr.as_slice(),
+            )
         } else if marker.starts_with("GHOSTHUB_KWT_SESSION_") {
             assert!(command.contains("-L") && command.contains("kwt-pr-fixture"));
             assert!(command.contains("list-sessions"));
@@ -210,6 +217,82 @@ fn protected_session_probe_distinguishes_absence_from_failure() {
             assert!(result.unwrap().is_none());
         }
     }
+}
+
+#[test]
+fn remote_restore_reports_each_session_when_kwt_exits_nonzero() {
+    // kwt exits non-zero when any session fails, but still reports them all.
+    let report = br#"{"entries":[
+        {"id":"entry-a","session":"work","outcome":"restored"},
+        {"id":"entry-b","session":"notes","outcome":"skipped","reason":"session name is in use"}
+    ]}"#;
+    let (host, snapshot, _runner) = fixture(CommandOutput {
+        status: 1,
+        stdout: report.to_vec(),
+        stderr: Vec::new(),
+    });
+    let restored = host
+        .restore_saved_tmux_sessions(
+            &snapshot,
+            &["entry-a".to_owned(), "entry-b".to_owned()],
+            false,
+            &CancellationToken::new(),
+        )
+        .unwrap();
+    assert_eq!(
+        restored.problems(),
+        ["notes: skipped (session name is in use)"]
+    );
+
+    let (host, snapshot, _runner) = fixture(CommandOutput {
+        status: 1,
+        stdout: Vec::new(),
+        stderr: b"kwt: saved state is unreadable\n".to_vec(),
+    });
+    let error = host
+        .restore_saved_tmux_sessions(
+            &snapshot,
+            &["entry-a".to_owned()],
+            false,
+            &CancellationToken::new(),
+        )
+        .unwrap_err();
+    assert!(error.to_string().contains("saved state is unreadable"));
+
+    // A failure that leaves a requested session out of the report must not
+    // read as a clean restore of the others.
+    let (host, snapshot, _runner) = fixture(CommandOutput {
+        status: 1,
+        stdout: br#"{"entries":[{"id":"entry-a","session":"work","outcome":"restored"}]}"#.to_vec(),
+        stderr: b"kwt: restore stopped early\n".to_vec(),
+    });
+    let error = host
+        .restore_saved_tmux_sessions(
+            &snapshot,
+            &["entry-a".to_owned(), "entry-b".to_owned()],
+            false,
+            &CancellationToken::new(),
+        )
+        .unwrap_err();
+    assert!(error.to_string().contains("restore stopped early"));
+
+    // An ID that kwt would read as a flag never reaches the remote shell.
+    // This host would answer with a clean report, so only the check on the
+    // ID can refuse it.
+    let (host, snapshot, _runner) = fixture(CommandOutput {
+        status: 0,
+        stdout: br#"{"entries":[{"id":"--all","outcome":"restored"}]}"#.to_vec(),
+        stderr: Vec::new(),
+    });
+    let error = host
+        .restore_saved_tmux_sessions(
+            &snapshot,
+            &["--all".to_owned()],
+            false,
+            &CancellationToken::new(),
+        )
+        .unwrap_err();
+    assert!(error.to_string().contains("invalid saved tmux session id"));
 }
 
 #[test]

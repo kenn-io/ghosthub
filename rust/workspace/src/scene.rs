@@ -96,6 +96,8 @@ pub(crate) struct Scene {
     pub(crate) state: RwLock<WorkspaceContent>,
     pub(crate) selected_host: RwLock<Option<String>>,
     pub(crate) navigation_generation: AtomicU64,
+    /// The latest request to restore one saved tmux session and open it.
+    pub(crate) saved_restore_intent: AtomicU64,
     /// Whether this scene's client wants automatic inventory reads; the
     /// shared cadence runs while any live scene wants them.
     pub(crate) inventory_polling_enabled: AtomicBool,
@@ -171,6 +173,7 @@ pub(crate) fn attach_scene(
         state: RwLock::new(state),
         selected_host: RwLock::new(selected_host),
         navigation_generation: AtomicU64::new(0),
+        saved_restore_intent: AtomicU64::new(0),
         inventory_polling_enabled: AtomicBool::new(false),
         navigation: Mutex::new(()),
         #[cfg(test)]
@@ -685,6 +688,7 @@ pub(crate) fn publish_remote_connection(
     drop(publication);
     crate::remote_kwt::start(scene, host_id);
     crate::rex::refresh(scene, host_id);
+    crate::saved_sessions::refresh_remote(scene, host_id);
     if let Some((host, snapshot, target)) = pending_reconciliation {
         reconcile_remote_constructive_after_connection(
             scene, host_id, generation, &host, snapshot, &target,
@@ -2327,6 +2331,7 @@ pub(crate) fn schedule_kwt_refresh(scene: &Arc<Scene>) -> std::io::Result<()> {
                     .collect();
                 for id in ids {
                     crate::rex::refresh(&scene, &id);
+                    crate::saved_sessions::refresh_remote(&scene, &id);
                 }
             }
             if let Err(error) = schedule_kwt_refresh(&scene) {
@@ -4301,6 +4306,7 @@ fn cancel_dropped_event(scene: &Scene, event: WorkspaceEvent) {
         | WorkspaceEvent::KwtBranchesLoaded { .. }
         | WorkspaceEvent::KwtPullRequestsLoaded { .. }
         | WorkspaceEvent::KwtWorktreeCreated { .. }
+        | WorkspaceEvent::SavedTmuxSessionRestored { .. }
         | WorkspaceEvent::RemoteSessionInterrupted(_)
         | WorkspaceEvent::Error(_) => {}
         // Dialog-settling events travel the lossless lane and are never
@@ -4373,6 +4379,9 @@ pub(crate) fn broadcast_event(runtime: &Runtime, event: impl Fn() -> WorkspaceEv
 }
 
 pub(crate) fn start_kwt_refresh(scene: &Arc<Scene>, supersede: bool) -> bool {
+    // Saved sessions come from their own kwt command, so a failing project
+    // inventory must not hide them.
+    crate::saved_sessions::refresh_local(scene);
     let Some(refresh) = reserve_kwt_refresh(scene, supersede) else {
         return false;
     };
