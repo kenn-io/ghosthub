@@ -470,6 +470,10 @@ final class T3ThreadWebViewModel: ObservableObject {
            !discoveredEnvironmentID.isEmpty,
            !selection.environmentID.isEmpty,
            discoveredEnvironmentID != selection.environmentID {
+            loadTask?.cancel()
+            loadTask = nil
+            repairResetTask?.cancel()
+            repairResetTask = nil
             teardownWebView()
             loadedOrigin = nil
             isRecoverableLoadFailure = false
@@ -849,7 +853,7 @@ final class T3ThreadWebViewModel: ObservableObject {
 
     /// Keeps T3 Code's left sidebar collapsed and hides only its sidebar chrome
     /// so Ghosthub shows the thread and its metadata/PR status card directly.
-    private static func pinnedThreadUserScript() -> WKUserScript {
+    static func pinnedThreadUserScript() -> WKUserScript {
         let source = """
         (() => {
           try {

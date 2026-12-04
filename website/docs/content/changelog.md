@@ -41,6 +41,11 @@ Windows packages ship.
 
 ### Fixed
 
+- T3 Code discovery reads the local runtime file directly without spawning a
+  login shell, uses non-login SSH probes with a 5-minute cooldown for remote
+  hosts that do not run T3 Code, opens the T3 Thread Finder popover cleanly
+  below the sidebar button, and keeps the T3 Appearance controls aligned inside
+  Settings.
 - Command-click now opens links when the program in the terminal doesn't track
   the mouse, such as a tmux session with its `mouse` option off. Before, it
   worked only while a program reported mouse events.

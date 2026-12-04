@@ -239,11 +239,16 @@ independent T3 Code backend (one `T3CodeHostEndpoint` per durable `hostKey`).
 
 - **Identity:** `(hostKey, environmentID, threadID)`. Display titles and
   ephemeral tunnel ports are never identity.
-- **Discovery and SSH forwarding:** Probes
-  `${T3CODE_HOME:-$HOME/.t3}/userdata/server-runtime.json` on the local Mac or over
-  the host's existing kwt SSH lease, verifying that the recorded PID is alive.
-  For SSH hosts, `T3CodeSSHTunnel` borrows a kwt ControlMaster socket and
-  forwards a Unix socket in a `0700` user-private directory with
+- **Discovery and SSH forwarding:** Local discovery reads
+  `${T3CODE_HOME:-$HOME/.t3}/userdata/server-runtime.json` and checks recorded
+  PID liveness (`kill(pid, 0)`) directly in Swift without spawning a login
+  shell. Remote SSH discovery runs a non-login `sh -c` probe over `/usr/bin/ssh`
+  through `commandLease.withReconnectingConnection` (re-establishing dead
+  ControlMasters on wake) and backs off for 5 minutes on SSH hosts that have
+  never been observed running T3 Code (bypassed by manual refresh or explicit
+  pane preparation). For SSH hosts, `T3CodeSSHTunnel` borrows a kwt
+  ControlMaster socket and forwards a Unix socket in a `0700` user-private
+  directory with
   `ssh -S <socket> -O forward -L <private socket>:<loopback host>:<remote>`.
   `<loopback host>` is the one the server advertises in its runtime origin
   (`127.0.0.1`, `[::1]`, or `localhost`), so a server bound only to `::1` is

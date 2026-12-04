@@ -8,15 +8,23 @@ icon: lucide/message-square
 > **Unreleased (macOS, experimental):** Tracked on `main`; see the
 > [Changelog](changelog.md#unreleased).
 
-Ghosthub on macOS can host individual [T3 Code](https://github.com/pingdotgg/t3code)
-threads inside embedded web views, so you can watch several threads across your
-Mac and SSH hosts side by side in separate Ghosthub windows alongside your
-tmux, Herdr, Zellij, and Rex sessions.
+Ghosthub is not just a terminal—it is a native hub for local and remote
+multiplexers. [T3 Code](https://github.com/pingdotgg/t3code) multiplexes
+parallel coding-agent threads across machines the same way tmux multiplexes
+shells. Ghosthub on macOS treats each host's T3 Code server as a first-class
+non-terminal multiplexer, hosting individual threads inside embedded macOS web
+views so you can watch threads across your Mac and SSH hosts side by side in
+separate windows alongside your tmux, Herdr, Zellij, and Rex sessions.
 
 The **T3** button next to **Workspaces** in the sidebar header and the T3
 commands in the Command Palette appear **only** when at least one configured
 Ghosthub host has a running T3 Code server (or you have saved watched threads).
-If you do not use T3 Code, nothing extra appears.
+If you do not use T3 Code, nothing extra appears: local checks read
+`~/.t3/userdata/server-runtime.json` directly in-process without spawning a
+shell, and SSH hosts without T3 Code back off to 5-minute checks (manual
+refresh checks immediately).
+
+![Ghosthub workspace hosting a remote T3 Code thread over SSH alongside local and remote tmux, Herdr, Zellij, and Rex sessions](/docs/assets/guide-t3-code.png)
 
 ## Setup and keeping sessions alive
 
@@ -84,6 +92,8 @@ threads you explicitly watch.
 The finder lists the same threads as T3 Code's own thread list. Forked threads
 appear. Subagent, side-chat, and workflow-step threads do not.
 
+![T3 Thread Finder popover searching active and recent threads across studio.local and gpu-01](/docs/assets/guide-t3-finder.png)
+
 ## Sidebar watchlist, switching, and closing
 
 Every opened T3 thread becomes a persistent **t3** row under its host alongside
@@ -137,6 +147,8 @@ Open **Settings → Appearance → T3 Code** to configure:
 
 Changes apply live to open T3 thread panes across all Ghosthub windows without
 reloading the T3 app, and persist across SSH tunnel reconnects.
+
+![Ghosthub Appearance settings showing T3 Code color scheme, chat width, font sizes, and diff options](/docs/assets/guide-t3-appearance.png)
 
 ## Keyboard shortcuts
 

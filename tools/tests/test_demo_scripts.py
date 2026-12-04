@@ -83,6 +83,9 @@ WEBSITE_ASSET_NAMES = (
     "guide-command-center.png",
     "guide-native-tabs.png",
     "guide-window-title.png",
+    "guide-t3-code.png",
+    "guide-t3-finder.png",
+    "guide-t3-appearance.png",
 )
 
 
