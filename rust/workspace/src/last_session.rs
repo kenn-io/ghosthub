@@ -44,14 +44,16 @@ enum Target {
 impl SavedSession {
     /// The descriptor for a selection, or `None` when reopening it later
     /// would need more than an inventory check: other backends, protected
-    /// worktrees, and sessions on other tmux servers.
+    /// worktrees, and sessions on tmux servers other than the default.
     fn of(selection: &SessionSelection, hosts: &[HostItem]) -> Option<Self> {
         if selection.kind() != SessionKind::Tmux {
             return None;
         }
         let target = match (selection.tmux_attach_mode(), selection.worktree_path()) {
             (None, _) if selection.tmux_socket_name().is_none() => Target::Plain,
-            (Some(host::KwtTmuxAttachMode::Direct), Some(path)) => {
+            (Some(host::KwtTmuxAttachMode::Direct), Some(path))
+                if selection.tmux_socket_name().is_none() =>
+            {
                 let directory = selection.worktree_generation().is_none()
                     && hosts
                         .iter()
@@ -88,13 +90,14 @@ impl SavedSession {
             return None;
         }
         let target = match (record.worktree_path, record.directory_path) {
+            _ if record.socket_name.is_some() => return None,
             (Some(path), None) => Target::Worktree {
                 path,
                 generation: record.worktree_generation,
             },
             (None, Some(path)) => Target::Directory { path },
-            (None, None) if record.socket_name.is_none() => Target::Plain,
-            _ => return None,
+            (None, None) => Target::Plain,
+            (Some(_), Some(_)) => return None,
         };
         Some(Self {
             host_id: record.host_id,
@@ -126,75 +129,54 @@ impl SavedSession {
     }
 
     /// Find the saved session in a host's published inventory.
+    ///
+    /// A running session always reopens as an ordinary tmux selection on the
+    /// default server. That attach captures the session's identity from
+    /// inventory and fails if the session is gone, so reopening never falls
+    /// through to the kwt open path that can create a session.
     fn resolve(&self, host: &HostItem) -> Resolution {
         let direct = host::KwtTmuxAttachMode::Direct;
-        match &self.target {
-            Target::Plain => {
-                if host
-                    .sessions
-                    .iter()
-                    .any(|session| session.name() == self.session)
-                {
-                    Resolution::Running(SessionSelection::new(
-                        &host.id,
-                        &host.endpoint,
-                        &self.session,
-                    ))
-                } else {
-                    Resolution::Missing
-                }
-            }
+        let still_registered = match &self.target {
+            Target::Plain => true,
             Target::Worktree { .. } | Target::Directory { .. } if !host.kwt_available() => {
-                if host.kwt_state == KwtState::Unavailable {
+                return if host.kwt_state == KwtState::Unavailable {
                     Resolution::Missing
                 } else {
                     Resolution::Unknown
-                }
+                };
             }
+            // A worktree replaced under the same session name has a new
+            // generation and does not match.
             Target::Worktree { path, generation } => host
                 .projects
                 .iter()
                 .flat_map(|project| &project.worktrees)
-                .find(|worktree| {
+                .any(|worktree| {
                     worktree.path == *path
                         && worktree.generation == *generation
                         && worktree.session_name == self.session
-                        && worktree.tmux_socket_name == self.socket
+                        && worktree.tmux_socket_name.is_none()
                         && worktree.tmux_attach_mode == direct
-                        && worktree.session_available
-                })
-                .map_or(Resolution::Missing, |worktree| {
-                    Resolution::Running(SessionSelection::kwt_workspace(
-                        &host.id,
-                        &host.endpoint,
-                        &worktree.session_name,
-                        direct,
-                        worktree.tmux_socket_name.clone(),
-                        &worktree.path,
-                        worktree.generation.clone(),
-                    ))
                 }),
-            Target::Directory { path } => host
-                .directory_workspaces
-                .iter()
-                .find(|workspace| {
-                    workspace.path == *path
-                        && workspace.session_name == self.session
-                        && workspace.tmux_socket_name == self.socket
-                        && workspace.tmux_attach_mode == direct
-                        && workspace.session_available
-                })
-                .map_or(Resolution::Missing, |workspace| {
-                    Resolution::Running(SessionSelection::kwt_workspace(
-                        &host.id,
-                        &host.endpoint,
-                        &workspace.session_name,
-                        direct,
-                        workspace.tmux_socket_name.clone(),
-                        &workspace.path,
-                        None,
-                    ))
-                }),
+            Target::Directory { path } => host.directory_workspaces.iter().any(|workspace| {
+                workspace.path == *path
+                    && workspace.session_name == self.session
+                    && workspace.tmux_socket_name.is_none()
+                    && workspace.tmux_attach_mode == direct
+            }),
+        };
+        let running = host
+            .sessions
+            .iter()
+            .any(|session| session.name() == self.session);
+        if still_registered && running {
+            Resolution::Running(SessionSelection::new(
+                &host.id,
+                &host.endpoint,
+                &self.session,
+            ))
+        } else {
+            Resolution::Missing
         }
     }
 }
@@ -476,16 +458,16 @@ mod tests {
     }
 
     #[test]
-    fn a_worktree_session_waits_for_kwt_and_opens_only_while_running() {
-        let worktree = |available| {
+    fn a_worktree_session_reopens_only_while_kwt_lists_the_same_worktree() {
+        let worktree = |generation: &str| {
             WorktreeItem::new(
                 "/src/app-feature",
                 "feature",
                 false,
-                Some("gen-2".to_owned()),
+                Some(generation.to_owned()),
                 "app-feature",
                 (None, host::KwtTmuxAttachMode::Direct),
-                available,
+                true,
             )
         };
         let mut host = ssh_host(&["app-feature"]).with_kwt_inventory(
@@ -494,7 +476,7 @@ mod tests {
                 "app",
                 "/src/app",
                 "fingerprint",
-                vec![worktree(true)],
+                vec![worktree("gen-2")],
             )],
             Vec::new(),
         );
@@ -508,27 +490,39 @@ mod tests {
             Some("gen-2".to_owned()),
         );
         let mut pending = pending_for(&selection, std::slice::from_ref(&host));
+        let now = Instant::now();
 
+        // Reads before kwt lists its worktrees do not count.
         host.kwt_state = KwtState::Refreshing { available: false };
-        read(&mut host);
-        read(&mut host);
-        read(&mut host);
-        assert_eq!(
-            pending.step(std::slice::from_ref(&host), Instant::now()),
-            RestoreStep::Wait
-        );
+        for _ in 0..3 {
+            read(&mut host);
+            assert_eq!(
+                pending.step(std::slice::from_ref(&host), now),
+                RestoreStep::Wait
+            );
+        }
 
+        // A worktree replaced under the same session name is not reopened.
         host.kwt_state = KwtState::Ready;
-        host.projects[0].worktrees = vec![worktree(false)];
+        host.projects[0].worktrees = vec![worktree("gen-3")];
         assert_eq!(
-            pending.step(std::slice::from_ref(&host), Instant::now()),
+            pending.step(std::slice::from_ref(&host), now),
             RestoreStep::Wait
         );
 
-        host.projects[0].worktrees = vec![worktree(true)];
+        // The same worktree whose session has ended is not reopened either.
+        host.projects[0].worktrees = vec![worktree("gen-2")];
+        host.sessions.clear();
         assert_eq!(
-            pending.step(&[host], Instant::now()),
-            RestoreStep::Open(selection)
+            pending.step(std::slice::from_ref(&host), now),
+            RestoreStep::Wait
+        );
+
+        // It reopens as the plain session, whose attach checks identity.
+        host.sessions = vec![SessionItem::new("app-feature", 0)];
+        assert_eq!(
+            pending.step(&[host], now),
+            RestoreStep::Open(SessionSelection::new("ssh:studio", "studio", "app-feature"))
         );
     }
 
@@ -560,13 +554,24 @@ mod tests {
         let mut pending = PendingSessionRestore::new(saved, 0, Instant::now());
         assert_eq!(
             pending.step(&[host], Instant::now()),
-            RestoreStep::Open(selection)
+            RestoreStep::Open(SessionSelection::new("ssh:studio", "studio", "notes"))
         );
     }
 
     #[test]
     fn sessions_that_need_more_than_an_inventory_check_are_not_saved() {
         let hosts = [ssh_host(&["work"])];
+        let on_named_server = |path: &str, generation: Option<&str>| {
+            SessionSelection::kwt_workspace(
+                "ssh:studio",
+                "studio",
+                "work",
+                host::KwtTmuxAttachMode::Direct,
+                Some("kwt".to_owned()),
+                path,
+                generation.map(str::to_owned),
+            )
+        };
         for selection in [
             SessionSelection::herdr("ssh:studio", "studio", "work"),
             SessionSelection::zellij("ssh:studio", "studio", "work"),
@@ -580,6 +585,8 @@ mod tests {
                 "/src/app-pr-12",
                 Some("gen-1".to_owned()),
             ),
+            on_named_server("/src/app-work", Some("gen-1")),
+            on_named_server("/src/notes", None),
         ] {
             assert_eq!(SavedSession::of(&selection, &hosts), None, "{selection:?}");
         }
