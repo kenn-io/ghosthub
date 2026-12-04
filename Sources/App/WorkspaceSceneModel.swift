@@ -270,6 +270,10 @@ final class WorkspaceSceneModel: ObservableObject {
     private var lastAcceptedRexPollSequenceByHost: [UUID: UInt64] = [:]
     private var rexLiveHandoffMinPollSequence: [WorkspaceBackendTerminalSelection: UInt64] = [:]
     private var rexLastLiveRow: [WorkspaceBackendTerminalSelection: BackendTerminalSummary] = [:]
+    /// Rex session whose in-flight control launch was cancelled when a kill
+    /// fence rose, so a failed kill resumes opening instead of leaving the
+    /// scene stuck on "Opening…".
+    private var deferredRexLaunchSelection: WorkspaceBackendTerminalSelection?
     private var backendTerminalDiscoveryTargets: [UUID: CommandHost] = [:]
     private let backendTerminalReconnectSupervisor: SessionReconnectSupervisor
     /// The SSH route the active backend terminal was opened over. A
@@ -15983,6 +15987,11 @@ extension WorkspaceSceneModel {
                 found: found,
                 pollSequence: pollSequence
             )
+        } else if case .unavailable = results[.rex] {
+            reconcileRemoteRexKillsRouteAfterUnavailableDiscovery(
+                hostID: hostID,
+                pollSequence: pollSequence
+            )
         }
     }
 
@@ -16048,12 +16057,15 @@ extension WorkspaceSceneModel {
     }
 
     /// Replaces one backend's rows on a host and keeps the other backends'.
+    /// Returns `true` when the listing was accepted (and not rejected as older
+    /// than a previously accepted Rex listing).
+    @discardableResult
     private func replaceBackendTerminals(
         _ found: [BackendTerminalSummary],
         kind: BackendTerminalKind,
         hostID: UUID,
         pollSequence: UInt64? = nil
-    ) {
+    ) -> Bool {
         let current = backendTerminalsByHost[hostID]
             ?? snapshot.host(id: hostID)?.backendTerminals ?? []
         let guardedFound: [BackendTerminalSummary]
@@ -16063,7 +16075,7 @@ extension WorkspaceSceneModel {
                 hostID: hostID,
                 pollSequence: pollSequence
             ) else {
-                return
+                return false
             }
             guardedFound = accepted
         } else {
@@ -16077,6 +16089,7 @@ extension WorkspaceSceneModel {
         )
         applyRuntimeInventoryOverlayIfNeeded(hostID: hostID)
         updateWorkspaceInventoryState()
+        return true
     }
 
     /// Shows the open Rex window's row as its live view has it, so the
@@ -16278,12 +16291,12 @@ extension WorkspaceSceneModel {
         else {
             throw BackendTerminalPresentationError.hostChanged
         }
-        if selection.kind == .rex,
-           readSequence >= (lastAcceptedRexPollSequenceByHost[selection.hostID] ?? 0) {
-            noteRexAvailability(result, hostID: selection.hostID)
-        }
         switch result {
         case let .available(terminals):
+            if selection.kind == .rex,
+               readSequence >= (lastAcceptedRexPollSequenceByHost[selection.hostID] ?? 0) {
+                noteRexAvailability(result, hostID: selection.hostID)
+            }
             replaceBackendTerminals(
                 terminals,
                 kind: selection.kind,
@@ -16295,6 +16308,21 @@ extension WorkspaceSceneModel {
             }
             return connection
         case .unavailable:
+            if selection.kind == .rex {
+                let accepted = replaceBackendTerminals(
+                    [],
+                    kind: .rex,
+                    hostID: selection.hostID,
+                    pollSequence: readSequence
+                )
+                let preservedPreHandoff = backendTerminalsByHost[selection.hostID, default: []]
+                    .contains { $0.kind == .rex }
+                if accepted, !preservedPreHandoff {
+                    noteRexAvailability(result, hostID: selection.hostID)
+                    applyRuntimeInventoryOverlayIfNeeded(hostID: selection.hostID)
+                    updateWorkspaceInventoryState()
+                }
+            }
             throw BackendTerminalCommandError.unavailable(selection.kind)
         case .failure(.cancelled):
             throw CancellationError()
@@ -16416,6 +16444,9 @@ extension WorkspaceSceneModel {
         guard activeBackendTerminalSelection == selection else { return }
         backendTerminalReconnectSupervisor.cancel()
         pausedBackendTerminalReconnect = nil
+        if deferredRexLaunchSelection == selection {
+            deferredRexLaunchSelection = nil
+        }
         if let handle = activeBackendTerminalHandle {
             backendTerminalConnectionStates.removeValue(forKey: handle.id)
         }
@@ -16871,6 +16902,7 @@ extension WorkspaceSceneModel {
         }
         rexWindowLaunchTask?.cancel()
         rexWindowLaunchTask = nil
+        deferredRexLaunchSelection = nil
         activeRexWindow?.stop()
         activeRexWindow = nil
         rexPaneCloseRequest = nil
@@ -17484,6 +17516,33 @@ extension WorkspaceSceneModel {
         }
     }
 
+    /// Re-runs the confirmed-route check for reconciling remote Rex kills when
+    /// a sweep reports `.unavailable`. If the SSH alias recovered onto a
+    /// different machine where Rex is not running, the route comparison lifts
+    /// the fence; on the original route, `not_running` keeps the fence active.
+    private func reconcileRemoteRexKillsRouteAfterUnavailableDiscovery(
+        hostID: UUID,
+        pollSequence: UInt64
+    ) {
+        let reconciling = rexSessionKillCoordinator.reconcilingOperations(forHostID: hostID)
+        guard !reconciling.isEmpty else { return }
+        let resolvedHost = snapshot.host(id: hostID).flatMap(CommandHostResolver.resolve)
+        for operation in reconciling
+            where operation.host.isRemote && pollSequence >= operation
+            .reconciliationMinPollSequence {
+            guard resolvedHost == operation.host else {
+                rexSessionKillCoordinator.finish(operation, outcome: .failed)
+                continue
+            }
+            rexKillReconciliationTasks[operation.id]?.cancel()
+            rexKillReconciliationTasks[operation.id] = Task { [weak self] in
+                guard let self else { return }
+                defer { rexKillReconciliationTasks.removeValue(forKey: operation.id) }
+                await performConfirmedRouteRexKillReconciliation(operation)
+            }
+        }
+    }
+
     private func rexSessionKillEvent(
         _ event: RexSessionKillCoordinator.Event
     ) {
@@ -17505,12 +17564,28 @@ extension WorkspaceSceneModel {
                 } else if rexWindowLaunchTask != nil {
                     rexWindowLaunchTask?.cancel()
                     rexWindowLaunchTask = nil
+                    deferredRexLaunchSelection = selection
+                    if let handle = activeBackendTerminalHandle {
+                        backendTerminalConnectionStates[handle.id] = .disconnected(
+                            reason: "Waiting for session action to finish."
+                        )
+                    }
                 }
             }
         case .succeeded:
             rexKillReconciliationTasks.removeValue(forKey: event.operation.id)?.cancel()
             rexLiveHandoffMinPollSequence.removeValue(forKey: selection)
             rexLastLiveRow.removeValue(forKey: selection)
+            if deferredRexLaunchSelection == selection {
+                deferredRexLaunchSelection = nil
+            }
+            // Advance the host's Rex sequence watermark so pre-kill validation
+            // or discovery reads completing after kill success cannot put the
+            // deleted session back into the sidebar.
+            let killSequence = rexSessionKillCoordinator.nextDiscoverySequence()
+            if killSequence > (lastAcceptedRexPollSequenceByHost[selection.hostID] ?? 0) {
+                lastAcceptedRexPollSequenceByHost[selection.hostID] = killSequence
+            }
             if activeBackendTerminalSelection == selection {
                 stopRexWindow(recordLiveHandoff: false)
                 closeBackendTerminal(selection)
@@ -17530,6 +17605,11 @@ extension WorkspaceSceneModel {
             rexKillReconciliationTasks.removeValue(forKey: event.operation.id)?.cancel()
             if let window = activeRexWindow, window.selection == selection {
                 window.setReconnectSuspended(false)
+            } else if deferredRexLaunchSelection == selection {
+                deferredRexLaunchSelection = nil
+                if activeBackendTerminalSelection == selection, activeRexWindow == nil {
+                    reconnectBackendTerminal(selection)
+                }
             }
             attemptPendingRestoration()
         }

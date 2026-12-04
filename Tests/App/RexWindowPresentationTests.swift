@@ -5,6 +5,7 @@ import GhosthubTerminal
 @testable import GhosthubTerminalSupport
 import GhosthubTransport
 import GhosthubWorkspace
+import Synchronization
 import Testing
 @testable import GhosthubApp
 
@@ -907,5 +908,90 @@ struct RexWindowPresentationTests {
         let tab2Renamed = try #require(presentation.windows.first { $0.id == "window:2" })
         #expect(tab2Renamed.title == "notes")
         #expect(tab2Renamed.rawLabel == "notes")
+    }
+
+    @Test(
+        "an in-flight pane retry provisioning and a window switch while fenced do not attach until the fence lifts"
+    )
+    func inFlightPaneAttachAndWindowSwitchDoNotAttachWhileKillFenced() async throws {
+        let provisioningGate = AsyncGate()
+        let shouldBlockProvisioning = Mutex(false)
+        let remoteHost = CommandHost.ssh(SSHHostInfo(
+            user: "dev",
+            hostname: "builder",
+            port: nil,
+            platform: .posix
+        ))
+        let coordinator = NativeBackendTerminalCoordinator(
+            terminalCoordinator: store,
+            executableProvider: { _, _, _ in .success("/kwt") },
+            remoteConnectionProvider: { _, _ in
+                if shouldBlockProvisioning.withLock({ $0 }) {
+                    await provisioningGate.wait()
+                }
+                return testKwtSSHAttachment(routeIdentity: "sha256:route-a")
+            }
+        )
+        let presentation = RexWindowPresentation(
+            selection: WorkspaceBackendTerminalSelection(
+                hostID: hostID, kind: .rex, address: "session:s"
+            ),
+            host: remoteHost,
+            validated: SSHConnectionArgumentsSnapshot(
+                testKwtSSHAttachment(routeIdentity: "sha256:route-a")
+            ),
+            channel: channel,
+            coordinator: coordinator
+        )
+        defer { presentation.stop() }
+
+        // Start window 1 pane and let it attach initially.
+        let window1Line = #"""
+        {"type":"view","terminals":{"block:a":{"name":"zsh"},"block:b":{"name":"vim"}},
+         "view":{"revision":1,"session_id":"session:s","label":"work","active_window_id":"window:1",
+         "windows":[
+           {"window_id":"window:1","label":"one","focused_block_id":"block:a",
+            "layers":[{"kind":"tiled","layout":{"block_id":"block:a"},"blocks":[{"block_id":"block:a","label":""}]}]},
+           {"window_id":"window:2","label":"two","focused_block_id":"block:b",
+            "layers":[{"kind":"tiled","layout":{"block_id":"block:b"},"blocks":[{"block_id":"block:b","label":""}]}]}
+         ]}}
+        """#
+        try channel.deliverRaw(window1Line)
+        await waitUntil { surface(presentation, "block:a") != nil }
+        let requestedAfterInitial = store.requestedKeys.count
+
+        // Trigger a pane retry whose provisioning pauses in `.connecting` inside the coordinator.
+        shouldBlockProvisioning.withLock { $0 = true }
+        presentation.reconnectPane("block:a")
+        await provisioningGate.waitUntilWaiting()
+
+        // Raise the kill fence while provisioning is in flight, then release provisioning.
+        presentation.setReconnectSuspended(true)
+        shouldBlockProvisioning.withLock { $0 = false }
+        provisioningGate.open()
+        try await Task.sleep(for: .milliseconds(40))
+        #expect(store.requestedKeys.count == requestedAfterInitial)
+        #expect(presentation.paneHandles["block:a"] == nil)
+
+        // Switching to window 2 while fenced must NOT attach block:b either.
+        let window2Line = #"""
+        {"type":"view","terminals":{"block:a":{"name":"zsh"},"block:b":{"name":"vim"}},
+         "view":{"revision":2,"session_id":"session:s","label":"work","active_window_id":"window:2",
+         "windows":[
+           {"window_id":"window:1","label":"one","focused_block_id":"block:a",
+            "layers":[{"kind":"tiled","layout":{"block_id":"block:a"},"blocks":[{"block_id":"block:a","label":""}]}]},
+           {"window_id":"window:2","label":"two","focused_block_id":"block:b",
+            "layers":[{"kind":"tiled","layout":{"block_id":"block:b"},"blocks":[{"block_id":"block:b","label":""}]}]}
+         ]}}
+        """#
+        try channel.deliverRaw(window2Line)
+        try await Task.sleep(for: .milliseconds(40))
+        #expect(store.requestedKeys.count == requestedAfterInitial)
+        #expect(presentation.paneHandles["block:b"] == nil)
+
+        // Lifting the fence (kill failed) attaches the deferred active window's pane.
+        presentation.setReconnectSuspended(false)
+        await waitUntil { surface(presentation, "block:b") != nil }
+        #expect(store.requestedKeys.count == requestedAfterInitial + 1)
     }
 }
