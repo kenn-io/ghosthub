@@ -11,7 +11,7 @@ struct CommandPaletteModelTests {
         arguments: [
             (BackendTerminalKind.herdrCore, "t7", "Open Herdr terminal: review"),
             (.herdrCore, "tab:tb1", "Open Herdr tab: review"),
-            (.rex, "window:aa", "Open Rex window: review"),
+            (.rex, "session:aa", "Open Rex session: review"),
         ]
     )
     func backendTerminalCommands(
@@ -46,7 +46,25 @@ struct CommandPaletteModelTests {
         let row = try #require(WorkspaceSidebarModel.sections(in: snapshot).first?
             .sessionRows(for: kind == .rex ? .rex : .herdrTerminal).first)
         #expect(row.title == "review")
-        #expect(WorkspaceSidebarRowActionModel.actions(for: row, in: snapshot).isEmpty)
+        if kind == .rex {
+            #expect(commands.contains { $0.action == .renameRexSession(terminal) })
+            #expect(commands.contains { $0.action == .killRexSession(terminal) })
+            #expect(WorkspaceSidebarRowActionModel.actions(for: row, in: snapshot) == [
+                .renameRexSession(terminal),
+                .killRexSession(terminal),
+            ])
+        } else {
+            #expect(!commands.contains {
+                if case .renameRexSession = $0.action {
+                    return true
+                }
+                if case .killRexSession = $0.action {
+                    return true
+                }
+                return false
+            })
+            #expect(WorkspaceSidebarRowActionModel.actions(for: row, in: snapshot).isEmpty)
+        }
         // Backend terminals alone do not make Herdr TUI creation available.
         let newHerdr = WorkspaceSidebarHostMenuModel.entries(for: host)
             .flatMap { $0 }

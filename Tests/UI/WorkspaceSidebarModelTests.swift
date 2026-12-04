@@ -117,6 +117,108 @@ struct WorkspaceSidebarModelTests {
         #expect(rows.map(\.title) == expected)
     }
 
+    @Test("attention sort ranks Rex sessions alongside tmux sessions")
+    func attentionSortIncludesRexSessions() {
+        let hostID = UUID()
+        let host = HostSummary.fixture(
+            id: hostID,
+            tmuxSessions: [
+                .init(name: "tmux-working", managed: false, windows: []),
+                .init(name: "tmux-idle", managed: false, windows: []),
+            ],
+            backendTerminals: [
+                .init(
+                    kind: .rex,
+                    address: "session:approval",
+                    title: "rex-approval",
+                    detail: "1 window"
+                ),
+                .init(kind: .rex, address: "session:done", title: "rex-done", detail: "1 window"),
+            ]
+        )
+        let attention: [String: AgentAttention] = [
+            AgentAttentionStore.endpointKey(hostID: hostID, name: "tmux-working", socketName: nil):
+                .working(agent: "codex"),
+            AgentAttentionStore.rexEndpointKey(hostID: hostID, sessionID: "session:approval"):
+                .approval(agent: "claude-code"),
+            AgentAttentionStore.rexEndpointKey(hostID: hostID, sessionID: "session:done"):
+                .finished(agent: "codex"),
+        ]
+
+        let rows = WorkspaceSidebarModel.sections(
+            in: .fixture(hosts: [host]),
+            sessionSort: .attention,
+            agentAttentionByEndpoint: attention
+        )[0].sessionRows
+
+        // Attention sort ranks waiting-on-user (approval/input), then working, then finished, then
+        // idle.
+        #expect(rows.map(\.title) == ["rex-approval", "tmux-working", "rex-done", "tmux-idle"])
+    }
+
+    @Test("remapping legacy Rex window sidebar order entries keeps first entry and deduplicates")
+    func remapDeduplicatesLegacyRexWindowOrder() {
+        let hostID = UUID()
+        let win1 = "rex:\(hostID.uuidString):window:1"
+        let win2 = "rex:\(hostID.uuidString):window:2"
+        let sessA = "rex:\(hostID.uuidString):session:a"
+        let tmux = WorkspaceSidebarModel.tmuxSessionOrderID(hostID: hostID, name: "dev")
+
+        var order = WorkspaceSidebarOrder(rawValue: [win2, tmux, win1].joined(separator: "\n"))
+        let changed = order.remap([win1: sessA, win2: sessA])
+        #expect(changed)
+        #expect(order.rawValue == [sessA, tmux].joined(separator: "\n"))
+
+        // Second remap is a no-op.
+        let changedAgain = order.remap([win1: sessA, win2: sessA])
+        #expect(!changedAgain)
+    }
+
+    @MainActor
+    @Test("Rex nanosecond acknowledgements use a separate bounded map and never evict tmux entries")
+    func agentAttentionStoreSeparatesTmuxAndRexMaps() throws {
+        let suite = "com.ghosthub.tests.attention.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let store = AgentAttentionStore(userDefaults: defaults)
+        let hostID = UUID()
+        let tmux = TmuxSessionSummary(
+            name: "work", socketName: nil, managed: false, windows: [],
+            serverPID: "1", sessionID: "$1", createdAt: "100",
+            agentPanes: [.init(paneID: "%1", state: .done, stamp: 1_780_000_000, agent: "codex")]
+        )
+        store.acknowledge(tmux, hostID: hostID)
+        #expect(store.acknowledgedDoneStamps.count == 1)
+
+        // Fill Rex acknowledgements past capacity with nanosecond timestamps (~1.78e18).
+        for index in 0 ... AgentAttentionStore.capacity {
+            let status = RexProgramStatus(
+                state: "done", app: "claude-code",
+                updatedAt: String(
+                    format: "2026-06-15T12:%02d:%02d.%03dZ",
+                    index / 60, index % 60, index % 1000
+                )
+            )
+            let terminal = BackendTerminalSummary(
+                kind: .rex, address: "session:\(index)", title: "s\(index)", detail: "1 window",
+                rexWindowIDs: ["window:\(index)"],
+                rexStatusesByBlock: ["block:\(index)": ["kwt": status]]
+            )
+            store.acknowledge(terminal, hostID: hostID)
+        }
+
+        // The tmux Unix-second entry must be completely untouched, while Rex stays bounded.
+        #expect(store.acknowledgedDoneStamps.count == 1)
+        #expect(!store.hasUnacknowledgedDone(tmux, hostID: hostID))
+        #expect(store.acknowledgedRexDoneStamps.count == AgentAttentionStore.capacity)
+
+        // Reloading from UserDefaults restores exact Int64 nanosecond stamps.
+        let reloaded = AgentAttentionStore(userDefaults: defaults)
+        #expect(reloaded.acknowledgedDoneStamps == store.acknowledgedDoneStamps)
+        #expect(reloaded.acknowledgedRexDoneStamps == store.acknowledgedRexDoneStamps)
+    }
+
     @Test("the host menu lists every backend and disables unavailable ones")
     func hostMenuEntries() {
         let bare = HostSummary.fixture(platform: .windows)

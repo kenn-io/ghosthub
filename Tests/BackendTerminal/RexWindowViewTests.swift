@@ -1,5 +1,6 @@
 import Foundation
 import GhosthubTerminalSupport
+import GhosthubWorkspace
 import Testing
 @testable import GhosthubBackendTerminal
 
@@ -28,8 +29,10 @@ struct RexWindowViewTests {
         #expect(view.revision == 5)
         #expect(view.sessionID == "session:01a1e691-b0a2-77db-b0d3-4e4c0ece1d3e")
         #expect(view.sessionLabel == "split-probe")
+        #expect(view.activeWindowID == "window:01a1e691-b0bd-7524-a45f-d42a01e1abb2")
         #expect(view.windows.map(\.id) == ["window:01a1e691-b0bd-7524-a45f-d42a01e1abb2"])
         #expect(view.windows.first?.label == "Window 01e1abb2")
+        #expect(view.windows.first?.focusedBlockID == c)
         #expect(view.windows.first?.tree == TerminalSplitTree(
             root: .split(
                 id: "split:01a1e691-c0f3-7850-93a3-c0882f370a42",
@@ -112,6 +115,57 @@ struct RexWindowViewTests {
     @Test("the end of the session is reported")
     func ended() throws {
         #expect(try decode(#"{"type":"ended"}"#) == .ended)
+    }
+
+    @Test(
+        "windowless sessions decode with empty windows and Program Status differentiates empty from omitted"
+    )
+    func windowlessAndProgramStatuses() throws {
+        let emptySessionLine = #"""
+        {"type":"view","terminals":{},"view":{"revision":3,"session_id":"session:empty","label":"scratch"}}
+        """#
+        guard case let .view(emptyView) = try decode(emptySessionLine) else {
+            Issue.record("expected a view")
+            return
+        }
+        #expect(emptyView.sessionID == "session:empty")
+        #expect(emptyView.activeWindowID == nil)
+        #expect(emptyView.windows.isEmpty)
+        #expect(emptyView.paneStatuses == [:])
+
+        let omittedStatusLine = #"""
+        {"type":"view","terminals":{"block:a":{"name":"zsh"}},
+         "view":{"revision":3,"session_id":"session:old","label":"legacy","active_window_id":"window:1","windows":[
+          {"window_id":"window:1","label":"main","focused_block_id":"block:a","layers":[{"kind":"tiled","layout":{"block_id":"block:a"},"blocks":[]}]}
+        ]}}
+        """#
+        guard case let .view(omittedView) = try decode(omittedStatusLine) else {
+            Issue.record("expected a view")
+            return
+        }
+        #expect(omittedView.paneStatuses == nil)
+
+        let statusLine = #"""
+        {"type":"view","terminals":{
+          "block:a":{"name":"claude","statuses":{"kwt":{"app":"claude-code","effective_app":"claude","state":"blocked","kind":"permission","updated_at":"2026-06-15T12:00:00.123Z"}}},
+          "block:b":{"name":"zsh","statuses":{}}
+        },"view":{"revision":4,"session_id":"session:s","label":"work","active_window_id":"window:1","windows":[
+          {"window_id":"window:1","label":"main","focused_block_id":"block:a","layers":[{"kind":"tiled","layout":{"block_id":"block:a"},"blocks":[]}]}
+        ]}}
+        """#
+        guard case let .view(statusView) = try decode(statusLine) else {
+            Issue.record("expected a view")
+            return
+        }
+        #expect(statusView.paneStatuses == [
+            "block:a": [
+                "kwt": RexProgramStatus(
+                    state: "blocked", kind: "permission", app: "claude-code",
+                    effectiveApp: "claude", updatedAt: "2026-06-15T12:00:00.123Z"
+                ),
+            ],
+            "block:b": [:],
+        ])
     }
 
     @Test("lines that are not control messages are refused", arguments: [

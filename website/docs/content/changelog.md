@@ -14,6 +14,16 @@ Windows packages ship.
 
 ### Added
 
+- Rex is now a full first-class session backend on macOS (local and SSH hosts):
+  each Rex session appears as one sidebar row with a window tab strip inside the
+  open view, plus **New Rex Window** (including on empty sessions), **Next Rex
+  Window** and **Previous Rex Window** shortcuts, **Rename Window…**, **Close
+  Window…**, **Rename Session…**, and confirmed **Kill Session…** across open
+  Ghosthub windows.
+- Rex sessions now show live **Approval**, **Input**, **Done**, and **Working**
+  agent badges in the sidebar and native window tabs, reading both native OSC
+  7501 Program Status reports and kwt agent hooks and ranking Rex sessions
+  alongside tmux in **Needs Attention** sort.
 - The sidebar marks a project or directory whose `.kwt.toml` kwt ignored
   because you haven't trusted it yet. Click the shield to copy the
   `kwt config trust` command to run on that host.

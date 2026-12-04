@@ -6,12 +6,29 @@ import Testing
 
 @Suite("Rex inventory")
 struct RexInventoryTests {
-    private func listing(_ terminals: String, status: String = "running") -> String {
+    private func listing(
+        sessions: String = "",
+        terminals: String = "",
+        status: String = "running"
+    ) -> String {
         """
         Last login: Tue Nov 10
         GHOSTHUB_REX_JSON
-        {"status":"\(status)","terminals":[\(terminals)]}
+        {"status":"\(status)","sessions":[\(sessions)],"terminals":[\(terminals)]}
         """
+    }
+
+    private func session(
+        _ id: String,
+        label: String = "work",
+        activeWindow: String? = nil,
+        windows: [String] = ["window:1"]
+    ) -> String {
+        let active = activeWindow.map { #","active_window_id":"\#($0)""# } ?? ""
+        let windowObjects = windows.enumerated().map { index, windowID in
+            #"{"window_id":"\#(windowID)","label":"w\#(index + 1)","index":\#(index + 1)}"#
+        }.joined(separator: ",")
+        return #"{"session_id":"\#(id)","label":"\#(label)"\#(active),"windows":[\#(windowObjects)]}"#
     }
 
     private func pane(
@@ -21,66 +38,123 @@ struct RexInventoryTests {
         session: String = "session:a",
         sessionLabel: String = "work",
         name: String = "zsh ~",
-        focused: Bool = false
+        focused: Bool = false,
+        statuses: String? = nil
     ) -> String {
-        """
+        let statusesField = statuses.map { #","statuses":\#($0)"# } ?? ""
+        return """
         {"session_id":"\(session)","session_label":"\(sessionLabel)","window_id":"\(window)",
          "window_label":"\(windowLabel)","window_index":1,"block_id":"\(block)",
-         "label":"shell","name":"\(name)","focused":\(focused)}
+         "label":"shell","name":"\(name)","focused":\(focused)\(statusesField)}
         """
     }
 
-    @Test("each Rex window is one row addressed by its window ID")
-    func windows() {
-        let result = RexInventory.parse(status: 0, stdout: listing([
-            pane("block:aa", window: "window:1", windowLabel: "editor"),
-            pane("block:bb", window: "window:1", windowLabel: "editor"),
-            pane(
-                "block:cc",
-                window: "window:2",
-                windowLabel: "Window 8be734c2",
-                sessionLabel: "logs",
-                name: "tail -f app.log"
-            ),
-        ].joined(separator: ",")), stderr: "")
+    @Test("each Rex session is one row addressed by its session ID, including windowless sessions")
+    func sessions() {
+        let doneStatus = #"{"kwt":{"app":"claude-code","state":"done","updated_at":"2026-06-15T12:00:00Z"}}"#
+        let result = RexInventory.parse(status: 0, stdout: listing(
+            sessions: [
+                session(
+                    "session:a",
+                    label: "work",
+                    activeWindow: "window:1",
+                    windows: ["window:1", "window:2"]
+                ),
+                session(
+                    "session:b",
+                    label: "logs",
+                    activeWindow: "window:3",
+                    windows: ["window:3"]
+                ),
+                session("session:c", label: "scratch", windows: []),
+            ].joined(separator: ","),
+            terminals: [
+                pane("block:aa", window: "window:1", session: "session:a", statuses: doneStatus),
+                pane("block:bb", window: "window:2", session: "session:a", statuses: "{}"),
+                pane("block:cc", window: "window:3", session: "session:b"),
+            ].joined(separator: ",")
+        ), stderr: "")
+
         #expect(result == .available([
             BackendTerminalSummary(
-                kind: .rex, address: "window:1", title: "editor", detail: "work · 2 panes"
+                kind: .rex,
+                address: "session:a",
+                title: "work",
+                detail: "2 windows",
+                rexWindowIDs: ["window:1", "window:2"],
+                rexStatusesByBlock: [
+                    "block:aa": [
+                        "kwt": RexProgramStatus(
+                            state: "done", app: "claude-code",
+                            updatedAt: "2026-06-15T12:00:00Z"
+                        ),
+                    ],
+                    "block:bb": [:],
+                ]
             ),
             BackendTerminalSummary(
-                kind: .rex, address: "window:2", title: "tail -f app.log",
-                detail: "logs · 1 pane"
+                kind: .rex,
+                address: "session:b",
+                title: "logs",
+                detail: "1 window",
+                rexWindowIDs: ["window:3"],
+                rexStatusesByBlock: nil
+            ),
+            BackendTerminalSummary(
+                kind: .rex,
+                address: "session:c",
+                title: "scratch",
+                detail: "0 windows",
+                rexWindowIDs: [],
+                rexStatusesByBlock: [:]
             ),
         ]))
     }
 
-    @Test("a window with Rex's default label is named for its focused pane")
-    func defaultLabel() {
-        let result = RexInventory.parse(status: 0, stdout: listing([
-            pane("block:aa", name: "zsh ~"),
-            pane("block:bb", name: "vim main.go", focused: true),
-        ].joined(separator: ",")), stderr: "")
-        #expect(result == .available([
-            BackendTerminalSummary(
-                kind: .rex, address: "window:1", title: "vim main.go", detail: "work · 2 panes"
-            ),
-        ]))
+    @Test("tab display names prefer explicit window labels and fall back to focused pane names")
+    func tabDisplayNames() {
+        #expect(RexInventory.tabDisplayName(
+            windowLabel: "editor", focusedPaneNames: ["vim main.go"]
+        ) == "editor")
+        #expect(RexInventory.tabDisplayName(
+            windowLabel: "Window 7fca5d29", focusedPaneNames: ["", "vim main.go"]
+        ) == "vim main.go")
+        #expect(RexInventory.tabDisplayName(
+            windowLabel: "Window 7fca5d29", focusedPaneNames: [nil, "   "]
+        ) == "Window 7fca5d29")
+        #expect(RexInventory.tabDisplayName(
+            windowLabel: nil, focusedPaneNames: []
+        ) == "Window")
     }
 
     @Test("a window ID listed under two sessions is rejected")
     func windowInTwoSessions() {
-        let result = RexInventory.parse(status: 0, stdout: listing([
-            pane("block:aa", session: "session:a"),
-            pane("block:bb", session: "session:b"),
-        ].joined(separator: ",")), stderr: "")
+        let result = RexInventory.parse(status: 0, stdout: listing(
+            sessions: [
+                session("session:a", windows: ["window:1"]),
+                session("session:b", windows: ["window:2"]),
+            ].joined(separator: ","),
+            terminals: [
+                pane("block:aa", window: "window:1", session: "session:a"),
+                pane("block:bb", window: "window:1", session: "session:b"),
+            ].joined(separator: ",")
+        ), stderr: "")
         #expect(result == .failure(.malformedJSON(.rex)))
+
+        let duplicateInSessions = RexInventory.parse(status: 0, stdout: listing(
+            sessions: [
+                session("session:a", windows: ["window:1"]),
+                session("session:b", windows: ["window:1"]),
+            ].joined(separator: ",")
+        ), stderr: "")
+        #expect(duplicateInSessions == .failure(.malformedJSON(.rex)))
     }
 
     @Test("a host without Rex, or with its server stopped, is silent", arguments: [
         "not_installed", "not_running",
     ])
     func absentRex(_ status: String) {
-        #expect(RexInventory.parse(status: 0, stdout: listing("", status: status), stderr: "")
+        #expect(RexInventory.parse(status: 0, stdout: listing(status: status), stderr: "")
             == .unavailable)
     }
 
@@ -89,16 +163,28 @@ struct RexInventoryTests {
         #expect(RexInventory.parse(status: 127, stdout: "", stderr: "") == .unavailable)
     }
 
-    @Test("block and window IDs that could act as options or repeat are rejected", arguments: [
-        #"{"window_id":"window:1","block_id":"--help"}"#,
-        #"{"window_id":"window:1","block_id":"block:a b"}"#,
-        #"{"window_id":"window:1","block_id":"block:aa"},{"window_id":"window:1","block_id":"block:aa"}"#,
-        #"{"window_id":"--help","block_id":"block:aa"}"#,
-        #"{"block_id":"block:aa"}"#,
-    ])
-    func invalidBlocks(_ terminals: String) {
-        #expect(RexInventory.parse(status: 0, stdout: listing(terminals), stderr: "")
-            == .failure(.malformedJSON(.rex)))
+    @Test(
+        "block, window, and session IDs that could act as options or repeat are rejected",
+        arguments: [
+            ("", #"{"session_id":"session:a","window_id":"window:1","block_id":"--help"}"#),
+            ("", #"{"session_id":"session:a","window_id":"window:1","block_id":"block:a b"}"#),
+            (
+                "",
+                #"{"session_id":"session:a","window_id":"window:1","block_id":"block:aa"},{"session_id":"session:a","window_id":"window:1","block_id":"block:aa"}"#
+            ),
+            ("", #"{"session_id":"session:a","window_id":"--help","block_id":"block:aa"}"#),
+            ("", #"{"session_id":"session:a","block_id":"block:aa"}"#),
+            (#"{"session_id":"--help","windows":[]}"#, ""),
+            (
+                #"{"session_id":"session:a","windows":[]},{"session_id":"session:a","windows":[]}"#,
+                ""
+            ),
+        ]
+    )
+    func invalidIDs(_ sessions: String, _ terminals: String) {
+        #expect(RexInventory.parse(
+            status: 0, stdout: listing(sessions: sessions, terminals: terminals), stderr: ""
+        ) == .failure(.malformedJSON(.rex)))
     }
 
     @Test("failures name kwt and keep its message")
@@ -126,8 +212,8 @@ struct RexInventoryTests {
         #expect(result.status == 127)
     }
 
-    @Test("a new window runs kwt rex new with each option quoted")
-    func newWindowCommand() throws {
+    @Test("lifecycle commands quote arguments and guard leading-dash labels with --")
+    func lifecycleCommands() throws {
         // A stand-in kwt prints each argument it gets on its own line.
         let recorder = FileManager.default.temporaryDirectory
             .appendingPathComponent("kwt-args-\(UUID().uuidString)")
@@ -157,14 +243,46 @@ struct RexInventoryTests {
         #expect(bare.stdout.components(separatedBy: "\n") == [
             "GHOSTHUB_REX_JSON", "[rex]", "[new]", "",
         ])
+
+        let renameSession = try runShell(RexInventory.renameSessionCommand(
+            kwtPrelude: prelude, sessionID: "session:01a1-aa", label: "--dash-name"
+        ))
+        #expect(renameSession.stdout.components(separatedBy: "\n") == [
+            "GHOSTHUB_REX_JSON", "[rex]", "[rename]", "[--json]", "[session:01a1-aa]",
+            "[--]", "[--dash-name]", "",
+        ])
+
+        let renameWindow = try runShell(RexInventory.renameWindowCommand(
+            kwtPrelude: prelude, windowID: "window:01a1-bb", sessionID: "session:01a1-aa",
+            label: "-v"
+        ))
+        #expect(renameWindow.stdout.components(separatedBy: "\n") == [
+            "GHOSTHUB_REX_JSON", "[rex]", "[rename]", "[--json]", "[--window]",
+            "[window:01a1-bb]", "[--session]", "[session:01a1-aa]", "[--]", "[-v]", "",
+        ])
+
+        let closeWindow = try runShell(RexInventory.closeWindowCommand(
+            kwtPrelude: prelude, windowID: "window:01a1-bb", sessionID: "session:01a1-aa"
+        ))
+        #expect(closeWindow.stdout.components(separatedBy: "\n") == [
+            "GHOSTHUB_REX_JSON", "[rex]", "[close]", "[--json]",
+            "[--session]", "[session:01a1-aa]", "[window:01a1-bb]", "",
+        ])
+
+        let killSession = try runShell(RexInventory.killSessionCommand(
+            kwtPrelude: prelude, sessionID: "session:01a1-aa"
+        ))
+        #expect(killSession.stdout.components(separatedBy: "\n") == [
+            "GHOSTHUB_REX_JSON", "[rex]", "[kill]", "[--json]", "[session:01a1-aa]", "",
+        ])
     }
 
-    @Test("kwt rex new reports the new window, or why Rex refused")
-    func newWindowResult() {
+    @Test("kwt rex new, rename, close, and kill results map exit codes and payloads")
+    func lifecycleResults() {
         let created = #"{"session_id":"session:01a1-aa","window_id":"window:01a1-bb"}"#
         #expect(RexInventory.parseNewWindow(
             status: 0, stdout: "motd\nGHOSTHUB_REX_JSON\n\(created)\n", stderr: ""
-        ) == .success("window:01a1-bb"))
+        ) == .success(.init(sessionID: "session:01a1-aa", windowID: "window:01a1-bb")))
         #expect(RexInventory.parseNewWindow(status: 127, stdout: "", stderr: "")
             == .failure(.unavailable(.rex)))
         #expect(RexInventory.parseNewWindow(
@@ -174,8 +292,40 @@ struct RexInventoryTests {
             .rex, status: 1, stderr: "Error: the Rex server is not running"
         )))
         #expect(RexInventory.parseNewWindow(
-            status: 0, stdout: #"GHOSTHUB_REX_JSON\#n{"window_id":"--help"}"#, stderr: ""
+            status: 0,
+            stdout: #"GHOSTHUB_REX_JSON\#n{"session_id":"session:a","window_id":"--help"}"#,
+            stderr: ""
         ) == .failure(.malformedJSON(.rex)))
+
+        #expect(RexInventory.parseRename(
+            status: 0,
+            stdout: "GHOSTHUB_REX_JSON\n{\"session_id\":\"session:a\",\"label\":\"backend\"}\n",
+            stderr: ""
+        ) == .success("backend"))
+        #expect(RexInventory.parseRename(status: 3, stdout: "", stderr: "not found")
+            == .failure(.notFound(.rex)))
+        #expect(RexInventory.parseRename(status: 127, stdout: "", stderr: "")
+            == .failure(.unavailable(.rex)))
+
+        if case .success = RexInventory.parseCloseWindow(status: 0, stderr: "") {
+            // Expected
+        } else {
+            Issue.record("expected close window success")
+        }
+        if case .failure(.notFound(.rex)) = RexInventory.parseCloseWindow(status: 3, stderr: "") {
+            // Expected
+        } else {
+            Issue.record("expected close window notFound")
+        }
+
+        #expect(RexInventory.parseKillSession(status: 0, stderr: "") == .killed)
+        #expect(RexInventory.parseKillSession(status: 3, stderr: "gone") == .alreadyGone)
+        #expect(RexInventory.parseKillSession(status: 4, stderr: "  dropped after dispatch \n")
+            == .uncertain("dropped after dispatch"))
+        #expect(RexInventory.parseKillSession(status: 127, stderr: "")
+            == .failed(.unavailable(.rex)))
+        #expect(RexInventory.parseKillSession(status: 255, stderr: "Connection closed")
+            == .failed(.commandFailed(.rex, status: 255, stderr: "Connection closed")))
     }
 
     private func runShell(_ command: String) throws -> (status: Int32, stdout: String) {
@@ -198,7 +348,7 @@ struct BackendTerminalAttachmentInfoTests {
     @Test("a local Rex terminal attaches through kwt from the account login shell")
     func localRex() throws {
         let command = try BackendTerminalAttachmentInfo(terminal: rexTerminal, host: .local)
-            .attachCommand(executablePath: "/bin/echo")
+            .attachCommand(executablePath: "/bin/echo", rexSessionID: "session:01a1-aa")
         let home = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
@@ -214,7 +364,7 @@ struct BackendTerminalAttachmentInfoTests {
         let output = String(
             decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self
         )
-        #expect(output == "rex attach block:01a1-aa\n")
+        #expect(output == "rex attach --session session:01a1-aa block:01a1-aa\n")
     }
 
     @Test("a remote terminal attaches over ssh with a terminal and records the remote exit")
@@ -254,10 +404,16 @@ struct BackendTerminalAttachmentInfoTests {
         #expect(output == "attach t7\n")
     }
 
-    @Test("a local Rex window is followed through kwt rex control from the login shell")
-    func localControl() throws {
+    @Test(
+        "a local Rex session or window is followed through kwt rex control from the login shell",
+        arguments: [
+            ("session:01a1-aa", "GHOSTHUB_REX_CONTROL\nrex control --session session:01a1-aa\n"),
+            ("window:01a1-aa", "GHOSTHUB_REX_CONTROL\nrex control window:01a1-aa\n"),
+        ]
+    )
+    func localControl(_ address: String, _ expectedOutput: String) throws {
         let command = try BackendTerminalAttachmentInfo(
-            terminal: BackendTerminalSummary(kind: .rex, address: "window:01a1-aa"),
+            terminal: BackendTerminalSummary(kind: .rex, address: address),
             host: .local
         ).controlCommand(executablePath: "/bin/echo")
         let home = FileManager.default.temporaryDirectory
@@ -275,14 +431,14 @@ struct BackendTerminalAttachmentInfoTests {
         let output = String(
             decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self
         )
-        #expect(output == "GHOSTHUB_REX_CONTROL\nrex control window:01a1-aa\n")
+        #expect(output == expectedOutput)
     }
 
-    @Test("a remote Rex window is followed over ssh without a terminal")
+    @Test("a remote Rex session is followed over ssh without a terminal")
     func remoteControl() throws {
         let host = CommandHost.ssh(SSHHostInfo(user: "me", hostname: "devbox", port: 2222))
         let command = try BackendTerminalAttachmentInfo(
-            terminal: BackendTerminalSummary(kind: .rex, address: "window:01a1-aa"),
+            terminal: BackendTerminalSummary(kind: .rex, address: "session:01a1-aa"),
             host: host
         ).controlCommand(
             executablePath: "/home/me/.ghosthub/helpers/kwt/abc/kwt",
@@ -294,13 +450,17 @@ struct BackendTerminalAttachmentInfoTests {
         #expect(command.contains("2222"))
         #expect(command.contains("ControlPath=/tmp/c"))
         #expect(command.contains("control"))
-        #expect(command.contains("window:01a1-aa"))
+        #expect(command.contains("--session"))
+        #expect(command.contains("session:01a1-aa"))
     }
 
-    @Test("an address that is not a Rex window never reaches kwt rex control", arguments: [
-        "--help", "block:01a1-aa", "window:a b",
-    ])
-    func invalidRexWindow(_ address: String) {
+    @Test(
+        "an address that is not a Rex session or window never reaches kwt rex control",
+        arguments: [
+            "--help", "block:01a1-aa", "window:a b", "session:a b",
+        ]
+    )
+    func invalidRexControlTarget(_ address: String) {
         #expect(throws: BackendTerminalCommandError.invalidAddress(.rex, address: address)) {
             try BackendTerminalAttachmentInfo(
                 terminal: BackendTerminalSummary(kind: .rex, address: address),

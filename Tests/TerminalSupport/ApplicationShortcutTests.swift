@@ -83,6 +83,8 @@ struct ApplicationShortcutTests {
             .toggleFloatingPane: nil,
             .minimizeFloatingWindow: nil,
             .newRexWindow: nil,
+            .nextRexWindow: nil,
+            .previousRexWindow: nil,
             .reloadConfiguration: "cmd+shift+,",
             .openApplicationLog: "cmd+opt+l",
         ]

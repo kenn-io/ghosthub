@@ -17,10 +17,11 @@ Ghosthub treats four workflows as first-class:
 
 - **tmux:** create or attach to any session on configured hosts and restore
   sessions kwt saved before a reboot.
-- **Herdr and Rex:** manage Herdr TUI sessions, plus live backend terminals—read-only
-  Herdr desktop (`herdr-core`) tabs/terminals on macOS, and interactive tiled or
-  floating Rex windows over pinned `kwt rex control`/`attach` on macOS and Rust
-  Linux.
+- **Herdr and Rex:** manage Herdr TUI sessions, read-only Herdr desktop
+  (`herdr-core`) tabs/terminals on macOS, and full Rex 1.0+ sessions (window
+  tabs, tiled/floating panes, rename/close/kill lifecycle, and OSC 7501 Program
+  Status agent badges) over pinned `kwt rex` on macOS alongside remote Rex
+  windows on Rust Linux.
 - **Zellij:** create, attach to, or kill active Zellij sessions (without
   resurrecting or managing exited sessions).
 - **Git worktrees and directories (optional):** create tmux-backed branch and

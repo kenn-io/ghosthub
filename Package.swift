@@ -353,6 +353,7 @@ targets.append(
             "GhosthubApp",
             "GhosthubBackendTerminal",
             "GhosthubHerdr",
+            "GhosthubPersistence",
             "GhosthubTerminal",
             "GhosthubTerminalSupport",
             "GhosthubTestSupport",

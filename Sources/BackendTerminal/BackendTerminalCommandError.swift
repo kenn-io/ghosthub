@@ -5,6 +5,7 @@ public enum BackendTerminalCommandError:
     Error, Equatable, LocalizedError, Sendable {
     case unavailable(BackendTerminalKind)
     case cancelled(BackendTerminalKind, host: String)
+    case notFound(BackendTerminalKind)
     case commandFailed(BackendTerminalKind, status: Int32, stderr: String)
     case missingMarker(BackendTerminalKind)
     case malformedJSON(BackendTerminalKind)
@@ -14,9 +15,9 @@ public enum BackendTerminalCommandError:
     public var kind: BackendTerminalKind {
         switch self {
         case let .unavailable(kind), let .cancelled(kind, _),
-             let .commandFailed(kind, _, _), let .missingMarker(kind),
-             let .malformedJSON(kind), let .unsupportedPlatform(kind),
-             let .invalidAddress(kind, _):
+             let .notFound(kind), let .commandFailed(kind, _, _),
+             let .missingMarker(kind), let .malformedJSON(kind),
+             let .unsupportedPlatform(kind), let .invalidAddress(kind, _):
             kind
         }
     }
@@ -28,6 +29,8 @@ public enum BackendTerminalCommandError:
             return "\(program) is unavailable on this host."
         case let .cancelled(_, host):
             return "Stopped checking \(program) terminals on \(host)."
+        case .notFound:
+            return "That \(kind.displayName) target no longer exists."
         case let .commandFailed(_, status, stderr):
             let detail = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
             return detail.isEmpty
@@ -58,7 +61,7 @@ public extension BackendTerminalKind {
     var displayName: String {
         switch self {
         case .herdrCore: "Herdr terminals"
-        case .rex: "Rex terminals"
+        case .rex: "Rex sessions"
         }
     }
 }

@@ -62,11 +62,12 @@ shortcut to Command-number overrides the native tab fallback.
 | Hide the Find bar | ++shift+cmd+f++ |
 
 **New tmux Session**, **New Herdr TUI Session**, **New Zellij Session**,
-**New Rex Window**, and **Close Pane…** are in menus and the Command Palette
-and start unbound. The Rex commands **New Floating Pane**, **Float or Tile
-Pane**, and **Minimize Floating Window** are also in the Command Palette and
-start unbound. Rex focus and zoom shortcuts apply only while viewing a Rex
-window; otherwise those keys pass through to the terminal.
+**New Rex Window**, **Next Rex Window**, **Previous Rex Window**, and **Close
+Pane…** are in menus and the Command Palette and start unbound. The Rex commands
+**New Floating Pane**, **Float or Tile Pane**, and **Minimize Floating Window**
+are also in the Command Palette and start unbound. Rex focus, zoom, and window
+shortcuts apply only while viewing a Rex session; otherwise those keys pass
+through to the terminal.
 
 Herdr desktop tabs do not support Ghosthub's split shortcuts. See
 [Herdr desktop splits](sessions.md#herdr-desktop-splits) for how their panes
@@ -77,8 +78,8 @@ Standard macOS shortcuts are fixed and cannot be rebound in Ghosthub: Settings
 Close Window (++shift+cmd+w++), Quit (++cmd+q++), and standard Edit commands.
 The Keyboard settings pane lists both fixed and fallback shortcuts for reference.
 
-Closing a view, a window, or Ghosthub only detaches from tmux, Herdr, or Zellij;
-it never ends your session.
+Closing a view, a window, or Ghosthub only detaches from tmux, Herdr, Rex, or
+Zellij; it never ends your session.
 
 ## Edit a shortcut
 

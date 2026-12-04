@@ -17,6 +17,7 @@ private struct NativeBackendTerminalAttachment {
     var id: UUID
     var host: CommandHost
     var executablePath: String
+    var rexSessionID: String?
     var sshConnectionSnapshot: SSHConnectionArgumentsSnapshot
     var sshConnection: KwtSSHConnection?
     var remoteExitStatusURL: URL?
@@ -40,6 +41,7 @@ final class NativeBackendTerminalCoordinator {
         WorkspaceBackendTerminalSelection: BorrowedBackendTerminalHandle
     ] = [:]
     private var targetHostsByHandle: [UUID: CommandHost] = [:]
+    private var targetRexSessionIDsByHandle: [UUID: String] = [:]
     private var attachments: [UUID: NativeBackendTerminalAttachment] = [:]
     private var attachmentClosures: [UUID: BorrowedSessionAttachmentClosure] = [:]
     private var launchedHandles: Set<UUID> = []
@@ -83,10 +85,12 @@ final class NativeBackendTerminalCoordinator {
     func attach(
         _ selection: WorkspaceBackendTerminalSelection,
         host: CommandHost,
-        validated: SSHConnectionArgumentsSnapshot? = nil
+        validated: SSHConnectionArgumentsSnapshot? = nil,
+        rexSessionID: String? = nil
     ) -> BorrowedBackendTerminalHandle {
         if let existing = handlesBySelection[selection],
-           targetHostsByHandle[existing.id] != host {
+           targetHostsByHandle[existing.id] != host
+           || targetRexSessionIDsByHandle[existing.id] != rexSessionID {
             removeHandle(existing)
         }
         let handle = handlesBySelection[selection]
@@ -97,6 +101,7 @@ final class NativeBackendTerminalCoordinator {
             )
         handlesBySelection[selection] = handle
         targetHostsByHandle[handle.id] = host
+        targetRexSessionIDsByHandle[handle.id] = rexSessionID
         attachmentClosures.removeValue(forKey: handle.id)
         guard !isShuttingDown,
               attachments[handle.id] == nil,
@@ -144,6 +149,7 @@ final class NativeBackendTerminalCoordinator {
                 self?.finishAttach(
                     handle: handle,
                     host: host,
+                    rexSessionID: rexSessionID,
                     connection: connection,
                     sshConnection: sshConnection,
                     resolution: resolution
@@ -158,6 +164,7 @@ final class NativeBackendTerminalCoordinator {
     private func finishAttach(
         handle: BorrowedBackendTerminalHandle,
         host: CommandHost,
+        rexSessionID: String?,
         connection: SSHConnectionArgumentsSnapshot,
         sshConnection: KwtSSHConnection?,
         resolution: Result<String, BackendTerminalCommandError>
@@ -165,6 +172,7 @@ final class NativeBackendTerminalCoordinator {
         provisioningTasks.removeValue(forKey: handle.id)
         guard handlesBySelection[handle.selection] == handle,
               targetHostsByHandle[handle.id] == host,
+              targetRexSessionIDsByHandle[handle.id] == rexSessionID,
               attachments[handle.id] == nil
         else {
             Task { try? await sshConnection?.release() }
@@ -176,6 +184,7 @@ final class NativeBackendTerminalCoordinator {
                 id: UUID(),
                 host: host,
                 executablePath: path,
+                rexSessionID: rexSessionID,
                 sshConnectionSnapshot: connection,
                 sshConnection: sshConnection,
                 remoteExitStatusURL: host.isRemote
@@ -244,6 +253,7 @@ final class NativeBackendTerminalCoordinator {
         handlesBySelection.removeValue(forKey: handle.selection)
         provisioningTasks.removeValue(forKey: handle.id)?.cancel()
         targetHostsByHandle.removeValue(forKey: handle.id)
+        targetRexSessionIDsByHandle.removeValue(forKey: handle.id)
         let attachment = attachments.removeValue(forKey: handle.id)
         remoteExitStatusStore.remove(attachment?.remoteExitStatusURL)
         Task { try? await attachment?.sshConnection?.release() }
@@ -332,7 +342,8 @@ final class NativeBackendTerminalCoordinator {
             ).attachCommand(
                 executablePath: attachment.executablePath,
                 sshConnectionArguments: attachment.sshConnectionSnapshot.arguments,
-                remoteExitStatusPath: attachment.remoteExitStatusURL?.path
+                remoteExitStatusPath: attachment.remoteExitStatusURL?.path,
+                rexSessionID: attachment.rexSessionID
             )
         } catch {
             failSurfaceLaunch(handle, reason: error.localizedDescription)
@@ -474,6 +485,7 @@ final class NativeBackendTerminalCoordinator {
         provisioningTasks.removeAll()
         handlesBySelection.removeAll()
         targetHostsByHandle.removeAll()
+        targetRexSessionIDsByHandle.removeAll()
         for attachment in attachments.values {
             remoteExitStatusStore.remove(attachment.remoteExitStatusURL)
         }

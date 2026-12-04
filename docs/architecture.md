@@ -31,11 +31,10 @@ like iTerm2, Ghostty, or Kitty).
   session name. The sidebar groups independently registered projects beneath
   it and browses child folders; the directory owns no Git state.
 - **Session:** an ordinary tmux session, running or stopped Herdr TUI session,
-  backend terminal (live Herdr Core terminal/tab or Rex window), or active
-  Zellij session. Herdr Core support is macOS-only today. The Rust Linux client
-  also opens remote Rex windows over SSH, drawing Rex's tiled layout with one
-  libghostty terminal (`kwt rex attach`) per pane and one `kwt rex control`
-  channel for layout updates and pane actions.
+  Rex session (with window tabs and tiled/floating panes on macOS, or remote
+  windows over SSH on Rust Linux), live Herdr Core terminal/tab (macOS-only
+  today), or active Zellij session. Both macOS and Rust Linux connect to Rex
+  through pinned `kwt rex control` and `kwt rex attach`.
 
 ### Sidebar and discovery
 
@@ -43,7 +42,7 @@ Hosts are the only top-level grouping in the sidebar. Under each host:
 
 - **One unified session list** shows standalone tmux sessions, running or
   stopped Herdr TUI sessions, live Herdr Core terminals and desktop tabs, Rex
-  windows, and active Zellij sessions, including sessions started outside
+  sessions, and active Zellij sessions, including sessions started outside
   Ghosthub or kwt.
 - **Backend labels** (chip, colored text, or dot) distinguish backends. The
   sidebar options menu and **Settings → Sidebar** share label style, sort order,
@@ -62,9 +61,10 @@ Hosts are the only top-level grouping in the sidebar. Under each host:
   (sampled every 5 seconds while working, every 20 seconds while quiet).
   Detached ordinary worktree sessions use the count from current discovery;
   other live views fall back to their running or agent icon. Cached sessions
-  never show as live while a host is unreachable. Tmux sessions running coding
-  agents show approval, input, unviewed-done, or working badges from kwt
-  agent-hook state; see [Agent attention](terminal-sessions.md#agent-attention).
+  never show as live while a host is unreachable. Tmux and Rex sessions running
+  coding agents show approval, input, unviewed-done, or working badges from kwt
+  agent-hook state and Rex OSC 7501 Program Status records; see
+  [Agent attention](terminal-sessions.md#agent-attention).
 - **Saved session restore:** each host lists tmux sessions kwt saved before a
   reboot or server stop as dimmed rows that rebuild windows/panes and resume
   Claude Code, Codex, and `agy` conversations; see

@@ -230,6 +230,8 @@ struct WorkspaceSidebarView: View {
     let onRequestKillTmuxSession: (WorkspaceTmuxSessionSelection) -> Void
     let onRequestRenameTmuxSession: (WorkspaceTmuxSessionSelection) -> Void
     let onRequestKillZellijSession: (WorkspaceZellijSessionSelection) -> Void
+    let onRequestRenameRexSession: (WorkspaceBackendTerminalSelection) -> Void
+    let onRequestKillRexSession: (WorkspaceBackendTerminalSelection) -> Void
     let onRequestRemoveWorktree: (WorktreeSummary) -> Void
     let isWorktreeChangesPollingEligible: Bool
     let currentSnapshot: @MainActor () -> WorkspaceSnapshot
@@ -350,6 +352,12 @@ struct WorkspaceSidebarView: View {
         onRequestKillZellijSession: @escaping (
             WorkspaceZellijSessionSelection
         ) -> Void = { _ in },
+        onRequestRenameRexSession: @escaping (
+            WorkspaceBackendTerminalSelection
+        ) -> Void = { _ in },
+        onRequestKillRexSession: @escaping (
+            WorkspaceBackendTerminalSelection
+        ) -> Void = { _ in },
         onRequestRemoveWorktree: @escaping (
             WorktreeSummary
         ) -> Void = { _ in },
@@ -439,6 +447,8 @@ struct WorkspaceSidebarView: View {
         self.onRequestKillTmuxSession = onRequestKillTmuxSession
         self.onRequestRenameTmuxSession = onRequestRenameTmuxSession
         self.onRequestKillZellijSession = onRequestKillZellijSession
+        self.onRequestRenameRexSession = onRequestRenameRexSession
+        self.onRequestKillRexSession = onRequestKillRexSession
         self.onRequestRemoveWorktree = onRequestRemoveWorktree
         self.isWorktreeChangesPollingEligible =
             isWorktreeChangesPollingEligible
@@ -1190,12 +1200,29 @@ struct WorkspaceSidebarView: View {
         let isTmuxSessionWorking = tmuxSession.map {
             workingTmuxSessionIDs.contains($0.id)
         } ?? false
-        let agentAttention = tmuxSession.flatMap {
+        let rexSelection: WorkspaceBackendTerminalSelection? = {
+            guard case let .backendTerminal(hostID, .rex, address) = row.target else {
+                return nil
+            }
+            return WorkspaceBackendTerminalSelection(
+                hostID: hostID,
+                kind: .rex,
+                address: address
+            )
+        }()
+        let agentAttention: AgentAttention? = if let tmuxSession {
             agentAttentionByEndpoint[AgentAttentionStore.endpointKey(
-                hostID: $0.hostID,
-                name: $0.name,
-                socketName: $0.socketName
+                hostID: tmuxSession.hostID,
+                name: tmuxSession.name,
+                socketName: tmuxSession.socketName
             )]
+        } else if let rexSelection {
+            agentAttentionByEndpoint[AgentAttentionStore.rexEndpointKey(
+                hostID: rexSelection.hostID,
+                sessionID: rexSelection.address
+            )]
+        } else {
+            nil
         }
         let sessionActionGroups = sessionActionGroups(
             renamableTmuxSession: row.sessionBackend == nil
@@ -1204,6 +1231,7 @@ struct WorkspaceSidebarView: View {
             savedTmuxSession: row.savedTmuxSessionIsRestoring
                 ? nil : row.savedTmuxSession,
             zellijSelection: zellijSelection,
+            rexSelection: rexSelection,
             herdrActions: herdrActions
         )
         let hasSessionActions = showsSessionMenu && !sessionActionGroups.isEmpty
@@ -1437,6 +1465,14 @@ struct WorkspaceSidebarView: View {
                     onRequestKillZellijSession(zellijSelection)
                 }
             }
+            if let rexSelection {
+                Button("Rename Session…") {
+                    onRequestRenameRexSession(rexSelection)
+                }
+                Button("Kill Session…", role: .destructive) {
+                    onRequestKillRexSession(rexSelection)
+                }
+            }
             ForEach(herdrActions, id: \.self) { action in
                 herdrContextMenuButton(action)
             }
@@ -1455,6 +1491,14 @@ struct WorkspaceSidebarView: View {
             if let zellijSelection {
                 Button("Kill Session") {
                     onRequestKillZellijSession(zellijSelection)
+                }
+            }
+            if let rexSelection {
+                Button("Rename Session") {
+                    onRequestRenameRexSession(rexSelection)
+                }
+                Button("Kill Session") {
+                    onRequestKillRexSession(rexSelection)
                 }
             }
             ForEach(herdrActions, id: \.self) { action in
@@ -1486,6 +1530,14 @@ struct WorkspaceSidebarView: View {
             Button("Kill Session…", role: .destructive) {
                 onRequestKillZellijSession(selection)
             }
+        case let .renameRexSession(selection):
+            Button("Rename Session…") {
+                onRequestRenameRexSession(selection)
+            }
+        case let .killRexSession(selection):
+            Button("Kill Session…", role: .destructive) {
+                onRequestKillRexSession(selection)
+            }
         }
     }
 
@@ -1510,6 +1562,14 @@ struct WorkspaceSidebarView: View {
         case let .killZellijSession(selection):
             NativePopupMenuAction("Kill Session…", role: .destructive) {
                 onRequestKillZellijSession(selection)
+            }
+        case let .renameRexSession(selection):
+            NativePopupMenuAction("Rename Session…") {
+                onRequestRenameRexSession(selection)
+            }
+        case let .killRexSession(selection):
+            NativePopupMenuAction("Kill Session…", role: .destructive) {
+                onRequestKillRexSession(selection)
             }
         }
     }
@@ -1536,6 +1596,14 @@ struct WorkspaceSidebarView: View {
         case let .killZellijSession(selection):
             Button("Kill Session") {
                 onRequestKillZellijSession(selection)
+            }
+        case let .renameRexSession(selection):
+            Button("Rename Session") {
+                onRequestRenameRexSession(selection)
+            }
+        case let .killRexSession(selection):
+            Button("Kill Session") {
+                onRequestKillRexSession(selection)
             }
         }
     }
@@ -1643,6 +1711,7 @@ struct WorkspaceSidebarView: View {
         runningTmuxSession: WorkspaceTmuxSessionSelection?,
         savedTmuxSession: WorkspaceSavedTmuxSessionSelection?,
         zellijSelection: WorkspaceZellijSessionSelection?,
+        rexSelection: WorkspaceBackendTerminalSelection?,
         herdrActions: [WorkspaceSidebarRowAction]
     ) -> [[NativePopupMenuAction]] {
         var groups: [[NativePopupMenuAction]] = []
@@ -1682,6 +1751,17 @@ struct WorkspaceSidebarView: View {
                 role: .destructive
             ) {
                 onRequestKillZellijSession(zellijSelection)
+            }])
+        }
+        if let rexSelection {
+            groups.append([NativePopupMenuAction("Rename Session…") {
+                onRequestRenameRexSession(rexSelection)
+            }])
+            groups.append([NativePopupMenuAction(
+                "Kill Session…",
+                role: .destructive
+            ) {
+                onRequestKillRexSession(rexSelection)
             }])
         }
         let herdrItems = herdrActions.compactMap(herdrPopupMenuAction)
@@ -2548,7 +2628,29 @@ struct WorkspaceSidebarView: View {
             }
             return ids
         })
+        var legacyRexMap: [String: String] = [:]
+        for host in snapshot.hosts {
+            for terminal in host.backendTerminals where terminal.kind == .rex {
+                let targetID = WorkspaceSidebarModel.backendTerminalOrderID(
+                    hostID: host.id,
+                    kind: .rex,
+                    address: terminal.address
+                )
+                for windowID in terminal.rexWindowIDs {
+                    let oldID = WorkspaceSidebarModel.backendTerminalOrderID(
+                        hostID: host.id,
+                        kind: .rex,
+                        address: windowID
+                    )
+                    legacyRexMap[oldID] = targetID
+                }
+            }
+        }
+        var sessionOrderChanged = sessionOrder.remap(legacyRexMap)
         if sessionOrder.prune(keeping: sessionIDs) {
+            sessionOrderChanged = true
+        }
+        if sessionOrderChanged {
             sessionOrderRawValue = sessionOrder.rawValue
         }
     }

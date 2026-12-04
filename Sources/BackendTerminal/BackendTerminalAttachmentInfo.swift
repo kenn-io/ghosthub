@@ -4,8 +4,8 @@ import GhosthubWorkspace
 
 /// Builds the ordinary client command that shows one backend terminal in a
 /// libghostty surface: `herdr-core attach ADDRESS` or
-/// `kwt rex attach BLOCK_ID`. Closing the surface detaches; the backend
-/// keeps the terminal running.
+/// `kwt rex attach [--session SESSION_ID] BLOCK_ID`. Closing the surface
+/// detaches; the backend keeps the terminal running.
 public struct BackendTerminalAttachmentInfo: Equatable, Sendable {
     public let terminal: BackendTerminalSummary
     public let host: CommandHost
@@ -16,13 +16,18 @@ public struct BackendTerminalAttachmentInfo: Equatable, Sendable {
     }
 
     /// `executablePath` is the resolved `herdr-core` for Herdr Core, or the
-    /// host's pinned kwt for Rex.
+    /// host's pinned kwt for Rex. Pass `rexSessionID` when attaching a Rex
+    /// block whose owning session is already known so kwt skips scanning.
     public func attachCommand(
         executablePath: String,
         sshConnectionArguments: [String] = [],
-        remoteExitStatusPath: String? = nil
+        remoteExitStatusPath: String? = nil,
+        rexSessionID: String? = nil
     ) throws -> String {
-        let attach = try localAttachCommand(executablePath: executablePath)
+        let attach = try localAttachCommand(
+            executablePath: executablePath,
+            rexSessionID: rexSessionID
+        )
         switch host {
         case .local:
             switch terminal.kind {
@@ -56,10 +61,11 @@ public struct BackendTerminalAttachmentInfo: Equatable, Sendable {
         }
     }
 
-    /// Runs the window's layout channel on the host, for `/bin/sh -c`:
-    /// `kwt rex control WINDOW_ID` for a Rex window, or `herdr-core
-    /// connect` for a Herdr desktop tab. Its standard input and output
-    /// carry JSON lines, so SSH gets no terminal. Its output starts with
+    /// Runs the session or window's layout channel on the host, for `/bin/sh -c`:
+    /// `kwt rex control --session SESSION_ID` for a Rex session,
+    /// `kwt rex control WINDOW_ID` for a single Rex window, or `herdr-core
+    /// connect` for a Herdr desktop tab. Its standard input and output carry
+    /// JSON lines, so SSH gets no terminal. Its output starts with
     /// `RexInventory.controlMarker` or `HerdrCoreInventory.eventsMarker`,
     /// after anything login files print.
     public func controlCommand(
@@ -68,6 +74,10 @@ public struct BackendTerminalAttachmentInfo: Equatable, Sendable {
     ) throws -> String {
         let script: String
         switch terminal.kind {
+        case .rex where RexInventory.isSessionID(terminal.address):
+            script = "printf '%s\\n' '\(RexInventory.controlMarker)'; exec "
+                + [executablePath, "rex", "control", "--session", terminal.address]
+                .map(shellQuotedCommandArgument).joined(separator: " ")
         case .rex where RexInventory.isWindowID(terminal.address):
             script = "printf '%s\\n' '\(RexInventory.controlMarker)'; exec "
                 + [executablePath, "rex", "control", terminal.address]
@@ -99,7 +109,10 @@ public struct BackendTerminalAttachmentInfo: Equatable, Sendable {
         }
     }
 
-    private func localAttachCommand(executablePath: String) throws -> String {
+    private func localAttachCommand(
+        executablePath: String,
+        rexSessionID: String?
+    ) throws -> String {
         let arguments: [String]
         let prefix: String
         switch terminal.kind {
@@ -112,7 +125,20 @@ public struct BackendTerminalAttachmentInfo: Equatable, Sendable {
                     .rex, address: terminal.address
                 )
             }
-            arguments = [executablePath, "rex", "attach", terminal.address]
+            if let rexSessionID {
+                guard RexInventory.isSessionID(rexSessionID) else {
+                    throw BackendTerminalCommandError.invalidAddress(
+                        .rex, address: rexSessionID
+                    )
+                }
+                arguments = [
+                    executablePath, "rex", "attach",
+                    "--session", rexSessionID,
+                    terminal.address,
+                ]
+            } else {
+                arguments = [executablePath, "rex", "attach", terminal.address]
+            }
             prefix = ""
         }
         let invocation = arguments.map(shellQuotedCommandArgument)

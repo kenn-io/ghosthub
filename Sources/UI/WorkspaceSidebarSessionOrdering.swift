@@ -53,13 +53,22 @@ enum WorkspaceSidebarSessionOrdering {
         _ row: WorkspaceSidebarRow,
         _ attentionByEndpoint: [String: AgentAttention]
     ) -> Int {
-        guard case let .tmuxSession(hostID, name, socketName) = row.target,
-              let attention = attentionByEndpoint[AgentAttentionStore.endpointKey(
-                  hostID: hostID,
-                  name: name,
-                  socketName: socketName
-              )]
-        else { return 3 }
+        let attention: AgentAttention? = switch row.target {
+        case let .tmuxSession(hostID, name, socketName):
+            attentionByEndpoint[AgentAttentionStore.endpointKey(
+                hostID: hostID,
+                name: name,
+                socketName: socketName
+            )]
+        case let .backendTerminal(hostID, .rex, address):
+            attentionByEndpoint[AgentAttentionStore.rexEndpointKey(
+                hostID: hostID,
+                sessionID: address
+            )]
+        default:
+            nil
+        }
+        guard let attention else { return 3 }
         switch attention {
         case .approval, .input: return 0
         case .working: return 1

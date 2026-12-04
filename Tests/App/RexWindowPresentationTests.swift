@@ -53,9 +53,15 @@ final class FakeRexControlChannel: RexControlChannelling {
     ) throws {
         let line = """
         {"type":"view","terminals":\(terminals),"view":{"revision":\(revision ?? self.revision),"session_id":"session:s","label":"work",
+         "active_window_id":"\(window)",
          "windows":[{"window_id":"\(window)","label":"\(windowLabel)","focused_block_id":"\(focused)",
          "layers":[{"kind":"tiled","layout":\(layout),"blocks":\(blocks)}\(floating)]}]}}
         """
+        try deliverRaw(line)
+    }
+
+    /// Delivers a raw control view JSON line.
+    func deliverRaw(_ line: String) throws {
         guard case let .view(view) = try RexControlMessage.decode(line: Data(line.utf8)) else {
             Issue.record("not a view")
             return
@@ -90,6 +96,7 @@ struct RexWindowPresentationTests {
     }
 
     private func presentation(
+        selection: WorkspaceBackendTerminalSelection? = nil,
         waitForReconnect: @escaping @MainActor (Int) async throws -> Void = { _ in
             try await Task.sleep(for: .milliseconds(10))
         }
@@ -99,8 +106,8 @@ struct RexWindowPresentationTests {
             executableProvider: { _, _, _ in .success("/kwt") }
         )
         let presentation = RexWindowPresentation(
-            selection: WorkspaceBackendTerminalSelection(
-                hostID: hostID, kind: .rex, address: "window:1"
+            selection: selection ?? WorkspaceBackendTerminalSelection(
+                hostID: hostID, kind: .rex, address: "session:s"
             ),
             host: .local,
             validated: SSHConnectionArgumentsSnapshot(arguments: []),
@@ -415,22 +422,174 @@ struct RexWindowPresentationTests {
         #expect(channel.requests.count == 1)
     }
 
-    @Test("the window closing, or its session ending, closes the view", arguments: [true, false])
-    func windowGone(sessionEnded: Bool) async throws {
+    @Test("a Rex session ending closes its view; a Herdr tab vanishing closes its view")
+    func sessionOrHerdrTabGone() async throws {
+        let rex = presentation()
+        var rexClosed = 0
+        rex.onWindowClosed = { rexClosed += 1 }
+        try channel.deliver(layout: Self.two, focused: "block:a")
+        await waitUntil { store.requestedKeys.count == 2 }
+        channel.onExit?(.ended)
+        #expect(rexClosed == 1)
+        #expect(channel.isStopped)
+        #expect(rex.paneHandles.isEmpty)
+        #expect(store.removedKeys.count == 2)
+
+        let herdrChannel = FakeRexControlChannel()
+        let herdrStore = RecordingNativeSessionSurfaceStore(viewPerSurface: true)
+        let herdr = RexWindowPresentation(
+            selection: WorkspaceBackendTerminalSelection(
+                hostID: hostID, kind: .herdrCore, address: "tab:tb1"
+            ),
+            host: .local,
+            validated: SSHConnectionArgumentsSnapshot(arguments: []),
+            channel: herdrChannel,
+            coordinator: NativeBackendTerminalCoordinator(
+                terminalCoordinator: herdrStore,
+                executableProvider: { _, _, _ in .success("/herdr-core") }
+            )
+        )
+        var herdrClosed = 0
+        herdr.onWindowClosed = { herdrClosed += 1 }
+        try herdrChannel.deliver(layout: Self.one, focused: "block:a", window: "tab:tb1")
+        await waitUntil { herdrStore.requestedKeys.count == 1 }
+        try herdrChannel.deliver(layout: Self.one, focused: "block:a", window: "tab:other")
+        #expect(herdrClosed == 1)
+        #expect(herdrChannel.isStopped)
+        #expect(herdr.paneHandles.isEmpty)
+        #expect(herdrStore.removedKeys.count == 1)
+    }
+
+    @Test(
+        "multi-window Rex sessions render tabs, switch active window panes, and scope floating panes"
+    )
+    func multiWindowTabsAndSwitching() async throws {
+        let presentation = presentation()
+        let twoWindows = #"""
+        {"type":"view","terminals":{"block:a":{"name":"vim main.swift","cwd":"/tmp/a"},"block:c":{"name":"htop","cwd":"/tmp/c"}},
+         "view":{"revision":1,"session_id":"session:s","label":"work","active_window_id":"window:1","windows":[
+           {"window_id":"window:1","label":"Window 7fca5d29","focused_block_id":"block:a",
+            "layers":[{"kind":"tiled","layout":{"block_id":"block:a"},"blocks":[{"block_id":"block:a","label":"shell"}]}]},
+           {"window_id":"window:2","label":"monitor","focused_block_id":"block:c",
+            "layers":[{"kind":"tiled","layout":{"block_id":"block:c"},"blocks":[{"block_id":"block:c","label":"shell"}]}]}
+         ]}}
+        """#
+        try channel.deliverRaw(twoWindows)
+        await waitUntil { store.requestedKeys.count == 1 }
+        #expect(presentation.activeWindowID == "window:1")
+        #expect(presentation.windows == [
+            .init(
+                id: "window:1",
+                title: "vim main.swift",
+                rawLabel: "Window 7fca5d29",
+                isActive: true
+            ),
+            .init(id: "window:2", title: "monitor", rawLabel: "monitor", isActive: false),
+        ])
+        #expect(store.requestedConfigurations.last?.command?.contains("--session") == true)
+        #expect(store.requestedConfigurations.last?.command?.contains("session:s") == true)
+        #expect(presentation.row?.detail == "2 windows")
+
+        presentation.focusWindow("window:2")
+        #expect(await lastRequest(1)?.method == "session.focus_window")
+        #expect(channel.requests.last?.params == ["window_id": "window:2"] as NSDictionary)
+
+        presentation.focusNextWindow()
+        #expect(await lastRequest(2)?.method == "session.focus_next_window")
+        #expect(channel.requests.last?.params == ["wrap": true] as NSDictionary)
+
+        presentation.focusPreviousWindow()
+        #expect(await lastRequest(3)?.method == "session.focus_previous_window")
+        #expect(channel.requests.last?.params == ["wrap": true] as NSDictionary)
+
+        // Switching active window detaches window:1 panes and attaches window:2 panes.
+        let switched = twoWindows.replacingOccurrences(
+            of: #""active_window_id":"window:1""#,
+            with: #""active_window_id":"window:2""#
+        )
+        try channel.deliverRaw(switched)
+        await waitUntil { store.requestedKeys.count == 2 }
+        #expect(presentation.activeWindowID == "window:2")
+        #expect(presentation.paneHandles.keys.sorted() == ["block:c"])
+        #expect(store.removedKeys.count == 1)
+
+        // New floating pane targets the active window (window:2), not window:1.
+        presentation.newFloatingPane()
+        let floatingReq = try #require(await lastRequest(4))
+        #expect(floatingReq.method == "session.new_layer")
+        #expect(floatingReq.params["window_id"] as? String == "window:2")
+
+        // Window and session mutations send the expected RPCs.
+        try await presentation.renameWindow("window:2", to: "logs")
+        #expect(channel.requests.last?.method == "session.set_window_label")
+        #expect(channel.requests.last?.params == [
+            "window_id": "window:2",
+            "label": "logs",
+        ] as NSDictionary)
+
+        try await presentation.renameSession(to: "backend")
+        #expect(channel.requests.last?.method == "session.set_label")
+        #expect(channel.requests.last?.params == ["label": "backend"] as NSDictionary)
+
+        presentation.closeWindow("window:2")
+        let closeReq = try #require(await lastRequest(7))
+        #expect(closeReq.method == "session.close_window")
+        #expect(closeReq.params == ["window_id": "window:2"] as NSDictionary)
+    }
+
+    @Test("a windowless Rex session stays open in its empty state and supports New Rex Window")
+    func windowlessSessionStaysOpen() async throws {
         let presentation = presentation()
         var closed = 0
         presentation.onWindowClosed = { closed += 1 }
-        try channel.deliver(layout: Self.two, focused: "block:a")
-        await waitUntil { store.requestedKeys.count == 2 }
-        if sessionEnded {
-            channel.onExit?(.ended)
-        } else {
-            try channel.deliver(layout: Self.one, focused: "block:a", window: "window:2")
-        }
-        #expect(closed == 1)
-        #expect(channel.isStopped)
+        try channel.deliver(layout: Self.one, focused: "block:a")
+        await waitUntil { store.requestedKeys.count == 1 }
+
+        let emptyLine = #"""
+        {"type":"view","terminals":{},"view":{"revision":2,"session_id":"session:s","label":"work","windows":[]}}
+        """#
+        try channel.deliverRaw(emptyLine)
+
+        #expect(closed == 0)
+        #expect(!presentation.isStopped)
+        #expect(presentation.hasReceivedView)
+        #expect(presentation.tree == nil)
+        #expect(!presentation.isLayoutEditable)
         #expect(presentation.paneHandles.isEmpty)
-        #expect(store.removedKeys.count == 2)
+        #expect(presentation.windows.isEmpty)
+        #expect(presentation.row?.detail == "0 windows")
+        #expect(presentation.newWindowRequest == RexWindowRequest(sessionID: "session:s", cwd: nil))
+
+        presentation.newWindow()
+        let req = try #require(await lastRequest(1))
+        #expect(req.method == "session.new_window")
+        #expect(req.params == [
+            "focus": true,
+            "layout": ["block": ["flavor": "com.superlogical.terminal.shell"]],
+        ] as NSDictionary)
+    }
+
+    @Test("an external window switch suppresses a queued focus_block for the previous window")
+    func staleFocusSuppressedAcrossWindowSwitch() async throws {
+        let presentation = presentation()
+        try channel.deliver(layout: Self.two, focused: "block:a", window: "window:1", revision: 1)
+        await waitUntil { store.requestedKeys.count == 2 }
+
+        // Queue focus for block:b in window:1, then deliver an external switch
+        // to window:2 before the queued send task executes on MainActor.
+        presentation.paneFocused("block:b")
+        let switchedLine = #"""
+        {"type":"view","terminals":{},"view":{"revision":2,"session_id":"session:s","label":"work",
+         "active_window_id":"window:2",
+         "windows":[{"window_id":"window:2","label":"other","focused_block_id":"block:c",
+         "layers":[{"kind":"tiled","layout":{"block_id":"block:c"},"blocks":[]}]}]}}
+        """#
+        try channel.deliverRaw(switchedLine)
+
+        try await sendsSettle()
+        #expect(channel.requests.isEmpty)
+        #expect(presentation.activeWindowID == "window:2")
+        #expect(presentation.focusedPaneID == "block:c")
     }
 
     @Test("losing kwt rex control reports its message")

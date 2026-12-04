@@ -325,6 +325,8 @@ enum WorkspaceSidebarRowAction: Hashable {
     case restartHerdrSession(WorkspaceHerdrSessionSelection)
     case deleteHerdrSession(WorkspaceHerdrSessionSelection)
     case killZellijSession(WorkspaceZellijSessionSelection)
+    case renameRexSession(WorkspaceBackendTerminalSelection)
+    case killRexSession(WorkspaceBackendTerminalSelection)
 }
 
 enum WorkspaceSidebarRowActionModel {
@@ -365,6 +367,20 @@ enum WorkspaceSidebarRowActionModel {
                 where: { $0.name == name }
             ) == true else { return [] }
             return [.killZellijSession(selection)]
+        }
+        if case let .backendTerminal(hostID, .rex, address) = row.target {
+            let selection = WorkspaceBackendTerminalSelection(
+                hostID: hostID,
+                kind: .rex,
+                address: address
+            )
+            guard snapshot.host(id: hostID)?.backendTerminals.contains(
+                where: { $0.matches(selection) }
+            ) == true else { return [] }
+            return [
+                .renameRexSession(selection),
+                .killRexSession(selection),
+            ]
         }
         guard case let .tmuxSession(hostID, name, socketName) = row.target else {
             return []

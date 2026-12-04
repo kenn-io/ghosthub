@@ -139,6 +139,25 @@ struct WorkspaceSidebarOrder: Equatable {
         }
     }
 
+    /// Replaces legacy IDs (such as Ghosthub 0.14 `rex:<hostID>:window:<id>`
+    /// entries) with their migrated IDs before pruning, keeping the first
+    /// occurrence when multiple legacy entries collapse onto one session.
+    mutating func remap(_ replacements: [String: String]) -> Bool {
+        guard !replacements.isEmpty, !itemIDs.isEmpty else { return false }
+        var seen = Set<String>()
+        var updated: [String] = []
+        updated.reserveCapacity(itemIDs.count)
+        for id in itemIDs {
+            let mapped = replacements[id] ?? id
+            if seen.insert(mapped).inserted {
+                updated.append(mapped)
+            }
+        }
+        guard updated != itemIDs else { return false }
+        itemIDs = updated
+        return true
+    }
+
     mutating func replace(_ itemID: String, with newItemID: String) -> Bool {
         guard itemID != newItemID, itemIDs.contains(itemID) else {
             return false

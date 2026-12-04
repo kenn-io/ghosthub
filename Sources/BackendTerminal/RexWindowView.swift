@@ -1,7 +1,8 @@
 import Foundation
 import GhosthubTerminalSupport
+import GhosthubWorkspace
 
-/// One line from `kwt rex control WINDOW_ID`.
+/// One line from `kwt rex control`.
 public enum RexControlMessage: Equatable, Sendable {
     /// The session's layout, written at start and after each change.
     case view(RexControlView)
@@ -39,6 +40,7 @@ public enum RexControlMessage: Equatable, Sendable {
     struct Terminal: Decodable {
         var name: String
         var cwd: String?
+        var statuses: [String: RexProgramStatus]?
     }
 
     struct Result: Decodable {
@@ -66,12 +68,19 @@ public struct RexControlView: Equatable, Sendable {
     public struct Window: Equatable, Sendable {
         public var id: String
         public var label: String
+        public var focusedBlockID: String?
         /// The window's panes, tiled and floating, or nil when it has none.
         public var tree: TerminalSplitTree?
 
-        public init(id: String, label: String, tree: TerminalSplitTree?) {
+        public init(
+            id: String,
+            label: String,
+            focusedBlockID: String? = nil,
+            tree: TerminalSplitTree?
+        ) {
             self.id = id
             self.label = label
+            self.focusedBlockID = focusedBlockID ?? tree?.focusedPaneID
             self.tree = tree
         }
     }
@@ -79,27 +88,36 @@ public struct RexControlView: Equatable, Sendable {
     public var revision: Int
     public var sessionID: String
     public var sessionLabel: String
+    public var activeWindowID: String?
     public var windows: [Window]
     /// Each pane's display name by block ID: the terminal's name from kwt,
     /// else the block's Rex label.
     public var paneNames: [String: String]
     /// Each terminal pane's working directory on the Rex host, when known.
     public var paneDirectories: [String: String]
+    /// Program Status records for every terminal pane in the session, when the
+    /// server supports `program_status` (or `[:]` when the session has no
+    /// panes). `nil` when status enrichment was omitted.
+    public var paneStatuses: [String: [String: RexProgramStatus]]?
 
     public init(
         revision: Int,
         sessionID: String,
         sessionLabel: String,
+        activeWindowID: String? = nil,
         windows: [Window],
         paneNames: [String: String],
-        paneDirectories: [String: String]
+        paneDirectories: [String: String],
+        paneStatuses: [String: [String: RexProgramStatus]]? = nil
     ) {
         self.revision = revision
         self.sessionID = sessionID
         self.sessionLabel = sessionLabel
+        self.activeWindowID = activeWindowID
         self.windows = windows
         self.paneNames = paneNames
         self.paneDirectories = paneDirectories
+        self.paneStatuses = paneStatuses
     }
 
     fileprivate init(
@@ -109,8 +127,10 @@ public struct RexControlView: Equatable, Sendable {
         revision = view.revision
         sessionID = view.sessionID
         sessionLabel = view.label ?? ""
+        activeWindowID = view.activeWindowID
         var names: [String: String] = [:]
-        windows = try view.windows.map { window in
+        let rawWindows = view.windows ?? []
+        windows = try rawWindows.map { window in
             for block in window.layers.flatMap({ $0.blocks ?? [] }) {
                 names[block.blockID] = terminals[block.blockID]?.name ?? block.label
             }
@@ -123,6 +143,7 @@ public struct RexControlView: Equatable, Sendable {
             return Window(
                 id: window.windowID,
                 label: window.label ?? "",
+                focusedBlockID: window.focusedBlockID,
                 tree: root == nil && floating.isEmpty ? nil : TerminalSplitTree(
                     root: root,
                     floatingLayers: floating,
@@ -135,6 +156,19 @@ public struct RexControlView: Equatable, Sendable {
         paneDirectories = terminals.compactMapValues { terminal in
             terminal.cwd.flatMap { $0.isEmpty ? nil : $0 }
         }
+        if rawWindows.isEmpty || terminals.isEmpty {
+            paneStatuses = [:]
+        } else {
+            var collected: [String: [String: RexProgramStatus]] = [:]
+            var sawAny = false
+            for (blockID, terminal) in terminals {
+                if let statuses = terminal.statuses {
+                    sawAny = true
+                    collected[blockID] = statuses
+                }
+            }
+            paneStatuses = sawAny ? collected : nil
+        }
     }
 }
 
@@ -142,7 +176,9 @@ private struct SessionView: Decodable {
     var revision: Int
     var sessionID: String
     var label: String?
-    var windows: [Window]
+    var activeWindowID: String?
+    /// Windowless Rex sessions omit `windows` from `session.view`.
+    var windows: [Window]?
 
     struct Window: Decodable {
         var windowID: String
@@ -239,6 +275,7 @@ private struct SessionView: Decodable {
     enum CodingKeys: String, CodingKey {
         case revision
         case sessionID = "session_id"
+        case activeWindowID = "active_window_id"
         case label, windows
     }
 }

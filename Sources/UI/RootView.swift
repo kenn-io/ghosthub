@@ -49,10 +49,13 @@ public struct RootView: View {
         SessionPreparationController<HerdrSessionLifecycleRequest>()
     @StateObject private var zellijKillPreparation =
         SessionPreparationController<ZellijSessionKillRequest>()
+    @StateObject private var rexKillPreparation =
+        SessionPreparationController<RexSessionKillRequest>()
     @State private var newWorktreeProject: ProjectSummary?
     @State private var newWorktreeMode: NewWorktreeMode = .branch
     @State private var newTmuxSessionHost: HostSummary?
     @State private var renamingTmuxSession: TmuxSessionRenameRequest?
+    @State private var renamingRexSession: RexSessionRenameRequest?
     @State private var newHerdrSessionHost: HostSummary?
     @State private var newZellijSessionHost: HostSummary?
     @State private var herdrCreationTask: Task<Void, Never>?
@@ -269,6 +272,21 @@ public struct RootView: View {
                     onDismiss: { renamingTmuxSession = nil }
                 )
             }
+            .sheet(item: $renamingRexSession) { request in
+                RenameRexLabelSheet(
+                    heading: "Rename Rex session",
+                    placeholder: "Session label",
+                    currentLabel: request.currentLabel,
+                    accessibilityIdentifier: "rename-rex-session-label",
+                    onRename: { label in
+                        guard let rename = handlers.renameRexSession else {
+                            throw SessionRenameUnavailableError()
+                        }
+                        try await rename(request, label)
+                    },
+                    onDismiss: { renamingRexSession = nil }
+                )
+            }
             .sheet(item: $newTmuxSessionHost) { host in
                 NewTmuxSessionSheet(
                     host: host,
@@ -383,6 +401,7 @@ public struct RootView: View {
                 cancelRexCreation()
                 cancelHerdrLifecyclePreparation()
                 cancelZellijKillPreparation()
+                cancelRexKillPreparation()
             }
     }
 
@@ -579,13 +598,6 @@ public struct RootView: View {
             let host = snapshot.host(id: selection.selectedHostID)
             if host?.herdrAvailable == true {
                 newHerdrSessionHost = host
-            }
-        case .newRexWindow:
-            startRexCreation {
-                guard let create = handlers.createRexWindow else {
-                    throw CancellationError()
-                }
-                return try await create()
             }
         default:
             break
@@ -834,6 +846,8 @@ public struct RootView: View {
             onRequestKillTmuxSession: requestSessionKill,
             onRequestRenameTmuxSession: requestSessionRename,
             onRequestKillZellijSession: requestZellijSessionKill,
+            onRequestRenameRexSession: requestRexSessionRename,
+            onRequestKillRexSession: requestRexSessionKill,
             onRequestRemoveWorktree: requestWorktreeRemoval,
             isWorktreeChangesPollingEligible:
             WorktreeChangesPollingEligibility.isEligible(
@@ -1534,6 +1548,65 @@ public struct RootView: View {
         )
     }
 
+    private func requestRexSessionRename(
+        _ session: WorkspaceBackendTerminalSelection
+    ) {
+        guard session.kind == .rex,
+              handlers.renameRexSession != nil,
+              let summary = snapshot.host(id: session.hostID)?.backendTerminals
+              .first(where: { $0.matches(session) })
+        else { return }
+        renamingRexSession = RexSessionRenameRequest(
+            session: session,
+            currentLabel: summary.title
+        )
+    }
+
+    private func requestRexSessionKill(
+        _ session: WorkspaceBackendTerminalSelection
+    ) {
+        guard session.kind == .rex else { return }
+        cancelRexKillPreparation()
+        let displayTitle = snapshot.host(id: session.hostID)?.backendTerminals
+            .first(where: { $0.matches(session) })?.title ?? session.address
+        guard let prepare = handlers.prepareRexSessionKill else {
+            presentNonWorktreeWorkspaceAlert(.rexKillFailure(
+                session: displayTitle,
+                message: "Rex session termination is unavailable."
+            ))
+            return
+        }
+        rexKillPreparation.start(
+            prepare: {
+                try await prepare(session)
+            },
+            cancelPrepared: { request in
+                handlers.cancelRexSessionKill?(request)
+            },
+            onPrepared: { request in
+                presentNonWorktreeWorkspaceAlert(
+                    .rexKillConfirmation(request)
+                )
+            },
+            onFailure: { error in
+                presentNonWorktreeWorkspaceAlert(.rexKillFailure(
+                    session: displayTitle,
+                    message: error.localizedDescription
+                ))
+            }
+        )
+    }
+
+    private func cancelRexKillPreparation() {
+        rexKillPreparation.cancel()
+        WorkspacePresentationLifecycle.cancelPreparedRexKill(
+            workspaceAlert: &workspaceAlert,
+            cancel: { request in
+                handlers.cancelRexSessionKill?(request)
+            }
+        )
+    }
+
     private func requestThemeApplication(
         _ tmuxSession: WorkspaceTmuxSessionSelection
     ) {
@@ -1650,7 +1723,40 @@ public struct RootView: View {
             )
         case let .rexCreationFailure(message):
             return Alert(
-                title: Text("Could Not Open a Rex Window"),
+                title: Text("Could Not Open a Rex Session"),
+                message: Text(message),
+                dismissButton: .default(Text("OK"))
+            )
+        case let .rexKillConfirmation(request):
+            return Alert(
+                title: Text("Kill “\(request.displayTitle)”?"),
+                message: Text(
+                    "This ends every window and program in this Rex session on \(request.confirmedHost.sidebarTitle)."
+                ),
+                primaryButton: .destructive(Text("Kill Session")) {
+                    Task {
+                        do {
+                            guard let kill = handlers.killRexSession else {
+                                throw SessionKillUnavailableError()
+                            }
+                            try await kill(request)
+                        } catch {
+                            presentNonWorktreeWorkspaceAlert(
+                                .rexKillFailure(
+                                    session: request.displayTitle,
+                                    message: error.localizedDescription
+                                )
+                            )
+                        }
+                    }
+                },
+                secondaryButton: .cancel {
+                    handlers.cancelRexSessionKill?(request)
+                }
+            )
+        case let .rexKillFailure(session, message):
+            return Alert(
+                title: Text("Could Not Kill “\(session)”"),
                 message: Text(message),
                 dismissButton: .default(Text("OK"))
             )
@@ -2500,6 +2606,10 @@ public struct RootView: View {
             requestSessionKill(tmuxSession)
         case let .killZellijSession(zellijSession):
             requestZellijSessionKill(zellijSession)
+        case let .renameRexSession(rexSession):
+            requestRexSessionRename(rexSession)
+        case let .killRexSession(rexSession):
+            requestRexSessionKill(rexSession)
         case let .applyThemeToCurrentTmuxSession(tmuxSession):
             requestThemeApplication(tmuxSession)
         case let .newWorktree(projectID):

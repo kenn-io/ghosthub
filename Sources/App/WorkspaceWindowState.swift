@@ -1,4 +1,5 @@
 import Foundation
+import GhosthubBackendTerminal
 import GhosthubUI
 import GhosthubWorkspace
 
@@ -660,15 +661,35 @@ enum WorkspaceWindowRestorationResolver {
         }
 
         if let terminal = state.backendTerminal {
+            guard backendTerminalFreshHostIDs.contains(host.id) else {
+                return .pending(selection: selection)
+            }
+            // Migrate saved Ghosthub 0.14 Rex `window:` selections to their
+            // owning `session:` row before checking exact address matches.
+            if terminal.kind == .rex, RexInventory.isWindowID(terminal.address) {
+                guard let owningSession = host.backendTerminals.first(where: {
+                    $0.kind == .rex && $0.rexWindowIDs.contains(terminal.address)
+                }) else {
+                    return .pending(selection: selection)
+                }
+                let migratedSelection = WorkspaceBackendTerminalSelection(
+                    hostID: host.id,
+                    kind: .rex,
+                    address: owningSession.address
+                )
+                return .ready(
+                    selection: selection,
+                    presentation: .backendTerminal(migratedSelection)
+                )
+            }
             let terminalSelection = WorkspaceBackendTerminalSelection(
                 hostID: host.id,
                 kind: terminal.kind,
                 address: terminal.address
             )
-            guard backendTerminalFreshHostIDs.contains(host.id),
-                  host.backendTerminals.contains(where: {
-                      $0.matches(terminalSelection)
-                  })
+            guard host.backendTerminals.contains(where: {
+                $0.matches(terminalSelection)
+            })
             else { return .pending(selection: selection) }
             return .ready(
                 selection: selection,

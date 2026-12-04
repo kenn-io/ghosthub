@@ -406,6 +406,40 @@ public struct WorkspaceTmuxSessionCreationRequest: Equatable, Sendable {
     }
 }
 
+public struct RexSessionRenameRequest: Equatable, Identifiable, Sendable {
+    public let session: WorkspaceBackendTerminalSelection
+    public let currentLabel: String
+
+    public var id: String { session.id }
+
+    public init(
+        session: WorkspaceBackendTerminalSelection,
+        currentLabel: String
+    ) {
+        self.session = session
+        self.currentLabel = currentLabel
+    }
+}
+
+public struct RexSessionKillRequest: Equatable, Sendable {
+    public let authorityID: UUID
+    public let session: WorkspaceBackendTerminalSelection
+    public let displayTitle: String
+    public let confirmedHost: HostSummary
+
+    public init(
+        authorityID: UUID,
+        session: WorkspaceBackendTerminalSelection,
+        displayTitle: String,
+        confirmedHost: HostSummary
+    ) {
+        self.authorityID = authorityID
+        self.session = session
+        self.displayTitle = displayTitle
+        self.confirmedHost = confirmedHost
+    }
+}
+
 public struct ZellijSessionKillRequest: Equatable, Sendable {
     public let authorityID: UUID
     public let session: WorkspaceZellijSessionSelection
@@ -480,11 +514,20 @@ public struct InteractionHandlers {
     public let openBackendTerminal: ((WorkspaceBackendTerminalSelection) async throws -> Void)?
     public let closeBackendTerminal: ((WorkspaceBackendTerminalSelection) -> Void)?
     /// Opens a shell in a new Rex session on the host, optionally named,
-    /// and returns its window for the sidebar to open.
+    /// and returns its session selection for the sidebar to open.
     public let createRexSession:
         ((UUID, String?) async throws -> WorkspaceBackendTerminalSelection)?
-    /// Opens a shell in a new window of the shown Rex window's session.
+    /// Opens a shell in a new window of the shown Rex session.
     public let createRexWindow: (() async throws -> WorkspaceBackendTerminalSelection)?
+    public let renameRexSession:
+        ((RexSessionRenameRequest, String) async throws -> Void)?
+    public let prepareRexSessionKill:
+        ((WorkspaceBackendTerminalSelection) async throws
+            -> RexSessionKillRequest)?
+    public let killRexSession:
+        ((RexSessionKillRequest) async throws -> Void)?
+    public let cancelRexSessionKill:
+        ((RexSessionKillRequest) -> Void)?
     /// Cancels every session open that is still checking its target.
     public let cancelPendingSessionOpens: (() -> Void)?
     public let prepareZellijSessionKill:
@@ -611,6 +654,15 @@ public struct InteractionHandlers {
         createRexSession:
         ((UUID, String?) async throws -> WorkspaceBackendTerminalSelection)? = nil,
         createRexWindow: (() async throws -> WorkspaceBackendTerminalSelection)? = nil,
+        renameRexSession:
+        ((RexSessionRenameRequest, String) async throws -> Void)? = nil,
+        prepareRexSessionKill:
+        ((WorkspaceBackendTerminalSelection) async throws
+            -> RexSessionKillRequest)? = nil,
+        killRexSession:
+        ((RexSessionKillRequest) async throws -> Void)? = nil,
+        cancelRexSessionKill:
+        ((RexSessionKillRequest) -> Void)? = nil,
         cancelPendingSessionOpens: (() -> Void)? = nil,
         prepareZellijSessionKill:
         ((WorkspaceZellijSessionSelection) async throws
@@ -722,6 +774,10 @@ public struct InteractionHandlers {
         self.closeBackendTerminal = closeBackendTerminal
         self.createRexSession = createRexSession
         self.createRexWindow = createRexWindow
+        self.renameRexSession = renameRexSession
+        self.prepareRexSessionKill = prepareRexSessionKill
+        self.killRexSession = killRexSession
+        self.cancelRexSessionKill = cancelRexSessionKill
         self.cancelPendingSessionOpens = cancelPendingSessionOpens
         self.prepareZellijSessionKill = prepareZellijSessionKill
         self.killZellijSession = killZellijSession
