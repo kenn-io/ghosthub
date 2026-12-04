@@ -393,6 +393,7 @@ protocol HostRoutedSessionSelection: Equatable {
 
 extension WorkspaceZellijSessionSelection: HostRoutedSessionSelection {}
 extension WorkspaceBackendTerminalSelection: HostRoutedSessionSelection {}
+extension WorkspaceT3ThreadSelection: HostRoutedSessionSelection {}
 
 /// Closes an active host-level client, such as Zellij or a backend terminal,
 /// when navigation leaves its host route.

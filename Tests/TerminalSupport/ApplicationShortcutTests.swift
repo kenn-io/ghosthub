@@ -65,6 +65,8 @@ struct ApplicationShortcutTests {
             .importPullRequest: "cmd+shift+i",
             .newTmuxSession: nil,
             .newHerdrSession: nil,
+            .findT3Thread: "cmd+shift+t",
+            .closeT3Thread: "cmd+shift+delete",
             .find: "cmd+f",
             .findNext: "cmd+g",
             .findPrevious: "cmd+shift+g",

@@ -483,6 +483,19 @@ func makeModel(
     WorkspaceSceneModel.HerdrSessionDiscovery = { _ in .unavailable },
     backendTerminalDiscovery: @escaping
     WorkspaceSceneModel.BackendTerminalDiscovery = { _ in [:] },
+    t3WebViewModelFactory: @escaping WorkspaceSceneModel.T3WebViewModelFactory = {
+        selection, hostKey, _, title in
+        // Never reach a real T3 Code server from a scene test.
+        T3ThreadWebViewModel(
+            selection: selection,
+            hostKey: hostKey,
+            title: title,
+            websiteDataStoreProvider: { _ in .nonPersistent() },
+            prepareEndpoint: { _, _ -> T3PreparedWebViewEndpoint in
+                throw T3CodeEndpointError.serverUnavailable
+            }
+        )
+    },
     backendTerminalValidationDiscovery: @escaping
     WorkspaceSceneModel.BackendTerminalValidationDiscovery = { _, _, _ in
         .unavailable
@@ -684,6 +697,13 @@ func makeModel(
         tmuxSessionValidationDiscovery: tmuxSessionValidationDiscovery,
         herdrSessionDiscovery: herdrSessionDiscovery,
         backendTerminalDiscovery: backendTerminalDiscovery,
+        t3CodeDiscovery: { _, _ in .unavailable },
+        t3CodeServerSearch: { _, _ in T3ServerSearchResult() },
+        t3WatchlistStore: T3CodeWatchlistStore(
+            fileURL: FileManager.default.temporaryDirectory
+                .appendingPathComponent("ghosthub-test-t3-watchlist-\(UUID().uuidString).json")
+        ),
+        t3WebViewModelFactory: t3WebViewModelFactory,
         backendTerminalValidationDiscovery: backendTerminalValidationDiscovery,
         rexWindowCreation: rexWindowCreation,
         zellijSessionDiscovery: zellijSessionDiscovery,

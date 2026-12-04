@@ -27,8 +27,9 @@ Sibling navigation stays within the group you are currently in:
 - Inside a worktree, it cycles through visible worktrees in the same project.
 - Inside a directory workspace, it cycles through directory workspaces on the
   same host.
-- Inside a standalone tmux, Zellij, Herdr, or Rex session, it cycles through the
-  host's entire session list across backends, skipping stopped Herdr sessions.
+- Inside a standalone tmux, Zellij, Herdr, Rex, or watched T3 Code session, it
+  cycles through the host's entire session list across backends, skipping
+  stopped Herdr sessions and offline T3 threads.
 
 Order follows the sidebar, including your current sort, manual drag order, and
 visibility filters. If fewer than two items are available, Ghosthub passes the
@@ -49,6 +50,8 @@ shortcut to Command-number overrides the native tab fallback.
 | Hide or show the sidebar | ++cmd+b++ |
 | Create a worktree | ++shift+cmd+n++ |
 | Import a pull request | ++shift+cmd+i++ |
+| Find T3 Thread… *(Unreleased)* | ++shift+cmd+t++ |
+| Close T3 Thread (close view and remove from sidebar) *(Unreleased)* | ++shift+cmd+delete++ |
 | Split the active tmux, Herdr TUI, or Rex pane right | ++cmd+d++ |
 | Split the active tmux, Herdr TUI, or Rex pane down | ++shift+cmd+d++ |
 | Focus the Rex pane to the left, right, above, or below | ++option+cmd+left++, ++option+cmd+right++, ++option+cmd+up++, ++option+cmd+down++ |

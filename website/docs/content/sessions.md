@@ -22,14 +22,16 @@ group:
   | **herdr** | live Herdr desktop tab or terminal (macOS) |
   | **herdr tui** | running or stopped session from the older Herdr terminal app |
   | **rex** | window on a running Rex server (experimental) |
+  | **t3** | watched [T3 Code thread](t3-code.md) (macOS, Unreleased) |
 
 - **Projects** lists Git worktrees and registered directories backed by tmux
   sessions.
 
-If Herdr, Rex, or Zellij is not installed on a host, nothing extra shows up. You
-can run several multiplexers side by side on the same machine, and each keeps
-its own panes, layout, scrollback, key bindings, and running programs. To change
-backend labels or list sorting, see
+If Herdr, Rex, Zellij, or T3 Code is not running on a host, nothing extra shows
+up (the **T3** finder button stays hidden too unless a host runs T3 Code or you
+have saved watches). You can run several multiplexers side by side on the same
+machine, and each keeps its own panes, layout, scrollback, key bindings, and
+running programs. To change backend labels or list sorting, see
 [Arrange the session list](#arrange-the-session-list).
 
 ![Ghosthub showing tmux, Herdr, and Zellij sessions in one labeled list, with an active Zellij session and its Command Palette actions](/docs/assets/guide-sessions.png)
@@ -274,6 +276,18 @@ If one pane disconnects, click **Reconnect** on that pane. If the whole window
 loses SSH, reconnect the host if needed and click the window or its
 **Reconnect** button. Local Rex discovery and non-tiled Rex layers are not
 supported on Linux yet.
+
+## T3 Code threads
+
+> **Unreleased (macOS, experimental):** Tracked on `main`; see the
+> [Changelog](changelog.md#unreleased).
+
+Ghosthub on macOS can also discover local and SSH-hosted
+[T3 Code](https://github.com/pingdotgg/t3code) servers, search across all
+reachable hosts from the compact **T3** finder (++shift+cmd+t++), and pin
+watched threads as **t3** rows in the sidebar backed by reused per-host web
+views. See [T3 Code](t3-code.md) for server setup (`t3 service install`),
+watchlist behavior, and embedded appearance settings.
 
 ## Attach and detach
 

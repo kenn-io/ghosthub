@@ -70,7 +70,7 @@ public enum KeyboardNavigationModel {
                     return targets
                 }
             }
-        case .tmuxSession, .herdrSession, .backendTerminal, .zellijSession:
+        case .tmuxSession, .herdrSession, .backendTerminal, .t3Thread, .zellijSession:
             // Sessions share one list per host; stopped Herdr sessions and
             // saved tmux sessions are skipped because opening one brings it
             // back.
