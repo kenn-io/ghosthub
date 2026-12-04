@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import Foundation
 import GhosthubSettings
 import GhosthubTerminalSupport
@@ -1088,7 +1089,7 @@ struct T3CodeInventoryTests {
             environmentID: "env-1"
         ) == nil)
 
-        let hits = try #require(T3CodeSearchRPC.decodeSearchResponse(
+        let decoded = try #require(T3CodeSearchRPC.decodeSearchResponse(
             data: Data(responseJSON.utf8),
             expectedRequestID: "req-42",
             hostID: hostID,
@@ -1097,11 +1098,47 @@ struct T3CodeInventoryTests {
             environmentID: "env-1",
             projectNamesByID: ["proj-1": "project-a"]
         ))
+        guard case let .success(hits) = decoded else {
+            Issue.record("Expected .success response, got \(decoded)")
+            return
+        }
         #expect(hits.count == 1)
         #expect(hits[0].threadID == "thread-1")
         #expect(hits[0].title == "Usage pane investigation")
         #expect(hits[0].projectName == "project-a")
         #expect(hits[0].snippet == "...usage pane is slow...")
+
+        let failureJSON = """
+        {
+          "_tag": "Exit",
+          "requestId": "req-42",
+          "exit": { "_tag": "Failure", "cause": { "_tag": "Fail", "error": "search unavailable" } }
+        }
+        """
+        #expect(T3CodeSearchRPC.decodeSearchResponse(
+            data: Data(failureJSON.utf8),
+            expectedRequestID: "req-42",
+            hostID: hostID,
+            hostKey: "local",
+            hostName: "laptop",
+            environmentID: "env-1"
+        ) == .failure)
+
+        let missingValueJSON = """
+        {
+          "_tag": "Exit",
+          "requestId": "req-42",
+          "exit": { "_tag": "Success" }
+        }
+        """
+        #expect(T3CodeSearchRPC.decodeSearchResponse(
+            data: Data(missingValueJSON.utf8),
+            expectedRequestID: "req-42",
+            hostID: hostID,
+            hostKey: "local",
+            hostName: "laptop",
+            environmentID: "env-1"
+        ) == .failure)
     }
 
     @Test("Automatically reloads open webview when host tunnel origin changes")
@@ -1767,7 +1804,10 @@ struct T3CodeInventoryTests {
         defer { mismatchModel.shutdown() }
 
         mismatchModel.ensureLoaded()
-        try await Task.sleep(for: .milliseconds(80))
+        let mismatchDeadline = Date().addingTimeInterval(2.0)
+        while Date() < mismatchDeadline, mismatchModel.loadState == .loading {
+            try await Task.sleep(for: .milliseconds(10))
+        }
         if case let .failed(message) = mismatchModel.loadState {
             #expect(message.contains("environment changed"))
         } else {
@@ -1800,12 +1840,19 @@ struct T3CodeInventoryTests {
         defer { recoveryModel.shutdown() }
 
         recoveryModel.ensureLoaded()
-        try await Task.sleep(for: .milliseconds(80))
+        let firstAttemptDeadline = Date().addingTimeInterval(2.0)
+        while Date() < firstAttemptDeadline, recoveryModel.loadState == .loading {
+            try await Task.sleep(for: .milliseconds(10))
+        }
         #expect(attempts.count == 1)
         #expect(recoveryModel.loadedOrigin == nil)
 
         recoveryModel.reconcileServerOrigin(URL(string: "http://127.0.0.1:45200")!)
-        try await Task.sleep(for: .milliseconds(80))
+        let secondAttemptDeadline = Date().addingTimeInterval(2.0)
+        while Date() < secondAttemptDeadline,
+              attempts.count < 2 || recoveryModel.loadedOrigin == nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
         #expect(attempts.count == 2)
         #expect(recoveryModel.loadedOrigin?.absoluteString == "http://127.0.0.1:45200")
     }
@@ -5380,44 +5427,86 @@ struct T3CodeInventoryTests {
         "Message search reports per-host failures while keeping cached matches and healthy host results"
     )
     func searchThreadsPreservesPerHostFailuresAndFinderExplainsUnavailableSearch() async throws {
-        // FakeT3BackendServer serves HTTP discovery/auth but does not upgrade
-        // /ws to WebSocket, so searchThreads experiences a disconnect/failure.
-        let server = try FakeT3BackendServer(
-            environmentID: "env-search",
+        // Host 1 returns an unsuccessful RPC Exit frame over WebSocket.
+        let failingServer = try FakeT3BackendServer(
+            environmentID: "env-search-fail",
             threadID: "thread-search",
             title: "Build pipeline",
             expectedToken: "token-search",
             cookieValue: "cookie-search"
         )
-        defer { server.stop() }
-        let harness = FakeT3SSHHost(hostname: "builder", token: "token-search")
-        defer { harness.cleanUp() }
-        let endpoint = harness.makeEndpoint { remoteHost, remotePort, route in
+        defer { failingServer.stop() }
+        failingServer.setSearchRPCResponseProvider { requestID, _ in
+            #"{"_tag":"Exit","requestId":"\#(requestID)","exit":{"_tag":"Failure","cause":{"_tag":"Fail","error":"db error"}}}"#
+        }
+        let failingHarness = FakeT3SSHHost(hostname: "builder", token: "token-search")
+        defer { failingHarness.cleanUp() }
+        let failingEndpoint = failingHarness.makeEndpoint { remoteHost, remotePort, route in
             FakeSSHTunnel(
-                destinationKey: harness.destinationKey,
+                destinationKey: failingHarness.destinationKey,
                 routeIdentity: route,
                 remoteHost: remoteHost,
                 remotePort: remotePort,
-                localOrigin: server.origin
+                localOrigin: failingServer.origin
             )
         }
-        let manager = T3CodeHostEndpointManager { _ in endpoint }
-        let discovered = await manager.discoverThreads(hostKey: harness.hostKey, on: harness.host)
-        guard case .available = discovered else {
-            Issue.record("Expected initial discovery to succeed, got \(discovered)")
+
+        // Host 2 returns a successful RPC Exit hit over WebSocket.
+        let healthyServer = try FakeT3BackendServer(
+            environmentID: "env-search-ok",
+            threadID: "thread-ok",
+            title: "Healthy thread",
+            expectedToken: "token-ok",
+            cookieValue: "cookie-ok"
+        )
+        defer { healthyServer.stop() }
+        healthyServer.setSearchRPCResponseProvider { requestID, _ in
+            """
+            {"_tag":"Exit","requestId":"\(requestID)","exit":{"_tag":"Success","value":{"matches":[{"threadId":"thread-body-hit","snippet":"matched timeout log","quality":1.0,"hits":1}],"threads":[{"id":"thread-body-hit","title":"Healthy match"}]}}}
+            """
+        }
+        let healthyHarness = FakeT3SSHHost(hostname: "healthy", token: "token-ok")
+        defer { healthyHarness.cleanUp() }
+        let healthyEndpoint = healthyHarness.makeEndpoint { remoteHost, remotePort, route in
+            FakeSSHTunnel(
+                destinationKey: healthyHarness.destinationKey,
+                routeIdentity: route,
+                remoteHost: remoteHost,
+                remotePort: remotePort,
+                localOrigin: healthyServer.origin
+            )
+        }
+
+        let manager = T3CodeHostEndpointManager { hostKey in
+            hostKey == failingHarness.hostKey ? failingEndpoint : healthyEndpoint
+        }
+        guard case .available = await manager.discoverThreads(
+            hostKey: failingHarness.hostKey,
+            on: failingHarness.host
+        ) else {
+            Issue.record("Expected Builder discovery to succeed")
+            return
+        }
+        guard case .available = await manager.discoverThreads(
+            hostKey: healthyHarness.hostKey,
+            on: healthyHarness.host
+        ) else {
+            Issue.record("Expected Healthy discovery to succeed")
             return
         }
 
         let builderHostID = UUID()
+        let healthyHostID = UUID()
         let stagingHostID = UUID()
         let searchResult = await manager.searchThreads(
             query: "timeout",
             targets: [
-                (hostID: builderHostID, hostKey: harness.hostKey, hostName: "Builder"),
+                (hostID: builderHostID, hostKey: failingHarness.hostKey, hostName: "Builder"),
+                (hostID: healthyHostID, hostKey: healthyHarness.hostKey, hostName: "Healthy"),
                 (hostID: stagingHostID, hostKey: "ssh:staging", hostName: "Staging"),
             ]
         )
-        #expect(searchResult.hits.isEmpty)
+        #expect(searchResult.hits.map(\.threadID) == ["thread-body-hit"])
         #expect(searchResult.failedHostNames == ["Builder", "Staging"])
 
         // Finder copy distinguishes failed message search from a clean empty search.
@@ -5461,45 +5550,92 @@ struct T3CodeInventoryTests {
         #expect(whileSearchingCopy.title == "No matching T3 Code threads")
         #expect(whileSearchingCopy.detail == nil)
 
-        // Cached title matches and hits from another healthy host remain usable
-        // even when one host's message search fails.
-        let healthyHostID = UUID()
+        // Cached title matches and hits from the healthy host remain usable
+        // even when Builder's search RPC returned a failure.
         let cachedThread = T3ThreadSummary(
-            environmentID: "env-search",
+            environmentID: "env-search-fail",
             threadID: "thread-search",
-            title: "Build pipeline",
-            serverOrigin: server.origin.absoluteString
-        )
-        let healthyHit = T3ServerSearchHit(
-            hostID: healthyHostID,
-            hostKey: "ssh:healthy",
-            hostName: "Healthy",
-            environmentID: "env-healthy",
-            threadID: "thread-body-hit",
-            title: "Other thread",
-            snippet: "matched pipeline log",
-            quality: 1.0,
-            hits: 1
+            title: "Timeout triage",
+            serverOrigin: failingServer.origin.absoluteString
         )
         let ranked = T3ThreadFinderModel.items(
             catalogs: [
                 T3ThreadFinderModel.HostCatalog(
                     hostID: builderHostID,
-                    hostKey: harness.hostKey,
+                    hostKey: failingHarness.hostKey,
                     hostName: "Builder",
                     threads: [cachedThread],
                     isOnline: true
                 ),
             ],
             watched: [],
-            query: "pipeline",
-            serverHits: [healthyHit]
+            query: "timeout",
+            serverHits: searchResult.hits
         )
         #expect(Set(ranked.map(\.thread.threadID)) == ["thread-search", "thread-body-hit"])
         #expect(
             T3ThreadFinderPopover.searchUnavailableSummary(for: ["Builder"])
                 == "Message search unavailable on Builder"
         )
+    }
+
+    @Test("Active T3 pane becomes recoverable when WebKit terminates its WebContent process")
+    @MainActor
+    func recoversWhenActiveWebContentProcessTerminates() async throws {
+        let server = try LocalSPATestServer(mode: .normalSPA)
+        defer { server.stop() }
+
+        let selection = WorkspaceT3ThreadSelection(
+            hostID: UUID(),
+            environmentID: "env-1",
+            threadID: "thread-term"
+        )
+        let model = T3ThreadWebViewModel(
+            selection: selection,
+            hostKey: "local",
+            title: "Termination Recovery",
+            websiteDataStoreProvider: { _ in .nonPersistent() }
+        ) { _ in
+            T3PreparedWebViewEndpoint(
+                origin: server.origin,
+                dataStoreIdentifier: T3CodeHostDataStoreIdentifier.uuid(
+                    forHostKey: "local",
+                    routeIdentity: "local",
+                    environmentID: "env-1"
+                ),
+                environmentID: "env-1"
+            )
+        }
+        defer { model.shutdown() }
+
+        model.ensureLoaded()
+        let initialDeadline = Date().addingTimeInterval(5.0)
+        while Date() < initialDeadline, model.loadState != .ready {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(model.loadState == .ready)
+        let activeWebView = try #require(model.webView)
+        let delegate = try #require(activeWebView.navigationDelegate)
+
+        // Simulate WebKit terminating the loaded pane's WebContent process.
+        delegate.webViewWebContentProcessDidTerminate?(activeWebView)
+        #expect(model.webView == nil)
+        if case let .failed(message) = model.loadState {
+            #expect(message.contains("stopped unexpectedly"))
+        } else {
+            Issue.record(
+                "Expected recoverable failure after WebContent termination, got \(model.loadState)"
+            )
+        }
+
+        // Rediscovery at the same origin recovers the pane automatically.
+        model.reconcileServerOrigin(server.origin)
+        let recoverDeadline = Date().addingTimeInterval(5.0)
+        while Date() < recoverDeadline, model.loadState != .ready {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(model.loadState == .ready)
+        #expect(model.webView != nil)
     }
 
     @Test(
@@ -6277,6 +6413,8 @@ private final class FakeT3BackendServer: @unchecked Sendable {
     private var advertisedProtocolVersion: Int? = 2
     private var servesEmptyShell = false
     private var shellDelayMilliseconds = 0
+    private var searchRPCResponseProvider: (@Sendable (_ requestID: String, _ query: String)
+        -> String)?
 
     var receivedPairingTokens: [String] {
         lock.withLock { pairingTokens }
@@ -6442,6 +6580,12 @@ private final class FakeT3BackendServer: @unchecked Sendable {
         }
     }
 
+    func setSearchRPCResponseProvider(
+        _ provider: (@Sendable (_ requestID: String, _ query: String) -> String)?
+    ) {
+        lock.withLock { searchRPCResponseProvider = provider }
+    }
+
     func stop() {
         lock.withLock { stopped = true }
         Darwin.shutdown(listenFD, SHUT_RDWR)
@@ -6539,6 +6683,16 @@ private final class FakeT3BackendServer: @unchecked Sendable {
         }
         let hasValidCookie = requestText.contains("t3_session=\(currentCookieValue)")
 
+        if path.hasPrefix("/ws"),
+           let searchProvider = lock.withLock({ searchRPCResponseProvider }) {
+            handleWebSocketSearch(
+                clientFD: clientFD,
+                headerLines: headerLines,
+                provider: searchProvider
+            )
+            return
+        }
+
         let response: String
         if path == "/.well-known/t3/environment" {
             if delayedEnvironmentFailMilliseconds > 0 {
@@ -6635,6 +6789,66 @@ private final class FakeT3BackendServer: @unchecked Sendable {
         _ = response.withCString { ptr in
             Darwin.write(clientFD, ptr, strlen(ptr))
         }
+    }
+
+    private func handleWebSocketSearch(
+        clientFD: Int32,
+        headerLines: [String],
+        provider: @Sendable (_ requestID: String, _ query: String) -> String
+    ) {
+        guard let wsKeyLine = headerLines.first(where: {
+            $0.lowercased().hasPrefix("sec-websocket-key:")
+        }) else {
+            let bad = Self.httpResponse(status: "400 Bad Request", body: "{}")
+            _ = bad.withCString { Darwin.write(clientFD, $0, strlen($0)) }
+            return
+        }
+        let key = wsKeyLine.dropFirst("sec-websocket-key:".count)
+            .trimmingCharacters(in: .whitespaces)
+        let acceptDigest = Insecure.SHA1.hash(
+            data: Data((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").utf8)
+        )
+        let accept = Data(acceptDigest).base64EncodedString()
+        let handshake = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: \(accept)\r\n\r\n"
+        _ = handshake.withCString { Darwin.write(clientFD, $0, strlen($0)) }
+
+        var frameBytes = [UInt8](repeating: 0, count: 4096)
+        let readCount = Darwin.read(clientFD, &frameBytes, frameBytes.count)
+        guard readCount >= 6 else { return }
+        let isMasked = (frameBytes[1] & 0x80) != 0
+        var payloadLength = Int(frameBytes[1] & 0x7F)
+        var offset = 2
+        if payloadLength == 126, readCount >= 4 {
+            payloadLength = (Int(frameBytes[2]) << 8) | Int(frameBytes[3])
+            offset = 4
+        }
+        guard isMasked, readCount >= offset + 4 + payloadLength else { return }
+        let mask = Array(frameBytes[offset ..< offset + 4])
+        offset += 4
+        var unmasked = [UInt8](repeating: 0, count: payloadLength)
+        for index in 0 ..< payloadLength {
+            unmasked[index] = frameBytes[offset + index] ^ mask[index % 4]
+        }
+        guard let json = try? JSONSerialization.jsonObject(with: Data(unmasked)) as? [String: Any],
+              let requestID = json["id"] as? String
+        else {
+            return
+        }
+        let query = (json["payload"] as? [String: Any])?["query"] as? String ?? ""
+        let responseBytes = Array(provider(requestID, query).utf8)
+        var out: [UInt8] = [0x81]
+        if responseBytes.count < 126 {
+            out.append(UInt8(responseBytes.count))
+        } else {
+            out.append(126)
+            out.append(UInt8((responseBytes.count >> 8) & 0xFF))
+            out.append(UInt8(responseBytes.count & 0xFF))
+        }
+        out.append(contentsOf: responseBytes)
+        _ = out.withUnsafeBytes { raw in
+            Darwin.write(clientFD, raw.baseAddress!, raw.count)
+        }
+        Thread.sleep(forTimeInterval: 0.05)
     }
 
     private static func httpResponse(

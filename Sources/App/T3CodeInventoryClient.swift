@@ -4052,7 +4052,7 @@ actor T3CodeHostEndpoint {
                 @unknown default:
                     continue
                 }
-                if let hits = T3CodeSearchRPC.decodeSearchResponse(
+                if let decoded = T3CodeSearchRPC.decodeSearchResponse(
                     data: data,
                     expectedRequestID: requestID,
                     hostID: hostID,
@@ -4061,12 +4061,17 @@ actor T3CodeHostEndpoint {
                     environmentID: environmentID,
                     projectNamesByID: projectNamesByID
                 ) {
-                    guard routeEpoch == capturedEpoch,
-                          activeTunnelGeneration == capturedGeneration
-                    else {
+                    switch decoded {
+                    case let .success(hits):
+                        guard routeEpoch == capturedEpoch,
+                              activeTunnelGeneration == capturedGeneration
+                        else {
+                            return T3ServerSearchResult(failedHostNames: [hostName])
+                        }
+                        return T3ServerSearchResult(hits: hits)
+                    case .failure:
                         return T3ServerSearchResult(failedHostNames: [hostName])
                     }
-                    return T3ServerSearchResult(hits: hits)
                 }
             }
         } catch {
@@ -4396,6 +4401,11 @@ enum T3CodeSearchRPC {
         return String(data: data, encoding: .utf8)
     }
 
+    enum DecodedSearchResponse: Equatable, Sendable {
+        case success([T3ServerSearchHit])
+        case failure
+    }
+
     static func decodeSearchResponse(
         data: Data,
         expectedRequestID: String,
@@ -4404,7 +4414,7 @@ enum T3CodeSearchRPC {
         hostName: String,
         environmentID: String,
         projectNamesByID: [String: String] = [:]
-    ) -> [T3ServerSearchHit]? {
+    ) -> DecodedSearchResponse? {
         guard let envelope = try? JSONDecoder().decode(ExitEnvelope.self, from: data),
               envelope._tag == "Exit",
               envelope.requestId == expectedRequestID
@@ -4414,7 +4424,7 @@ enum T3CodeSearchRPC {
         guard envelope.exit?._tag == "Success",
               let value = envelope.exit?.value
         else {
-            return []
+            return .failure
         }
 
         let stubsByThreadID = Dictionary(
@@ -4446,7 +4456,7 @@ enum T3CodeSearchRPC {
                 )
             )
         }
-        return hits
+        return .success(hits)
     }
 
     static func parseProjectNames(fromShellSnapshot data: Data) -> [String: String] {

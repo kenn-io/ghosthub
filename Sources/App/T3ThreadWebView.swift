@@ -709,6 +709,9 @@ final class T3ThreadWebViewModel: ObservableObject {
             },
             onURLChange: { [weak self] url in
                 self?.followInPageThreadNavigation(to: url)
+            },
+            onWebContentProcessTerminated: { [weak self] in
+                self?.handleWebContentProcessTerminated()
             }
         )
         coordinator.observeURL(of: view)
@@ -757,6 +760,17 @@ final class T3ThreadWebViewModel: ObservableObject {
         }
         hasAttemptedRepair = true
         startLoad(forceRepair: true, forceRePair: true)
+    }
+
+    private func handleWebContentProcessTerminated() {
+        loadTask?.cancel()
+        loadTask = nil
+        repairResetTask?.cancel()
+        repairResetTask = nil
+        teardownWebView()
+        isRecoverableLoadFailure = true
+        hasRetriedRecoverableFailureForCurrentOrigin = false
+        loadState = .failed("T3 Code view stopped unexpectedly. Retry to reload.")
     }
 
     private func installUserScripts(
@@ -876,19 +890,22 @@ final class T3ThreadWebViewModel: ObservableObject {
         private let onFail: (String) -> Void
         private let onPairingRequired: () -> Void
         private let onURLChange: (URL?) -> Void
+        private let onWebContentProcessTerminated: () -> Void
 
         init(
             serverOrigin: URL? = nil,
             onFinish: @escaping () -> Void,
             onFail: @escaping (String) -> Void,
             onPairingRequired: @escaping () -> Void,
-            onURLChange: @escaping (URL?) -> Void
+            onURLChange: @escaping (URL?) -> Void,
+            onWebContentProcessTerminated: @escaping () -> Void
         ) {
             self.serverOrigin = serverOrigin
             self.onFinish = onFinish
             self.onFail = onFail
             self.onPairingRequired = onPairingRequired
             self.onURLChange = onURLChange
+            self.onWebContentProcessTerminated = onWebContentProcessTerminated
         }
 
         func observeURL(of webView: WKWebView) {
@@ -943,6 +960,10 @@ final class T3ThreadWebViewModel: ObservableObject {
             withError error: Error
         ) {
             handleError(error)
+        }
+
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            onWebContentProcessTerminated()
         }
 
         func webView(

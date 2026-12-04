@@ -111,6 +111,13 @@ server or an OpenSSH ControlMaster loopback forward (`-F /dev/null -S <socket>
   removing a thread from Ghosthub's sidebar (`Cmd-Shift-Delete` or `×`) mutate
   only Ghosthub's local watchlist (`t3-watchlist.json`, `0600`) and never send
   settle, archive, or delete commands to T3 Code.
+- **Known remote loopback limit:** On the local Mac, Ghosthub's proxy verifies
+  the listening T3 Code process UID, PID, start time, and exact address family
+  via `libproc` before forwarding bytes. On configured SSH hosts, upstream T3
+  Code serves plain HTTP on loopback without TLS or Unix sockets, so the SSH
+  forward authenticates the remote host rather than a per-process remote socket
+  owner; multi-user hostile remote hosts remain outside Ghosthub's single-user
+  trusted-peer threat model.
 
 ### Windows WSL host
 
