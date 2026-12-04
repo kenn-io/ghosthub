@@ -2865,6 +2865,7 @@ fn inventory_rename_preserves_a_retained_herdr_selection() {
                 "/tmp/herdr/review",
                 "/tmp/herdr/review/herdr.sock",
             )],
+            pane_split: true,
         },
     );
 
