@@ -310,15 +310,25 @@ independent T3 Code backend (one `T3CodeHostEndpoint` per durable `hostKey`).
   cookie only when the server rejects it (HTTP 401 or 403, an expired cookie,
   or `authenticated: false`). A timeout, another HTTP status, or an unreadable
   answer fails that attempt and keeps the cookie.
-- **Explicit watchlist and cross-host Finder:** `GET /api/orchestration/shell`
-  populates each host's full non-deleted, non-archived thread catalog in
-  memory. The catalog follows T3 Code's own list rule: it leaves out subagent,
+- **Sidebar visibility, settling, and cross-host Finder:**
+  `GET /api/orchestration/shell` populates each host's full non-deleted,
+  non-archived thread catalog in memory (including `snoozedAt`/`snoozedUntil`).
+  The catalog follows T3 Code's own list rule: it leaves out subagent,
   side-chat, and workflow-step threads and keeps forks. The host's environment
-  ID comes from the server, so it is known even when the catalog is empty. The
-  sidebar renders only explicitly watched threads persisted
-  in `StateHome.resolved()/t3-watchlist.json` (`0600`). Watched rows persist
-  across restarts, survive T3 auto-settlement, and remain dimmed (`offline`)
-  when a host is unavailable. The compact **T3** Finder popover
+  ID comes from the server, so it is known even when the catalog is empty.
+  Watched threads persist in `StateHome.resolved()/t3-watchlist.json` (`0600`),
+  survive T3 auto-settlement, and remain dimmed (`offline`) when a host is
+  unavailable. `SidebarT3ThreadVisibility` defaults to `.watchedOnly` (only
+  watched threads appear in the sidebar); `.activeAndWatched` (configurable in
+  **Settings → Sidebar → Contents** and the sidebar options menu) additionally
+  projects non-watched catalog threads matching `T3ThreadSummary.isSidebarActive`
+  (unsettled, snoozed, working, or needing input, excluding settled history) on
+  online hosts and clears `unwatchedT3AttentionCount`. **Settle Thread** (row
+  `⋯` menu, context menu, accessibility actions, and Command Palette) dispatches
+  `orchestration.dispatchCommand` (`type: "thread.settle"`) over the host's
+  verified loopback/SSH WebSocket after verifying `expectedEnvironmentID`, then
+  marks the cached catalog entry settled, removes any watch/active view, and
+  triggers discovery refresh. The compact **T3** Finder popover
   (++shift+cmd+t++ or Command Palette) merges all Ghosthub hosts, ranks instant
   client-side title, project, branch, and host matches from cached snapshots,
   and fans out debounced `orchestration.searchThreads` WebSocket RPC queries

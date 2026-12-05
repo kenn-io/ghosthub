@@ -18,6 +18,7 @@ struct SidebarOptionsMenu: View {
     let hidesWorktreeSessions: Bool
     let hidesRootCheckout: Bool
     let showsHiddenWorktrees: Bool
+    var showsT3Options: Bool = false
     let onChange: (SidebarOptionChange) -> Void
 
     var body: some View {
@@ -59,6 +60,13 @@ struct SidebarOptionsMenu: View {
                 "Group Projects by Folder",
                 isOn: preference(\.groupsProjectsByFolder)
             )
+            if showsT3Options {
+                Picker("T3 Code Threads", selection: preference(\.t3ThreadVisibility)) {
+                    ForEach(SidebarT3ThreadVisibility.allCases) { mode in
+                        Text(mode.title).tag(mode)
+                    }
+                }
+            }
             Divider()
             Button("Sidebar Settings…") { onChange(.openSettings) }
         } label: {

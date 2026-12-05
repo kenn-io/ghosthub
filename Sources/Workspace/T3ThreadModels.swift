@@ -11,6 +11,7 @@ public struct T3ThreadSummary: Codable, Equatable, Hashable, Sendable {
     public var serverOrigin: String
     public var isPinned: Bool
     public var isSettled: Bool
+    public var isSnoozed: Bool
     public var isRunning: Bool
     public var needsApproval: Bool
     public var pullRequestCount: Int
@@ -27,6 +28,7 @@ public struct T3ThreadSummary: Codable, Equatable, Hashable, Sendable {
         serverOrigin: String,
         isPinned: Bool = false,
         isSettled: Bool = false,
+        isSnoozed: Bool = false,
         isRunning: Bool = false,
         needsApproval: Bool = false,
         pullRequestCount: Int = 0,
@@ -44,6 +46,7 @@ public struct T3ThreadSummary: Codable, Equatable, Hashable, Sendable {
         self.serverOrigin = serverOrigin
         self.isPinned = isPinned
         self.isSettled = isSettled
+        self.isSnoozed = isSnoozed
         self.isRunning = isRunning
         self.needsApproval = needsApproval
         self.pullRequestCount = pullRequestCount
@@ -67,6 +70,8 @@ public struct T3ThreadSummary: Codable, Equatable, Hashable, Sendable {
             parts.append("needs input")
         } else if isRunning {
             parts.append("running")
+        } else if isSnoozed {
+            parts.append("snoozed")
         } else if isPinned {
             parts.append("pinned")
         } else if isSettled {
@@ -78,6 +83,12 @@ public struct T3ThreadSummary: Codable, Equatable, Hashable, Sendable {
     /// Whether this thread is actively working or waiting for user input.
     public var needsAttentionOrWorking: Bool {
         !isOffline && !isSettled && (needsApproval || isRunning)
+    }
+
+    /// Whether this thread is active in T3 Code (unsettled, snoozed, working,
+    /// or needing input) and should appear in the "Active & watched" sidebar mode.
+    public var isSidebarActive: Bool {
+        !isOffline && (!isSettled || isSnoozed || isRunning || needsApproval)
     }
 
     /// Direct URL for this thread on a given loopback server origin.
@@ -195,6 +206,7 @@ public struct WatchedT3Thread: Codable, Equatable, Hashable, Sendable {
                 serverOrigin: liveMatch.serverOrigin,
                 isPinned: liveMatch.isPinned,
                 isSettled: liveMatch.isSettled,
+                isSnoozed: liveMatch.isSnoozed,
                 isRunning: liveMatch.isRunning,
                 needsApproval: liveMatch.needsApproval,
                 pullRequestCount: liveMatch.pullRequestCount,

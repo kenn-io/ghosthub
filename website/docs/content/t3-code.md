@@ -68,9 +68,13 @@ version.
 
 ## Find, watch, and open threads
 
-Because T3 Code can accumulate hundreds of threads and settles finished threads
-automatically, Ghosthub keeps the sidebar uncluttered by showing only the T3
-threads you explicitly watch.
+By default, Ghosthub keeps the sidebar uncluttered by showing only the T3
+threads you explicitly watch. If you prefer to see every active thread per host
+right in the sidebar, switch **T3 Code threads** to **Active & watched** in
+**Settings → Sidebar → Contents** or the sidebar's options menu (**⋯**).
+**Active & watched** lists unsettled, snoozed, working, and needs-input threads
+under each online host alongside watched threads, while leaving settled history
+out of the sidebar.
 
 1. Click the **T3** button next to **Workspaces** in the sidebar header, press
    ++shift+cmd+t++, or run **Find T3 Thread…** from the Command Palette
@@ -117,12 +121,18 @@ your terminal sessions.
   any open T3 thread view reloads onto the new tunnel automatically.
 - **Detach vs. stop watching:** Pressing ++cmd+w++ detaches the active view
   (and closes the window or tab when no view is active) — it never removes a
-  thread from your sidebar. To remove a watched thread from the sidebar, hover
-  its row and click **×**, right-click **Remove from Sidebar**, or press
-  ++shift+cmd+delete++ (**Close T3 Thread**) to close the active view and
-  remove it from the sidebar together.
-- **Non-destructive:** Removing a thread from Ghosthub's sidebar never settles,
-  archives, or deletes anything in T3 Code.
+  thread from your sidebar. To stop watching a thread without settling it, open
+  its **⋯** menu or right-click and choose **Remove from Sidebar** (labeled
+  **Unwatch** for active rows in **Active & watched** mode, since active
+  threads remain listed until settled), or press ++shift+cmd+delete++ (**Close
+  T3 Thread**) to close the active view and remove the watch together.
+- **Settle from the sidebar:** Open a thread's **⋯** menu, right-click it, or
+  run **Settle T3 thread** from the Command Palette (++shift+cmd+p++) to settle
+  it directly in T3 Code and clear it from the sidebar. Settling is reversible:
+  settled threads remain searchable and reopenable in the T3 Thread Finder
+  (++shift+cmd+t++).
+- **Removing a watch is non-destructive:** Choosing **Remove from Sidebar** or
+  **Unwatch** never settles, archives, or deletes anything in T3 Code.
 
 ## Appearance settings
 

@@ -72,6 +72,60 @@ struct CommandPaletteModelTests {
         #expect(newHerdr?.isEnabled == false)
     }
 
+    @Test("T3 Code rows expose settle command only for online unsettled threads")
+    func t3ThreadCommandsExposeSettleOnlyWhenOnlineAndUnsettled() throws {
+        let active = T3ThreadSummary(
+            environmentID: "env-1",
+            threadID: "t-active",
+            title: "Active Thread",
+            projectName: "demo",
+            serverOrigin: "http://127.0.0.1:3773"
+        )
+        let settled = T3ThreadSummary(
+            environmentID: "env-1",
+            threadID: "t-settled",
+            title: "Settled Thread",
+            projectName: "demo",
+            serverOrigin: "http://127.0.0.1:3773",
+            isSettled: true
+        )
+        let offline = T3ThreadSummary(
+            environmentID: "env-1",
+            threadID: "t-offline",
+            title: "Offline Thread",
+            projectName: "demo",
+            serverOrigin: "",
+            isOffline: true
+        )
+        var host = HostSummary.fixture()
+        host.t3Threads = [active, settled, offline]
+        let commands = makeCommandPaletteCommands(
+            snapshot: .fixture(hosts: [host]),
+            selection: .init(selectedHostID: host.id)
+        )
+
+        let activeSelection = WorkspaceT3ThreadSelection(
+            hostID: host.id, environmentID: "env-1", threadID: "t-active"
+        )
+        let settledSelection = WorkspaceT3ThreadSelection(
+            hostID: host.id, environmentID: "env-1", threadID: "t-settled"
+        )
+        let offlineSelection = WorkspaceT3ThreadSelection(
+            hostID: host.id, environmentID: "env-1", threadID: "t-offline"
+        )
+
+        #expect(commands.contains { $0.action == .openT3Thread(activeSelection) })
+        #expect(commands.contains { $0.action == .openT3Thread(settledSelection) })
+        #expect(commands.contains { $0.action == .openT3Thread(offlineSelection) })
+
+        let settleActive = try #require(
+            commands.first { $0.action == .settleT3Thread(activeSelection) }
+        )
+        #expect(settleActive.title == "Settle T3 thread: Active Thread")
+        #expect(!commands.contains { $0.action == .settleT3Thread(settledSelection) })
+        #expect(!commands.contains { $0.action == .settleT3Thread(offlineSelection) })
+    }
+
     @Test("command palette includes global actions and ordered worktrees")
     func commandPaletteIncludesGlobalActionsAndOrderedWorktrees() {
         let commands = makeCommandPaletteCommands()

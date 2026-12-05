@@ -498,6 +498,18 @@ func makeModel(
             }
         )
     },
+    t3CodeDiscovery: @escaping @Sendable (
+        _ hostKey: String,
+        _ host: CommandHost
+    ) async -> T3CodeDiscoveryResult = { _, _ in .unavailable },
+    t3CodeThreadSettler: @escaping @Sendable (
+        _ hostKey: String,
+        _ threadID: String,
+        _ expectedEnvironmentID: String
+    ) async -> Result<Void, T3CodeSettleError> = { _, _, _ in .failure(.disconnected) },
+    t3SidebarVisibilityProvider: @MainActor () -> SidebarT3ThreadVisibility = { .watchedOnly },
+    t3SidebarVisibilityPublisher: AnyPublisher<SidebarT3ThreadVisibility, Never>? = nil,
+    t3WatchlistStore: T3CodeWatchlistStore? = nil,
     backendTerminalValidationDiscovery: @escaping
     WorkspaceSceneModel.BackendTerminalValidationDiscovery = { _, _, _ in
         .unavailable
@@ -706,9 +718,12 @@ func makeModel(
         tmuxSessionValidationDiscovery: tmuxSessionValidationDiscovery,
         herdrSessionDiscovery: herdrSessionDiscovery,
         backendTerminalDiscovery: backendTerminalDiscovery,
-        t3CodeDiscovery: { _, _ in .unavailable },
+        t3CodeDiscovery: t3CodeDiscovery,
         t3CodeServerSearch: { _, _ in T3ServerSearchResult() },
-        t3WatchlistStore: T3CodeWatchlistStore(
+        t3CodeThreadSettler: t3CodeThreadSettler,
+        t3SidebarVisibilityProvider: t3SidebarVisibilityProvider,
+        t3SidebarVisibilityPublisher: t3SidebarVisibilityPublisher,
+        t3WatchlistStore: t3WatchlistStore ?? T3CodeWatchlistStore(
             fileURL: FileManager.default.temporaryDirectory
                 .appendingPathComponent("ghosthub-test-t3-watchlist-\(UUID().uuidString).json")
         ),

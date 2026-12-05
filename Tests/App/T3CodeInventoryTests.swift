@@ -1,6 +1,8 @@
 import AppKit
+import Combine
 import CryptoKit
 import Foundation
+import GhosthubPersistence
 import GhosthubSettings
 import GhosthubTerminalSupport
 import GhosthubTransport
@@ -6120,6 +6122,938 @@ struct T3CodeInventoryTests {
         #expect(initialTunnel.stopCount == 1)
         #expect(replacementTunnel.stopCount == 0)
     }
+
+    @Test("Shell parser decodes snoozed state and computes sidebar-active eligibility")
+    func parsesSnoozedStateAndSidebarActiveStatus() throws {
+        let json = """
+        {
+          "projects": [{"id": "p1", "title": "demo"}],
+          "threads": [
+            {
+              "id": "t-unsettled",
+              "projectId": "p1",
+              "title": "Unsettled",
+              "updatedAt": "2026-12-04T10:00:00Z"
+            },
+            {
+              "id": "t-snoozed",
+              "projectId": "p1",
+              "title": "Snoozed",
+              "settledAt": "2026-12-04T09:00:00Z",
+              "snoozedUntil": "2026-12-06T09:00:00Z",
+              "updatedAt": "2026-12-04T09:30:00Z"
+            },
+            {
+              "id": "t-working",
+              "projectId": "p1",
+              "title": "Working",
+              "activityRunStatus": "running",
+              "updatedAt": "2026-12-04T11:00:00Z"
+            },
+            {
+              "id": "t-settled",
+              "projectId": "p1",
+              "title": "Settled History",
+              "settledAt": "2026-12-03T10:00:00Z",
+              "updatedAt": "2026-12-03T10:00:00Z"
+            }
+          ]
+        }
+        """
+        let parsed = try T3CodeShellParser.parse(
+            data: Data(json.utf8),
+            environmentID: "env-1",
+            serverOrigin: "http://127.0.0.1:3773"
+        )
+        let byID = Dictionary(uniqueKeysWithValues: parsed.map { ($0.threadID, $0) })
+
+        let unsettled = try #require(byID["t-unsettled"])
+        #expect(!unsettled.isSettled)
+        #expect(!unsettled.isSnoozed)
+        #expect(unsettled.isSidebarActive)
+
+        let snoozed = try #require(byID["t-snoozed"])
+        #expect(snoozed.isSnoozed)
+        #expect(snoozed.isSidebarActive)
+        #expect(snoozed.detail == "demo · snoozed")
+
+        let working = try #require(byID["t-working"])
+        #expect(working.isRunning)
+        #expect(working.isSidebarActive)
+
+        let settled = try #require(byID["t-settled"])
+        #expect(settled.isSettled)
+        #expect(!settled.isSnoozed)
+        #expect(!settled.isSidebarActive)
+
+        var offline = unsettled
+        offline.isOffline = true
+        #expect(!offline.isSidebarActive)
+    }
+
+    @Test("Command RPC encodes thread.settle envelope and decodes Exit responses")
+    func encodesAndDecodesSettleCommandRPC() throws {
+        let frame = try #require(
+            T3CodeCommandRPC.encodeSettleRequest(
+                requestID: "req-42",
+                commandID: "cmd-99",
+                threadID: "thread-abc"
+            )
+        )
+        let json = try #require(
+            try JSONSerialization.jsonObject(with: Data(frame.utf8)) as? [String: Any]
+        )
+        #expect(json["_tag"] as? String == "Request")
+        #expect(json["id"] as? String == "req-42")
+        #expect(json["tag"] as? String == "orchestration.dispatchCommand")
+        let payload = try #require(json["payload"] as? [String: Any])
+        #expect(payload["type"] as? String == "thread.settle")
+        #expect(payload["commandId"] as? String == "cmd-99")
+        #expect(payload["threadId"] as? String == "thread-abc")
+
+        let ignored = T3CodeCommandRPC.decodeCommandResponse(
+            data: Data(#"{"_tag":"Exit","requestId":"other","exit":{"_tag":"Success","value":{}}}"#
+                .utf8),
+            expectedRequestID: "req-42"
+        )
+        #expect(ignored == nil)
+
+        let ok = T3CodeCommandRPC.decodeCommandResponse(
+            data: Data(
+                #"{"_tag":"Exit","requestId":"req-42","exit":{"_tag":"Success","value":{"sequence":7}}}"#
+                    .utf8
+            ),
+            expectedRequestID: "req-42"
+        )
+        if case .success = ok {
+            // expected
+        } else {
+            Issue.record("Expected success, got \(String(describing: ok))")
+        }
+
+        let failure = T3CodeCommandRPC.decodeCommandResponse(
+            data: Data(
+                #"{"_tag":"Exit","requestId":"req-42","exit":{"_tag":"Failure","cause":{"_tag":"Fail","error":{"message":"Thread not found"}}}}"#
+                    .utf8
+            ),
+            expectedRequestID: "req-42"
+        )
+        if case let .failure(reason) = failure {
+            #expect(reason == "Thread not found")
+        } else {
+            Issue.record("Expected failure with reason, got \(String(describing: failure))")
+        }
+    }
+
+    @Test(
+        "Endpoint settleThread dispatches thread.settle over authenticated WebSocket and rejects mismatched environment"
+    )
+    func settleThreadDispatchesCommandOverAuthenticatedWebSocketAndRejectsMismatch() async throws {
+        let server = try FakeT3BackendServer(
+            environmentID: "env-settle",
+            threadID: "thread-settle-1",
+            title: "Settle Me",
+            expectedToken: "token-settle",
+            cookieValue: "cookie-settle"
+        )
+        defer { server.stop() }
+
+        let receivedCommands = LockedBox<[(
+            tag: String,
+            type: String,
+            threadID: String,
+            commandID: String,
+            hasCookie: Bool
+        )]>([])
+        let shouldReject = LockedBox(false)
+        server.setCommandRPCResponseProvider { requestID, tag, payload, hasValidCookie in
+            let cmdType = payload["type"] as? String ?? ""
+            let threadID = payload["threadId"] as? String ?? ""
+            let commandID = payload["commandId"] as? String ?? ""
+            receivedCommands.modify {
+                $0.append((tag, cmdType, threadID, commandID, hasValidCookie))
+            }
+            if shouldReject.get() {
+                return #"{"_tag":"Exit","requestId":"\#(requestID)","exit":{"_tag":"Failure","cause":{"_tag":"Fail","error":{"message":"Already archived"}}}}"#
+            }
+            return #"{"_tag":"Exit","requestId":"\#(requestID)","exit":{"_tag":"Success","value":{"sequence":12}}}"#
+        }
+
+        let sshHost = FakeT3SSHHost(
+            hostname: "settle-box",
+            token: "token-settle"
+        )
+        defer { sshHost.cleanUp() }
+        let tunnel = FakeSSHTunnel(
+            destinationKey: sshHost.destinationKey,
+            routeIdentity: "route-settle-box",
+            remotePort: 3773,
+            localOrigin: server.origin
+        )
+        let endpoint = sshHost.makeEndpoint { _, _, _ in tunnel }
+
+        let discovered = await endpoint.discoverThreads(on: sshHost.host)
+        guard case .available = discovered else {
+            Issue.record("Expected discovery to succeed, got \(discovered)")
+            return
+        }
+
+        // Environment mismatch must fail locally without sending any command.
+        let mismatch = await endpoint.settleThread(
+            threadID: "thread-settle-1",
+            expectedEnvironmentID: "env-wrong"
+        )
+        if case .failure(.environmentMismatch) = mismatch {
+            // expected
+        } else {
+            Issue.record("Expected environmentMismatch, got \(mismatch)")
+        }
+        #expect(receivedCommands.get().isEmpty)
+
+        // Valid settle sends authenticated orchestration.dispatchCommand / thread.settle.
+        let settled = await endpoint.settleThread(
+            threadID: "thread-settle-1",
+            expectedEnvironmentID: "env-settle"
+        )
+        if case .success = settled {
+            // expected
+        } else {
+            Issue.record("Expected settle success, got \(settled)")
+        }
+        let commands = receivedCommands.get()
+        #expect(commands.count == 1)
+        let first = try #require(commands.first)
+        #expect(first.tag == "orchestration.dispatchCommand")
+        #expect(first.type == "thread.settle")
+        #expect(first.threadID == "thread-settle-1")
+        #expect(!first.commandID.isEmpty)
+        #expect(first.hasCookie)
+
+        // Server rejection propagates exact reason.
+        shouldReject.set(true)
+        let rejected = await endpoint.settleThread(
+            threadID: "thread-settle-1",
+            expectedEnvironmentID: "env-settle"
+        )
+        if case .failure(.serverRejected("Already archived")) = rejected {
+            // expected
+        } else {
+            Issue.record("Expected serverRejected('Already archived'), got \(rejected)")
+        }
+    }
+
+    @Test(
+        "SceneModel Active & watched mode projects unsettled/snoozed/working threads and toggles live"
+    )
+    @MainActor
+    func sceneModelActiveAndWatchedVisibilityProjectsActiveThreadsAndUpdatesLive() async throws {
+        let tempFile = FileManager.default.temporaryDirectory
+            .appendingPathComponent("t3-scene-active-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: tempFile) }
+
+        let host = HostSummary(
+            id: UUID(),
+            configKey: "local",
+            name: "Local Mac",
+            kind: .selfHost,
+            platform: .macOS
+        )
+        let snapshot = WorkspaceSnapshot(hosts: [host], projects: [], worktrees: [])
+        let database = try WorkspaceDatabase.inMemory()
+        let watchlist = T3CodeWatchlistStore(fileURL: tempFile)
+        _ = watchlist.watch(
+            WatchedT3Thread(
+                hostKey: "local",
+                environmentID: "env-1",
+                threadID: "t-watched-settled",
+                title: "Watched Settled",
+                projectName: "demo"
+            )
+        )
+
+        let catalog: [T3ThreadSummary] = [
+            T3ThreadSummary(
+                environmentID: "env-1",
+                threadID: "t-watched-settled",
+                title: "Watched Settled",
+                projectName: "demo",
+                serverOrigin: "http://127.0.0.1:3773",
+                isSettled: true
+            ),
+            T3ThreadSummary(
+                environmentID: "env-1",
+                threadID: "t-unsettled",
+                title: "Unsettled Work",
+                projectName: "demo",
+                serverOrigin: "http://127.0.0.1:3773"
+            ),
+            T3ThreadSummary(
+                environmentID: "env-1",
+                threadID: "t-snoozed",
+                title: "Snoozed Work",
+                projectName: "demo",
+                serverOrigin: "http://127.0.0.1:3773",
+                isSettled: true,
+                isSnoozed: true
+            ),
+            T3ThreadSummary(
+                environmentID: "env-1",
+                threadID: "t-running",
+                title: "Running Agent",
+                projectName: "demo",
+                serverOrigin: "http://127.0.0.1:3773",
+                isRunning: true
+            ),
+            T3ThreadSummary(
+                environmentID: "env-1",
+                threadID: "t-settled-unwatched",
+                title: "Old Settled",
+                projectName: "demo",
+                serverOrigin: "http://127.0.0.1:3773",
+                isSettled: true
+            ),
+        ]
+
+        let visibilitySubject = PassthroughSubject<SidebarT3ThreadVisibility, Never>()
+        let model = try makeModel(
+            database: database,
+            localHostID: host.id,
+            snapshot: snapshot,
+            kwtInventoryLoader: { _ in KwtHostInventory(projects: []) },
+            tmuxSessionDiscovery: { _ in .success([]) },
+            herdrSessionDiscovery: { _ in .unavailable },
+            backendTerminalDiscovery: { _ in [:] },
+            t3CodeDiscovery: { _, _ in
+                .available(
+                    threads: catalog,
+                    serverOrigin: "http://127.0.0.1:3773",
+                    environmentID: "env-1"
+                )
+            },
+            t3SidebarVisibilityProvider: { .watchedOnly },
+            t3SidebarVisibilityPublisher: visibilitySubject.eraseToAnyPublisher(),
+            t3WatchlistStore: watchlist,
+            startServices: true
+        )
+
+        let discoveryDeadline = Date().addingTimeInterval(3.0)
+        while Date() < discoveryDeadline,
+              model.t3FinderCatalogs.first(where: { $0.hostID == host.id })?.isOnline != true {
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        #expect(model.t3FinderCatalogs.first(where: { $0.hostID == host.id })?.isOnline == true)
+
+        // Watched-only mode shows only the watched thread and reports unwatched working count.
+        let watchedOnlyIDs = model.snapshot.host(id: host.id)?.t3Threads.map(\.threadID)
+        #expect(watchedOnlyIDs == ["t-watched-settled"])
+        #expect(model.unwatchedT3AttentionCount == 1)
+
+        // Switching to Active & watched includes unsettled, snoozed, and running threads,
+        // excludes unwatched settled history, and clears unwatched attention badge count.
+        visibilitySubject.send(.activeAndWatched)
+        let activeDeadline = Date().addingTimeInterval(2.0)
+        while Date() < activeDeadline,
+              (model.snapshot.host(id: host.id)?.t3Threads.count ?? 0) < 4 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let activeIDs = model.snapshot.host(id: host.id)?.t3Threads.map(\.threadID)
+        #expect(activeIDs == ["t-watched-settled", "t-unsettled", "t-snoozed", "t-running"])
+        #expect(model.unwatchedT3AttentionCount == 0)
+
+        // Switching back to Watched only hides unwatched active rows again.
+        visibilitySubject.send(.watchedOnly)
+        let backDeadline = Date().addingTimeInterval(2.0)
+        while Date() < backDeadline,
+              (model.snapshot.host(id: host.id)?.t3Threads.count ?? 0) != 1 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(model.snapshot.host(id: host.id)?.t3Threads
+            .map(\.threadID) == ["t-watched-settled"])
+        #expect(model.unwatchedT3AttentionCount == 1)
+        await model.shutdown()
+    }
+
+    @Test(
+        "SceneModel settleT3Thread clears sidebar row and watch on success and preserves state on failure"
+    )
+    @MainActor
+    func sceneModelSettleT3ThreadRemovesRowAndWatchOnSuccessAndPreservesOnFailure() async throws {
+        let tempFile = FileManager.default.temporaryDirectory
+            .appendingPathComponent("t3-scene-settle-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: tempFile) }
+
+        let host = HostSummary(
+            id: UUID(),
+            configKey: "local",
+            name: "Local Mac",
+            kind: .selfHost,
+            platform: .macOS
+        )
+        let snapshot = WorkspaceSnapshot(hosts: [host], projects: [], worktrees: [])
+        let database = try WorkspaceDatabase.inMemory()
+        let watchlist = T3CodeWatchlistStore(fileURL: tempFile)
+        _ = watchlist.watch(
+            WatchedT3Thread(
+                hostKey: "local",
+                environmentID: "env-1",
+                threadID: "t-1",
+                title: "First Thread",
+                projectName: "demo"
+            )
+        )
+
+        let catalogThreads = LockedBox<[T3ThreadSummary]>([
+            T3ThreadSummary(
+                environmentID: "env-1",
+                threadID: "t-1",
+                title: "First Thread",
+                projectName: "demo",
+                serverOrigin: "http://127.0.0.1:3773"
+            ),
+            T3ThreadSummary(
+                environmentID: "env-1",
+                threadID: "t-2",
+                title: "Second Thread",
+                projectName: "demo",
+                serverOrigin: "http://127.0.0.1:3773"
+            ),
+        ])
+        let settleShouldFail = LockedBox(true)
+        let settledCalls = LockedBox<[(
+            hostKey: String,
+            threadID: String,
+            environmentID: String
+        )]>([])
+
+        let model = try makeModel(
+            database: database,
+            localHostID: host.id,
+            snapshot: snapshot,
+            kwtInventoryLoader: { _ in KwtHostInventory(projects: []) },
+            tmuxSessionDiscovery: { _ in .success([]) },
+            herdrSessionDiscovery: { _ in .unavailable },
+            backendTerminalDiscovery: { _ in [:] },
+            t3CodeDiscovery: { _, _ in
+                .available(
+                    threads: catalogThreads.get(),
+                    serverOrigin: "http://127.0.0.1:3773",
+                    environmentID: "env-1"
+                )
+            },
+            t3CodeThreadSettler: { hostKey, threadID, environmentID in
+                settledCalls.modify { $0.append((hostKey, threadID, environmentID)) }
+                if settleShouldFail.get() {
+                    return .failure(.serverRejected("Server busy"))
+                }
+                catalogThreads.modify { list in
+                    if let idx = list.firstIndex(where: { $0.threadID == threadID }) {
+                        list[idx].isSettled = true
+                    }
+                }
+                return .success(())
+            },
+            t3SidebarVisibilityProvider: { .activeAndWatched },
+            t3SidebarVisibilityPublisher: Empty(completeImmediately: false).eraseToAnyPublisher(),
+            t3WatchlistStore: watchlist,
+            startServices: true
+        )
+
+        let readyDeadline = Date().addingTimeInterval(3.0)
+        while Date() < readyDeadline,
+              (model.snapshot.host(id: host.id)?.t3Threads.count ?? 0) < 2 {
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        #expect(model.snapshot.host(id: host.id)?.t3Threads.map(\.threadID) == ["t-1", "t-2"])
+
+        let selection1 = WorkspaceT3ThreadSelection(
+            hostID: host.id, environmentID: "env-1", threadID: "t-1"
+        )
+        model.openT3Thread(selection1)
+        #expect(model.activeT3ThreadSelection == selection1)
+
+        // Failure keeps the row, watch, and active selection intact.
+        do {
+            try await model.settleT3Thread(selection1)
+            Issue.record("Expected settleT3Thread to throw on server rejection")
+        } catch {
+            #expect(error.localizedDescription.contains("Server busy"))
+        }
+        #expect(model.activeT3ThreadSelection == selection1)
+        #expect(watchlist.allWatched().map(\.threadID) == ["t-1"])
+        #expect(model.snapshot.host(id: host.id)?.t3Threads.map(\.threadID) == ["t-1", "t-2"])
+
+        // Success settles on server, closes active view, removes watch, and clears sidebar row.
+        settleShouldFail.set(false)
+        try await model.settleT3Thread(selection1)
+        #expect(model.activeT3ThreadSelection == nil)
+        #expect(watchlist.allWatched().isEmpty)
+        #expect(model.snapshot.host(id: host.id)?.t3Threads.map(\.threadID) == ["t-2"])
+
+        // Settling an unwatched active row also removes it immediately.
+        let selection2 = WorkspaceT3ThreadSelection(
+            hostID: host.id, environmentID: "env-1", threadID: "t-2"
+        )
+        try await model.settleT3Thread(selection2)
+        #expect(model.snapshot.host(id: host.id)?.t3Threads.isEmpty == true)
+        #expect(settledCalls.get().count == 3)
+        await model.shutdown()
+    }
+
+    @Test(
+        "Endpoint manager discards pre-settlement in-flight discovery and fetches fresh post-settlement threads"
+    )
+    func endpointManagerDiscardsPreSettlementInFlightDiscovery() async throws {
+        let server = try FakeT3BackendServer(
+            environmentID: "env-race",
+            threadID: "t-race",
+            title: "Racy Thread",
+            expectedToken: "token-race",
+            cookieValue: "cookie-race"
+        )
+        defer { server.stop() }
+
+        let sshHost = FakeT3SSHHost(hostname: "race-box", token: "token-race")
+        defer { sshHost.cleanUp() }
+        let tunnel = FakeSSHTunnel(
+            destinationKey: sshHost.destinationKey,
+            routeIdentity: "route-race-box",
+            remotePort: 3773,
+            localOrigin: server.origin
+        )
+        let manager = T3CodeHostEndpointManager { _ in
+            sshHost.makeEndpoint { _, _, _ in tunnel }
+        }
+
+        // Prime session so the endpoint is authenticated and ready for settleThread.
+        let initial = await manager.discoverThreads(hostKey: sshHost.hostKey, on: sshHost.host)
+        guard case let .available(initialThreads, _, _) = initial else {
+            Issue.record("Expected initial discovery to succeed, got \(initial)")
+            return
+        }
+        #expect(initialThreads.map(\.threadID) == ["t-race"])
+
+        // Slow down the next shell fetch so settleThread runs while discovery is in flight.
+        server.setShellDelayMilliseconds(250)
+        server.setCommandRPCResponseProvider { requestID, _, _, _ in
+            // Once settled, subsequent shell fetches no longer return the unsettled thread.
+            server.setServesEmptyShell(true)
+            server.setShellDelayMilliseconds(0)
+            return #"{"_tag":"Exit","requestId":"\#(requestID)","exit":{"_tag":"Success","value":{"sequence":2}}}"#
+        }
+
+        let inFlightDiscovery = Task {
+            await manager.discoverThreads(hostKey: sshHost.hostKey, on: sshHost.host)
+        }
+        let pollStartDeadline = Date().addingTimeInterval(2.0)
+        while Date() < pollStartDeadline,
+              server.requestCount(forPath: "/api/orchestration/shell") < 2 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(server.requestCount(forPath: "/api/orchestration/shell") >= 2)
+
+        // Settle succeeds while the earlier shell fetch is still sleeping on the server.
+        let settled = await manager.settleThread(
+            hostKey: sshHost.hostKey,
+            threadID: "t-race",
+            expectedEnvironmentID: "env-race"
+        )
+        if case .success = settled {
+            // expected
+        } else {
+            Issue.record("Expected settleThread to succeed, got \(settled)")
+        }
+
+        // Post-settlement discovery must NOT reuse the pre-settlement flight.
+        let afterSettle = await manager.discoverThreads(hostKey: sshHost.hostKey, on: sshHost.host)
+        guard case let .available(afterThreads, _, _) = afterSettle else {
+            Issue.record("Expected post-settlement discovery to succeed, got \(afterSettle)")
+            return
+        }
+        #expect(afterThreads.isEmpty)
+
+        // The caller whose discovery began pre-settlement also gets fresh post-settlement state.
+        let callerResult = await inFlightDiscovery.value
+        guard case let .available(callerThreads, _, _) = callerResult else {
+            Issue.record("Expected caller discovery to resolve, got \(callerResult)")
+            return
+        }
+        #expect(callerThreads.isEmpty)
+        #expect(server.requestCount(forPath: "/api/orchestration/shell") >= 3)
+        await manager.shutdownAll()
+    }
+
+    @Test(
+        "Endpoint manager retries discovery across multiple overlapping settlements until version stabilizes"
+    )
+    func endpointManagerRetriesAcrossMultipleOverlappingSettlements() async throws {
+        let server = try FakeT3BackendServer(
+            environmentID: "env-multi",
+            threadID: "t-multi",
+            title: "Multi Settle",
+            expectedToken: "token-multi",
+            cookieValue: "cookie-multi"
+        )
+        defer { server.stop() }
+
+        let sshHost = FakeT3SSHHost(hostname: "multi-box", token: "token-multi")
+        defer { sshHost.cleanUp() }
+        let tunnel = FakeSSHTunnel(
+            destinationKey: sshHost.destinationKey,
+            routeIdentity: "route-multi-box",
+            remotePort: 3773,
+            localOrigin: server.origin
+        )
+        let manager = T3CodeHostEndpointManager { _ in
+            sshHost.makeEndpoint { _, _, _ in tunnel }
+        }
+
+        let initial = await manager.discoverThreads(hostKey: sshHost.hostKey, on: sshHost.host)
+        guard case let .available(initialThreads, _, _) = initial else {
+            Issue.record("Expected initial discovery to succeed, got \(initial)")
+            return
+        }
+        #expect(initialThreads.map(\.threadID) == ["t-multi"])
+
+        // Keep shell fetches slow across both the initial attempt and the first retry,
+        // only switching to the settled empty shell after the second settlement.
+        let settleCount = LockedBox(0)
+        server.setShellDelayMilliseconds(200)
+        server.setCommandRPCResponseProvider { requestID, _, _, _ in
+            let count = settleCount.modify { value -> Int in
+                value += 1
+                return value
+            }
+            if count >= 2 {
+                server.setServesEmptyShell(true)
+                server.setShellDelayMilliseconds(0)
+            }
+            return #"{"_tag":"Exit","requestId":"\#(requestID)","exit":{"_tag":"Success","value":{"sequence":\#(count + 1)}}}"#
+        }
+
+        let discoveryTask = Task {
+            await manager.discoverThreads(hostKey: sshHost.hostKey, on: sshHost.host)
+        }
+
+        // Wait for attempt #1 (shell request #2) to start, then settle #1.
+        let firstAttemptDeadline = Date().addingTimeInterval(2.0)
+        while Date() < firstAttemptDeadline,
+              server.requestCount(forPath: "/api/orchestration/shell") < 2 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(server.requestCount(forPath: "/api/orchestration/shell") >= 2)
+        let firstSettle = await manager.settleThread(
+            hostKey: sshHost.hostKey,
+            threadID: "t-multi",
+            expectedEnvironmentID: "env-multi"
+        )
+        guard case .success = firstSettle else {
+            Issue.record("Expected first settleThread to succeed, got \(firstSettle)")
+            return
+        }
+
+        // Wait for retry #1 (shell request #3) to start, then settle #2 while retry #1 is in
+        // flight.
+        let secondAttemptDeadline = Date().addingTimeInterval(2.0)
+        while Date() < secondAttemptDeadline,
+              server.requestCount(forPath: "/api/orchestration/shell") < 3 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(server.requestCount(forPath: "/api/orchestration/shell") >= 3)
+        let secondSettle = await manager.settleThread(
+            hostKey: sshHost.hostKey,
+            threadID: "t-multi",
+            expectedEnvironmentID: "env-multi"
+        )
+        guard case .success = secondSettle else {
+            Issue.record("Expected second settleThread to succeed, got \(secondSettle)")
+            return
+        }
+
+        // discoverThreads must keep retrying past attempt #1 until the version
+        // stabilizes and return the post-second-settlement empty list.
+        let finalResult = await discoveryTask.value
+        guard case let .available(finalThreads, _, _) = finalResult else {
+            Issue.record("Expected stable post-settlement discovery, got \(finalResult)")
+            return
+        }
+        #expect(finalThreads.isEmpty)
+        #expect(server.requestCount(forPath: "/api/orchestration/shell") >= 4)
+        await manager.shutdownAll()
+    }
+
+    @Test(
+        "SceneModel ignores delayed pre-settlement discovery results so settled rows do not reappear"
+    )
+    @MainActor
+    func sceneModelIgnoresDelayedPreSettlementDiscoveryAfterSettle() async throws {
+        let tempFile = FileManager.default.temporaryDirectory
+            .appendingPathComponent("t3-scene-stale-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: tempFile) }
+
+        let host = HostSummary(
+            id: UUID(),
+            configKey: "local",
+            name: "Local Mac",
+            kind: .selfHost,
+            platform: .macOS
+        )
+        let snapshot = WorkspaceSnapshot(hosts: [host], projects: [], worktrees: [])
+        let database = try WorkspaceDatabase.inMemory()
+        let watchlist = T3CodeWatchlistStore(fileURL: tempFile)
+
+        let unsettled = T3ThreadSummary(
+            environmentID: "env-1",
+            threadID: "t-1",
+            title: "Active Thread",
+            projectName: "demo",
+            serverOrigin: "http://127.0.0.1:3773"
+        )
+        let settledSummary = T3ThreadSummary(
+            environmentID: "env-1",
+            threadID: "t-1",
+            title: "Active Thread",
+            projectName: "demo",
+            serverOrigin: "http://127.0.0.1:3773",
+            isSettled: true
+        )
+
+        let discoveryCall = LockedBox(0)
+        let secondDiscoveryStarted = LockedBox(false)
+        let secondDiscoveryCompleted = LockedBox(false)
+        let thirdDiscoveryStarted = LockedBox(false)
+        let thirdDiscoveryCompleted = LockedBox(false)
+        let releaseSecondDiscovery = DispatchSemaphore(value: 0)
+        let releaseThirdDiscovery = DispatchSemaphore(value: 0)
+        defer {
+            releaseSecondDiscovery.signal()
+            releaseThirdDiscovery.signal()
+        }
+
+        let model = try makeModel(
+            database: database,
+            localHostID: host.id,
+            snapshot: snapshot,
+            kwtInventoryLoader: { _ in KwtHostInventory(projects: []) },
+            tmuxSessionDiscovery: { _ in .success([]) },
+            herdrSessionDiscovery: { _ in .unavailable },
+            backendTerminalDiscovery: { _ in [:] },
+            t3CodeDiscovery: { _, _ in
+                let call = discoveryCall.modify { count -> Int in
+                    count += 1
+                    return count
+                }
+                if call == 1 {
+                    return .available(
+                        threads: [unsettled],
+                        serverOrigin: "http://127.0.0.1:3773",
+                        environmentID: "env-1"
+                    )
+                }
+                if call == 2 {
+                    secondDiscoveryStarted.set(true)
+                    await withCheckedContinuation { continuation in
+                        DispatchQueue.global().async {
+                            _ = releaseSecondDiscovery.wait(timeout: .now() + 5)
+                            continuation.resume()
+                        }
+                    }
+                    secondDiscoveryCompleted.set(true)
+                    // Stale pre-settlement snapshot arriving after settle succeeded.
+                    return .available(
+                        threads: [unsettled],
+                        serverOrigin: "http://127.0.0.1:3773",
+                        environmentID: "env-1"
+                    )
+                }
+                if call == 3 {
+                    thirdDiscoveryStarted.set(true)
+                    await withCheckedContinuation { continuation in
+                        DispatchQueue.global().async {
+                            _ = releaseThirdDiscovery.wait(timeout: .now() + 5)
+                            continuation.resume()
+                        }
+                    }
+                    thirdDiscoveryCompleted.set(true)
+                }
+                return .available(
+                    threads: [settledSummary],
+                    serverOrigin: "http://127.0.0.1:3773",
+                    environmentID: "env-1"
+                )
+            },
+            t3CodeThreadSettler: { _, _, _ in .success(()) },
+            t3SidebarVisibilityProvider: { .activeAndWatched },
+            t3SidebarVisibilityPublisher: Empty(completeImmediately: false).eraseToAnyPublisher(),
+            t3WatchlistStore: watchlist,
+            startServices: true
+        )
+
+        let initialDeadline = Date().addingTimeInterval(3.0)
+        while Date() < initialDeadline,
+              model.snapshot.host(id: host.id)?.t3Threads.map(\.threadID) != ["t-1"] {
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        #expect(model.snapshot.host(id: host.id)?.t3Threads.map(\.threadID) == ["t-1"])
+
+        // Kick off a discovery poll that stalls before settlement completes.
+        model.refreshT3CodeDiscoveryNow()
+        let secondStartDeadline = Date().addingTimeInterval(2.0)
+        while Date() < secondStartDeadline, !secondDiscoveryStarted.get() {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(secondDiscoveryStarted.get())
+
+        // Settle succeeds while discovery #2 is still in flight.
+        let selection = WorkspaceT3ThreadSelection(
+            hostID: host.id, environmentID: "env-1", threadID: "t-1"
+        )
+        try await model.settleT3Thread(selection)
+        #expect(model.snapshot.host(id: host.id)?.t3Threads.isEmpty == true)
+
+        // Record every emitted snapshot after settlement so a transient revert
+        // from stale discovery #2 would be caught even before discovery #3 runs.
+        var postSettlementSnapshots: [[String]] = []
+        let snapshotSubscription = model.$snapshot.sink { updated in
+            postSettlementSnapshots.append(
+                updated.host(id: host.id)?.t3Threads.map(\.threadID) ?? []
+            )
+        }
+        defer { snapshotSubscription.cancel() }
+
+        // Wait for fresh discovery #3 to start (while blocked) and release stale #2.
+        let thirdStartDeadline = Date().addingTimeInterval(3.0)
+        while Date() < thirdStartDeadline, !thirdDiscoveryStarted.get() {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(thirdDiscoveryStarted.get())
+
+        releaseSecondDiscovery.signal()
+        let secondDoneDeadline = Date().addingTimeInterval(2.0)
+        while Date() < secondDoneDeadline, !secondDiscoveryCompleted.get() {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(secondDiscoveryCompleted.get())
+
+        // Allow MainActor to drain any continuations from the stale #2 response
+        // while discovery #3 is still blocked, verifying #2 never restores "t-1".
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(!thirdDiscoveryCompleted.get())
+        #expect(model.snapshot.host(id: host.id)?.t3Threads.isEmpty == true)
+        #expect(postSettlementSnapshots.allSatisfy { !$0.contains("t-1") })
+
+        // Now release fresh discovery #3 and confirm the settled state stays cleared.
+        releaseThirdDiscovery.signal()
+        let thirdDoneDeadline = Date().addingTimeInterval(3.0)
+        while Date() < thirdDoneDeadline, !thirdDiscoveryCompleted.get() {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(thirdDiscoveryCompleted.get())
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(model.snapshot.host(id: host.id)?.t3Threads.isEmpty == true)
+        #expect(postSettlementSnapshots.allSatisfy { !$0.contains("t-1") })
+        await model.shutdown()
+    }
+
+    @Test(
+        "Settling a T3 thread in one window immediately clears the active row in another window"
+    )
+    @MainActor
+    func settlingT3ThreadSyncsAcrossWindowsInActiveAndWatchedMode() async throws {
+        let tempFile = FileManager.default.temporaryDirectory
+            .appendingPathComponent("t3-scene-multiwin-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: tempFile) }
+
+        let host = HostSummary(
+            id: UUID(),
+            configKey: "local",
+            name: "Local Mac",
+            kind: .selfHost,
+            platform: .macOS
+        )
+        let snapshot = WorkspaceSnapshot(hosts: [host], projects: [], worktrees: [])
+        let database = try WorkspaceDatabase.inMemory()
+        let sharedWatchlist = T3CodeWatchlistStore(fileURL: tempFile)
+
+        let unsettled = T3ThreadSummary(
+            environmentID: "env-1",
+            threadID: "t-shared",
+            title: "Shared Active Thread",
+            projectName: "demo",
+            serverOrigin: "http://127.0.0.1:3773"
+        )
+        let windowTwoDiscoveryCalls = LockedBox(0)
+
+        let windowOne = try makeModel(
+            database: database,
+            localHostID: host.id,
+            snapshot: snapshot,
+            kwtInventoryLoader: { _ in KwtHostInventory(projects: []) },
+            tmuxSessionDiscovery: { _ in .success([]) },
+            herdrSessionDiscovery: { _ in .unavailable },
+            backendTerminalDiscovery: { _ in [:] },
+            t3CodeDiscovery: { _, _ in
+                .available(
+                    threads: [unsettled],
+                    serverOrigin: "http://127.0.0.1:3773",
+                    environmentID: "env-1"
+                )
+            },
+            t3CodeThreadSettler: { _, _, _ in .success(()) },
+            t3SidebarVisibilityProvider: { .activeAndWatched },
+            t3SidebarVisibilityPublisher: Empty(completeImmediately: false).eraseToAnyPublisher(),
+            t3WatchlistStore: sharedWatchlist,
+            startServices: true
+        )
+
+        let windowTwo = try makeModel(
+            database: database,
+            localHostID: host.id,
+            snapshot: snapshot,
+            kwtInventoryLoader: { _ in KwtHostInventory(projects: []) },
+            tmuxSessionDiscovery: { _ in .success([]) },
+            herdrSessionDiscovery: { _ in .unavailable },
+            backendTerminalDiscovery: { _ in [:] },
+            t3CodeDiscovery: { _, _ in
+                windowTwoDiscoveryCalls.modify { $0 += 1 }
+                return .available(
+                    threads: [unsettled],
+                    serverOrigin: "http://127.0.0.1:3773",
+                    environmentID: "env-1"
+                )
+            },
+            t3CodeThreadSettler: { _, _, _ in .success(()) },
+            t3SidebarVisibilityProvider: { .activeAndWatched },
+            t3SidebarVisibilityPublisher: Empty(completeImmediately: false).eraseToAnyPublisher(),
+            t3WatchlistStore: sharedWatchlist,
+            startServices: true
+        )
+
+        let readyDeadline = Date().addingTimeInterval(3.0)
+        while Date() < readyDeadline,
+              windowOne.snapshot.host(id: host.id)?.t3Threads.map(\.threadID) != ["t-shared"]
+              || windowTwo.snapshot.host(id: host.id)?.t3Threads.map(\.threadID) != ["t-shared"] {
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        #expect(windowOne.snapshot.host(id: host.id)?.t3Threads.map(\.threadID) == ["t-shared"])
+        #expect(windowTwo.snapshot.host(id: host.id)?.t3Threads.map(\.threadID) == ["t-shared"])
+
+        let pollsBeforeSettle = windowTwoDiscoveryCalls.get()
+        let selection = WorkspaceT3ThreadSelection(
+            hostID: host.id,
+            environmentID: "env-1",
+            threadID: "t-shared"
+        )
+        try await windowOne.settleT3Thread(selection)
+
+        // Window 2 must clear the row immediately via the shared settlement broadcast
+        // without waiting for another discovery poll on window 2.
+        #expect(windowOne.snapshot.host(id: host.id)?.t3Threads.isEmpty == true)
+        #expect(windowTwo.snapshot.host(id: host.id)?.t3Threads.isEmpty == true)
+        #expect(windowTwoDiscoveryCalls.get() == pollsBeforeSettle)
+
+        await windowOne.shutdown()
+        await windowTwo.shutdown()
+    }
 }
 
 private final class LoadCallCounter: @unchecked Sendable {
@@ -6598,6 +7532,12 @@ private final class FakeT3BackendServer: @unchecked Sendable {
     private var shellDelayMilliseconds = 0
     private var searchRPCResponseProvider: (@Sendable (_ requestID: String, _ query: String)
         -> String)?
+    private var commandRPCResponseProvider: (@Sendable (
+        _ requestID: String,
+        _ tag: String,
+        _ payload: [String: Any],
+        _ hasValidCookie: Bool
+    ) -> String)?
 
     var receivedPairingTokens: [String] {
         lock.withLock { pairingTokens }
@@ -6769,6 +7709,17 @@ private final class FakeT3BackendServer: @unchecked Sendable {
         lock.withLock { searchRPCResponseProvider = provider }
     }
 
+    func setCommandRPCResponseProvider(
+        _ provider: (@Sendable (
+            _ requestID: String,
+            _ tag: String,
+            _ payload: [String: Any],
+            _ hasValidCookie: Bool
+        ) -> String)?
+    ) {
+        lock.withLock { commandRPCResponseProvider = provider }
+    }
+
     func stop() {
         lock.withLock { stopped = true }
         Darwin.shutdown(listenFD, SHUT_RDWR)
@@ -6866,14 +7817,24 @@ private final class FakeT3BackendServer: @unchecked Sendable {
         }
         let hasValidCookie = requestText.contains("t3_session=\(currentCookieValue)")
 
-        if path.hasPrefix("/ws"),
-           let searchProvider = lock.withLock({ searchRPCResponseProvider }) {
-            handleWebSocketSearch(
-                clientFD: clientFD,
-                headerLines: headerLines,
-                provider: searchProvider
-            )
-            return
+        if path.hasPrefix("/ws") {
+            if let searchProvider = lock.withLock({ searchRPCResponseProvider }) {
+                handleWebSocketSearch(
+                    clientFD: clientFD,
+                    headerLines: headerLines,
+                    provider: searchProvider
+                )
+                return
+            }
+            if let commandProvider = lock.withLock({ commandRPCResponseProvider }) {
+                handleWebSocketCommand(
+                    clientFD: clientFD,
+                    headerLines: headerLines,
+                    hasValidCookie: hasValidCookie,
+                    provider: commandProvider
+                )
+                return
+            }
         }
 
         let response: String
@@ -7019,6 +7980,73 @@ private final class FakeT3BackendServer: @unchecked Sendable {
         }
         let query = (json["payload"] as? [String: Any])?["query"] as? String ?? ""
         let responseBytes = Array(provider(requestID, query).utf8)
+        var out: [UInt8] = [0x81]
+        if responseBytes.count < 126 {
+            out.append(UInt8(responseBytes.count))
+        } else {
+            out.append(126)
+            out.append(UInt8((responseBytes.count >> 8) & 0xFF))
+            out.append(UInt8(responseBytes.count & 0xFF))
+        }
+        out.append(contentsOf: responseBytes)
+        _ = out.withUnsafeBytes { raw in
+            Darwin.write(clientFD, raw.baseAddress!, raw.count)
+        }
+        Thread.sleep(forTimeInterval: 0.05)
+    }
+
+    private func handleWebSocketCommand(
+        clientFD: Int32,
+        headerLines: [String],
+        hasValidCookie: Bool,
+        provider: @Sendable (
+            _ requestID: String,
+            _ tag: String,
+            _ payload: [String: Any],
+            _ hasValidCookie: Bool
+        ) -> String
+    ) {
+        guard let wsKeyLine = headerLines.first(where: {
+            $0.lowercased().hasPrefix("sec-websocket-key:")
+        }) else {
+            let bad = Self.httpResponse(status: "400 Bad Request", body: "{}")
+            _ = bad.withCString { Darwin.write(clientFD, $0, strlen($0)) }
+            return
+        }
+        let key = wsKeyLine.dropFirst("sec-websocket-key:".count)
+            .trimmingCharacters(in: .whitespaces)
+        let acceptDigest = Insecure.SHA1.hash(
+            data: Data((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").utf8)
+        )
+        let accept = Data(acceptDigest).base64EncodedString()
+        let handshake = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: \(accept)\r\n\r\n"
+        _ = handshake.withCString { Darwin.write(clientFD, $0, strlen($0)) }
+
+        var frameBytes = [UInt8](repeating: 0, count: 4096)
+        let readCount = Darwin.read(clientFD, &frameBytes, frameBytes.count)
+        guard readCount >= 6 else { return }
+        let isMasked = (frameBytes[1] & 0x80) != 0
+        var payloadLength = Int(frameBytes[1] & 0x7F)
+        var offset = 2
+        if payloadLength == 126, readCount >= 4 {
+            payloadLength = (Int(frameBytes[2]) << 8) | Int(frameBytes[3])
+            offset = 4
+        }
+        guard isMasked, readCount >= offset + 4 + payloadLength else { return }
+        let mask = Array(frameBytes[offset ..< offset + 4])
+        offset += 4
+        var unmasked = [UInt8](repeating: 0, count: payloadLength)
+        for index in 0 ..< payloadLength {
+            unmasked[index] = frameBytes[offset + index] ^ mask[index % 4]
+        }
+        guard let json = try? JSONSerialization.jsonObject(with: Data(unmasked)) as? [String: Any],
+              let requestID = json["id"] as? String
+        else {
+            return
+        }
+        let tag = json["tag"] as? String ?? ""
+        let payload = json["payload"] as? [String: Any] ?? [:]
+        let responseBytes = Array(provider(requestID, tag, payload, hasValidCookie).utf8)
         var out: [UInt8] = [0x81]
         if responseBytes.count < 126 {
             out.append(UInt8(responseBytes.count))

@@ -402,6 +402,8 @@ enum T3CodeShellParser {
         let pinOrderKey: String?
         let activeOrderKey: String?
         let settledAt: String?
+        let snoozedAt: String?
+        let snoozedUntil: String?
         let archivedAt: String?
         let deletedAt: String?
         let updatedAt: String?
@@ -477,6 +479,7 @@ enum T3CodeShellParser {
                 serverOrigin: serverOrigin,
                 isPinned: thread.pinnedAt != nil,
                 isSettled: thread.settledAt != nil,
+                isSnoozed: thread.snoozedUntil != nil || thread.snoozedAt != nil,
                 isRunning: isRunning,
                 needsApproval: thread.pendingRuntimeRequest != nil,
                 pullRequestCount: prCount,
@@ -4205,6 +4208,116 @@ actor T3CodeHostEndpoint {
         return T3ServerSearchResult(failedHostNames: [hostName])
     }
 
+    /// Dispatches T3 Code's `thread.settle` orchestration v2 command over this
+    /// host's verified tunnel/loopback WebSocket connection.
+    func settleThread(
+        threadID: String,
+        expectedEnvironmentID: String
+    ) async -> Result<Void, T3CodeSettleError> {
+        let trimmedThreadID = threadID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedThreadID.isEmpty else {
+            return .failure(.invalidThread)
+        }
+        guard !isShutDown,
+              let session = cachedSession,
+              session.destinationKey == activeDestinationKey,
+              session.routeIdentity == activeRouteIdentity,
+              let tunnel = activeTunnel,
+              tunnel.localOrigin == session.localOrigin,
+              tunnel.routeIdentity == session.routeIdentity,
+              let wsURL = T3CodeSearchRPC.webSocketURL(forOrigin: session.localOrigin)
+        else {
+            return .failure(.disconnected)
+        }
+        guard session.environmentID == expectedEnvironmentID else {
+            return .failure(.environmentMismatch)
+        }
+        let opLease: T3CodeLocalForwardListener.ViewLease?
+        switch tunnel.retainViewLease() {
+        case let .acquired(lease):
+            opLease = lease
+        case .notApplicable:
+            opLease = nil
+        case .unavailable:
+            return .failure(.disconnected)
+        }
+        defer { opLease?.release() }
+
+        let requestID = UUID().uuidString
+        let commandID = UUID().uuidString
+        guard let frameText = T3CodeCommandRPC.encodeSettleRequest(
+            requestID: requestID,
+            commandID: commandID,
+            threadID: trimmedThreadID
+        ) else {
+            return .failure(.invalidThread)
+        }
+
+        var request = URLRequest(url: wsURL)
+        request.timeoutInterval = 6
+        request.setValue(
+            "\(session.cookie.name)=\(session.cookie.value)",
+            forHTTPHeaderField: "Cookie"
+        )
+
+        let task = Self.ephemeralURLSession.webSocketTask(with: request)
+        task.resume()
+        let timeoutTask = Task {
+            try? await Task.sleep(for: .seconds(6))
+            task.cancel(with: .goingAway, reason: nil)
+        }
+        defer {
+            timeoutTask.cancel()
+            task.cancel(with: .normalClosure, reason: nil)
+        }
+
+        do {
+            try await withTaskCancellationHandler {
+                try await task.send(.string(frameText))
+            } onCancel: {
+                task.cancel(with: .goingAway, reason: nil)
+            }
+
+            let deadline = Date().addingTimeInterval(6)
+            while Date() < deadline, !Task.isCancelled {
+                let message = try await withTaskCancellationHandler {
+                    try await task.receive()
+                } onCancel: {
+                    task.cancel(with: .goingAway, reason: nil)
+                }
+                let data: Data
+                switch message {
+                case let .string(text):
+                    data = Data(text.utf8)
+                case let .data(raw):
+                    data = raw
+                @unknown default:
+                    continue
+                }
+                if let decoded = T3CodeCommandRPC.decodeCommandResponse(
+                    data: data,
+                    expectedRequestID: requestID
+                ) {
+                    switch decoded {
+                    case .success:
+                        return .success(())
+                    case let .failure(reason):
+                        return .failure(.serverRejected(reason))
+                    }
+                }
+            }
+        } catch {
+            if Task.isCancelled {
+                return .failure(.cancelled)
+            }
+            return .failure(.requestFailed(error.localizedDescription))
+        }
+        if Task.isCancelled {
+            return .failure(.cancelled)
+        }
+        return .failure(.timedOut)
+    }
+
     fileprivate static let ephemeralURLSession: URLSession = {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.httpCookieAcceptPolicy = .never
@@ -4231,6 +4344,7 @@ actor T3CodeHostEndpointManager {
     private var endpointsByHostKey: [String: T3CodeHostEndpoint] = [:]
     private var discoveryFlightsByHostKey: [String: DiscoveryFlight] = [:]
     private var activeDiscoveryTasks: [UUID: Task<T3CodeDiscoveryResult, Never>] = [:]
+    private var mutationVersionByHostKey: [String: UInt64] = [:]
     private var isShutDown = false
 
     init(
@@ -4280,31 +4394,43 @@ actor T3CodeHostEndpointManager {
     ) async -> T3CodeDiscoveryResult {
         guard !isShutDown else { return .failure("Cancelled.") }
         let key = Self.normalizedKey(hostKey)
-        if !forceProbe,
-           let flight = discoveryFlightsByHostKey[key],
-           flight.commandHost == commandHost {
-            return await flight.task.value
+        var shouldForceProbe = forceProbe
+        while !isShutDown, !Task.isCancelled {
+            let startVersion = mutationVersionByHostKey[key] ?? 0
+            let result: T3CodeDiscoveryResult
+            if !shouldForceProbe,
+               let flight = discoveryFlightsByHostKey[key],
+               flight.commandHost == commandHost {
+                result = await flight.task.value
+            } else {
+                let endpoint = endpoint(forHostKey: key)
+                if shouldForceProbe {
+                    await endpoint.clearUnavailableCooldown()
+                }
+                let flightID = UUID()
+                let probeFlag = shouldForceProbe
+                let task = Task {
+                    await endpoint.discoverThreads(on: commandHost, forceProbe: probeFlag)
+                }
+                discoveryFlightsByHostKey[key] = DiscoveryFlight(
+                    id: flightID,
+                    commandHost: commandHost,
+                    task: task
+                )
+                activeDiscoveryTasks[flightID] = task
+                result = await task.value
+                activeDiscoveryTasks.removeValue(forKey: flightID)
+                if discoveryFlightsByHostKey[key]?.id == flightID {
+                    discoveryFlightsByHostKey[key] = nil
+                }
+            }
+            guard !isShutDown, !Task.isCancelled else { return .failure("Cancelled.") }
+            if (mutationVersionByHostKey[key] ?? 0) == startVersion {
+                return result
+            }
+            shouldForceProbe = false
         }
-        let endpoint = endpoint(forHostKey: key)
-        if forceProbe {
-            await endpoint.clearUnavailableCooldown()
-        }
-        let flightID = UUID()
-        let task = Task {
-            await endpoint.discoverThreads(on: commandHost, forceProbe: forceProbe)
-        }
-        discoveryFlightsByHostKey[key] = DiscoveryFlight(
-            id: flightID,
-            commandHost: commandHost,
-            task: task
-        )
-        activeDiscoveryTasks[flightID] = task
-        let result = await task.value
-        activeDiscoveryTasks.removeValue(forKey: flightID)
-        if discoveryFlightsByHostKey[key]?.id == flightID {
-            discoveryFlightsByHostKey[key] = nil
-        }
-        return result
+        return .failure("Cancelled.")
     }
 
     func clearUnavailableCooldowns() async {
@@ -4325,6 +4451,27 @@ actor T3CodeHostEndpointManager {
             forceRepair: forceRepair,
             forceRePair: forceRePair
         )
+    }
+
+    func settleThread(
+        hostKey: String,
+        threadID: String,
+        expectedEnvironmentID: String
+    ) async -> Result<Void, T3CodeSettleError> {
+        guard !isShutDown else { return .failure(.cancelled) }
+        let key = Self.normalizedKey(hostKey)
+        guard let endpoint = endpointsByHostKey[key] else {
+            return .failure(.disconnected)
+        }
+        let result = await endpoint.settleThread(
+            threadID: threadID,
+            expectedEnvironmentID: expectedEnvironmentID
+        )
+        if case .success = result {
+            mutationVersionByHostKey[key, default: 0] &+= 1
+            discoveryFlightsByHostKey[key] = nil
+        }
+        return result
     }
 
     func searchThreads(
@@ -4606,5 +4753,132 @@ enum T3CodeSearchRPC {
             }
         }
         return names
+    }
+}
+
+enum T3CodeSettleError: Error, Equatable, Sendable {
+    case invalidThread
+    case disconnected
+    case environmentMismatch
+    case cancelled
+    case timedOut
+    case serverRejected(String?)
+    case requestFailed(String)
+
+    var message: String {
+        switch self {
+        case .invalidThread:
+            "That T3 Code thread could not be identified."
+        case .disconnected:
+            "T3 Code is not connected on this host."
+        case .environmentMismatch:
+            "That T3 Code thread belongs to a different server environment."
+        case .cancelled:
+            "Settling the T3 Code thread was cancelled."
+        case .timedOut:
+            "Timed out waiting for T3 Code to settle that thread."
+        case let .serverRejected(reason):
+            if let reason, !reason.isEmpty {
+                "T3 Code could not settle that thread: \(reason)"
+            } else {
+                "T3 Code could not settle that thread."
+            }
+        case let .requestFailed(reason):
+            "Could not reach T3 Code to settle that thread: \(reason)"
+        }
+    }
+}
+
+/// Wire helpers for T3 Code's `orchestration.dispatchCommand` WebSocket RPC.
+enum T3CodeCommandRPC {
+    private struct SettleRequestEnvelope: Encodable {
+        let _tag = "Request"
+        let id: String
+        let tag = "orchestration.dispatchCommand"
+        let payload: Payload
+        let headers: [String] = []
+
+        struct Payload: Encodable {
+            let type = "thread.settle"
+            let commandId: String
+            let threadId: String
+        }
+    }
+
+    private struct ExitEnvelope: Decodable {
+        let _tag: String
+        let requestId: String?
+        let exit: ExitOutcome?
+    }
+
+    private struct ExitOutcome: Decodable {
+        let _tag: String
+        let cause: CausePayload?
+    }
+
+    private struct CausePayload: Decodable {
+        let message: String?
+        let error: MessagePayload?
+        let defect: MessagePayload?
+        let failure: MessagePayload?
+        let reasons: [ReasonPayload]?
+    }
+
+    private struct ReasonPayload: Decodable {
+        let message: String?
+        let error: MessagePayload?
+        let defect: MessagePayload?
+    }
+
+    private struct MessagePayload: Decodable {
+        let message: String?
+    }
+
+    enum DecodedCommandResponse: Equatable, Sendable {
+        case success
+        case failure(String?)
+    }
+
+    static func encodeSettleRequest(
+        requestID: String,
+        commandID: String,
+        threadID: String
+    ) -> String? {
+        let envelope = SettleRequestEnvelope(
+            id: requestID,
+            payload: .init(commandId: commandID, threadId: threadID)
+        )
+        guard let data = try? JSONEncoder().encode(envelope) else {
+            return nil
+        }
+        return String(data: data, encoding: .utf8)
+    }
+
+    static func decodeCommandResponse(
+        data: Data,
+        expectedRequestID: String
+    ) -> DecodedCommandResponse? {
+        guard let envelope = try? JSONDecoder().decode(ExitEnvelope.self, from: data),
+              envelope._tag == "Exit",
+              envelope.requestId == expectedRequestID
+        else {
+            return nil
+        }
+        if envelope.exit?._tag == "Success" {
+            return .success
+        }
+        let cause = envelope.exit?.cause
+        let firstReason = cause?.reasons?.first
+        let candidates: [String?] = [
+            cause?.error?.message,
+            cause?.failure?.message,
+            cause?.defect?.message,
+            firstReason?.error?.message,
+            firstReason?.defect?.message,
+            firstReason?.message,
+            cause?.message,
+        ]
+        let reason = candidates.compactMap { $0 }.first
+        return .failure(reason)
     }
 }
