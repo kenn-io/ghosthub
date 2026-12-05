@@ -6683,6 +6683,105 @@ struct T3CodeInventoryTests {
     }
 
     @Test(
+        "Endpoint manager retries discovery across multiple overlapping settlements until version stabilizes"
+    )
+    func endpointManagerRetriesAcrossMultipleOverlappingSettlements() async throws {
+        let server = try FakeT3BackendServer(
+            environmentID: "env-multi",
+            threadID: "t-multi",
+            title: "Multi Settle",
+            expectedToken: "token-multi",
+            cookieValue: "cookie-multi"
+        )
+        defer { server.stop() }
+
+        let sshHost = FakeT3SSHHost(hostname: "multi-box", token: "token-multi")
+        defer { sshHost.cleanUp() }
+        let tunnel = FakeSSHTunnel(
+            destinationKey: sshHost.destinationKey,
+            routeIdentity: "route-multi-box",
+            remotePort: 3773,
+            localOrigin: server.origin
+        )
+        let manager = T3CodeHostEndpointManager { _ in
+            sshHost.makeEndpoint { _, _, _ in tunnel }
+        }
+
+        let initial = await manager.discoverThreads(hostKey: sshHost.hostKey, on: sshHost.host)
+        guard case let .available(initialThreads, _, _) = initial else {
+            Issue.record("Expected initial discovery to succeed, got \(initial)")
+            return
+        }
+        #expect(initialThreads.map(\.threadID) == ["t-multi"])
+
+        // Keep shell fetches slow across both the initial attempt and the first retry,
+        // only switching to the settled empty shell after the second settlement.
+        let settleCount = LockedBox(0)
+        server.setShellDelayMilliseconds(200)
+        server.setCommandRPCResponseProvider { requestID, _, _, _ in
+            let count = settleCount.modify { value -> Int in
+                value += 1
+                return value
+            }
+            if count >= 2 {
+                server.setServesEmptyShell(true)
+                server.setShellDelayMilliseconds(0)
+            }
+            return #"{"_tag":"Exit","requestId":"\#(requestID)","exit":{"_tag":"Success","value":{"sequence":\#(count + 1)}}}"#
+        }
+
+        let discoveryTask = Task {
+            await manager.discoverThreads(hostKey: sshHost.hostKey, on: sshHost.host)
+        }
+
+        // Wait for attempt #1 (shell request #2) to start, then settle #1.
+        let firstAttemptDeadline = Date().addingTimeInterval(2.0)
+        while Date() < firstAttemptDeadline,
+              server.requestCount(forPath: "/api/orchestration/shell") < 2 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(server.requestCount(forPath: "/api/orchestration/shell") >= 2)
+        let firstSettle = await manager.settleThread(
+            hostKey: sshHost.hostKey,
+            threadID: "t-multi",
+            expectedEnvironmentID: "env-multi"
+        )
+        guard case .success = firstSettle else {
+            Issue.record("Expected first settleThread to succeed, got \(firstSettle)")
+            return
+        }
+
+        // Wait for retry #1 (shell request #3) to start, then settle #2 while retry #1 is in
+        // flight.
+        let secondAttemptDeadline = Date().addingTimeInterval(2.0)
+        while Date() < secondAttemptDeadline,
+              server.requestCount(forPath: "/api/orchestration/shell") < 3 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(server.requestCount(forPath: "/api/orchestration/shell") >= 3)
+        let secondSettle = await manager.settleThread(
+            hostKey: sshHost.hostKey,
+            threadID: "t-multi",
+            expectedEnvironmentID: "env-multi"
+        )
+        guard case .success = secondSettle else {
+            Issue.record("Expected second settleThread to succeed, got \(secondSettle)")
+            return
+        }
+
+        // discoverThreads must keep retrying past attempt #1 until the version
+        // stabilizes and return the post-second-settlement empty list.
+        let finalResult = await discoveryTask.value
+        guard case let .available(finalThreads, _, _) = finalResult else {
+            Issue.record("Expected stable post-settlement discovery, got \(finalResult)")
+            return
+        }
+        #expect(finalThreads.isEmpty)
+        #expect(server.requestCount(forPath: "/api/orchestration/shell") >= 4)
+        await manager.shutdownAll()
+    }
+
+    @Test(
         "SceneModel ignores delayed pre-settlement discovery results so settled rows do not reappear"
     )
     @MainActor
@@ -6720,7 +6819,15 @@ struct T3CodeInventoryTests {
 
         let discoveryCall = LockedBox(0)
         let secondDiscoveryStarted = LockedBox(false)
+        let secondDiscoveryCompleted = LockedBox(false)
+        let thirdDiscoveryStarted = LockedBox(false)
+        let thirdDiscoveryCompleted = LockedBox(false)
         let releaseSecondDiscovery = DispatchSemaphore(value: 0)
+        let releaseThirdDiscovery = DispatchSemaphore(value: 0)
+        defer {
+            releaseSecondDiscovery.signal()
+            releaseThirdDiscovery.signal()
+        }
 
         let model = try makeModel(
             database: database,
@@ -6750,12 +6857,23 @@ struct T3CodeInventoryTests {
                             continuation.resume()
                         }
                     }
+                    secondDiscoveryCompleted.set(true)
                     // Stale pre-settlement snapshot arriving after settle succeeded.
                     return .available(
                         threads: [unsettled],
                         serverOrigin: "http://127.0.0.1:3773",
                         environmentID: "env-1"
                     )
+                }
+                if call == 3 {
+                    thirdDiscoveryStarted.set(true)
+                    await withCheckedContinuation { continuation in
+                        DispatchQueue.global().async {
+                            _ = releaseThirdDiscovery.wait(timeout: .now() + 5)
+                            continuation.resume()
+                        }
+                    }
+                    thirdDiscoveryCompleted.set(true)
                 }
                 return .available(
                     threads: [settledSummary],
@@ -6785,20 +6903,54 @@ struct T3CodeInventoryTests {
         }
         #expect(secondDiscoveryStarted.get())
 
-        // Settle succeeds while discovery #2 is still in flight; then release stale #2.
+        // Settle succeeds while discovery #2 is still in flight.
         let selection = WorkspaceT3ThreadSelection(
             hostID: host.id, environmentID: "env-1", threadID: "t-1"
         )
         try await model.settleT3Thread(selection)
-        releaseSecondDiscovery.signal()
-
-        let settledDeadline = Date().addingTimeInterval(3.0)
-        while Date() < settledDeadline, discoveryCall.get() < 3 {
-            try await Task.sleep(for: .milliseconds(15))
-        }
-        #expect(discoveryCall.get() >= 3)
-        // Row must remain cleared and never revert to unsettled.
         #expect(model.snapshot.host(id: host.id)?.t3Threads.isEmpty == true)
+
+        // Record every emitted snapshot after settlement so a transient revert
+        // from stale discovery #2 would be caught even before discovery #3 runs.
+        var postSettlementSnapshots: [[String]] = []
+        let snapshotSubscription = model.$snapshot.sink { updated in
+            postSettlementSnapshots.append(
+                updated.host(id: host.id)?.t3Threads.map(\.threadID) ?? []
+            )
+        }
+        defer { snapshotSubscription.cancel() }
+
+        // Wait for fresh discovery #3 to start (while blocked) and release stale #2.
+        let thirdStartDeadline = Date().addingTimeInterval(3.0)
+        while Date() < thirdStartDeadline, !thirdDiscoveryStarted.get() {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(thirdDiscoveryStarted.get())
+
+        releaseSecondDiscovery.signal()
+        let secondDoneDeadline = Date().addingTimeInterval(2.0)
+        while Date() < secondDoneDeadline, !secondDiscoveryCompleted.get() {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(secondDiscoveryCompleted.get())
+
+        // Allow MainActor to drain any continuations from the stale #2 response
+        // while discovery #3 is still blocked, verifying #2 never restores "t-1".
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(!thirdDiscoveryCompleted.get())
+        #expect(model.snapshot.host(id: host.id)?.t3Threads.isEmpty == true)
+        #expect(postSettlementSnapshots.allSatisfy { !$0.contains("t-1") })
+
+        // Now release fresh discovery #3 and confirm the settled state stays cleared.
+        releaseThirdDiscovery.signal()
+        let thirdDoneDeadline = Date().addingTimeInterval(3.0)
+        while Date() < thirdDoneDeadline, !thirdDiscoveryCompleted.get() {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(thirdDiscoveryCompleted.get())
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(model.snapshot.host(id: host.id)?.t3Threads.isEmpty == true)
+        #expect(postSettlementSnapshots.allSatisfy { !$0.contains("t-1") })
         await model.shutdown()
     }
 }

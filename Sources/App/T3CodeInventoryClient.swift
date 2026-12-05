@@ -4395,7 +4395,7 @@ actor T3CodeHostEndpointManager {
         guard !isShutDown else { return .failure("Cancelled.") }
         let key = Self.normalizedKey(hostKey)
         var shouldForceProbe = forceProbe
-        for attempt in 0 ..< 2 {
+        while !isShutDown, !Task.isCancelled {
             let startVersion = mutationVersionByHostKey[key] ?? 0
             let result: T3CodeDiscoveryResult
             if !shouldForceProbe,
@@ -4424,8 +4424,8 @@ actor T3CodeHostEndpointManager {
                     discoveryFlightsByHostKey[key] = nil
                 }
             }
-            guard !isShutDown else { return .failure("Cancelled.") }
-            if (mutationVersionByHostKey[key] ?? 0) == startVersion || attempt == 1 {
+            guard !isShutDown, !Task.isCancelled else { return .failure("Cancelled.") }
+            if (mutationVersionByHostKey[key] ?? 0) == startVersion {
                 return result
             }
             shouldForceProbe = false
