@@ -11,6 +11,7 @@ public enum WorkspaceCommandAction: Equatable, Sendable {
     case newHerdrSession(UUID)
     case newZellijSession(UUID)
     case newRexSession(UUID)
+    case newT3Thread(UUID)
     case addProject(UUID)
     case restoreSavedTmuxSessions(UUID)
     case restoreSavedTmuxSession(WorkspaceSavedTmuxSessionSelection)
@@ -632,6 +633,18 @@ public enum CommandPaletteModel {
                         host.name, host.sshDestination ?? "",
                     ],
                     action: .newRexSession(host.id)
+                ))
+            }
+            if host.t3Available {
+                commands.append(WorkspaceCommandItem(
+                    id: "new-t3-thread-\(host.id.uuidString)",
+                    title: "New T3 thread on \(host.name)",
+                    subtitle: "Create and open a new T3 Code thread on \(host.commandPaletteSubtitle)",
+                    keywords: [
+                        "new", "create", "t3", "t3code", "thread",
+                        host.name, host.sshDestination ?? "",
+                    ],
+                    action: .newT3Thread(host.id)
                 ))
             }
             if host.canRegisterProjects {

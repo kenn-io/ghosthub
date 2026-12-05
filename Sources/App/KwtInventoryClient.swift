@@ -1136,6 +1136,8 @@ enum HostInventoryOverlay {
         herdrSessionsByHost: [UUID: [HerdrSessionSummary]] = [:],
         backendTerminalsByHost: [UUID: [BackendTerminalSummary]] = [:],
         t3ThreadsByHost: [UUID: [T3ThreadSummary]] = [:],
+        t3AvailabilityByHost: [UUID: Bool] = [:],
+        t3ProjectsByHost: [UUID: [T3ProjectSummary]] = [:],
         zellijSessionsByHost: [UUID: [ZellijSessionSummary]] = [:],
         herdrAvailabilityByHost: [UUID: Bool] = [:],
         zellijAvailabilityByHost: [UUID: Bool] = [:],
@@ -1159,6 +1161,8 @@ enum HostInventoryOverlay {
             herdrSessionsByHost: herdrSessionsByHost,
             backendTerminalsByHost: backendTerminalsByHost,
             t3ThreadsByHost: t3ThreadsByHost,
+            t3AvailabilityByHost: t3AvailabilityByHost,
+            t3ProjectsByHost: t3ProjectsByHost,
             zellijSessionsByHost: zellijSessionsByHost,
             herdrAvailabilityByHost: herdrAvailabilityByHost,
             zellijAvailabilityByHost: zellijAvailabilityByHost,
@@ -1176,6 +1180,8 @@ enum HostInventoryOverlay {
         herdrSessionsByHost: [UUID: [HerdrSessionSummary]] = [:],
         backendTerminalsByHost: [UUID: [BackendTerminalSummary]] = [:],
         t3ThreadsByHost: [UUID: [T3ThreadSummary]] = [:],
+        t3AvailabilityByHost: [UUID: Bool] = [:],
+        t3ProjectsByHost: [UUID: [T3ProjectSummary]] = [:],
         zellijSessionsByHost: [UUID: [ZellijSessionSummary]] = [:],
         herdrAvailabilityByHost: [UUID: Bool] = [:],
         zellijAvailabilityByHost: [UUID: Bool] = [:],
@@ -1192,6 +1198,8 @@ enum HostInventoryOverlay {
             herdrSessionsByHost: herdrSessionsByHost,
             backendTerminalsByHost: backendTerminalsByHost,
             t3ThreadsByHost: t3ThreadsByHost,
+            t3AvailabilityByHost: t3AvailabilityByHost,
+            t3ProjectsByHost: t3ProjectsByHost,
             zellijSessionsByHost: zellijSessionsByHost,
             herdrAvailabilityByHost: herdrAvailabilityByHost,
             zellijAvailabilityByHost: zellijAvailabilityByHost,
@@ -1210,6 +1218,8 @@ enum HostInventoryOverlay {
         herdrSessionsByHost: [UUID: [HerdrSessionSummary]],
         backendTerminalsByHost: [UUID: [BackendTerminalSummary]],
         t3ThreadsByHost: [UUID: [T3ThreadSummary]],
+        t3AvailabilityByHost: [UUID: Bool],
+        t3ProjectsByHost: [UUID: [T3ProjectSummary]],
         zellijSessionsByHost: [UUID: [ZellijSessionSummary]],
         herdrAvailabilityByHost: [UUID: Bool],
         zellijAvailabilityByHost: [UUID: Bool],
@@ -1244,6 +1254,18 @@ enum HostInventoryOverlay {
                 $0.id == hostID
             }) else { continue }
             updated.hosts[index].t3Threads = threads
+        }
+        for (hostID, isAvailable) in t3AvailabilityByHost {
+            guard let index = updated.hosts.firstIndex(where: {
+                $0.id == hostID
+            }) else { continue }
+            updated.hosts[index].t3Available = isAvailable
+        }
+        for (hostID, projects) in t3ProjectsByHost {
+            guard let index = updated.hosts.firstIndex(where: {
+                $0.id == hostID
+            }) else { continue }
+            updated.hosts[index].t3Projects = projects
         }
         for (hostID, sessions) in zellijSessionsByHost {
             guard let index = updated.hosts.firstIndex(where: {

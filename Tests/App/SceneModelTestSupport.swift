@@ -507,6 +507,15 @@ func makeModel(
         _ threadID: String,
         _ expectedEnvironmentID: String
     ) async -> Result<Void, T3CodeSettleError> = { _, _, _ in .failure(.disconnected) },
+    t3CodeThreadCreator: @escaping @Sendable (
+        _ hostKey: String,
+        _ commandHost: CommandHost,
+        _ projectID: String?,
+        _ workspaceRoot: String?,
+        _ title: String?
+    ) async -> Result<T3ThreadSummary, T3CodeCreateThreadError> = {
+        _, _, _, _, _ in .failure(.disconnected)
+    },
     t3SidebarVisibilityProvider: @MainActor () -> SidebarT3ThreadVisibility = { .watchedOnly },
     t3SidebarVisibilityPublisher: AnyPublisher<SidebarT3ThreadVisibility, Never>? = nil,
     t3WatchlistStore: T3CodeWatchlistStore? = nil,
@@ -721,6 +730,7 @@ func makeModel(
         t3CodeDiscovery: t3CodeDiscovery,
         t3CodeServerSearch: { _, _ in T3ServerSearchResult() },
         t3CodeThreadSettler: t3CodeThreadSettler,
+        t3CodeThreadCreator: t3CodeThreadCreator,
         t3SidebarVisibilityProvider: t3SidebarVisibilityProvider,
         t3SidebarVisibilityPublisher: t3SidebarVisibilityPublisher,
         t3WatchlistStore: t3WatchlistStore ?? T3CodeWatchlistStore(

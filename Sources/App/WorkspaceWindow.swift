@@ -1115,6 +1115,14 @@ struct WorkspaceWindow: View {
                 settleT3Thread: { [sceneModel] selection in
                     try await sceneModel.settleT3Thread(selection)
                 },
+                createT3Thread: { [sceneModel] hostID, projectID, workspaceRoot, title in
+                    try await sceneModel.createT3Thread(
+                        hostID: hostID,
+                        projectID: projectID,
+                        workspaceRoot: workspaceRoot,
+                        title: title
+                    )
+                },
                 searchT3ThreadsOnServers: { [sceneModel] query in
                     await sceneModel.searchT3ThreadsOnServers(query: query)
                 },

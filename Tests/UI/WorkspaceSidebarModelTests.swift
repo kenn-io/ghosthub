@@ -1897,4 +1897,235 @@ struct WorkspaceSidebarModelTests {
         #expect(order.rawValue == [newLocalSessionID, tmuxID, offlineWindowID]
             .joined(separator: "\n"))
     }
+
+    @Test(
+        "NewT3ThreadSheet shows full folder paths for projects sharing title and trailing path segments"
+    )
+    @MainActor
+    func newT3ThreadSheetDisambiguatesIdenticalTrailingPaths() {
+        let projectA = T3ProjectSummary(
+            id: "proj-a",
+            title: "service",
+            workspaceRoot: "/srv/team-a/app/service"
+        )
+        let projectB = T3ProjectSummary(
+            id: "proj-b",
+            title: "service",
+            workspaceRoot: "/srv/team-b/app/service"
+        )
+
+        let labelA = NewT3ThreadSheet.projectMenuLabel(for: projectA)
+        let labelB = NewT3ThreadSheet.projectMenuLabel(for: projectB)
+        #expect(labelA == "service — /srv/team-a/app/service")
+        #expect(labelB == "service — /srv/team-b/app/service")
+        #expect(labelA != labelB)
+
+        let subtitleA = NewT3ThreadSheet.projectSubtitle(for: projectA.workspaceRoot)
+        let subtitleB = NewT3ThreadSheet.projectSubtitle(for: projectB.workspaceRoot)
+        #expect(subtitleA == "/srv/team-a/app/service")
+        #expect(subtitleB == "/srv/team-b/app/service")
+        #expect(subtitleA != subtitleB)
+    }
+
+    @Test("NewT3ThreadSheet reconciles project selection when refreshed host projects change")
+    @MainActor
+    func newT3ThreadSheetReconcilesProjectSelectionOnHostRefresh() {
+        let projectA = T3ProjectSummary(
+            id: "proj-a",
+            title: "alpha",
+            workspaceRoot: "/srv/alpha"
+        )
+        let projectB = T3ProjectSummary(
+            id: "proj-b",
+            title: "beta",
+            workspaceRoot: "/srv/beta"
+        )
+
+        // Keeps existing selection if still present after refresh.
+        let kept = NewT3ThreadSheet.reconciledProjectSelection(
+            currentProjectID: "proj-a",
+            usesCustomFolder: false,
+            customFolderPath: "",
+            availableProjects: [projectA, projectB]
+        )
+        #expect(kept.projectID == "proj-a")
+        #expect(!kept.usesCustomFolder)
+
+        // Switches to first refreshed project if the previously selected ID disappeared.
+        let replaced = NewT3ThreadSheet.reconciledProjectSelection(
+            currentProjectID: "proj-a",
+            usesCustomFolder: false,
+            customFolderPath: "",
+            availableProjects: [projectB]
+        )
+        #expect(replaced.projectID == "proj-b")
+        #expect(!replaced.usesCustomFolder)
+
+        // Falls back to custom folder if refreshed host has no projects.
+        let empty = NewT3ThreadSheet.reconciledProjectSelection(
+            currentProjectID: "proj-a",
+            usesCustomFolder: false,
+            customFolderPath: "",
+            availableProjects: []
+        )
+        #expect(empty.projectID == nil)
+        #expect(empty.usesCustomFolder)
+
+        // Preserves user-entered custom folder mode across refreshes.
+        let custom = NewT3ThreadSheet.reconciledProjectSelection(
+            currentProjectID: nil,
+            usesCustomFolder: true,
+            customFolderPath: "/srv/custom",
+            availableProjects: [projectB]
+        )
+        #expect(custom.projectID == nil)
+        #expect(custom.usesCustomFolder)
+    }
+
+    @Test(
+        "NewT3ThreadSheet blocks creation instead of switching hosts when the selected host becomes unavailable or is removed"
+    )
+    @MainActor
+    func newT3ThreadSheetPreservesHostAndBlocksCreationWhenUnavailableOrRemoved() {
+        let hostAID = UUID()
+        let hostBID = UUID()
+        let projectA = T3ProjectSummary(
+            id: "proj-a",
+            title: "alpha",
+            workspaceRoot: "/srv/alpha"
+        )
+        let projectB = T3ProjectSummary(
+            id: "proj-b",
+            title: "beta",
+            workspaceRoot: "/srv/beta"
+        )
+        func makeHost(
+            id: UUID,
+            name: String,
+            t3Projects: [T3ProjectSummary],
+            t3Available: Bool
+        ) -> HostSummary {
+            var host = HostSummary.fixture(id: id, name: name)
+            host.t3Projects = t3Projects
+            host.t3Available = t3Available
+            return host
+        }
+
+        let hostAAvailable = makeHost(
+            id: hostAID,
+            name: "host-a",
+            t3Projects: [projectA],
+            t3Available: true
+        )
+        let hostBAvailable = makeHost(
+            id: hostBID,
+            name: "host-b",
+            t3Projects: [projectB],
+            t3Available: true
+        )
+
+        // Initially available selected host allows creation.
+        let initial = NewT3ThreadSheet.resolveHostSelection(
+            selectedHostID: hostAID,
+            allHosts: [hostAAvailable, hostBAvailable]
+        )
+        #expect(initial.selectedHostID == hostAID)
+        #expect(initial.liveHost?.id == hostAID)
+        #expect(initial.isSelectedHostAvailable)
+        #expect(NewT3ThreadSheet.canCreate(
+            hostSelection: initial,
+            usesCustomFolder: true,
+            selectedProjectID: nil,
+            customFolderPath: "/srv/host-a-folder",
+            threadTitle: "Fix bug"
+        ))
+
+        // Selected host turns unavailable while another host remains available:
+        // do NOT silently switch to host B; block creation instead.
+        let hostAUnavailable = makeHost(
+            id: hostAID,
+            name: "host-a",
+            t3Projects: [],
+            t3Available: false
+        )
+        let unavailable = NewT3ThreadSheet.resolveHostSelection(
+            selectedHostID: hostAID,
+            allHosts: [hostAUnavailable, hostBAvailable]
+        )
+        #expect(unavailable.selectedHostID == hostAID)
+        #expect(unavailable.liveHost?.id == hostAID)
+        #expect(!unavailable.isSelectedHostAvailable)
+        #expect(unavailable.activeProjects.isEmpty)
+        #expect(unavailable.availableHosts.map(\.id) == [hostBID])
+        #expect(!NewT3ThreadSheet.canCreate(
+            hostSelection: unavailable,
+            usesCustomFolder: true,
+            selectedProjectID: nil,
+            customFolderPath: "/srv/host-a-folder",
+            threadTitle: "Fix bug"
+        ))
+        #expect(!NewT3ThreadSheet.canCreate(
+            hostSelection: unavailable,
+            usesCustomFolder: false,
+            selectedProjectID: "proj-a",
+            customFolderPath: "",
+            threadTitle: ""
+        ))
+
+        // Selected host is removed completely while another host remains available:
+        // keep selectedHostID, do NOT switch to host B or restore stale host info, and block
+        // creation.
+        let removed = NewT3ThreadSheet.resolveHostSelection(
+            selectedHostID: hostAID,
+            allHosts: [hostBAvailable]
+        )
+        #expect(removed.selectedHostID == hostAID)
+        #expect(removed.liveHost == nil)
+        #expect(!removed.isSelectedHostAvailable)
+        #expect(removed.availableHosts.map(\.id) == [hostBID])
+        #expect(!NewT3ThreadSheet.canCreate(
+            hostSelection: removed,
+            usesCustomFolder: true,
+            selectedProjectID: nil,
+            customFolderPath: "/srv/host-a-folder",
+            threadTitle: "Fix bug"
+        ))
+
+        // All hosts unavailable: creation stays blocked (no stale fallback).
+        let hostBUnavailable = makeHost(
+            id: hostBID,
+            name: "host-b",
+            t3Projects: [],
+            t3Available: false
+        )
+        let noneAvailable = NewT3ThreadSheet.resolveHostSelection(
+            selectedHostID: hostAID,
+            allHosts: [hostAUnavailable, hostBUnavailable]
+        )
+        #expect(!noneAvailable.isSelectedHostAvailable)
+        #expect(noneAvailable.availableHosts.isEmpty)
+        #expect(!NewT3ThreadSheet.canCreate(
+            hostSelection: noneAvailable,
+            usesCustomFolder: true,
+            selectedProjectID: nil,
+            customFolderPath: "/srv/host-a-folder",
+            threadTitle: ""
+        ))
+
+        // Explicitly choosing the available host re-enables creation on that host.
+        let explicitSwitch = NewT3ThreadSheet.resolveHostSelection(
+            selectedHostID: hostBID,
+            allHosts: [hostAUnavailable, hostBAvailable]
+        )
+        #expect(explicitSwitch.selectedHostID == hostBID)
+        #expect(explicitSwitch.liveHost?.id == hostBID)
+        #expect(explicitSwitch.isSelectedHostAvailable)
+        #expect(NewT3ThreadSheet.canCreate(
+            hostSelection: explicitSwitch,
+            usesCustomFolder: false,
+            selectedProjectID: "proj-b",
+            customFolderPath: "",
+            threadTitle: "Fix bug"
+        ))
+    }
 }

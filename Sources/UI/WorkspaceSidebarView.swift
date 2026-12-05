@@ -291,6 +291,7 @@ struct WorkspaceSidebarView: View {
     let onNewHerdrSession: (HostSummary) -> Void
     let onNewZellijSession: (HostSummary) -> Void
     let onNewRexSession: (HostSummary) -> Void
+    let onNewT3Thread: (HostSummary) -> Void
     let onAddProject: (HostSummary) -> Void
     let browseDirectory: DirectoryBrowserLoader?
     let registerDirectory: DirectoryRegistration?
@@ -450,6 +451,7 @@ struct WorkspaceSidebarView: View {
         onNewHerdrSession: @escaping (HostSummary) -> Void = { _ in },
         onNewZellijSession: @escaping (HostSummary) -> Void = { _ in },
         onNewRexSession: @escaping (HostSummary) -> Void = { _ in },
+        onNewT3Thread: @escaping (HostSummary) -> Void = { _ in },
         onAddProject: @escaping (HostSummary) -> Void = { _ in },
         browseDirectory: DirectoryBrowserLoader? = nil,
         registerDirectory: DirectoryRegistration? = nil,
@@ -543,6 +545,7 @@ struct WorkspaceSidebarView: View {
         self.onNewHerdrSession = onNewHerdrSession
         self.onNewZellijSession = onNewZellijSession
         self.onNewRexSession = onNewRexSession
+        self.onNewT3Thread = onNewT3Thread
         self.onAddProject = onAddProject
         self.browseDirectory = browseDirectory
         self.registerDirectory = registerDirectory
@@ -835,6 +838,7 @@ struct WorkspaceSidebarView: View {
         case .newTmuxSession: onNewTmuxSession(host)
         case .newZellijSession: onNewZellijSession(host)
         case .newRexSession: onNewRexSession(host)
+        case .newT3Thread: onNewT3Thread(host)
         case .newHerdrSession: onNewHerdrSession(host)
         case .restoreSavedTmuxSessions: onRestoreSavedTmuxSessions(host)
         case .addProject: onAddProject(host)
@@ -1111,6 +1115,13 @@ struct WorkspaceSidebarView: View {
                             onOpenT3ThreadInNewWindow(target, summary)
                         },
                         onSearchServers: onSearchT3ThreadsOnServers,
+                        onNewThread: {
+                            if let preferredHost = snapshot.hosts.first(where: {
+                                $0.id == selection.selectedHostID && $0.t3Available
+                            }) ?? snapshot.hosts.first(where: \.t3Available) {
+                                onNewT3Thread(preferredHost)
+                            }
+                        },
                         onDismiss: {
                             isT3ThreadFinderPresented = false
                         }
