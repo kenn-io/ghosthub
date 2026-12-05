@@ -286,6 +286,7 @@ final class WorkspaceSceneModel: ObservableObject {
     ) async -> Result<Void, T3CodeSettleError>
     private let t3WatchlistStore: T3CodeWatchlistStore
     private var t3WatchlistObserver: NSObjectProtocol?
+    private var t3SettlementObserver: NSObjectProtocol?
     private(set) var watchedT3Threads: [WatchedT3Thread] = []
     private(set) var t3SidebarVisibility: SidebarT3ThreadVisibility
     var openWorkspaceWindowHandler: ((WorkspaceWindowState) -> Void)?
@@ -3143,6 +3144,10 @@ final class WorkspaceSceneModel: ObservableObject {
         if let t3WatchlistObserver {
             NotificationCenter.default.removeObserver(t3WatchlistObserver)
             self.t3WatchlistObserver = nil
+        }
+        if let t3SettlementObserver {
+            NotificationCenter.default.removeObserver(t3SettlementObserver)
+            self.t3SettlementObserver = nil
         }
         backendTerminalRestorationTask?.cancel()
         backendTerminalReconnectSupervisor.cancel()
@@ -17707,6 +17712,81 @@ extension WorkspaceSceneModel {
                 self.objectWillChange.send()
             }
         }
+        t3SettlementObserver = NotificationCenter.default.addObserver(
+            forName: .ghosthubT3ThreadDidSettle,
+            object: store,
+            queue: .main
+        ) { [weak self] notification in
+            guard let userInfo = notification.userInfo,
+                  let hostKey = userInfo[T3ThreadSettlementNotificationKey.hostKey] as? String,
+                  let environmentID = userInfo[T3ThreadSettlementNotificationKey.environmentID]
+                  as? String,
+                  let threadID = userInfo[T3ThreadSettlementNotificationKey.threadID] as? String
+            else {
+                return
+            }
+            let sourceID =
+                userInfo[T3ThreadSettlementNotificationKey.sourceSceneID] as? ObjectIdentifier
+            MainActor.assumeIsolated {
+                guard let self, !self.isShutDown else { return }
+                if sourceID == ObjectIdentifier(self) {
+                    return
+                }
+                self.applySettledT3Thread(
+                    hostKey: hostKey,
+                    environmentID: environmentID,
+                    threadID: threadID,
+                    triggerDiscovery: false
+                )
+            }
+        }
+    }
+
+    private func applySettledT3Thread(
+        hostKey: String,
+        environmentID: String,
+        threadID: String,
+        triggerDiscovery: Bool
+    ) {
+        var matchingHostIDs = Set<UUID>()
+        for host in snapshot.hosts where resolvedT3HostKey(for: host.id) == hostKey {
+            matchingHostIDs.insert(host.id)
+        }
+        for hostID in t3CatalogByHost.keys where resolvedT3HostKey(for: hostID) == hostKey {
+            matchingHostIDs.insert(hostID)
+        }
+        watchedT3Threads = t3WatchlistStore.allWatched()
+        for hostID in matchingHostIDs {
+            t3MutationEpochByHost[hostID, default: 0] &+= 1
+            if var catalog = t3CatalogByHost[hostID],
+               let index = catalog.firstIndex(where: {
+                   $0.environmentID == environmentID && $0.threadID == threadID
+               }) {
+                catalog[index].isSettled = true
+                catalog[index].isSnoozed = false
+                catalog[index].isRunning = false
+                catalog[index].needsApproval = false
+                t3CatalogByHost[hostID] = catalog
+            }
+            let matchingSelection = WorkspaceT3ThreadSelection(
+                hostID: hostID,
+                environmentID: environmentID,
+                threadID: threadID
+            )
+            if activeT3ThreadSelection == matchingSelection {
+                closeT3Thread(matchingSelection)
+            }
+        }
+        disposeWarmT3WebViewIfNoWatchesRemain(forHostKey: hostKey)
+        rebuildWatchedT3ThreadsByHost()
+        for hostID in matchingHostIDs {
+            applyRuntimeInventoryOverlayIfNeeded(hostID: hostID)
+        }
+        updateWorkspaceInventoryState()
+        objectWillChange.send()
+        if triggerDiscovery {
+            scheduleT3CodeDiscovery(restarting: true)
+        }
     }
 
     private func resolvedT3HostKey(for hostID: UUID) -> String {
@@ -18251,32 +18331,27 @@ extension WorkspaceSceneModel {
         )
         switch result {
         case .success:
-            t3MutationEpochByHost[selection.hostID, default: 0] &+= 1
-            if var catalog = t3CatalogByHost[selection.hostID],
-               let index = catalog.firstIndex(where: {
-                   $0.environmentID == selection.environmentID
-                       && $0.threadID == selection.threadID
-               }) {
-                catalog[index].isSettled = true
-                catalog[index].isSnoozed = false
-                catalog[index].isRunning = false
-                catalog[index].needsApproval = false
-                t3CatalogByHost[selection.hostID] = catalog
-            }
-            watchedT3Threads = t3WatchlistStore.remove(
+            _ = t3WatchlistStore.remove(
                 hostKey: hostKey,
                 environmentID: selection.environmentID,
                 threadID: selection.threadID
             )
-            if activeT3ThreadSelection == selection {
-                closeT3Thread(selection)
-            }
-            disposeWarmT3WebViewIfNoWatchesRemain(forHostKey: hostKey)
-            rebuildWatchedT3ThreadsByHost()
-            applyRuntimeInventoryOverlayIfNeeded(hostID: selection.hostID)
-            updateWorkspaceInventoryState()
-            objectWillChange.send()
-            scheduleT3CodeDiscovery(restarting: true)
+            applySettledT3Thread(
+                hostKey: hostKey,
+                environmentID: selection.environmentID,
+                threadID: selection.threadID,
+                triggerDiscovery: true
+            )
+            NotificationCenter.default.post(
+                name: .ghosthubT3ThreadDidSettle,
+                object: t3WatchlistStore,
+                userInfo: [
+                    T3ThreadSettlementNotificationKey.hostKey: hostKey,
+                    T3ThreadSettlementNotificationKey.environmentID: selection.environmentID,
+                    T3ThreadSettlementNotificationKey.threadID: selection.threadID,
+                    T3ThreadSettlementNotificationKey.sourceSceneID: ObjectIdentifier(self),
+                ]
+            )
         case let .failure(error):
             throw NSError(
                 domain: "Ghosthub.T3CodeSettle",
@@ -18323,4 +18398,17 @@ extension WorkspaceSceneModel {
         t3ThreadWebViewModel = model
         return AnyView(T3ThreadWebView(model: model))
     }
+}
+
+private enum T3ThreadSettlementNotificationKey {
+    static let hostKey = "hostKey"
+    static let environmentID = "environmentID"
+    static let threadID = "threadID"
+    static let sourceSceneID = "sourceSceneID"
+}
+
+private extension Notification.Name {
+    static let ghosthubT3ThreadDidSettle = Notification.Name(
+        "Ghosthub.T3ThreadDidSettle"
+    )
 }

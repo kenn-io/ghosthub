@@ -6953,6 +6953,107 @@ struct T3CodeInventoryTests {
         #expect(postSettlementSnapshots.allSatisfy { !$0.contains("t-1") })
         await model.shutdown()
     }
+
+    @Test(
+        "Settling a T3 thread in one window immediately clears the active row in another window"
+    )
+    @MainActor
+    func settlingT3ThreadSyncsAcrossWindowsInActiveAndWatchedMode() async throws {
+        let tempFile = FileManager.default.temporaryDirectory
+            .appendingPathComponent("t3-scene-multiwin-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: tempFile) }
+
+        let host = HostSummary(
+            id: UUID(),
+            configKey: "local",
+            name: "Local Mac",
+            kind: .selfHost,
+            platform: .macOS
+        )
+        let snapshot = WorkspaceSnapshot(hosts: [host], projects: [], worktrees: [])
+        let database = try WorkspaceDatabase.inMemory()
+        let sharedWatchlist = T3CodeWatchlistStore(fileURL: tempFile)
+
+        let unsettled = T3ThreadSummary(
+            environmentID: "env-1",
+            threadID: "t-shared",
+            title: "Shared Active Thread",
+            projectName: "demo",
+            serverOrigin: "http://127.0.0.1:3773"
+        )
+        let windowTwoDiscoveryCalls = LockedBox(0)
+
+        let windowOne = try makeModel(
+            database: database,
+            localHostID: host.id,
+            snapshot: snapshot,
+            kwtInventoryLoader: { _ in KwtHostInventory(projects: []) },
+            tmuxSessionDiscovery: { _ in .success([]) },
+            herdrSessionDiscovery: { _ in .unavailable },
+            backendTerminalDiscovery: { _ in [:] },
+            t3CodeDiscovery: { _, _ in
+                .available(
+                    threads: [unsettled],
+                    serverOrigin: "http://127.0.0.1:3773",
+                    environmentID: "env-1"
+                )
+            },
+            t3CodeThreadSettler: { _, _, _ in .success(()) },
+            t3SidebarVisibilityProvider: { .activeAndWatched },
+            t3SidebarVisibilityPublisher: Empty(completeImmediately: false).eraseToAnyPublisher(),
+            t3WatchlistStore: sharedWatchlist,
+            startServices: true
+        )
+
+        let windowTwo = try makeModel(
+            database: database,
+            localHostID: host.id,
+            snapshot: snapshot,
+            kwtInventoryLoader: { _ in KwtHostInventory(projects: []) },
+            tmuxSessionDiscovery: { _ in .success([]) },
+            herdrSessionDiscovery: { _ in .unavailable },
+            backendTerminalDiscovery: { _ in [:] },
+            t3CodeDiscovery: { _, _ in
+                windowTwoDiscoveryCalls.modify { $0 += 1 }
+                return .available(
+                    threads: [unsettled],
+                    serverOrigin: "http://127.0.0.1:3773",
+                    environmentID: "env-1"
+                )
+            },
+            t3CodeThreadSettler: { _, _, _ in .success(()) },
+            t3SidebarVisibilityProvider: { .activeAndWatched },
+            t3SidebarVisibilityPublisher: Empty(completeImmediately: false).eraseToAnyPublisher(),
+            t3WatchlistStore: sharedWatchlist,
+            startServices: true
+        )
+
+        let readyDeadline = Date().addingTimeInterval(3.0)
+        while Date() < readyDeadline,
+              windowOne.snapshot.host(id: host.id)?.t3Threads.map(\.threadID) != ["t-shared"]
+              || windowTwo.snapshot.host(id: host.id)?.t3Threads.map(\.threadID) != ["t-shared"] {
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        #expect(windowOne.snapshot.host(id: host.id)?.t3Threads.map(\.threadID) == ["t-shared"])
+        #expect(windowTwo.snapshot.host(id: host.id)?.t3Threads.map(\.threadID) == ["t-shared"])
+
+        let pollsBeforeSettle = windowTwoDiscoveryCalls.get()
+        let selection = WorkspaceT3ThreadSelection(
+            hostID: host.id,
+            environmentID: "env-1",
+            threadID: "t-shared"
+        )
+        try await windowOne.settleT3Thread(selection)
+
+        // Window 2 must clear the row immediately via the shared settlement broadcast
+        // without waiting for another discovery poll on window 2.
+        #expect(windowOne.snapshot.host(id: host.id)?.t3Threads.isEmpty == true)
+        #expect(windowTwo.snapshot.host(id: host.id)?.t3Threads.isEmpty == true)
+        #expect(windowTwoDiscoveryCalls.get() == pollsBeforeSettle)
+
+        await windowOne.shutdown()
+        await windowTwo.shutdown()
+    }
 }
 
 private final class LoadCallCounter: @unchecked Sendable {
