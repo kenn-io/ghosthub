@@ -92,15 +92,23 @@ not a Git checkout, then browse its child folders directly from the sidebar.
    **Add Directory**.
 
 Click a registered directory's name to open its tmux session. Click its arrow
-to expand its child folders.
+to browse its child folders.
 
 ### Browse and register child folders
 
-Expanding a registered directory or project shows its worktrees and any nested
-projects or directories you have already registered, without scanning the rest
-of the filesystem.
+**Projects** lists every registered project and directory at the top level,
+including ones that live inside another registered folder, sorted by the name
+each row shows.
 
-- **Find unregistered folders:** Open a folder's **…** menu and choose **Show
+To nest projects and directories under the registered folder that contains
+them instead, turn on **Group Projects by Folder** in the sidebar options menu
+or in **Settings → Sidebar**. Expanding a grouped folder or project then shows
+its worktrees and the registrations inside it without scanning the rest of the
+filesystem.
+
+- **Find unregistered folders:** Expanding a folder in the flat list shows its
+  child folders that are not registered yet. When projects are grouped by
+  folder, or on a project row, open the **…** menu and choose **Show
   Unregistered Folders**. Unregistered folders appear in gray with a "Not
   registered" tooltip; folders that lead to a known registration stay in normal
   text. Browsing never registers anything on its own.
@@ -116,10 +124,10 @@ of the filesystem.
   session, open its **…** menu and choose **Kill Session…** to end it after
   confirmation.
 
-![Nested projects and worktrees with a registered Notes folder](/docs/assets/guide-directory-browser.png)
+![Projects grouped by folder, with a registered Notes folder](/docs/assets/guide-directory-browser.png)
 
 While the first lookup runs, the sidebar shows **Loading projects…** and
-immediately lists already-known nested projects alongside their worktrees.
+immediately lists already-known projects alongside their worktrees.
 Sibling checkouts share one project group.
 
 ### Remove a directory

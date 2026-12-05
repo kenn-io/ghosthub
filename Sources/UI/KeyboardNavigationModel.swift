@@ -10,6 +10,7 @@ public struct KeyboardNavigationContext: Sendable {
     public var worktreeOrderRawValue: String
     public var sessionOrderRawValue: String
     public var sessionSort: SidebarSessionSort
+    public var groupsProjectsByFolder: Bool
     public var agentAttentionByEndpoint: [String: AgentAttention]
 
     public init(
@@ -20,6 +21,7 @@ public struct KeyboardNavigationContext: Sendable {
         worktreeOrderRawValue: String = "",
         sessionOrderRawValue: String = "",
         sessionSort: SidebarSessionSort = .manual,
+        groupsProjectsByFolder: Bool = false,
         agentAttentionByEndpoint: [String: AgentAttention] = [:]
     ) {
         self.snapshot = snapshot
@@ -29,6 +31,7 @@ public struct KeyboardNavigationContext: Sendable {
         self.worktreeOrderRawValue = worktreeOrderRawValue
         self.sessionOrderRawValue = sessionOrderRawValue
         self.sessionSort = sessionSort
+        self.groupsProjectsByFolder = groupsProjectsByFolder
         self.agentAttentionByEndpoint = agentAttentionByEndpoint
     }
 }
@@ -46,6 +49,7 @@ public enum KeyboardNavigationModel {
                 worktreeOrderRawValue: context.worktreeOrderRawValue,
                 sessionOrderRawValue: context.sessionOrderRawValue,
                 sessionSort: context.sessionSort,
+                groupsProjectsByFolder: context.groupsProjectsByFolder,
                 agentAttentionByEndpoint: context.agentAttentionByEndpoint
             )
 

@@ -852,6 +852,7 @@ public enum WorkspaceSidebarModel {
         worktreeOrderRawValue: String = "",
         sessionOrderRawValue: String = "",
         sessionSort: SidebarSessionSort = .manual,
+        groupsProjectsByFolder: Bool = false,
         agentAttentionByEndpoint: [String: AgentAttention] = [:]
     ) -> [WorkspaceSidebarSection] {
         RenderWorkCounters.countSidebarSectionComputation()
@@ -934,7 +935,8 @@ public enum WorkspaceSidebarModel {
             let orderedDirectories = host.canRegisterProjects
                 ? DirectoryBrowserModel.orderedDirectories(
                     hostDirectories,
-                    projects: projects
+                    projects: projects,
+                    groupedByFolder: groupsProjectsByFolder
                 )
                 : hostDirectories
             return WorkspaceSidebarSection(

@@ -693,6 +693,9 @@ The same menu toggles the other sidebar options right away:
 - **Row Height**: **Regular** or **Compact**.
 - **Hide Worktree Sessions**, **Hide Root Checkout**, and **Show Hidden
   Worktrees**.
+- **Group Projects by Folder**: nest registered projects and directories under
+  the registered folder that contains them. Off by default, which lists every
+  registration at the top of **Projects**.
 
 To preview changes before applying them, choose **Sidebar Settings…** from the
 menu or open **Settings → Sidebar**. A sample sidebar at the top updates as you

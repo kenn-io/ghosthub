@@ -28,8 +28,9 @@ like iTerm2, Ghostty, or Kitty).
 - **Worktree:** a kwt workspace (primary checkout or linked Git worktree) with
   an exact tmux session name.
 - **Directory workspace:** a kwt-registered plain directory with an exact tmux
-  session name. The sidebar groups independently registered projects beneath
-  it and browses child folders; the directory owns no Git state.
+  session name. The sidebar lists it beside every other registration, or nests
+  the registrations it contains when **Group Projects by Folder** is on, and
+  browses child folders; the directory owns no Git state.
 - **Session:** an ordinary tmux session, running or stopped Herdr TUI session,
   Rex session (with window tabs and tiled/floating panes on macOS, or remote
   windows over SSH on Rust Linux), live Herdr Core terminal/tab (macOS-only
@@ -545,6 +546,15 @@ directory session. Its chevron requests `kwt workspace browse <path>`, which
 returns immediate child folders and optional primary checkout paths. Browsing
 never registers children or creates sessions. Gray unregistered rows offer
 **Add Project** or **Add Directory** only in their **…** menus.
+
+By default (`SidebarPreferences.groupsProjectsByFolder == false`) every
+registered project and directory is a root, sorted by displayed name
+(`localizedStandardCompare`, then path). `WorkspaceSidebarModel.sections`
+receives the same setting so `orderedDirectories` keyboard order matches the
+visible layout in both modes. Expanding a plain folder in the flat list
+browses its listing minus registered paths, which already appear at the top.
+Its child rows sit in a `LazyVStack`, since they never host sessions or
+previews. The rest of this section describes the grouped layout.
 
 The registered-only view shows known inventory immediately. First folder
 expansion loads one listing to resolve project containers such as `Atlas/main`.

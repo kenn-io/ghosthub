@@ -263,6 +263,8 @@ extension WorkspaceSceneModel {
         let sessionOrderRawValue = WorkspaceSidebarOrderStorage
             .sessionRawValue()
         let sessionSort = SettingsStore.shared.sidebarPreferences.sessionSort
+        let groupsProjectsByFolder = SettingsStore.shared.sidebarPreferences
+            .groupsProjectsByFolder
         let agentAttentionByEndpoint = agentAttentionStore
             .attentionByEndpoint(in: snapshot)
         let sidebarSections = sidebarSectionCache.sections(
@@ -276,6 +278,7 @@ extension WorkspaceSceneModel {
             worktreeOrderRawValue: worktreeOrderRawValue,
             sessionOrderRawValue: sessionOrderRawValue,
             sessionSort: sessionSort,
+            groupsProjectsByFolder: groupsProjectsByFolder,
             agentAttentionByEndpoint: agentAttentionByEndpoint
         )
         return KeyboardNavigationContext(
@@ -286,6 +289,7 @@ extension WorkspaceSceneModel {
             worktreeOrderRawValue: worktreeOrderRawValue,
             sessionOrderRawValue: sessionOrderRawValue,
             sessionSort: sessionSort,
+            groupsProjectsByFolder: groupsProjectsByFolder,
             agentAttentionByEndpoint: agentAttentionByEndpoint
         )
     }

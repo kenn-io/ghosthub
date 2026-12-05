@@ -45,6 +45,11 @@ Windows packages ship.
 
 ### Changed
 
+- **Projects** in the sidebar now lists every registered project and directory
+  at the top level instead of nesting them under a registered parent folder.
+  Expanding a folder shows its unregistered child folders. To bring back the
+  nested layout, turn on **Group Projects by Folder** in the sidebar options
+  menu.
 - Links in remote sessions open on your Mac only when they are `http`, `https`,
   or `mailto`. A remote program can no longer open other URL types, such as
   app links, on your Mac.

@@ -61,7 +61,8 @@ struct SettingsViewDraftTests {
         draft.sidebar = SidebarPreferences(
             sessionSort: .attention,
             backendLabelStyle: .dot,
-            rowHeight: .compact
+            rowHeight: .compact,
+            groupsProjectsByFolder: true
         )
         let result = draft.persist(to: store)
 
@@ -79,7 +80,8 @@ struct SettingsViewDraftTests {
         // The sidebar's options menu changes the store while Settings is open.
         store.setSidebarPreferences(SidebarPreferences(
             sessionSort: .name,
-            backendLabelStyle: .dot
+            backendLabelStyle: .dot,
+            groupsProjectsByFolder: true
         ))
         store.setHideKwtManagedSessions(true)
         store.setShowHiddenWorktreesByDefault(true)
@@ -89,7 +91,8 @@ struct SettingsViewDraftTests {
         #expect(store.sidebarPreferences == SidebarPreferences(
             sessionSort: .name,
             backendLabelStyle: .dot,
-            rowHeight: .compact
+            rowHeight: .compact,
+            groupsProjectsByFolder: true
         ))
         #expect(store.worktreePreferences.hideKwtManagedSessions)
         #expect(store.worktreePreferences.showHiddenWorktreesByDefault)

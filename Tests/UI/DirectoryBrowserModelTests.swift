@@ -295,11 +295,98 @@ struct DirectoryBrowserModelTests {
             project(path: "/hub/widget"),
         ]
         #expect(
-            DirectoryBrowserModel.roots(directories, projects: projects).map(\.path)
+            DirectoryBrowserModel.roots(directories, projects: projects, groupedByFolder: true)
+                .map(\.path)
                 == ["/repo", "/hub", "/hub-other"]
         )
         #expect(DirectoryPaths.contains("/hub/./", "/hub/a/../widget/main"))
         #expect(!DirectoryPaths.contains("/hub", "/hub"))
         #expect(!DirectoryPaths.contains("/hub", "/hub-other"))
+    }
+
+    @Test(
+        "a flat list sorts every registration by its shown name",
+        arguments: [false, true]
+    )
+    func flatRoots(groupedByFolder: Bool) {
+        let hostID = UUID()
+        func directory(_ name: String, _ path: String) -> DirectoryWorkspaceSummary {
+            DirectoryWorkspaceSummary(
+                id: UUID(), hostID: hostID, name: name, path: path,
+                tmuxSessionName: name, sessionLive: false
+            )
+        }
+        func project(_ name: String, _ path: String) -> WorkspaceSidebarProject {
+            WorkspaceSidebarProject(
+                project: ProjectSummary(id: UUID(), hostID: hostID, name: name, rootPath: path),
+                worktrees: [], worktreeRows: []
+            )
+        }
+        let directories = [
+            directory("code", "/home/code"),
+            directory("Notes", "/home/code/notes"),
+            directory("shared", "/home/code/atlas"),
+            directory("archive 10", "/archive-10"),
+            directory("archive 9", "/archive-9"),
+        ]
+        let projects = [
+            // Shown as "watchdog" although its folder is "kennel".
+            project("watchdog", "/home/code/kennel"),
+            project("Atlas", "/home/code/atlas"),
+            project("beacon", "/home/beacon"),
+        ]
+        let roots = DirectoryBrowserModel.roots(
+            directories, projects: projects, groupedByFolder: groupedByFolder
+        )
+        if !groupedByFolder {
+            #expect(roots.map(\.name) == [
+                "archive 9", "archive 10", "Atlas", "beacon", "code", "Notes", "watchdog",
+            ])
+        }
+        // Keyboard navigation walks directories in the order the list shows.
+        var shown: [String] = []
+        func walk(_ entries: [DirectoryEntry]) {
+            for entry in entries {
+                shown += directories.filter { $0.path == entry.path }.map(\.path)
+                guard groupedByFolder else { continue }
+                walk(DirectoryBrowserModel.children(
+                    of: entry.path, entries: [], directories: directories, projects: projects,
+                    showUnregisteredFolders: false
+                ))
+            }
+        }
+        walk(roots)
+        #expect(
+            DirectoryBrowserModel.orderedDirectories(
+                directories, projects: projects, groupedByFolder: groupedByFolder
+            ).map(\.path) == shown
+        )
+    }
+
+    @Test("browsing a flat list's folder skips folders already listed at the top")
+    func flatBrowsing() {
+        let registered = project(path: "/hub/widget")
+        let directory = DirectoryWorkspaceSummary(
+            id: UUID(), hostID: registered.project.hostID, name: "notes",
+            path: "/hub/notes", tmuxSessionName: "notes", sessionLive: false
+        )
+        let entries = [
+            DirectoryEntry(name: "widget", path: "/hub/widget"),
+            DirectoryEntry(name: "notes", path: "/hub/notes"),
+            DirectoryEntry(name: "scratch", path: "/hub/scratch"),
+            DirectoryEntry(
+                name: "widget-topic", path: "/hub/widget-topic",
+                projectPath: "/hub/widget"
+            ),
+        ]
+        let children = DirectoryBrowserModel.unregisteredChildren(
+            of: "/hub", entries: entries, directories: [directory], projects: [registered]
+        )
+        #expect(children.map(\.path) == ["/hub/scratch", "/hub/widget-topic"])
+        #expect(children.allSatisfy { !$0.presentsProject })
+        // Registrations deeper down are listed at the top, not synthesized here.
+        #expect(DirectoryBrowserModel.unregisteredChildren(
+            of: "/", entries: [], directories: [directory], projects: [registered]
+        ).isEmpty)
     }
 }

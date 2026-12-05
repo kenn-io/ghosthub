@@ -579,6 +579,7 @@ struct WorkspaceSidebarView: View {
                 worktreeOrderRawValue: worktreeOrderRawValue,
                 sessionOrderRawValue: sessionOrderRawValue,
                 sessionSort: sidebarPreferences.sessionSort,
+                groupsProjectsByFolder: sidebarPreferences.groupsProjectsByFolder,
                 agentAttentionByEndpoint: agentAttentionByEndpoint
             )
         } else {
@@ -592,6 +593,7 @@ struct WorkspaceSidebarView: View {
                 worktreeOrderRawValue: worktreeOrderRawValue,
                 sessionOrderRawValue: sessionOrderRawValue,
                 sessionSort: sidebarPreferences.sessionSort,
+                groupsProjectsByFolder: sidebarPreferences.groupsProjectsByFolder,
                 agentAttentionByEndpoint: agentAttentionByEndpoint
             )
         }
@@ -900,7 +902,8 @@ struct WorkspaceSidebarView: View {
                     .filter { $0.hostID == section.host.id }
                 ForEach(DirectoryBrowserModel.roots(
                     directories,
-                    projects: section.projects
+                    projects: section.projects,
+                    groupedByFolder: sidebarPreferences.groupsProjectsByFolder
                 )) { entry in
                     DirectoryBrowserRow(
                         host: section.host,
@@ -942,7 +945,8 @@ struct WorkspaceSidebarView: View {
                             )
                         },
                         unregisterDirectory: unregisterDirectory,
-                        prepareDirectoryRemoval: prepareDirectoryRemoval
+                        prepareDirectoryRemoval: prepareDirectoryRemoval,
+                        groupsByFolder: sidebarPreferences.groupsProjectsByFolder
                     )
                     .id("\(entry.id.base64EncodedString())-\(section.host.sshDestination ?? "")")
                 }

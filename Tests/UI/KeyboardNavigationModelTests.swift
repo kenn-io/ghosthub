@@ -200,7 +200,7 @@ struct KeyboardNavigationModelTests {
         #expect(allSucceeded)
     }
 
-    @Test("directory navigation and shortcuts follow the sidebar hierarchy per host")
+    @Test("directory navigation and shortcuts follow the grouped sidebar hierarchy per host")
     func directoryNavigationFollowsSidebarHierarchy() {
         let hostID = UUID()
         let windowsHostID = UUID()
@@ -238,7 +238,17 @@ struct KeyboardNavigationModelTests {
                 winZ, winHub, winA,
             ]
         )
-        let context = KeyboardNavigationContext(snapshot: snapshot)
+        let context = KeyboardNavigationContext(
+            snapshot: snapshot, groupsProjectsByFolder: true
+        )
+        // The flat list sorts by shown name, and navigation follows it.
+        #expect(
+            KeyboardNavigationModel.siblingTargets(
+                for: .directoryWorkspace(hub.id),
+                in: KeyboardNavigationContext(snapshot: snapshot)
+            ) == [hubA, hub, repoNotes, other, hubTeamA, hubTeamZ, hubZ]
+                .map { .directoryWorkspace($0.id) }
+        )
 
         let expected: [WorkspaceNavigationTarget] = [
             .directoryWorkspace(repoNotes.id),

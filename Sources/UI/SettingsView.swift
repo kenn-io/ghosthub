@@ -778,6 +778,10 @@ public struct SettingsView: View {
                     "Show hidden worktrees",
                     isOn: $draft.showHiddenWorktreesByDefault
                 )
+                Toggle(
+                    "Group projects by folder",
+                    isOn: $draft.sidebar.groupsProjectsByFolder
+                )
                 Text(
                     "Hidden worktree sessions stay available under their"
                         + " project."
