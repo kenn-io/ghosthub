@@ -31,6 +31,9 @@ homepage = "/"
 
 [project.theme]
 custom_dir = "docs/overrides"
+# The app icon served by the Astro site at the root, shared by both sites.
+favicon = "/favicon.svg"
+logo = "/favicon.svg"
 font = false
 variant = "modern"
 features = [
@@ -66,7 +69,6 @@ accent = "custom"
   name = "Switch to light mode"
 
 [project.theme.icon]
-logo = "lucide/terminal-square"
 repo = "fontawesome/brands/github"
 
 [project.markdown_extensions.admonition]
