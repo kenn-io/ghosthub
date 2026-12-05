@@ -4572,6 +4572,8 @@ actor T3CodeHostEndpoint {
             verifiedRoute = currentRoute
         }
 
+        let expectedRouteEpoch = routeEpoch
+        let expectedTunnelGeneration = activeTunnelGeneration
         guard !isShutDown,
               let session = cachedSession,
               session.destinationKey == destinationKey,
@@ -4619,6 +4621,16 @@ actor T3CodeHostEndpoint {
             )
             switch projectResult {
             case let .success(resolved):
+                guard isSessionAndRouteUnchanged(
+                    destinationKey: destinationKey,
+                    routeIdentity: verifiedRoute,
+                    routeEpoch: expectedRouteEpoch,
+                    tunnel: tunnel,
+                    tunnelGeneration: expectedTunnelGeneration,
+                    session: session
+                ) else {
+                    return .failure(isShutDown ? .cancelled : .hostRouteChanged)
+                }
                 resolvedProjectID = resolved.project.id
                 resolvedProjectName = resolved.project.title
                 projectDefaultModel = resolved.defaultModel
@@ -4638,6 +4650,16 @@ actor T3CodeHostEndpoint {
                 cookie: session.cookie
             ) {
             case let .success(configDefaults):
+                guard isSessionAndRouteUnchanged(
+                    destinationKey: destinationKey,
+                    routeIdentity: verifiedRoute,
+                    routeEpoch: expectedRouteEpoch,
+                    tunnel: tunnel,
+                    tunnelGeneration: expectedTunnelGeneration,
+                    session: session
+                ) else {
+                    return .failure(isShutDown ? .cancelled : .hostRouteChanged)
+                }
                 if modelSelection == nil {
                     modelSelection = configDefaults.modelSelection
                 }
@@ -4682,6 +4704,16 @@ actor T3CodeHostEndpoint {
         )
         switch createResult {
         case .success:
+            guard isSessionAndRouteUnchanged(
+                destinationKey: destinationKey,
+                routeIdentity: verifiedRoute,
+                routeEpoch: expectedRouteEpoch,
+                tunnel: tunnel,
+                tunnelGeneration: expectedTunnelGeneration,
+                session: session
+            ) else {
+                return .failure(isShutDown ? .cancelled : .hostRouteChanged)
+            }
             let nowISO = ISO8601DateFormatter().string(from: Date())
             return .success(
                 T3ThreadSummary(
@@ -4696,6 +4728,36 @@ actor T3CodeHostEndpoint {
         case let .failure(error):
             return .failure(error)
         }
+    }
+
+    private func isSessionAndRouteUnchanged(
+        destinationKey: String,
+        routeIdentity: String,
+        routeEpoch expectedRouteEpoch: UInt64,
+        tunnel: any T3CodeSSHTunneling,
+        tunnelGeneration expectedTunnelGeneration: UInt64,
+        session: CachedEndpointSession
+    ) -> Bool {
+        guard !isShutDown,
+              routeEpoch == expectedRouteEpoch,
+              activeDestinationKey == destinationKey,
+              activeRouteIdentity == routeIdentity,
+              activeTunnelGeneration == expectedTunnelGeneration,
+              let currentTunnel = activeTunnel,
+              currentTunnel === tunnel,
+              currentTunnel.destinationKey == destinationKey,
+              currentTunnel.routeIdentity == routeIdentity,
+              currentTunnel.localOrigin == session.localOrigin,
+              currentTunnel.isControlSocketAlive,
+              let currentSession = cachedSession,
+              currentSession.destinationKey == session.destinationKey,
+              currentSession.routeIdentity == session.routeIdentity,
+              currentSession.environmentID == session.environmentID,
+              currentSession.localOrigin == session.localOrigin
+        else {
+            return false
+        }
+        return true
     }
 
     private func sendWebSocketCommand(

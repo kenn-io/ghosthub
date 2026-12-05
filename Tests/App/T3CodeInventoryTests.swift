@@ -7341,6 +7341,171 @@ struct T3CodeInventoryTests {
     }
 
     @Test(
+        "Endpoint createThread rejects stale success if discovery detects a repointed SSH route while thread creation is in flight, while allowing overlapping discovery on the same valid route"
+    )
+    func createThreadRejectsStaleSuccessWhenDiscoveryDetectsRepointedRouteInFlight() async throws {
+        let oldServer = try FakeT3BackendServer(
+            environmentID: "env-old-peer",
+            threadID: "existing-old",
+            title: "Old Existing",
+            expectedToken: "token-repoint-inflight",
+            cookieValue: "cookie-old-peer"
+        )
+        defer { oldServer.stop() }
+        oldServer.setCustomShellPayload("""
+        {
+          "projects": [
+            {
+              "id": "proj-old",
+              "title": "old-app",
+              "workspaceRoot": "/srv/old-app",
+              "defaultModelSelection": {"instanceId": "codex", "model": "gpt-5.4"}
+            }
+          ],
+          "threads": [
+            {
+              "id": "existing-old",
+              "projectId": "proj-old",
+              "title": "Old Existing",
+              "runtimeMode": "approval-required",
+              "updatedAt": "2026-12-05T10:00:00Z"
+            }
+          ]
+        }
+        """)
+
+        let newServer = try FakeT3BackendServer(
+            environmentID: "env-new-peer",
+            threadID: "existing-new",
+            title: "New Existing",
+            expectedToken: "token-repoint-inflight",
+            cookieValue: "cookie-new-peer"
+        )
+        defer { newServer.stop() }
+        newServer.setCustomShellPayload("""
+        {
+          "projects": [
+            {
+              "id": "proj-new",
+              "title": "new-app",
+              "workspaceRoot": "/srv/new-app",
+              "defaultModelSelection": {"instanceId": "codex", "model": "gpt-5.4"}
+            }
+          ],
+          "threads": [
+            {
+              "id": "existing-new",
+              "projectId": "proj-new",
+              "title": "New Existing",
+              "runtimeMode": "approval-required",
+              "updatedAt": "2026-12-05T10:00:00Z"
+            }
+          ]
+        }
+        """)
+
+        let (dispatchEnteredStream, dispatchEnteredContinuation) = AsyncStream<Void>.makeStream()
+        let allowDispatchReply = DispatchSemaphore(value: 0)
+        oldServer.setCommandRPCResponseProvider { requestID, tag, _, _ in
+            if tag == "orchestration.dispatchCommand" {
+                dispatchEnteredContinuation.yield(())
+                _ = allowDispatchReply.wait(timeout: .now() + .seconds(5))
+                return #"{"_tag":"Exit","requestId":"\#(requestID)","exit":{"_tag":"Success","value":{"sequence":1}}}"#
+            }
+            return #"{"_tag":"Exit","requestId":"\#(requestID)","exit":{"_tag":"Failure","cause":{"_tag":"Fail","error":{"message":"unexpected"}}}}"#
+        }
+
+        let (newDispatchEnteredStream, newDispatchEnteredContinuation) = AsyncStream<Void>
+            .makeStream()
+        let allowNewDispatchReply = DispatchSemaphore(value: 0)
+        newServer.setCommandRPCResponseProvider { requestID, tag, _, _ in
+            if tag == "orchestration.dispatchCommand" {
+                newDispatchEnteredContinuation.yield(())
+                _ = allowNewDispatchReply.wait(timeout: .now() + .seconds(5))
+                return #"{"_tag":"Exit","requestId":"\#(requestID)","exit":{"_tag":"Success","value":{"sequence":2}}}"#
+            }
+            return #"{"_tag":"Exit","requestId":"\#(requestID)","exit":{"_tag":"Failure","cause":{"_tag":"Fail","error":{"message":"unexpected"}}}}"#
+        }
+
+        let sshHost = FakeT3SSHHost(hostname: "repoint-inflight", token: "token-repoint-inflight")
+        defer { sshHost.cleanUp() }
+        let oldTunnel = FakeSSHTunnel(
+            destinationKey: sshHost.destinationKey,
+            routeIdentity: "route-repoint-inflight",
+            remotePort: 3773,
+            localOrigin: oldServer.origin
+        )
+        let newTunnel = FakeSSHTunnel(
+            destinationKey: sshHost.destinationKey,
+            routeIdentity: "route-repoint-inflight-new",
+            remotePort: 3773,
+            localOrigin: newServer.origin
+        )
+        let endpoint = sshHost.makeEndpoint { _, _, expectedRoute in
+            expectedRoute == "route-repoint-inflight-new" ? newTunnel : oldTunnel
+        }
+
+        guard case .available = await endpoint.discoverThreads(on: sshHost.host) else {
+            Issue.record("Expected initial discovery on old route to succeed")
+            return
+        }
+
+        // Begin thread creation on the old peer; pause while thread.create is in flight.
+        let staleCreateTask = Task {
+            await endpoint.createThread(
+                on: sshHost.host,
+                projectID: "proj-old",
+                workspaceRoot: nil,
+                title: "Stale peer thread"
+            )
+        }
+        var dispatchEnteredIterator = dispatchEnteredStream.makeAsyncIterator()
+        #expect(await dispatchEnteredIterator.next() != nil)
+
+        // While thread.create is awaiting its reply, discovery detects the same SSH
+        // alias now routes to a new peer and retires the old tunnel/session.
+        sshHost.routeIdentity.set("route-repoint-inflight-new")
+        guard case .available = await endpoint.discoverThreads(on: sshHost.host) else {
+            allowDispatchReply.signal()
+            Issue.record("Expected discovery on repointed route to succeed")
+            return
+        }
+
+        // Let the old peer reply Success; createThread must reject the stale success.
+        allowDispatchReply.signal()
+        let staleResult = await staleCreateTask.value
+        #expect(staleResult == .failure(.hostRouteChanged))
+        #expect(oldTunnel.stopCount == 1)
+
+        // On the valid new connection, an overlapping discovery poll on the same
+        // route/tunnel/session must still allow thread creation to succeed.
+        let validCreateTask = Task {
+            await endpoint.createThread(
+                on: sshHost.host,
+                projectID: "proj-new",
+                workspaceRoot: nil,
+                title: "Valid new peer thread"
+            )
+        }
+        var newDispatchEnteredIterator = newDispatchEnteredStream.makeAsyncIterator()
+        #expect(await newDispatchEnteredIterator.next() != nil)
+        guard case .available = await endpoint.discoverThreads(on: sshHost.host) else {
+            allowNewDispatchReply.signal()
+            Issue.record("Expected overlapping discovery on unchanged route to succeed")
+            return
+        }
+        allowNewDispatchReply.signal()
+        let validResult = await validCreateTask.value
+        guard case let .success(created) = validResult else {
+            Issue.record("Expected valid createThread to succeed, got \(validResult)")
+            return
+        }
+        #expect(created.environmentID == "env-new-peer")
+        #expect(created.title == "Valid new peer thread")
+        #expect(created.serverOrigin == newServer.origin.absoluteString)
+    }
+
+    @Test(
         "Endpoint createThread evicts archived Ghosthub-registered project after authoritative discovery while protecting newer registrations"
     )
     func createThreadReconcilesArchivedProjectAfterAuthoritativeDiscovery() async throws {
