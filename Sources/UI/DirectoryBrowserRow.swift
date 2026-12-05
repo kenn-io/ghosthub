@@ -240,8 +240,18 @@ struct DirectoryBrowserRow: View {
                                 directories: directories, projects: projects
                             )
                             : []
-                        ForEach(children) { child in
-                            childRow(child)
+                        if groupsByFolder {
+                            ForEach(children) { child in
+                                childRow(child)
+                            }
+                        } else {
+                            // A large folder can list hundreds of children.
+                            // None holds a session, so build only visible rows.
+                            LazyVStack(alignment: .leading, spacing: 1) {
+                                ForEach(children) { child in
+                                    childRow(child)
+                                }
+                            }
                         }
                         if loading {
                             HStack(spacing: 6) {
