@@ -172,6 +172,11 @@ public struct SettingsViewDraft: Equatable {
                 sidebar.groupsProjectsByFolder,
                 loaded: loadedSidebar.groupsProjectsByFolder,
                 current: currentSidebar.groupsProjectsByFolder
+            ),
+            t3ThreadVisibility: Self.edited(
+                sidebar.t3ThreadVisibility,
+                loaded: loadedSidebar.t3ThreadVisibility,
+                current: currentSidebar.t3ThreadVisibility
             )
         ))
         store.setHideRootCheckout(Self.edited(

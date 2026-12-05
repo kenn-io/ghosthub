@@ -1112,6 +1112,9 @@ struct WorkspaceWindow: View {
                 removeWatchedT3Thread: { [sceneModel] selection in
                     sceneModel.removeWatchedT3Thread(selection)
                 },
+                settleT3Thread: { [sceneModel] selection in
+                    try await sceneModel.settleT3Thread(selection)
+                },
                 searchT3ThreadsOnServers: { [sceneModel] query in
                     await sceneModel.searchT3ThreadsOnServers(query: query)
                 },

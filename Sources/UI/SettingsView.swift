@@ -782,9 +782,20 @@ public struct SettingsView: View {
                     "Group projects by folder",
                     isOn: $draft.sidebar.groupsProjectsByFolder
                 )
+                settingRow("T3 Code threads") {
+                    Picker("T3 Code threads", selection: $draft.sidebar.t3ThreadVisibility) {
+                        ForEach(SidebarT3ThreadVisibility.allCases) { mode in
+                            Text(mode.title).tag(mode)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 210)
+                }
                 Text(
                     "Hidden worktree sessions stay available under their"
-                        + " project."
+                        + " project. Active & watched lists unsettled,"
+                        + " snoozed, and working T3 Code threads under each"
+                        + " host without showing settled history."
                 )
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)

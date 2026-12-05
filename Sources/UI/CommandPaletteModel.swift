@@ -21,6 +21,7 @@ public enum WorkspaceCommandAction: Equatable, Sendable {
     case openHerdrSession(WorkspaceHerdrSessionSelection)
     case openBackendTerminal(WorkspaceBackendTerminalSelection)
     case openT3Thread(WorkspaceT3ThreadSelection)
+    case settleT3Thread(WorkspaceT3ThreadSelection)
     case openZellijSession(WorkspaceZellijSessionSelection)
     case restartHerdrSession(WorkspaceHerdrSessionSelection)
     case stopHerdrSession(WorkspaceHerdrSessionSelection)
@@ -1034,25 +1035,42 @@ public enum CommandPaletteModel {
             sessionOrderRawValue: sessionOrderRawValue
         ).flatMap { section in
             section.sessionRows(for: .t3Thread)
-                .compactMap { row -> WorkspaceCommandItem? in
+                .flatMap { row -> [WorkspaceCommandItem] in
                     guard case let .t3Thread(hostID, environmentID, threadID) = row.target else {
-                        return nil
+                        return []
                     }
                     let thread = WorkspaceT3ThreadSelection(
                         hostID: hostID,
                         environmentID: environmentID,
                         threadID: threadID
                     )
-                    return WorkspaceCommandItem(
-                        id: "open-t3-thread-\(thread.id)",
-                        title: "Open T3 thread: \(row.title)",
-                        subtitle: "\(row.subtitle ?? threadID) on \(section.host.name)",
-                        keywords: [
-                            "t3", "t3code", "thread", "open",
-                            row.title, threadID, section.host.name, section.row.title,
-                        ],
-                        action: .openT3Thread(thread)
-                    )
+                    var items = [
+                        WorkspaceCommandItem(
+                            id: "open-t3-thread-\(thread.id)",
+                            title: "Open T3 thread: \(row.title)",
+                            subtitle: "\(row.subtitle ?? threadID) on \(section.host.name)",
+                            keywords: [
+                                "t3", "t3code", "thread", "open",
+                                row.title, threadID, section.host.name, section.row.title,
+                            ],
+                            action: .openT3Thread(thread)
+                        ),
+                    ]
+                    if !row.t3ThreadIsOffline, !row.t3ThreadIsSettled {
+                        items.append(
+                            WorkspaceCommandItem(
+                                id: "settle-t3-thread-\(thread.id)",
+                                title: "Settle T3 thread: \(row.title)",
+                                subtitle: "Mark settled in T3 Code on \(section.host.name)",
+                                keywords: [
+                                    "t3", "t3code", "thread", "settle", "done", "archive",
+                                    row.title, threadID, section.host.name, section.row.title,
+                                ],
+                                action: .settleT3Thread(thread)
+                            )
+                        )
+                    }
+                    return items
                 }
         }
     }
