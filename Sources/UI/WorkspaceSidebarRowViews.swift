@@ -266,6 +266,7 @@ enum WorkspaceSidebarHostMenuItem: Equatable {
     case newHerdrSession
     case restoreSavedTmuxSessions
     case newRexSession
+    case newT3Thread
     case addProject
 }
 
@@ -282,7 +283,7 @@ enum WorkspaceSidebarHostMenuModel {
     static func entries(
         for host: HostSummary
     ) -> [[WorkspaceSidebarHostMenuEntry]] {
-        var groups: [[WorkspaceSidebarHostMenuEntry]] = [[
+        var sessionEntries: [WorkspaceSidebarHostMenuEntry] = [
             WorkspaceSidebarHostMenuEntry(
                 item: .newTmuxSession,
                 title: "New tmux Session…",
@@ -311,7 +312,18 @@ enum WorkspaceSidebarHostMenuModel {
                 help: host.rexAvailable
                     ? nil : "No Rex server is running on \(host.sidebarTitle)."
             ),
-        ]]
+        ]
+        if host.t3Available {
+            sessionEntries.append(
+                WorkspaceSidebarHostMenuEntry(
+                    item: .newT3Thread,
+                    title: "New T3 Thread…",
+                    isEnabled: true,
+                    help: nil
+                )
+            )
+        }
+        var groups: [[WorkspaceSidebarHostMenuEntry]] = [sessionEntries]
         if !host.savedTmuxSessions.isEmpty {
             groups.append([
                 WorkspaceSidebarHostMenuEntry(

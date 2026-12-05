@@ -260,7 +260,9 @@ final class WorkspaceSceneModel: ObservableObject {
     private var backendTerminalsByHost: [UUID: [BackendTerminalSummary]] = [:]
     private var t3ThreadsByHost: [UUID: [T3ThreadSummary]] = [:]
     private var t3CatalogByHost: [UUID: [T3ThreadSummary]] = [:]
+    private var t3ProjectsByHost: [UUID: [T3ProjectSummary]] = [:]
     private var t3AvailableHostIDs: Set<UUID> = []
+    private var t3AvailabilityByHost: [UUID: Bool] = [:]
     private var t3ThreadFreshHostIDs: Set<UUID> = []
     private var t3CodeDiscoveryGeneration = 0
     private var t3CodeDiscoveryTask: Task<Void, Never>?
@@ -284,6 +286,13 @@ final class WorkspaceSceneModel: ObservableObject {
         _ threadID: String,
         _ expectedEnvironmentID: String
     ) async -> Result<Void, T3CodeSettleError>
+    private let t3CodeThreadCreator: @Sendable (
+        _ hostKey: String,
+        _ commandHost: CommandHost,
+        _ projectID: String?,
+        _ workspaceRoot: String?,
+        _ title: String?
+    ) async -> Result<T3ThreadSummary, T3CodeCreateThreadError>
     private let t3WatchlistStore: T3CodeWatchlistStore
     private var t3WatchlistObserver: NSObjectProtocol?
     private var t3SettlementObserver: NSObjectProtocol?
@@ -1616,6 +1625,22 @@ final class WorkspaceSceneModel: ObservableObject {
                 expectedEnvironmentID: environmentID
             )
         },
+        t3CodeThreadCreator: @escaping @Sendable (
+            _ hostKey: String,
+            _ commandHost: CommandHost,
+            _ projectID: String?,
+            _ workspaceRoot: String?,
+            _ title: String?
+        ) async -> Result<T3ThreadSummary, T3CodeCreateThreadError> = {
+            hostKey, commandHost, projectID, workspaceRoot, title in
+            await T3CodeHostEndpointManager.shared.createThread(
+                hostKey: hostKey,
+                on: commandHost,
+                projectID: projectID,
+                workspaceRoot: workspaceRoot,
+                title: title
+            )
+        },
         t3SidebarVisibilityProvider: @MainActor () -> SidebarT3ThreadVisibility = {
             SettingsStore.shared.sidebarPreferences.t3ThreadVisibility
         },
@@ -1894,6 +1919,7 @@ final class WorkspaceSceneModel: ObservableObject {
         self.t3CodeDiscovery = t3CodeDiscovery
         self.t3CodeServerSearch = t3CodeServerSearch
         self.t3CodeThreadSettler = t3CodeThreadSettler
+        self.t3CodeThreadCreator = t3CodeThreadCreator
         t3SidebarVisibility = t3SidebarVisibilityProvider()
         self.t3WatchlistStore = t3WatchlistStore
         self.t3WebViewModelFactory = t3WebViewModelFactory
@@ -4689,7 +4715,13 @@ final class WorkspaceSceneModel: ObservableObject {
         t3CatalogByHost = t3CatalogByHost.filter {
             retainedHerdrHostIDs.contains($0.key)
         }
+        t3ProjectsByHost = t3ProjectsByHost.filter {
+            retainedHerdrHostIDs.contains($0.key)
+        }
         t3AvailableHostIDs.formIntersection(retainedHerdrHostIDs)
+        t3AvailabilityByHost = t3AvailabilityByHost.filter {
+            retainedHerdrHostIDs.contains($0.key)
+        }
         rebuildWatchedT3ThreadsByHost()
         rexAvailabilityByHost = rexAvailabilityByHost.filter {
             retainedHerdrHostIDs.contains($0.key)
@@ -4728,6 +4760,8 @@ final class WorkspaceSceneModel: ObservableObject {
             herdrSessionsByHost: herdrSessionsByHost,
             backendTerminalsByHost: backendTerminalsByHost,
             t3ThreadsByHost: t3ThreadsByHost,
+            t3AvailabilityByHost: t3AvailabilityByHost,
+            t3ProjectsByHost: t3ProjectsByHost,
             zellijSessionsByHost: zellijSessionsByHost,
             herdrAvailabilityByHost: herdrAvailabilityByHost,
             zellijAvailabilityByHost: zellijAvailabilityByHost,
@@ -4772,6 +4806,14 @@ final class WorkspaceSceneModel: ObservableObject {
             ),
             t3ThreadsByHost: hostScopedValue(
                 t3ThreadsByHost,
+                hostID: hostID
+            ),
+            t3AvailabilityByHost: hostScopedValue(
+                t3AvailabilityByHost,
+                hostID: hostID
+            ),
+            t3ProjectsByHost: hostScopedValue(
+                t3ProjectsByHost,
                 hostID: hostID
             ),
             zellijSessionsByHost: hostScopedValue(
@@ -6186,6 +6228,8 @@ final class WorkspaceSceneModel: ObservableObject {
             herdrSessionsByHost: herdrSessionsByHost,
             backendTerminalsByHost: backendTerminalsByHost,
             t3ThreadsByHost: t3ThreadsByHost,
+            t3AvailabilityByHost: t3AvailabilityByHost,
+            t3ProjectsByHost: t3ProjectsByHost,
             zellijSessionsByHost: zellijSessionsByHost,
             herdrAvailabilityByHost: herdrAvailabilityByHost,
             zellijAvailabilityByHost: zellijAvailabilityByHost,
@@ -17881,8 +17925,10 @@ extension WorkspaceSceneModel {
             }
         }
         t3CatalogByHost.removeValue(forKey: hostID)
+        t3ProjectsByHost[hostID] = []
         t3ThreadsByHost[hostID] = []
         t3AvailableHostIDs.remove(hostID)
+        t3AvailabilityByHost[hostID] = false
         Task {
             await T3CodeHostEndpointManager.shared.retireHost(
                 hostKey: hostKey,
@@ -18046,11 +18092,14 @@ extension WorkspaceSceneModel {
         hostID: UUID
     ) {
         let previousCatalog = t3CatalogByHost[hostID]
+        let previousProjects = t3ProjectsByHost[hostID]
         let wasAvailable = t3AvailableHostIDs.contains(hostID)
         switch result {
-        case let .available(threads, serverOrigin, environmentID):
+        case let .available(threads, serverOrigin, environmentID, projects):
             t3CatalogByHost[hostID] = threads
+            t3ProjectsByHost[hostID] = projects
             t3AvailableHostIDs.insert(hostID)
+            t3AvailabilityByHost[hostID] = true
             t3ThreadFreshHostIDs.insert(hostID)
             t3WatchlistStore.refreshMetadata(
                 forHostKey: resolvedT3HostKey(for: hostID),
@@ -18070,7 +18119,9 @@ extension WorkspaceSceneModel {
             }
         case .unavailable:
             t3CatalogByHost[hostID] = []
+            t3ProjectsByHost[hostID] = []
             t3AvailableHostIDs.remove(hostID)
+            t3AvailabilityByHost[hostID] = false
             t3ThreadFreshHostIDs.insert(hostID)
             let hostKey = resolvedT3HostKey(for: hostID)
             retainedT3WebViewModelsByHostKey[hostKey]?.markServerUnavailable()
@@ -18083,14 +18134,16 @@ extension WorkspaceSceneModel {
                 context: "t3code"
             )
             t3AvailableHostIDs.remove(hostID)
+            t3AvailabilityByHost[hostID] = false
             t3ThreadFreshHostIDs.insert(hostID)
         }
         let previousThreads = t3ThreadsByHost[hostID]
         rebuildWatchedT3ThreadsByHost()
         let catalogChanged = previousCatalog != t3CatalogByHost[hostID]
+        let projectsChanged = previousProjects != t3ProjectsByHost[hostID]
         let availabilityChanged = wasAvailable != t3AvailableHostIDs.contains(hostID)
         let watchedProjectionChanged = previousThreads != t3ThreadsByHost[hostID]
-        if catalogChanged || availabilityChanged || watchedProjectionChanged {
+        if catalogChanged || projectsChanged || availabilityChanged || watchedProjectionChanged {
             applyRuntimeInventoryOverlayIfNeeded(hostID: hostID)
             updateWorkspaceInventoryState()
             objectWillChange.send()
@@ -18355,6 +18408,81 @@ extension WorkspaceSceneModel {
         case let .failure(error):
             throw NSError(
                 domain: "Ghosthub.T3CodeSettle",
+                code: 1,
+                userInfo: [NSLocalizedDescriptionKey: error.message]
+            )
+        }
+    }
+
+    /// Creates a new T3 Code thread on `hostID`, watches it in the sidebar,
+    /// opens it in this window, and triggers a fresh discovery sync.
+    func createT3Thread(
+        hostID: UUID,
+        projectID: String?,
+        workspaceRoot: String?,
+        title: String?
+    ) async throws -> WorkspaceT3ThreadSelection {
+        guard !Task.isCancelled,
+              !isShutDown,
+              let host = snapshot.host(id: hostID)
+        else {
+            throw CancellationError()
+        }
+        guard let commandHost = CommandHostResolver.resolve(host) else {
+            throw NSError(
+                domain: "Ghosthub.T3CodeCreateThread",
+                code: 1,
+                userInfo: [
+                    NSLocalizedDescriptionKey: T3CodeCreateThreadError.disconnected.message,
+                ]
+            )
+        }
+        let hostKey = resolvedT3HostKey(for: hostID)
+        let result = await t3CodeThreadCreator(
+            hostKey,
+            commandHost,
+            projectID,
+            workspaceRoot,
+            title
+        )
+        switch result {
+        case let .success(created):
+            let hostStillPresent = snapshot.hosts.contains(where: { $0.id == hostID })
+            guard !Task.isCancelled, !isShutDown, hostStillPresent else {
+                if !isShutDown, hostStillPresent {
+                    t3MutationEpochByHost[hostID, default: 0] &+= 1
+                    scheduleT3CodeDiscovery(restarting: true)
+                }
+                throw CancellationError()
+            }
+            t3MutationEpochByHost[hostID, default: 0] &+= 1
+            var catalog = t3CatalogByHost[hostID] ?? []
+            catalog.removeAll {
+                $0.environmentID == created.environmentID && $0.threadID == created.threadID
+            }
+            catalog.insert(created, at: 0)
+            t3CatalogByHost[hostID] = catalog
+            t3AvailableHostIDs.insert(hostID)
+            t3AvailabilityByHost[hostID] = true
+
+            let selection = WorkspaceT3ThreadSelection(
+                hostID: hostID,
+                environmentID: created.environmentID,
+                threadID: created.threadID
+            )
+            openT3Thread(selection, fallbackSummary: created)
+            scheduleT3CodeDiscovery(restarting: true)
+            return selection
+        case let .failure(error):
+            if Task.isCancelled || isShutDown || error == .cancelled {
+                throw CancellationError()
+            }
+            if error == .hostRouteChanged {
+                t3MutationEpochByHost[hostID, default: 0] &+= 1
+                scheduleT3CodeDiscovery(restarting: true)
+            }
+            throw NSError(
+                domain: "Ghosthub.T3CodeCreateThread",
                 code: 1,
                 userInfo: [NSLocalizedDescriptionKey: error.message]
             )

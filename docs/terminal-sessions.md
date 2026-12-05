@@ -328,7 +328,13 @@ independent T3 Code backend (one `T3CodeHostEndpoint` per durable `hostKey`).
   `orchestration.dispatchCommand` (`type: "thread.settle"`) over the host's
   verified loopback/SSH WebSocket after verifying `expectedEnvironmentID`, then
   marks the cached catalog entry settled, removes any watch/active view, and
-  triggers discovery refresh. The compact **T3** Finder popover
+  triggers discovery refresh. **New T3 Thread…** (host `+` menu when
+  `host.t3Available` is true, T3 Finder `+` button, and Command Palette) creates
+  a thread via `orchestration.dispatchCommand` (`type: "thread.create"`),
+  resolving `modelSelection` and `runtimeMode` from project/thread defaults or
+  `server.getConfig` (and registering a new folder first via `projects.mutate`
+  `project.create` when a custom folder path is supplied), then watches and
+  opens the new thread immediately. The compact **T3** Finder popover
   (++shift+cmd+t++ or Command Palette) merges all Ghosthub hosts, ranks instant
   client-side title, project, branch, and host matches from cached snapshots,
   and fans out debounced `orchestration.searchThreads` WebSocket RPC queries

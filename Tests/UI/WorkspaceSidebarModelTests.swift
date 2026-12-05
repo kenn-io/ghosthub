@@ -1897,4 +1897,33 @@ struct WorkspaceSidebarModelTests {
         #expect(order.rawValue == [newLocalSessionID, tmuxID, offlineWindowID]
             .joined(separator: "\n"))
     }
+
+    @Test(
+        "NewT3ThreadSheet shows full folder paths for projects sharing title and trailing path segments"
+    )
+    @MainActor
+    func newT3ThreadSheetDisambiguatesIdenticalTrailingPaths() {
+        let projectA = T3ProjectSummary(
+            id: "proj-a",
+            title: "service",
+            workspaceRoot: "/srv/team-a/app/service"
+        )
+        let projectB = T3ProjectSummary(
+            id: "proj-b",
+            title: "service",
+            workspaceRoot: "/srv/team-b/app/service"
+        )
+
+        let labelA = NewT3ThreadSheet.projectMenuLabel(for: projectA)
+        let labelB = NewT3ThreadSheet.projectMenuLabel(for: projectB)
+        #expect(labelA == "service — /srv/team-a/app/service")
+        #expect(labelB == "service — /srv/team-b/app/service")
+        #expect(labelA != labelB)
+
+        let subtitleA = NewT3ThreadSheet.projectSubtitle(for: projectA.workspaceRoot)
+        let subtitleB = NewT3ThreadSheet.projectSubtitle(for: projectB.workspaceRoot)
+        #expect(subtitleA == "/srv/team-a/app/service")
+        #expect(subtitleB == "/srv/team-b/app/service")
+        #expect(subtitleA != subtitleB)
+    }
 }

@@ -126,6 +126,36 @@ struct CommandPaletteModelTests {
         #expect(!commands.contains { $0.action == .settleT3Thread(offlineSelection) })
     }
 
+    @Test("New T3 Thread host menu and command palette entry appear only when t3Available is true")
+    func newT3ThreadEntryFollowsHostAvailability() {
+        var hostUnavailable = HostSummary.fixture()
+        hostUnavailable.t3Available = false
+        var hostAvailable = HostSummary.fixture()
+        hostAvailable.t3Available = true
+
+        let unavailableMenu = WorkspaceSidebarHostMenuModel.entries(for: hostUnavailable)
+            .flatMap { $0 }
+        #expect(!unavailableMenu.contains { $0.item == .newT3Thread })
+
+        let availableMenu = WorkspaceSidebarHostMenuModel.entries(for: hostAvailable)
+            .flatMap { $0 }
+        let entry = availableMenu.first { $0.item == .newT3Thread }
+        #expect(entry?.title == "New T3 Thread…")
+        #expect(entry?.isEnabled == true)
+
+        let commandsUnavailable = makeCommandPaletteCommands(
+            snapshot: .fixture(hosts: [hostUnavailable]),
+            selection: .init(selectedHostID: hostUnavailable.id)
+        )
+        #expect(!commandsUnavailable.contains { $0.action == .newT3Thread(hostUnavailable.id) })
+
+        let commandsAvailable = makeCommandPaletteCommands(
+            snapshot: .fixture(hosts: [hostAvailable]),
+            selection: .init(selectedHostID: hostAvailable.id)
+        )
+        #expect(commandsAvailable.contains { $0.action == .newT3Thread(hostAvailable.id) })
+    }
+
     @Test("command palette includes global actions and ordered worktrees")
     func commandPaletteIncludesGlobalActionsAndOrderedWorktrees() {
         let commands = makeCommandPaletteCommands()

@@ -417,8 +417,12 @@ public struct HostSummary: Identifiable, Equatable, Sendable {
     public var herdrAvailable: Bool
     /// Herdr Core and Rex terminals, each attached on its own.
     public var backendTerminals: [BackendTerminalSummary]
-    /// Local T3 Code threads hosted in embedded webviews.
+    /// T3 Code threads displayed under this host in the sidebar.
     public var t3Threads: [T3ThreadSummary]
+    /// A T3 Code server answers on the host, so threads can be created.
+    public var t3Available: Bool
+    /// Projects registered on this host's T3 Code server.
+    public var t3Projects: [T3ProjectSummary]
     public var zellijSessions: [ZellijSessionSummary]
     public var zellijAvailable: Bool
     /// Sessions kwt saved from a stopped tmux server that Ghosthub can
@@ -455,6 +459,8 @@ public struct HostSummary: Identifiable, Equatable, Sendable {
         herdrAvailable: Bool = false,
         backendTerminals: [BackendTerminalSummary] = [],
         t3Threads: [T3ThreadSummary] = [],
+        t3Available: Bool = false,
+        t3Projects: [T3ProjectSummary] = [],
         zellijSessions: [ZellijSessionSummary] = [],
         zellijAvailable: Bool = false,
         savedTmuxSessions: [SavedTmuxSession] = [],
@@ -487,6 +493,8 @@ public struct HostSummary: Identifiable, Equatable, Sendable {
         self.herdrAvailable = herdrAvailable
         self.backendTerminals = backendTerminals
         self.t3Threads = t3Threads
+        self.t3Available = t3Available
+        self.t3Projects = t3Projects
         self.zellijSessions = zellijSessions
         self.zellijAvailable = zellijAvailable
         self.savedTmuxSessions = savedTmuxSessions

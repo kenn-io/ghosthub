@@ -2185,7 +2185,7 @@ struct T3CodeInventoryTests {
 
         let host = CommandHost.ssh(aliasHostInfo)
         let first = await endpoint.discoverThreads(on: host)
-        guard case let .available(threadsA, _, _) = first else {
+        guard case let .available(threadsA, _, _, _) = first else {
             Issue.record("Expected route-A discovery to succeed, got \(first)")
             return
         }
@@ -2196,7 +2196,7 @@ struct T3CodeInventoryTests {
         // and both remote T3 servers use port 3773.
         activeRoute.set("route-B")
         let second = await endpoint.discoverThreads(on: host)
-        guard case let .available(threadsB, _, _) = second else {
+        guard case let .available(threadsB, _, _, _) = second else {
             Issue.record("Expected route-B discovery to succeed, got \(second)")
             return
         }
@@ -2210,7 +2210,7 @@ struct T3CodeInventoryTests {
         // without running `t3 pair` again.
         tunnelB1.setReachable(false)
         let third = await endpoint.discoverThreads(on: host)
-        guard case let .available(threadsBReused, _, _) = third else {
+        guard case let .available(threadsBReused, _, _, _) = third else {
             Issue.record("Expected same-route tunnel replacement to succeed, got \(third)")
             return
         }
@@ -2356,7 +2356,7 @@ struct T3CodeInventoryTests {
             token: "token-A"
         )
         let discoveryA2 = await launch2SameHostNewPort.discoverThreads(on: host)
-        guard case let .available(threadsA2, _, _) = discoveryA2 else {
+        guard case let .available(threadsA2, _, _, _) = discoveryA2 else {
             Issue.record("Expected same-route relaunch on new port to succeed, got \(discoveryA2)")
             return
         }
@@ -2371,7 +2371,7 @@ struct T3CodeInventoryTests {
             token: "token-B"
         )
         let discoveryB = await launch3RepointedB.discoverThreads(on: host)
-        guard case let .available(threadsB, _, _) = discoveryB else {
+        guard case let .available(threadsB, _, _, _) = discoveryB else {
             Issue.record("Expected repointed relaunch against B to succeed, got \(discoveryB)")
             return
         }
@@ -2736,7 +2736,7 @@ struct T3CodeInventoryTests {
         // Window 2 replaces it with healthy tunnel2.
         tunnel1.setReachable(false)
         let window2Result = await endpoint.discoverThreads(on: host)
-        guard case let .available(threads2, _, _) = window2Result else {
+        guard case let .available(threads2, _, _, _) = window2Result else {
             Issue.record("Expected Window 2 replacement to succeed, got \(window2Result)")
             return
         }
@@ -2754,7 +2754,7 @@ struct T3CodeInventoryTests {
         // Window 1's failure must NOT have stopped Window 2's live replacement tunnel2.
         #expect(tunnel2.stopCount == 0)
         let followUp = await endpoint.discoverThreads(on: host)
-        guard case let .available(threadsFollowUp, _, _) = followUp else {
+        guard case let .available(threadsFollowUp, _, _, _) = followUp else {
             Issue.record("Expected follow-up discovery to reuse tunnel2, got \(followUp)")
             return
         }
@@ -2849,7 +2849,7 @@ struct T3CodeInventoryTests {
         #expect(result1 == .failure("Cancelled."))
 
         let result2 = await caller2.value
-        guard case let .available(threads2, _, _) = result2 else {
+        guard case let .available(threads2, _, _, _) = result2 else {
             Issue.record("Expected Caller 2 to succeed after Caller 1 cancelled, got \(result2)")
             return
         }
@@ -2975,7 +2975,7 @@ struct T3CodeInventoryTests {
         // and let Window 2 discover and pair with Host B.
         activeRoute.set("route-B")
         let window2Result = await endpoint.discoverThreads(on: host)
-        guard case let .available(threadsB, _, _) = window2Result else {
+        guard case let .available(threadsB, _, _, _) = window2Result else {
             Issue.record("Expected Window 2 on route-B to succeed, got \(window2Result)")
             return
         }
@@ -2997,7 +2997,7 @@ struct T3CodeInventoryTests {
             hostName: "repoint-race-box"
         )
         let followUpB = await endpoint.discoverThreads(on: host)
-        guard case let .available(followUpThreads, _, _) = followUpB else {
+        guard case let .available(followUpThreads, _, _, _) = followUpB else {
             Issue.record("Expected follow-up discovery on B to succeed, got \(followUpB)")
             return
         }
@@ -3116,8 +3116,8 @@ struct T3CodeInventoryTests {
 
         let result2 = await caller2.value
         let result3 = await caller3.value
-        guard case let .available(threads2, _, _) = result2,
-              case let .available(threads3, _, _) = result3
+        guard case let .available(threads2, _, _, _) = result2,
+              case let .available(threads3, _, _, _) = result3
         else {
             Issue.record("Expected env-2 callers to succeed, got \(result2) and \(result3)")
             return
@@ -3480,7 +3480,7 @@ struct T3CodeInventoryTests {
         //    Window 1 recovers cleanly while reusing the verified session cookie.
         serverRunning.set(true)
         let recovered = await endpoint.discoverThreads(on: host)
-        guard case let .available(recoveredThreads, recoveredOriginString, _) = recovered,
+        guard case let .available(recoveredThreads, recoveredOriginString, _, _) = recovered,
               let originString = recoveredOriginString,
               let recoveredOrigin = URL(string: originString)
         else {
@@ -3810,7 +3810,7 @@ struct T3CodeInventoryTests {
         // 4. Replacement tunnel on the same verified route reuses the saved cookie without
         //    running `t3 pair` again.
         let recovered = await endpoint.discoverThreads(on: host)
-        guard case let .available(threads, originString, _) = recovered else {
+        guard case let .available(threads, originString, _, _) = recovered else {
             Issue.record("Expected same-route replacement to succeed, got \(recovered)")
             return
         }
@@ -4161,7 +4161,7 @@ struct T3CodeInventoryTests {
         )
 
         let recovered = await endpoint.discoverThreads(on: .local)
-        guard case let .available(recoveredThreads, originString, _) = recovered,
+        guard case let .available(recoveredThreads, originString, _, _) = recovered,
               let originText = originString,
               let recoveredOrigin = URL(string: originText)
         else {
@@ -4563,7 +4563,7 @@ struct T3CodeInventoryTests {
         // 1. Advertising `http://localhost:<port>` while the verified process owns only
         //    `[::1]:<port>` must connect exclusively over IPv6 and never touch the IPv4 attacker.
         let discovered = await endpoint.discoverThreads(on: .local)
-        guard case let .available(threads, _, _) = discovered else {
+        guard case let .available(threads, _, _, _) = discovered else {
             Issue
                 .record(
                     "Expected verified IPv6 local server discovery to succeed, got \(discovered)"
@@ -4642,7 +4642,7 @@ struct T3CodeInventoryTests {
             usesWebKitCookieStore: false
         )
         let v4Discovered = await v4Endpoint.discoverThreads(on: .local)
-        guard case let .available(v4Threads, _, _) = v4Discovered else {
+        guard case let .available(v4Threads, _, _, _) = v4Discovered else {
             Issue
                 .record(
                     "Expected verified IPv4 local server discovery to succeed, got \(v4Discovered)"
@@ -5017,7 +5017,7 @@ struct T3CodeInventoryTests {
 
         server.setSessionCheckFailureStatus(nil)
         let recovered = await relaunched.discoverThreads(on: harness.host)
-        guard case let .available(threads, _, _) = recovered else {
+        guard case let .available(threads, _, _, _) = recovered else {
             Issue.record("Expected discovery to recover with the saved login, got \(recovered)")
             return
         }
@@ -6007,7 +6007,7 @@ struct T3CodeInventoryTests {
         #expect(stalePrepareProbeStarted.get())
 
         let secondRecovery = await endpoint.discoverThreads(on: host)
-        guard case let .available(_, recoveredOrigin, _) = secondRecovery else {
+        guard case let .available(_, recoveredOrigin, _, _) = secondRecovery else {
             Issue.record("Expected 5995 discovery recovery, got \(secondRecovery)")
             return
         }
@@ -6600,6 +6600,747 @@ struct T3CodeInventoryTests {
     }
 
     @Test(
+        "Shell parser extracts non-archived projects sorted by activity and model/runtime defaults"
+    )
+    func parsesShellProjectsAndDefaults() throws {
+        let json = """
+        {
+          "projects": [
+            {
+              "id": "p-old",
+              "title": "Old Repo",
+              "workspaceRoot": "/srv/old",
+              "defaultModelSelection": {"instanceId": "codex", "model": "gpt-5.4"},
+              "updatedAt": "2026-12-01T10:00:00Z"
+            },
+            {
+              "id": "p-active",
+              "title": "Active Repo",
+              "workspaceRoot": "/srv/active",
+              "updatedAt": "2026-12-02T10:00:00Z"
+            },
+            {
+              "id": "p-archived",
+              "title": "Archived Repo",
+              "workspaceRoot": "/srv/archived",
+              "archivedAt": "2026-12-03T10:00:00Z",
+              "updatedAt": "2026-12-03T10:00:00Z"
+            }
+          ],
+          "threads": [
+            {
+              "id": "t-1",
+              "projectId": "p-active",
+              "title": "Recent Thread",
+              "modelSelection": {"provider": "claude", "model": "claude-sonnet-4-6"},
+              "runtimeMode": "auto-accept-edits",
+              "updatedAt": "2026-12-05T12:00:00Z"
+            }
+          ]
+        }
+        """
+        let parsed = try T3CodeShellParser.parseSnapshot(
+            data: Data(json.utf8),
+            environmentID: "env-1",
+            serverOrigin: "http://127.0.0.1:3773"
+        )
+        #expect(parsed.projects.map(\.id) == ["p-active", "p-old"])
+        #expect(
+            parsed.defaultModelSelectionByProjectID["p-old"]
+                == T3ModelSelection(instanceId: "codex", model: "gpt-5.4")
+        )
+        #expect(
+            parsed.defaultModelSelectionByProjectID["p-active"]
+                == T3ModelSelection(instanceId: "claude", model: "claude-sonnet-4-6")
+        )
+        #expect(
+            parsed.fallbackModelSelection
+                == T3ModelSelection(instanceId: "claude", model: "claude-sonnet-4-6")
+        )
+        #expect(parsed.fallbackRuntimeMode == "auto-accept-edits")
+    }
+
+    @Test(
+        "Command RPC encodes thread.create and project.create and decodes server.getConfig defaults"
+    )
+    func encodesCreateThreadAndProjectRPCsAndDecodesServerConfig() throws {
+        let model = T3ModelSelection(instanceId: "codex", model: "gpt-5.4")
+
+        // Auto-titled thread omits titleRenamed and encodes explicit null branch/worktreePath.
+        let autoFrame = try #require(
+            T3CodeCommandRPC.encodeCreateThreadRequest(
+                requestID: "req-1",
+                commandID: "cmd-1",
+                threadID: "th-1",
+                projectID: "proj-1",
+                title: "New thread",
+                titleRenamed: nil,
+                modelSelection: model,
+                runtimeMode: "full-access"
+            )
+        )
+        let autoJSON = try #require(
+            try JSONSerialization.jsonObject(with: Data(autoFrame.utf8)) as? [String: Any]
+        )
+        #expect(autoJSON["tag"] as? String == "orchestration.dispatchCommand")
+        let autoPayload = try #require(autoJSON["payload"] as? [String: Any])
+        #expect(autoPayload["type"] as? String == "thread.create")
+        #expect(autoPayload["createdBy"] as? String == "user")
+        #expect(autoPayload["creationSource"] as? String == "web")
+        #expect(autoPayload["interactionMode"] as? String == "default")
+        #expect(autoPayload["titleRenamed"] == nil)
+        #expect(autoPayload["branch"] is NSNull)
+        #expect(autoPayload["worktreePath"] is NSNull)
+
+        // Custom-titled thread sets titleRenamed: true.
+        let namedFrame = try #require(
+            T3CodeCommandRPC.encodeCreateThreadRequest(
+                requestID: "req-2",
+                commandID: "cmd-2",
+                threadID: "th-2",
+                projectID: "proj-1",
+                title: "Fix flaky test",
+                titleRenamed: true,
+                modelSelection: model
+            )
+        )
+        let namedJSON = try #require(
+            try JSONSerialization.jsonObject(with: Data(namedFrame.utf8)) as? [String: Any]
+        )
+        let namedPayload = try #require(namedJSON["payload"] as? [String: Any])
+        #expect(namedPayload["title"] as? String == "Fix flaky test")
+        #expect(namedPayload["titleRenamed"] as? Bool == true)
+
+        // project.create uses projects.mutate.
+        let projFrame = try #require(
+            T3CodeCommandRPC.encodeCreateProjectRequest(
+                requestID: "req-3",
+                commandID: "cmd-3",
+                projectID: "proj-new",
+                title: "demo",
+                workspaceRoot: "/tmp/demo"
+            )
+        )
+        let projJSON = try #require(
+            try JSONSerialization.jsonObject(with: Data(projFrame.utf8)) as? [String: Any]
+        )
+        #expect(projJSON["tag"] as? String == "projects.mutate")
+        let projPayload = try #require(projJSON["payload"] as? [String: Any])
+        #expect(projPayload["type"] as? String == "project.create")
+        #expect(projPayload["workspaceRoot"] as? String == "/tmp/demo")
+
+        // server.getConfig falls back to first enabled+ready provider's default model.
+        let configResponse = """
+        {
+          "_tag": "Exit",
+          "requestId": "cfg-1",
+          "exit": {
+            "_tag": "Success",
+            "value": {
+              "settings": { "defaultRuntimeMode": "auto" },
+              "providers": [
+                {
+                  "instanceId": "disabled-p",
+                  "enabled": false,
+                  "status": "ready",
+                  "models": [{"slug": "ignored", "isDefault": true}]
+                },
+                {
+                  "instanceId": "codex",
+                  "enabled": true,
+                  "status": "ready",
+                  "models": [
+                    {"slug": "older"},
+                    {"slug": "gpt-5.4", "isDefault": true}
+                  ]
+                }
+              ]
+            }
+          }
+        }
+        """
+        let decoded = try #require(
+            T3CodeCommandRPC.decodeServerConfigDefaults(
+                data: Data(configResponse.utf8),
+                expectedRequestID: "cfg-1"
+            )
+        )
+        if case let .success(defaults) = decoded {
+            #expect(defaults.modelSelection == T3ModelSelection(
+                instanceId: "codex",
+                model: "gpt-5.4"
+            ))
+            #expect(defaults.runtimeMode == "auto")
+        } else {
+            Issue.record("Expected server config defaults, got \(decoded)")
+        }
+    }
+
+    @Test(
+        "Endpoint createThread resolves defaults via server.getConfig, registers new folders via projects.mutate, and dispatches thread.create"
+    )
+    func createThreadDispatchesRPCsOverAuthenticatedWebSocket() async throws {
+        let server = try FakeT3BackendServer(
+            environmentID: "env-create",
+            threadID: "existing-thread",
+            title: "Existing",
+            expectedToken: "token-create",
+            cookieValue: "cookie-create"
+        )
+        defer { server.stop() }
+
+        let receivedTags = LockedBox<[String]>([])
+        let createdProjectIDs = LockedBox<[String]>([])
+        let createdThreadPayloads = LockedBox<[(
+            projectID: String,
+            title: String,
+            model: String,
+            hasCookie: Bool
+        )]>([])
+        let rejectCreate = LockedBox(false)
+
+        server.setCommandRPCResponseProvider { requestID, tag, payload, hasValidCookie in
+            receivedTags.modify { $0.append(tag) }
+            if tag == "server.getConfig" {
+                return """
+                {"_tag":"Exit","requestId":"\(requestID)","exit":{"_tag":"Success","value":{"settings":{"defaultModelSelection":{"instanceId":"codex","model":"gpt-5.4"},"defaultRuntimeMode":"full-access"},"providers":[]}}}
+                """
+            }
+            if tag == "projects.mutate" {
+                let projectID = payload["projectId"] as? String ?? ""
+                createdProjectIDs.modify { $0.append(projectID) }
+                return #"{"_tag":"Exit","requestId":"\#(requestID)","exit":{"_tag":"Success","value":{"id":"\#(projectID)"}}}"#
+            }
+            if tag == "orchestration.dispatchCommand" {
+                let projectID = payload["projectId"] as? String ?? ""
+                let title = payload["title"] as? String ?? ""
+                let model = (payload["modelSelection"] as? [String: Any])?["model"] as? String ?? ""
+                createdThreadPayloads.modify {
+                    $0.append((projectID, title, model, hasValidCookie))
+                }
+                if rejectCreate.get() {
+                    return #"{"_tag":"Exit","requestId":"\#(requestID)","exit":{"_tag":"Failure","cause":{"_tag":"Fail","error":{"message":"Disk full"}}}}"#
+                }
+                return #"{"_tag":"Exit","requestId":"\#(requestID)","exit":{"_tag":"Success","value":{"sequence":3}}}"#
+            }
+            return #"{"_tag":"Exit","requestId":"\#(requestID)","exit":{"_tag":"Failure","cause":{"message":"unexpected"}}}"#
+        }
+
+        let sshHost = FakeT3SSHHost(hostname: "create-box", token: "token-create")
+        defer { sshHost.cleanUp() }
+        let tunnel = FakeSSHTunnel(
+            destinationKey: sshHost.destinationKey,
+            routeIdentity: "route-create-box",
+            remotePort: 3773,
+            localOrigin: server.origin
+        )
+        let endpoint = sshHost.makeEndpoint { _, _, _ in tunnel }
+        let discovered = await endpoint.discoverThreads(on: sshHost.host)
+        guard case .available = discovered else {
+            Issue.record("Expected discovery to succeed, got \(discovered)")
+            return
+        }
+
+        // Creating with a workspaceRoot registers the project, fetches server.getConfig defaults,
+        // and creates the thread.
+        let createdResult = await endpoint.createThread(
+            on: sshHost.host,
+            projectID: nil,
+            workspaceRoot: "/srv/my-repo",
+            title: "Build feature"
+        )
+        guard case let .success(summary) = createdResult else {
+            Issue.record("Expected createThread success, got \(createdResult)")
+            return
+        }
+        #expect(summary.environmentID == "env-create")
+        #expect(summary.title == "Build feature")
+        #expect(summary.projectName == "my-repo")
+        #expect(receivedTags.get() == [
+            "projects.mutate",
+            "server.getConfig",
+            "orchestration.dispatchCommand",
+        ])
+        let createdProjID = try #require(createdProjectIDs.get().first)
+        let firstThread = try #require(createdThreadPayloads.get().first)
+        #expect(firstThread.projectID == createdProjID)
+        #expect(firstThread.title == "Build feature")
+        #expect(firstThread.model == "gpt-5.4")
+        #expect(firstThread.hasCookie)
+
+        // Server rejection propagates exact reason.
+        rejectCreate.set(true)
+        let failed = await endpoint.createThread(
+            on: sshHost.host,
+            projectID: createdProjID,
+            workspaceRoot: nil,
+            title: nil
+        )
+        if case .failure(.serverRejected("Disk full")) = failed {
+            // expected
+        } else {
+            Issue.record("Expected serverRejected('Disk full'), got \(failed)")
+        }
+    }
+
+    @Test(
+        "SceneModel projects t3Available and t3Projects onto HostSummary and creates, watches, and opens new threads"
+    )
+    @MainActor
+    func sceneModelProjectsT3AvailabilityAndCreatesThread() async throws {
+        let tempFile = FileManager.default.temporaryDirectory
+            .appendingPathComponent("t3-scene-create-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: tempFile) }
+
+        let host = HostSummary(
+            id: UUID(),
+            configKey: "local",
+            name: "Local Mac",
+            kind: .selfHost,
+            platform: .macOS
+        )
+        let snapshot = WorkspaceSnapshot(hosts: [host], projects: [], worktrees: [])
+        let database = try WorkspaceDatabase.inMemory()
+        let watchlist = T3CodeWatchlistStore(fileURL: tempFile)
+
+        let project = T3ProjectSummary(
+            id: "proj-1",
+            title: "demo",
+            workspaceRoot: "/tmp/demo"
+        )
+        let createShouldFail = LockedBox(true)
+
+        let model = try makeModel(
+            database: database,
+            localHostID: host.id,
+            snapshot: snapshot,
+            kwtInventoryLoader: { _ in KwtHostInventory(projects: []) },
+            tmuxSessionDiscovery: { _ in .success([]) },
+            herdrSessionDiscovery: { _ in .unavailable },
+            backendTerminalDiscovery: { _ in [:] },
+            t3CodeDiscovery: { _, _ in
+                .available(
+                    threads: [],
+                    serverOrigin: "http://127.0.0.1:3773",
+                    environmentID: "env-1",
+                    projects: [project]
+                )
+            },
+            t3CodeThreadCreator: { _, _, projectID, _, title in
+                if createShouldFail.get() {
+                    return .failure(.serverRejected("Provider offline"))
+                }
+                return .success(
+                    T3ThreadSummary(
+                        environmentID: "env-1",
+                        threadID: "t-created",
+                        title: title ?? "New thread",
+                        projectName: projectID == "proj-1" ? "demo" : nil,
+                        serverOrigin: "http://127.0.0.1:3773"
+                    )
+                )
+            },
+            t3WatchlistStore: watchlist,
+            startServices: true
+        )
+
+        let deadline = Date().addingTimeInterval(3.0)
+        while Date() < deadline, model.snapshot.host(id: host.id)?.t3Available != true {
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        #expect(model.snapshot.host(id: host.id)?.t3Available == true)
+        #expect(model.snapshot.host(id: host.id)?.t3Projects == [project])
+
+        // Failure propagates message and leaves watchlist untouched.
+        do {
+            _ = try await model.createT3Thread(
+                hostID: host.id,
+                projectID: "proj-1",
+                workspaceRoot: nil,
+                title: "Investigate"
+            )
+            Issue.record("Expected createT3Thread to throw on failure")
+        } catch {
+            #expect(error.localizedDescription.contains("Provider offline"))
+        }
+        #expect(watchlist.allWatched().isEmpty)
+        #expect(model.activeT3ThreadSelection == nil)
+
+        // Success watches, opens, and projects the created thread into the sidebar.
+        createShouldFail.set(false)
+        let selection = try await model.createT3Thread(
+            hostID: host.id,
+            projectID: "proj-1",
+            workspaceRoot: nil,
+            title: "Investigate"
+        )
+        #expect(selection.threadID == "t-created")
+        #expect(model.activeT3ThreadSelection == selection)
+        #expect(watchlist.allWatched().map(\.threadID) == ["t-created"])
+        #expect(model.snapshot.host(id: host.id)?.t3Threads.map(\.threadID) == ["t-created"])
+        await model.shutdown()
+    }
+
+    @Test(
+        "Endpoint createThread serializes overlapping folder registration and reuses registered project after thread creation failure"
+    )
+    func createThreadSerializesOverlappingRegistrationAndRetainsOnRetry() async throws {
+        let server = try FakeT3BackendServer(
+            environmentID: "env-reg",
+            threadID: "existing-reg",
+            title: "Existing",
+            expectedToken: "token-reg",
+            cookieValue: "cookie-reg"
+        )
+        defer { server.stop() }
+
+        let registeredProjects = LockedBox<[(id: String, root: String)]>([])
+        let createdThreadProjectIDs = LockedBox<[String]>([])
+        let failFirstRetryThread = LockedBox(true)
+
+        server.setCommandRPCResponseProvider { requestID, tag, payload, _ in
+            if tag == "server.getConfig" {
+                return """
+                {"_tag":"Exit","requestId":"\(requestID)","exit":{"_tag":"Success","value":{"settings":{"defaultModelSelection":{"instanceId":"codex","model":"gpt-5.4"},"defaultRuntimeMode":"approval-required"},"providers":[]}}}
+                """
+            }
+            if tag == "projects.mutate" {
+                // Delay briefly so concurrent callers overlap during registration.
+                Thread.sleep(forTimeInterval: 0.12)
+                let projectID = payload["projectId"] as? String ?? ""
+                let root = payload["workspaceRoot"] as? String ?? ""
+                registeredProjects.modify { $0.append((id: projectID, root: root)) }
+                return #"{"_tag":"Exit","requestId":"\#(requestID)","exit":{"_tag":"Success","value":{"id":"\#(projectID)"}}}"#
+            }
+            if tag == "orchestration.dispatchCommand" {
+                let projectID = payload["projectId"] as? String ?? ""
+                let title = payload["title"] as? String ?? ""
+                if title == "Retry attempt 1", failFirstRetryThread.get() {
+                    failFirstRetryThread.set(false)
+                    return #"{"_tag":"Exit","requestId":"\#(requestID)","exit":{"_tag":"Failure","cause":{"_tag":"Fail","error":{"message":"Transient dispatch error"}}}}"#
+                }
+                createdThreadProjectIDs.modify { $0.append(projectID) }
+                return #"{"_tag":"Exit","requestId":"\#(requestID)","exit":{"_tag":"Success","value":{"sequence":1}}}"#
+            }
+            return #"{"_tag":"Exit","requestId":"\#(requestID)","exit":{"_tag":"Failure","cause":{"_tag":"Fail","error":{"message":"unexpected"}}}}"#
+        }
+
+        let sshHost = FakeT3SSHHost(hostname: "reg-box", token: "token-reg")
+        defer { sshHost.cleanUp() }
+        let tunnel = FakeSSHTunnel(
+            destinationKey: sshHost.destinationKey,
+            routeIdentity: "route-reg-box",
+            remotePort: 3773,
+            localOrigin: server.origin
+        )
+        let endpoint = sshHost.makeEndpoint { _, _, _ in tunnel }
+        let discovered = await endpoint.discoverThreads(on: sshHost.host)
+        guard case .available = discovered else {
+            Issue.record("Expected discovery to succeed, got \(discovered)")
+            return
+        }
+
+        // Cold-start overlapping callers targeting the same normalized folder path
+        // must serialize into a single projects.mutate registration.
+        async let firstCall = endpoint.createThread(
+            on: sshHost.host,
+            projectID: nil,
+            workspaceRoot: "/srv/shared-app",
+            title: "Window A"
+        )
+        async let secondCall = endpoint.createThread(
+            on: sshHost.host,
+            projectID: nil,
+            workspaceRoot: "/srv/shared-app/",
+            title: "Window B"
+        )
+        let (firstResult, secondResult) = await (firstCall, secondCall)
+        guard case .success = firstResult, case .success = secondResult else {
+            Issue
+                .record(
+                    "Expected both overlapping calls to succeed: \(firstResult), \(secondResult)"
+                )
+            return
+        }
+        let sharedRegs = registeredProjects.get().filter { $0.root.hasPrefix("/srv/shared-app") }
+        #expect(sharedRegs.count == 1)
+        let sharedProjectID = try #require(sharedRegs.first?.id)
+        #expect(createdThreadProjectIDs.get() == [sharedProjectID, sharedProjectID])
+
+        // When project registration succeeds but thread creation fails, retrying
+        // with the same folder must reuse the registered project instead of re-registering.
+        let failedAttempt = await endpoint.createThread(
+            on: sshHost.host,
+            projectID: nil,
+            workspaceRoot: "/srv/retry-app",
+            title: "Retry attempt 1"
+        )
+        if case .failure(.serverRejected("Transient dispatch error")) = failedAttempt {
+            // expected
+        } else {
+            Issue.record("Expected transient dispatch failure, got \(failedAttempt)")
+        }
+
+        let retrySuccess = await endpoint.createThread(
+            on: sshHost.host,
+            projectID: nil,
+            workspaceRoot: "/srv/retry-app",
+            title: "Retry attempt 2"
+        )
+        guard case .success = retrySuccess else {
+            Issue.record("Expected retry createThread to succeed, got \(retrySuccess)")
+            return
+        }
+        let retryRegs = registeredProjects.get().filter { $0.root == "/srv/retry-app" }
+        #expect(retryRegs.count == 1)
+        let retryProjectID = try #require(retryRegs.first?.id)
+        #expect(createdThreadProjectIDs.get().last == retryProjectID)
+    }
+
+    @Test(
+        "Endpoint createThread propagates server.getConfig failure instead of defaulting runtimeMode to full-access"
+    )
+    func createThreadPropagatesConfigFailureWhenRuntimeModeUnresolved() async throws {
+        let server = try FakeT3BackendServer(
+            environmentID: "env-cfg",
+            threadID: "existing-cfg",
+            title: "Existing",
+            expectedToken: "token-cfg",
+            cookieValue: "cookie-cfg"
+        )
+        defer { server.stop() }
+
+        // Project supplies a model, but recent threads supply no runtimeMode.
+        server.setCustomShellPayload("""
+        {
+          "projects": [
+            {
+              "id": "proj-model",
+              "title": "model-proj",
+              "workspaceRoot": "/srv/model-proj",
+              "defaultModelSelection": { "provider": "codex", "model": "gpt-5.4" }
+            }
+          ],
+          "threads": [
+            {
+              "id": "existing-cfg",
+              "projectId": "proj-model",
+              "title": "Existing",
+              "updatedAt": "2026-12-02T12:00:00Z"
+            }
+          ]
+        }
+        """)
+
+        let dispatchedRuntimeModes = LockedBox<[String]>([])
+        server.setCommandRPCResponseProvider { requestID, tag, payload, _ in
+            if tag == "server.getConfig" {
+                return #"{"_tag":"Exit","requestId":"\#(requestID)","exit":{"_tag":"Failure","cause":{"_tag":"Fail","error":{"message":"Config service unavailable"}}}}"#
+            }
+            if tag == "orchestration.dispatchCommand" {
+                dispatchedRuntimeModes.modify {
+                    $0.append(payload["runtimeMode"] as? String ?? "")
+                }
+                return #"{"_tag":"Exit","requestId":"\#(requestID)","exit":{"_tag":"Success","value":{"sequence":1}}}"#
+            }
+            return #"{"_tag":"Exit","requestId":"\#(requestID)","exit":{"_tag":"Failure","cause":{"_tag":"Fail","error":{"message":"unexpected"}}}}"#
+        }
+
+        let sshHost = FakeT3SSHHost(hostname: "cfg-box", token: "token-cfg")
+        defer { sshHost.cleanUp() }
+        let tunnel = FakeSSHTunnel(
+            destinationKey: sshHost.destinationKey,
+            routeIdentity: "route-cfg-box",
+            remotePort: 3773,
+            localOrigin: server.origin
+        )
+        let endpoint = sshHost.makeEndpoint { _, _, _ in tunnel }
+        let discovered = await endpoint.discoverThreads(on: sshHost.host)
+        guard case .available = discovered else {
+            Issue.record("Expected discovery to succeed, got \(discovered)")
+            return
+        }
+
+        let failed = await endpoint.createThread(
+            on: sshHost.host,
+            projectID: "proj-model",
+            workspaceRoot: nil,
+            title: "Should fail"
+        )
+        if case .failure(.serverRejected("Config service unavailable")) = failed {
+            // expected
+        } else {
+            Issue.record("Expected config lookup failure to propagate, got \(failed)")
+        }
+        #expect(dispatchedRuntimeModes.get().isEmpty)
+
+        // When recent threads already resolved runtimeMode and the project resolved
+        // the model, server.getConfig is not needed and the resolved mode is preserved.
+        server.setCustomShellPayload("""
+        {
+          "projects": [
+            {
+              "id": "proj-model",
+              "title": "model-proj",
+              "workspaceRoot": "/srv/model-proj",
+              "defaultModelSelection": { "provider": "codex", "model": "gpt-5.4" }
+            }
+          ],
+          "threads": [
+            {
+              "id": "existing-cfg",
+              "projectId": "proj-model",
+              "title": "Existing",
+              "runtimeMode": "approval-required",
+              "updatedAt": "2026-12-02T12:00:00Z"
+            }
+          ]
+        }
+        """)
+        _ = await endpoint.discoverThreads(on: sshHost.host)
+        let succeeded = await endpoint.createThread(
+            on: sshHost.host,
+            projectID: "proj-model",
+            workspaceRoot: nil,
+            title: "Preserves mode"
+        )
+        guard case .success = succeeded else {
+            Issue.record("Expected already-resolved defaults to succeed, got \(succeeded)")
+            return
+        }
+        #expect(dispatchedRuntimeModes.get() == ["approval-required"])
+    }
+
+    @Test(
+        "SceneModel createT3Thread does not watch or open thread when cancelled after server creation completes"
+    )
+    @MainActor
+    func sceneModelCreateT3ThreadRespectsPostCreationCancellation() async throws {
+        let tempFile = FileManager.default.temporaryDirectory
+            .appendingPathComponent("t3-scene-cancel-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: tempFile) }
+
+        let host = HostSummary(
+            id: UUID(),
+            configKey: "local",
+            name: "Local Mac",
+            kind: .selfHost,
+            platform: .macOS
+        )
+        let snapshot = WorkspaceSnapshot(hosts: [host], projects: [], worktrees: [])
+        let database = try WorkspaceDatabase.inMemory()
+        let watchlist = T3CodeWatchlistStore(fileURL: tempFile)
+        let creatorEntered = LockedBox(false)
+        let releaseCreator = LockedBox(false)
+
+        let model = try makeModel(
+            database: database,
+            localHostID: host.id,
+            snapshot: snapshot,
+            kwtInventoryLoader: { _ in KwtHostInventory(projects: []) },
+            tmuxSessionDiscovery: { _ in .success([]) },
+            herdrSessionDiscovery: { _ in .unavailable },
+            backendTerminalDiscovery: { _ in [:] },
+            t3CodeDiscovery: { _, _ in .unavailable },
+            t3CodeThreadCreator: { _, _, _, _, title in
+                creatorEntered.set(true)
+                while !releaseCreator.get() {
+                    try? await Task.sleep(for: .milliseconds(10))
+                }
+                return .success(
+                    T3ThreadSummary(
+                        environmentID: "env-1",
+                        threadID: "t-created-late",
+                        title: title ?? "Late thread",
+                        serverOrigin: "http://127.0.0.1:3773"
+                    )
+                )
+            },
+            t3WatchlistStore: watchlist,
+            startServices: false
+        )
+
+        let createTask = Task { @MainActor in
+            try await model.createT3Thread(
+                hostID: host.id,
+                projectID: "proj-1",
+                workspaceRoot: nil,
+                title: "Late thread"
+            )
+        }
+        let deadline = Date().addingTimeInterval(2.0)
+        while Date() < deadline, !creatorEntered.get() {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(creatorEntered.get())
+
+        // Cancel before the creator returns success (simulating cancellation
+        // right as the server finishes creating the thread).
+        createTask.cancel()
+        releaseCreator.set(true)
+
+        do {
+            _ = try await createTask.value
+            Issue.record("Expected cancelled createT3Thread to throw CancellationError")
+        } catch is CancellationError {
+            // expected
+        }
+
+        #expect(model.activeT3ThreadSelection == nil)
+        #expect(watchlist.allWatched().isEmpty)
+        await model.shutdown()
+    }
+
+    @Test(
+        "Endpoint createThread validates live SSH route and rejects repointed alias before mutating old host"
+    )
+    func createThreadRejectsRepointedSSHRouteBeforeMutatingOldHost() async throws {
+        let server = try FakeT3BackendServer(
+            environmentID: "env-repoint",
+            threadID: "existing-repoint",
+            title: "Existing",
+            expectedToken: "token-repoint",
+            cookieValue: "cookie-repoint"
+        )
+        defer { server.stop() }
+
+        let receivedMutatingTags = LockedBox<[String]>([])
+        server.setCommandRPCResponseProvider { requestID, tag, _, _ in
+            receivedMutatingTags.modify { $0.append(tag) }
+            return #"{"_tag":"Exit","requestId":"\#(requestID)","exit":{"_tag":"Success","value":{"sequence":1}}}"#
+        }
+
+        let sshHost = FakeT3SSHHost(hostname: "repoint-box", token: "token-repoint")
+        defer { sshHost.cleanUp() }
+        let tunnel = FakeSSHTunnel(
+            destinationKey: sshHost.destinationKey,
+            routeIdentity: "route-repoint-box",
+            remotePort: 3773,
+            localOrigin: server.origin
+        )
+        let endpoint = sshHost.makeEndpoint { _, _, _ in tunnel }
+        let discovered = await endpoint.discoverThreads(on: sshHost.host)
+        guard case .available = discovered else {
+            Issue.record("Expected initial discovery to succeed, got \(discovered)")
+            return
+        }
+
+        // Repoint the SSH alias to a different machine while the old tunnel is
+        // still alive and before the next discovery sweep runs.
+        sshHost.routeIdentity.set("route-repoint-box-new-host")
+
+        let result = await endpoint.createThread(
+            on: sshHost.host,
+            projectID: nil,
+            workspaceRoot: "/srv/new-project",
+            title: "Should never touch old host"
+        )
+        #expect(result == .failure(.hostRouteChanged))
+        #expect(receivedMutatingTags.get().isEmpty)
+        #expect(tunnel.stopCount == 1)
+    }
+
+    @Test(
         "Endpoint manager discards pre-settlement in-flight discovery and fetches fresh post-settlement threads"
     )
     func endpointManagerDiscardsPreSettlementInFlightDiscovery() async throws {
@@ -6626,7 +7367,7 @@ struct T3CodeInventoryTests {
 
         // Prime session so the endpoint is authenticated and ready for settleThread.
         let initial = await manager.discoverThreads(hostKey: sshHost.hostKey, on: sshHost.host)
-        guard case let .available(initialThreads, _, _) = initial else {
+        guard case let .available(initialThreads, _, _, _) = initial else {
             Issue.record("Expected initial discovery to succeed, got \(initial)")
             return
         }
@@ -6665,7 +7406,7 @@ struct T3CodeInventoryTests {
 
         // Post-settlement discovery must NOT reuse the pre-settlement flight.
         let afterSettle = await manager.discoverThreads(hostKey: sshHost.hostKey, on: sshHost.host)
-        guard case let .available(afterThreads, _, _) = afterSettle else {
+        guard case let .available(afterThreads, _, _, _) = afterSettle else {
             Issue.record("Expected post-settlement discovery to succeed, got \(afterSettle)")
             return
         }
@@ -6673,7 +7414,7 @@ struct T3CodeInventoryTests {
 
         // The caller whose discovery began pre-settlement also gets fresh post-settlement state.
         let callerResult = await inFlightDiscovery.value
-        guard case let .available(callerThreads, _, _) = callerResult else {
+        guard case let .available(callerThreads, _, _, _) = callerResult else {
             Issue.record("Expected caller discovery to resolve, got \(callerResult)")
             return
         }
@@ -6708,7 +7449,7 @@ struct T3CodeInventoryTests {
         }
 
         let initial = await manager.discoverThreads(hostKey: sshHost.hostKey, on: sshHost.host)
-        guard case let .available(initialThreads, _, _) = initial else {
+        guard case let .available(initialThreads, _, _, _) = initial else {
             Issue.record("Expected initial discovery to succeed, got \(initial)")
             return
         }
@@ -6772,7 +7513,7 @@ struct T3CodeInventoryTests {
         // discoverThreads must keep retrying past attempt #1 until the version
         // stabilizes and return the post-second-settlement empty list.
         let finalResult = await discoveryTask.value
-        guard case let .available(finalThreads, _, _) = finalResult else {
+        guard case let .available(finalThreads, _, _, _) = finalResult else {
             Issue.record("Expected stable post-settlement discovery, got \(finalResult)")
             return
         }
@@ -7432,14 +8173,14 @@ private final class FakeT3SSHHost: @unchecked Sendable {
     let pairCount = LockedBox(0)
     let cookieStore: T3CodeSessionCookieStore
     private let cookieFile: URL
-    private let routeIdentity: String
+    let routeIdentity: LockedBox<String>
 
     init(hostname: String, token: String) {
         let info = SSHHostInfo(user: nil, hostname: hostname, port: nil)
         hostKey = "ssh:\(hostname)"
         host = .ssh(info)
         destinationKey = T3CodeSSHTunnel.destinationKey(for: info)
-        routeIdentity = "route-\(hostname)"
+        routeIdentity = LockedBox("route-\(hostname)")
         runtimeJSON = LockedBox(
             #"{"version":1,"pid":303,"host":"127.0.0.1","port":3773,"origin":"http://127.0.0.1:3773"}"#
         )
@@ -7454,11 +8195,11 @@ private final class FakeT3SSHHost: @unchecked Sendable {
     }
 
     func makeEndpoint(_ makeTunnel: @escaping TunnelFactory) -> T3CodeHostEndpoint {
-        let route = routeIdentity
+        let routeBox = routeIdentity
         let lease = KwtSSHCommandLease { _ in
             KwtSSHConnection(
                 arguments: ["-S", "/tmp/fake-t3-host.sock"],
-                routeIdentity: route,
+                routeIdentity: routeBox.get(),
                 generation: 1
             )
         }
@@ -7529,6 +8270,7 @@ private final class FakeT3BackendServer: @unchecked Sendable {
     private var sessionCheckFailureStatus: String?
     private var advertisedProtocolVersion: Int? = 2
     private var servesEmptyShell = false
+    private var customShellPayload: String?
     private var shellDelayMilliseconds = 0
     private var searchRPCResponseProvider: (@Sendable (_ requestID: String, _ query: String)
         -> String)?
@@ -7572,6 +8314,10 @@ private final class FakeT3BackendServer: @unchecked Sendable {
 
     func setServesEmptyShell(_ value: Bool) {
         lock.withLock { servesEmptyShell = value }
+    }
+
+    func setCustomShellPayload(_ value: String?) {
+        lock.withLock { customShellPayload = value }
     }
 
     func setShellDelayMilliseconds(_ value: Int) {
@@ -7807,14 +8553,16 @@ private final class FakeT3BackendServer: @unchecked Sendable {
             requestPaths.append(path)
             return (self.environmentID, self.expectedToken, self.cookieValue)
         }
-        let (sessionFailureStatus, protocolVersion, emptyShell, shellDelay) = lock.withLock {
-            (
-                sessionCheckFailureStatus,
-                advertisedProtocolVersion,
-                servesEmptyShell,
-                shellDelayMilliseconds
-            )
-        }
+        let (sessionFailureStatus, protocolVersion, emptyShell, customShell, shellDelay) = lock
+            .withLock {
+                (
+                    sessionCheckFailureStatus,
+                    advertisedProtocolVersion,
+                    servesEmptyShell,
+                    customShellPayload,
+                    shellDelayMilliseconds
+                )
+            }
         let hasValidCookie = requestText.contains("t3_session=\(currentCookieValue)")
 
         if path.hasPrefix("/ws") {
@@ -7915,11 +8663,15 @@ private final class FakeT3BackendServer: @unchecked Sendable {
                 Thread.sleep(forTimeInterval: Double(shellDelay) / 1000.0)
             }
             if hasValidCookie {
-                let body = emptyShell
-                    ? #"{"projects":[],"threads":[]}"#
-                    : """
+                let body: String = if let customShell {
+                    customShell
+                } else if emptyShell {
+                    #"{"projects":[],"threads":[]}"#
+                } else {
+                    """
                     {"projects":[],"threads":[{"id":"\(threadID)","title":"\(title)","updatedAt":"2026-12-02T12:00:00Z"}]}
                     """
+                }
                 response = Self.httpResponse(status: "200 OK", body: body)
             } else {
                 response = Self.httpResponse(
