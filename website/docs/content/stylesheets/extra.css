@@ -10,6 +10,26 @@
   --md-accent-fg-color: #44dfbd;
 }
 
+/* The theme hides the header logo below 76.25em; keep the app icon
+   visible next to the menu button on narrow screens too. */
+@media screen and (max-width: 76.234375em) {
+  .md-header__button.md-logo {
+    display: block;
+  }
+}
+
+/* Make room for the logo so the site name fits beside it on phones. */
+@media screen and (max-width: 24.9375em) {
+  .md-header__button,
+  .md-header__button.md-logo {
+    margin-inline: 0;
+  }
+
+  .md-header__topic:first-child {
+    font-size: 0.8rem;
+  }
+}
+
 .md-header__topic:first-child {
   font-family: "JetBrains Mono", monospace;
   font-weight: 700;

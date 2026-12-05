@@ -9,6 +9,26 @@ import AppIcon from './AppIcon.astro';
     <nav aria-label="Primary navigation">
       <a class="site-link" href="/overview/">Overview</a>
       <a class="site-link" href="/docs/">Docs</a>
+      <details class="menu">
+        <summary aria-label="Menu">
+          <svg
+            viewBox="0 0 24 24"
+            width="20"
+            height="20"
+            aria-hidden="true"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+          >
+            <path d="M4 6h16M4 12h16M4 18h16"></path>
+          </svg>
+        </summary>
+        <div class="menu-links">
+          <a href="/overview/">Overview</a>
+          <a href="/docs/">Docs</a>
+        </div>
+      </details>
       <a class="repo" href={GITHUB_URL}>
         <span class="sr-only">Ghosthub on GitHub:</span>
         <svg viewBox="0 0 16 16" width="18" height="18" aria-hidden="true" fill="currentColor">
@@ -227,9 +247,70 @@ import AppIcon from './AppIcon.astro';
     color: var(--text);
   }
 
+  .menu {
+    display: none;
+  }
+
+  .menu summary {
+    display: flex;
+    padding: 0.2rem;
+    border-radius: 6px;
+    color: var(--text-dim);
+    cursor: pointer;
+    list-style: none;
+  }
+
+  .menu summary::-webkit-details-marker {
+    display: none;
+  }
+
+  .menu summary:hover,
+  .menu[open] summary {
+    color: var(--text);
+    background: var(--bg-raise);
+  }
+
+  .menu-links {
+    position: absolute;
+    top: calc(100% + 1px);
+    right: 1.5rem;
+    display: flex;
+    flex-direction: column;
+    min-width: 10rem;
+    padding: 0.4rem;
+    background: var(--bg-raise);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+  }
+
+  .menu-links a {
+    padding: 0.45rem 0.6rem;
+    border-radius: 5px;
+    color: var(--text-dim);
+    font-family: var(--font-mono);
+    font-size: 0.85rem;
+  }
+
+  .menu-links a:hover {
+    color: var(--text);
+    background: var(--bg);
+  }
+
   @media (max-width: 560px) {
     .repo-meta {
       display: none;
+    }
+  }
+
+  /* Below 384px the brand and the inline links no longer fit on one row
+     with a 1rem gap, so fold the page links into the menu. */
+  @media (max-width: 383.98px) {
+    .site-link {
+      display: none;
+    }
+
+    .menu {
+      display: block;
     }
   }
 </style>
