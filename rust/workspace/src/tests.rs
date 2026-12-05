@@ -16346,7 +16346,7 @@ fn a_reopened_session_follows_published_local_inventory() {
     let host_id = workspace.snapshot().hosts()[0].id().to_owned();
     let endpoint = workspace.snapshot().hosts()[0].endpoint().to_owned();
     let selection = SessionSelection::new(&host_id, &endpoint, "notes");
-    let mut pending = pending_restore(&selection, workspace.snapshot().hosts());
+    let mut pending = pending_restore(&selection);
     let now = std::time::Instant::now();
 
     // A failed read and then the read that lists the session.
@@ -16379,7 +16379,7 @@ fn a_reopened_session_follows_published_local_inventory() {
         RestoreStep::Open(selection.clone())
     );
 
-    let mut gone = pending_restore(&selection, workspace.snapshot().hosts());
+    let mut gone = pending_restore(&selection);
     let empty = HostSnapshot::test_fixture("Ubuntu", "boot", 42, Vec::new());
     set_inventory_state(&workspace.scene.runtime, &ready_content(&empty));
     assert_eq!(

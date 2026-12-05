@@ -736,8 +736,8 @@ from source; not yet packaged as public releases).
   your desktop lets an app position its window. If that spot is no longer on
   any display, it opens centered at the default size.
 - The window reopens the tmux session it showed when you quit, including a
-  worktree or directory session, as soon as its host lists the session as
-  running. It never starts a session that has ended. If you open something
+  worktree or directory session, as soon as its host lists a running tmux
+  session with that name. It never starts a session that has ended. If you open something
   else first, or the session does not appear within ten minutes, the window
   stays where you put it.
 - Split panes right (`Ctrl+Shift+D`) or down (`Ctrl+Shift+E`) in active tmux,
