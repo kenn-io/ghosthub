@@ -402,6 +402,7 @@ pub(crate) fn set_remote_host_snapshot(
     crate::reconcile_kwt_session_availability(host);
     apply_herdr_inventory(host, snapshot.herdr());
     apply_zellij_inventory(host, snapshot.zellij());
+    host.inventory_reads += 1;
     runtime.revision.fetch_add(1, Ordering::Release);
 }
 
@@ -455,6 +456,9 @@ pub(crate) fn set_remote_host_state(
         HostConnectionState::Disconnected | HostConnectionState::Unavailable
     ) {
         host.saved_tmux_sessions.clear();
+    }
+    if connection == HostConnectionState::Unavailable {
+        host.inventory_reads += 1;
     }
     host.diagnostic = diagnostic;
     runtime.revision.fetch_add(1, Ordering::Release);

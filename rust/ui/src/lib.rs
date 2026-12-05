@@ -397,6 +397,9 @@ pub struct RootView {
     /// A session opened from an event, where no window is at hand to size
     /// its terminal. The next render does it.
     resize_after_open: bool,
+    /// The session the window showed when the app last quit, waiting for
+    /// its host to list it.
+    pending_session_restore: Option<workspace::PendingSessionRestore>,
     rex_drag: Option<(workspace::RexDivider, f64)>,
     terminal_metrics: TerminalMetrics,
     measured_font: (String, u16),
@@ -1978,6 +1981,7 @@ impl RootView {
 
         let appearance = workspace.snapshot().appearance().clone();
         let terminal_metrics = measure_terminal_metrics(window, &appearance);
+        let pending_session_restore = workspace.saved_session_restore();
         let mut view = Self {
             status,
             workspace,
@@ -2005,6 +2009,7 @@ impl RootView {
             rex_close: None,
             saved_tmux_dismiss: None,
             resize_after_open: false,
+            pending_session_restore,
             rex_drag: None,
             terminal_metrics,
             measured_font: (appearance.font_family().to_owned(), appearance.font_size()),
@@ -2048,11 +2053,13 @@ impl RootView {
                     .update(cx, |view, cx| {
                         let scope_changed = view.sync_terminal_scope();
                         let handled = view.handle_events(cx);
+                        let reopened = view.step_session_restore();
                         let hooks = view.poll_agent_hooks();
                         let flushed = view.flush_pending_input();
                         let notice_expired = view.terminal_notice.expire(Instant::now());
                         if scope_changed
                             || handled
+                            || reopened
                             || hooks
                             || flushed
                             || notice_expired
@@ -2158,8 +2165,9 @@ impl RootView {
         cx.notify();
     }
 
-    /// Open a saved session kwt just rebuilt, replacing the terminal on
-    /// screen the way a sidebar click would.
+    /// Open a session that came back on its own: one kwt just rebuilt, or
+    /// the one the window showed when the app last quit. It replaces the
+    /// terminal on screen the way a sidebar click would.
     fn open_restored_session(&mut self, selection: &SessionSelection) {
         let switching = matches!(
             self.workspace.snapshot().content(),
@@ -2184,6 +2192,31 @@ impl RootView {
             self.paint_cache.clear();
             self.restore_focus = true;
             self.resize_after_open = true;
+        }
+    }
+
+    /// Reopen the session the window showed when the app last quit once its
+    /// host lists it as running. Any navigation before then cancels it.
+    fn step_session_restore(&mut self) -> bool {
+        let Some(pending) = self.pending_session_restore.as_mut() else {
+            return false;
+        };
+        if !self.workspace.session_restore_is_current(pending) {
+            self.pending_session_restore = None;
+            return false;
+        }
+        let snapshot = self.workspace.snapshot();
+        match pending.step(snapshot.hosts(), Instant::now()) {
+            workspace::RestoreStep::Wait => false,
+            workspace::RestoreStep::GiveUp => {
+                self.pending_session_restore = None;
+                false
+            }
+            workspace::RestoreStep::Open(selection) => {
+                self.pending_session_restore = None;
+                self.open_restored_session(&selection);
+                true
+            }
         }
     }
 
@@ -8235,6 +8268,19 @@ impl RootView {
 
     fn synchronize_render_state(&mut self, snapshot: &workspace::WorkspaceSnapshot) {
         self.observed_revision = snapshot.revision();
+        // Saving waits while the last session is still being reopened, so
+        // the empty window at launch does not replace it.
+        if self.pending_session_restore.is_none()
+            && matches!(
+                snapshot.content(),
+                WorkspaceContent::Terminal { .. }
+                    | WorkspaceContent::Shell
+                    | WorkspaceContent::Ready { .. }
+            )
+        {
+            self.workspace
+                .remember_open_session(snapshot.active_selection());
+        }
         self.terminal_notice.synchronize(
             terminal_presentation_id(snapshot.content()),
             snapshot.notice(),
