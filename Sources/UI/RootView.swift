@@ -66,6 +66,9 @@ public struct RootView: View {
     @State private var newRexSessionHost: HostSummary?
     @State private var rexCreationTask: Task<Void, Never>?
     @State private var rexCreationRevision: UInt64 = 0
+    @State private var newT3ThreadHost: HostSummary?
+    @State private var t3CreationTask: Task<Void, Never>?
+    @State private var t3CreationRevision: UInt64 = 0
     @State private var addProjectHost: HostSummary?
     @State private var recoveringProject: ProjectSummary?
     @State private var workspaceAlert: WorkspaceAlert?
@@ -358,6 +361,30 @@ public struct RootView: View {
                         }
                     },
                     onCancel: { cancelRexCreation() }
+                )
+            }
+            .sheet(
+                item: $newT3ThreadHost,
+                onDismiss: { cancelT3Creation(dismissSheet: false) }
+            ) { host in
+                NewT3ThreadSheet(
+                    host: host,
+                    hosts: snapshot.hosts,
+                    isCreating: t3CreationTask != nil,
+                    onCreate: { selectedHost, projectID, workspaceRoot, title in
+                        startT3Creation {
+                            guard let create = handlers.createT3Thread else {
+                                throw CancellationError()
+                            }
+                            return try await create(
+                                selectedHost.id,
+                                projectID,
+                                workspaceRoot,
+                                title
+                            )
+                        }
+                    },
+                    onCancel: { cancelT3Creation() }
                 )
             }
             .sheet(item: $addProjectHost) { host in
@@ -942,6 +969,9 @@ public struct RootView: View {
             onNewRexSession: { host in
                 newRexSessionHost = host
             },
+            onNewT3Thread: { host in
+                newT3ThreadHost = host
+            },
             onAddProject: { host in
                 addProjectHost = host
             },
@@ -1437,6 +1467,44 @@ public struct RootView: View {
         rexCreationTask = nil
         if dismissSheet {
             newRexSessionHost = nil
+        }
+    }
+
+    private func startT3Creation(
+        _ create: @escaping @MainActor () async throws -> WorkspaceT3ThreadSelection
+    ) {
+        guard t3CreationTask == nil else { return }
+        t3CreationRevision &+= 1
+        let creationRevision = t3CreationRevision
+        t3CreationTask = Task { @MainActor in
+            do {
+                let thread = try await create()
+                guard t3CreationRevision == creationRevision else { return }
+                t3CreationTask = nil
+                newT3ThreadHost = nil
+                selectWorkspace(.t3Thread(
+                    hostID: thread.hostID,
+                    environmentID: thread.environmentID,
+                    threadID: thread.threadID
+                ))
+                activateT3Thread(thread)
+            } catch {
+                guard t3CreationRevision == creationRevision else { return }
+                t3CreationTask = nil
+                guard !(error is CancellationError) else { return }
+                presentNonWorktreeWorkspaceAlert(.t3CreationFailure(
+                    message: error.localizedDescription
+                ))
+            }
+        }
+    }
+
+    private func cancelT3Creation(dismissSheet: Bool = true) {
+        t3CreationRevision &+= 1
+        t3CreationTask?.cancel()
+        t3CreationTask = nil
+        if dismissSheet {
+            newT3ThreadHost = nil
         }
     }
 
@@ -2041,6 +2109,12 @@ public struct RootView: View {
         case let .t3SettleFailure(thread, message):
             return Alert(
                 title: Text("Could Not Settle “\(thread)”"),
+                message: Text(message),
+                dismissButton: .default(Text("OK"))
+            )
+        case let .t3CreationFailure(message):
+            return Alert(
+                title: Text("Could Not Create T3 Code Thread"),
                 message: Text(message),
                 dismissButton: .default(Text("OK"))
             )
@@ -2661,6 +2735,9 @@ public struct RootView: View {
         case let .newRexSession(hostID):
             guard let host = snapshot.host(id: hostID), host.rexAvailable else { return }
             newRexSessionHost = host
+        case let .newT3Thread(hostID):
+            guard let host = snapshot.host(id: hostID), host.t3Available else { return }
+            newT3ThreadHost = host
         case let .addProject(hostID):
             guard let host = snapshot.host(id: hostID) else { return }
             addProjectHost = host

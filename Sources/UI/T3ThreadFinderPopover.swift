@@ -13,6 +13,7 @@ public struct T3ThreadFinderPopover: View {
     let onOpen: (WorkspaceT3ThreadSelection, T3ThreadSummary) -> Void
     let onOpenInNewWindow: (WorkspaceT3ThreadSelection, T3ThreadSummary) -> Void
     let onSearchServers: ServerSearchHandler?
+    let onNewThread: (() -> Void)?
     let onDismiss: () -> Void
 
     @State private var query = ""
@@ -33,6 +34,7 @@ public struct T3ThreadFinderPopover: View {
         onOpen: @escaping (WorkspaceT3ThreadSelection, T3ThreadSummary) -> Void,
         onOpenInNewWindow: @escaping (WorkspaceT3ThreadSelection, T3ThreadSummary) -> Void,
         onSearchServers: ServerSearchHandler? = nil,
+        onNewThread: (() -> Void)? = nil,
         onDismiss: @escaping () -> Void
     ) {
         self.catalogs = catalogs
@@ -40,6 +42,7 @@ public struct T3ThreadFinderPopover: View {
         self.onOpen = onOpen
         self.onOpenInNewWindow = onOpenInNewWindow
         self.onSearchServers = onSearchServers
+        self.onNewThread = onNewThread
         self.onDismiss = onDismiss
     }
 
@@ -177,6 +180,21 @@ public struct T3ThreadFinderPopover: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Clear search")
+            }
+            if let onNewThread, catalogs.contains(where: \.isOnline) {
+                Button {
+                    onDismiss()
+                    onNewThread()
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 20, height: 20)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("New T3 Thread…")
+                .accessibilityLabel("New T3 Thread")
             }
         }
         .padding(.horizontal, 12)

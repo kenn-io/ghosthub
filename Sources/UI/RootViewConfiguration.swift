@@ -540,6 +540,8 @@ public struct InteractionHandlers {
         ((WorkspaceT3ThreadSelection, T3ThreadSummary?) -> Void)?
     public let removeWatchedT3Thread: ((WorkspaceT3ThreadSelection) -> Void)?
     public let settleT3Thread: ((WorkspaceT3ThreadSelection) async throws -> Void)?
+    public let createT3Thread:
+        ((UUID, String?, String?, String?) async throws -> WorkspaceT3ThreadSelection)?
     public let searchT3ThreadsOnServers: T3ThreadFinderPopover.ServerSearchHandler?
     public let closeT3Thread: ((WorkspaceT3ThreadSelection) -> Void)?
     /// Opens a shell in a new Rex session on the host, optionally named,
@@ -687,6 +689,8 @@ public struct InteractionHandlers {
         ((WorkspaceT3ThreadSelection, T3ThreadSummary?) -> Void)? = nil,
         removeWatchedT3Thread: ((WorkspaceT3ThreadSelection) -> Void)? = nil,
         settleT3Thread: ((WorkspaceT3ThreadSelection) async throws -> Void)? = nil,
+        createT3Thread:
+        ((UUID, String?, String?, String?) async throws -> WorkspaceT3ThreadSelection)? = nil,
         searchT3ThreadsOnServers: T3ThreadFinderPopover.ServerSearchHandler? = nil,
         closeT3Thread: ((WorkspaceT3ThreadSelection) -> Void)? = nil,
         createRexSession:
@@ -815,6 +819,7 @@ public struct InteractionHandlers {
         self.openT3ThreadInNewWindow = openT3ThreadInNewWindow
         self.removeWatchedT3Thread = removeWatchedT3Thread
         self.settleT3Thread = settleT3Thread
+        self.createT3Thread = createT3Thread
         self.searchT3ThreadsOnServers = searchT3ThreadsOnServers
         self.closeT3Thread = closeT3Thread
         self.createRexSession = createRexSession

@@ -93,6 +93,13 @@ out of the sidebar.
 4. Press ++enter++ to open the selected thread in the current window and add it
    to the sidebar, or press ++cmd+enter++ to open it in a new Ghosthub window.
 
+To start a brand-new thread on any host running T3 Code, click the host's **+**
+menu and choose **New T3 Thread…**, click **+** in the T3 Thread Finder
+(++shift+cmd+t++), or run **New T3 thread** from the Command Palette
+(++shift+cmd+p++). Pick an existing T3 project on that host (or choose **Other
+folder…** to register a folder path), enter an optional title, and Ghosthub
+creates the thread, watches it in the sidebar, and opens it immediately.
+
 The finder lists the same threads as T3 Code's own thread list. Forked threads
 appear. Subagent, side-chat, and workflow-step threads do not.
 
