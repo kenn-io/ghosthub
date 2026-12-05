@@ -23,9 +23,10 @@ const heroT3Alt =
     </p>
     <h1>A native hub for local and remote multiplexers</h1>
     <p class="sub">
-      Run remote T3 Code threads right beside your tmux, Herdr, Rex, and Zellij
-      sessions. Ghosthub brings your Mac and SSH hosts into one native sidebar
-      with automatic reconnect, live previews, and no local shell setup.
+      Run remote T3 Code threads (<a href="/docs/changelog/">Unreleased</a>) right
+      beside your tmux, Herdr, Rex, and Zellij sessions. Ghosthub brings your Mac
+      and SSH hosts into one native sidebar with automatic reconnect, live
+      previews, and no local shell setup.
     </p>
     <div class="install-action">
       <InstallCommand>
@@ -36,6 +37,10 @@ const heroT3Alt =
     </div>
     <p class="meta">
       <span data-version></span>macOS 15+ &middot; Apple Silicon
+      {' '}<span aria-hidden="true">&middot;</span>{' '}
+      <a href="/docs/changelog/">Changelog</a>
+      {' '}<span aria-hidden="true">&middot;</span>{' '}
+      <a href="/docs/getting-started/#release-and-nightly-builds">Nightly builds</a>
       {' '}<span aria-hidden="true">&middot;</span>{' '}
       <a href={GITHUB_URL}>View on GitHub</a>
     </p>
@@ -71,7 +76,7 @@ const heroT3Alt =
         </ZoomableImage>
         <figcaption>
           <span class="window-badge window-badge-t3">T3 Code</span>
-          <span class="window-caption">Remote agent thread over SSH</span>
+          <span class="window-caption">Remote SSH thread &middot; Unreleased</span>
         </figcaption>
       </figure>
     </div>
@@ -125,6 +130,18 @@ const heroT3Alt =
     color: var(--text-dim);
     max-width: 60ch;
     margin: 0.9rem auto 1.35rem;
+  }
+
+  .sub a {
+    color: var(--accent);
+    text-decoration: underline;
+    text-decoration-color: color-mix(in srgb, var(--accent) 55%, transparent);
+    text-underline-offset: 0.2em;
+    transition: color 0.15s;
+  }
+
+  .sub a:hover {
+    color: var(--text);
   }
 
   .install-action {
