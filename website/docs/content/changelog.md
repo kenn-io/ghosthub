@@ -32,9 +32,10 @@ Windows packages ship.
   (`Return`) or a new window (`Cmd-Return`), choose between **Watched only**
   and **Active & watched** (showing unsettled, snoozed, working, and
   needs-input threads per host without settled history) in **Settings →
-  Sidebar** or the sidebar options menu, settle threads directly from the
-  sidebar `⋯` / context menu or Command Palette, unwatch or remove rows without
-  settling (`Cmd-Shift-Delete`), and configure embedded T3 appearance (color
+  Sidebar** or the sidebar options menu, create new threads on hosts running T3
+  Code from the host **+** menu, T3 Finder, or Command Palette, settle threads
+  directly from the sidebar `⋯` / context menu or Command Palette, unwatch or
+  remove rows without settling (`Cmd-Shift-Delete`), and configure embedded T3 appearance (color
   scheme, chat width, font sizes, diff layout, and word wrap) in **Settings →
   Appearance → T3 Code**. See [T3 Code](t3-code.md).
 - Command-click a file path or `file:` link in any session to preview it in a

@@ -10,7 +10,8 @@ enum T3CodeDiscoveryResult: Equatable, Sendable {
     case available(
         threads: [T3ThreadSummary],
         serverOrigin: String? = nil,
-        environmentID: String? = nil
+        environmentID: String? = nil,
+        projects: [T3ProjectSummary] = []
     )
     case unavailable
     case failure(String)
@@ -336,15 +337,45 @@ enum T3CodeShellParser {
         "waiting",
     ]
 
+    struct ParsedShellSnapshot: Equatable, Sendable {
+        let threads: [T3ThreadSummary]
+        let projects: [T3ProjectSummary]
+        let projectNamesByID: [String: String]
+        let defaultModelSelectionByProjectID: [String: T3ModelSelection]
+        let fallbackModelSelection: T3ModelSelection?
+        let fallbackRuntimeMode: String?
+    }
+
     private struct ShellSnapshot: Decodable {
         let projects: [Project]?
         let threads: [ThreadRecord]
+    }
+
+    private struct ModelSelectionRecord: Decodable {
+        let instanceId: String?
+        let provider: String?
+        let model: String?
+
+        var resolved: T3ModelSelection? {
+            let rawInstance = (instanceId ?? provider)?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let rawModel = model?.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let rawInstance, !rawInstance.isEmpty,
+                  let rawModel, !rawModel.isEmpty
+            else {
+                return nil
+            }
+            return T3ModelSelection(instanceId: rawInstance, model: rawModel)
+        }
     }
 
     private struct Project: Decodable {
         let id: String
         let title: String?
         let workspaceRoot: String?
+        let defaultModelSelection: ModelSelectionRecord?
+        let archivedAt: String?
+        let updatedAt: String?
     }
 
     private struct Lineage: Decodable {
@@ -408,6 +439,8 @@ enum T3CodeShellParser {
         let deletedAt: String?
         let updatedAt: String?
         let branch: String?
+        let modelSelection: ModelSelectionRecord?
+        let runtimeMode: String?
         let lineage: Lineage?
         let pendingRuntimeRequest: AnyJSONValue?
         let linkedPullRequest: PullRequestRef?
@@ -420,6 +453,18 @@ enum T3CodeShellParser {
         environmentID: String,
         serverOrigin: String
     ) throws -> [T3ThreadSummary] {
+        try parseSnapshot(
+            data: data,
+            environmentID: environmentID,
+            serverOrigin: serverOrigin
+        ).threads
+    }
+
+    static func parseSnapshot(
+        data: Data,
+        environmentID: String,
+        serverOrigin: String
+    ) throws -> ParsedShellSnapshot {
         let snapshot = try JSONDecoder().decode(ShellSnapshot.self, from: data)
         var projectNamesByID: [String: String] = [:]
         for project in snapshot.projects ?? [] {
@@ -435,6 +480,87 @@ enum T3CodeShellParser {
             thread.deletedAt == nil
                 && thread.archivedAt == nil
                 && (thread.lineage?.isListed ?? true)
+        }
+
+        var latestThreadUpdatedAtByProjectID: [String: String] = [:]
+        var latestModelByProjectID: [String: (updatedAt: String, selection: T3ModelSelection)] = [:]
+        var fallbackModelSelection: (updatedAt: String, selection: T3ModelSelection)?
+        var fallbackRuntimeMode: (updatedAt: String, mode: String)?
+
+        for thread in eligible {
+            let stamp = thread.updatedAt ?? ""
+            if let projectId = thread.projectId {
+                if let existing = latestThreadUpdatedAtByProjectID[projectId] {
+                    if stamp > existing {
+                        latestThreadUpdatedAtByProjectID[projectId] = stamp
+                    }
+                } else {
+                    latestThreadUpdatedAtByProjectID[projectId] = stamp
+                }
+                if let selection = thread.modelSelection?.resolved {
+                    if let existing = latestModelByProjectID[projectId] {
+                        if stamp >= existing.updatedAt {
+                            latestModelByProjectID[projectId] = (stamp, selection)
+                        }
+                    } else {
+                        latestModelByProjectID[projectId] = (stamp, selection)
+                    }
+                }
+            }
+            if let selection = thread.modelSelection?.resolved {
+                if let existing = fallbackModelSelection {
+                    if stamp >= existing.updatedAt {
+                        fallbackModelSelection = (stamp, selection)
+                    }
+                } else {
+                    fallbackModelSelection = (stamp, selection)
+                }
+            }
+            if let mode = thread.runtimeMode?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !mode.isEmpty {
+                if let existing = fallbackRuntimeMode {
+                    if stamp >= existing.updatedAt {
+                        fallbackRuntimeMode = (stamp, mode)
+                    }
+                } else {
+                    fallbackRuntimeMode = (stamp, mode)
+                }
+            }
+        }
+
+        let projects: [T3ProjectSummary] = (snapshot.projects ?? [])
+            .filter { $0.archivedAt == nil }
+            .compactMap { project -> T3ProjectSummary? in
+                guard let root = project.workspaceRoot?
+                    .trimmingCharacters(in: .whitespacesAndNewlines),
+                    !root.isEmpty
+                else {
+                    return nil
+                }
+                return T3ProjectSummary(
+                    id: project.id,
+                    title: project.title,
+                    workspaceRoot: root,
+                    defaultModelSelection: project.defaultModelSelection?.resolved,
+                    updatedAt: project.updatedAt
+                )
+            }
+            .sorted { lhs, rhs in
+                let lhsStamp = latestThreadUpdatedAtByProjectID[lhs.id] ?? lhs.updatedAt ?? ""
+                let rhsStamp = latestThreadUpdatedAtByProjectID[rhs.id] ?? rhs.updatedAt ?? ""
+                if lhsStamp != rhsStamp {
+                    return lhsStamp > rhsStamp
+                }
+                return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
+            }
+
+        var defaultModelSelectionByProjectID: [String: T3ModelSelection] = [:]
+        for project in projects {
+            if let configured = project.defaultModelSelection {
+                defaultModelSelectionByProjectID[project.id] = configured
+            } else if let fromThread = latestModelByProjectID[project.id]?.selection {
+                defaultModelSelectionByProjectID[project.id] = fromThread
+            }
         }
 
         let pinned = eligible
@@ -463,7 +589,7 @@ enum T3CodeShellParser {
             }
 
         let ordered = pinned + active + settled
-        return ordered.map { thread in
+        let threads = ordered.map { thread in
             let prCount = max(
                 thread.pullRequests?.count ?? 0,
                 (thread.linkedPullRequest != nil || thread.branchPullRequest != nil) ? 1 : 0
@@ -488,6 +614,14 @@ enum T3CodeShellParser {
                 isImported: thread.id.hasPrefix("import:")
             )
         }
+        return ParsedShellSnapshot(
+            threads: threads,
+            projects: projects,
+            projectNamesByID: projectNamesByID,
+            defaultModelSelectionByProjectID: defaultModelSelectionByProjectID,
+            fallbackModelSelection: fallbackModelSelection?.selection,
+            fallbackRuntimeMode: fallbackRuntimeMode?.mode
+        )
     }
 
     private static func compareOptionalStringsAscending(
@@ -2200,7 +2334,32 @@ actor T3CodeHostEndpoint {
         let localOrigin: URL
         let cookie: HTTPCookie
         let localServerPID: Int32?
-        let projectNamesByID: [String: String]
+        var projectNamesByID: [String: String]
+        var projects: [T3ProjectSummary]
+        let defaultModelSelectionByProjectID: [String: T3ModelSelection]
+        let fallbackModelSelection: T3ModelSelection?
+        let fallbackRuntimeMode: String?
+    }
+
+    private struct RegisteredProjectKey: Hashable {
+        let routeIdentity: String
+        let environmentID: String
+        let normalizedPath: String
+    }
+
+    private final class ProjectRegistrationFlight {
+        let id: UUID
+        let key: RegisteredProjectKey
+        var task: Task<Void, Never>?
+        var waiters: [
+            UUID: CheckedContinuation<Result<T3ProjectSummary, T3CodeCreateThreadError>, Never>
+        ] = [:]
+        var result: Result<T3ProjectSummary, T3CodeCreateThreadError>?
+
+        init(id: UUID, key: RegisteredProjectKey) {
+            self.id = id
+            self.key = key
+        }
     }
 
     private final class SharedAuthFlight {
@@ -2248,6 +2407,10 @@ actor T3CodeHostEndpoint {
     private var lastCommittedWebKitDataStoreIdentifier: UUID?
     private var lastCommittedWebKitCookieKey: String?
     private var activeAuthFlight: SharedAuthFlight?
+    private var registeredProjectsByKey: [RegisteredProjectKey: T3ProjectSummary] = [:]
+    private var activeProjectRegistrationFlights: [
+        RegisteredProjectKey: ProjectRegistrationFlight
+    ] = [:]
 
     init(
         hostKey: String,
@@ -2563,7 +2726,7 @@ actor T3CodeHostEndpoint {
             ) else {
                 throw CancellationError()
             }
-            let threads = try T3CodeShellParser.parse(
+            let parsedSnapshot = try T3CodeShellParser.parseSnapshot(
                 data: data,
                 environmentID: descriptor.environmentId,
                 serverOrigin: localOrigin.absoluteString
@@ -2575,12 +2738,17 @@ actor T3CodeHostEndpoint {
                 localOrigin: localOrigin,
                 cookie: activeCookie,
                 localServerPID: commandHost == .local ? runtime.pid : nil,
-                projectNamesByID: T3CodeSearchRPC.parseProjectNames(fromShellSnapshot: data)
+                projectNamesByID: parsedSnapshot.projectNamesByID,
+                projects: parsedSnapshot.projects,
+                defaultModelSelectionByProjectID: parsedSnapshot.defaultModelSelectionByProjectID,
+                fallbackModelSelection: parsedSnapshot.fallbackModelSelection,
+                fallbackRuntimeMode: parsedSnapshot.fallbackRuntimeMode
             )
             return .available(
-                threads: threads,
+                threads: parsedSnapshot.threads,
                 serverOrigin: localOrigin.absoluteString,
-                environmentID: descriptor.environmentId
+                environmentID: descriptor.environmentId,
+                projects: parsedSnapshot.projects
             )
         } catch is CancellationError {
             return .failure("Cancelled.")
@@ -2830,6 +2998,8 @@ actor T3CodeHostEndpoint {
 
     func releaseTunnel() async {
         cachedSession = nil
+        registeredProjectsByKey.removeAll()
+        cancelAllProjectRegistrationFlights()
         activeTunnelGeneration &+= 1
         cancelActiveAuthFlight()
         pendingTunnelToken = nil
@@ -2861,6 +3031,8 @@ actor T3CodeHostEndpoint {
                 )
             }
         cachedSession = nil
+        registeredProjectsByKey.removeAll()
+        cancelAllProjectRegistrationFlights()
         lastCommittedWebKitDataStoreIdentifier = nil
         lastCommittedWebKitCookieKey = nil
         activeDestinationKey = nil
@@ -3435,13 +3607,25 @@ actor T3CodeHostEndpoint {
             throw CancellationError()
         }
         let preservedProjectNames: [String: String]
+        let preservedProjects: [T3ProjectSummary]
+        let preservedProjectModels: [String: T3ModelSelection]
+        let preservedFallbackModel: T3ModelSelection?
+        let preservedFallbackRuntime: String?
         if let existing = cachedSession,
            existing.destinationKey == destinationKey,
            existing.routeIdentity == routeIdentity,
            existing.environmentID == environmentID {
             preservedProjectNames = existing.projectNamesByID
+            preservedProjects = existing.projects
+            preservedProjectModels = existing.defaultModelSelectionByProjectID
+            preservedFallbackModel = existing.fallbackModelSelection
+            preservedFallbackRuntime = existing.fallbackRuntimeMode
         } else {
             preservedProjectNames = [:]
+            preservedProjects = []
+            preservedProjectModels = [:]
+            preservedFallbackModel = nil
+            preservedFallbackRuntime = nil
         }
         cachedSession = CachedEndpointSession(
             destinationKey: destinationKey,
@@ -3450,7 +3634,11 @@ actor T3CodeHostEndpoint {
             localOrigin: localOrigin,
             cookie: cookie,
             localServerPID: localServerPID,
-            projectNamesByID: preservedProjectNames
+            projectNamesByID: preservedProjectNames,
+            projects: preservedProjects,
+            defaultModelSelectionByProjectID: preservedProjectModels,
+            fallbackModelSelection: preservedFallbackModel,
+            fallbackRuntimeMode: preservedFallbackRuntime
         )
     }
 
@@ -4318,6 +4506,514 @@ actor T3CodeHostEndpoint {
         return .failure(.timedOut)
     }
 
+    /// Creates a new T3 Code thread on this host via `thread.create` (registering
+    /// a workspace folder first via `projects.mutate` when `workspaceRoot` is
+    /// given instead of an existing `projectID`). Validates the host's live SSH
+    /// route before mutating so a repointed alias never creates on the old peer.
+    func createThread(
+        on commandHost: CommandHost,
+        projectID: String?,
+        workspaceRoot: String?,
+        title: String?
+    ) async -> Result<T3ThreadSummary, T3CodeCreateThreadError> {
+        guard Self.supports(commandHost) else {
+            return .failure(.disconnected)
+        }
+        guard !isShutDown else {
+            return .failure(.cancelled)
+        }
+        let destinationKey = Self.destinationKey(for: commandHost)
+        let previousDestination = activeDestinationKey
+        await retireIfDestinationChanged(for: commandHost)
+        if let previousDestination, previousDestination != destinationKey {
+            return .failure(.hostRouteChanged)
+        }
+
+        let verifiedRoute: String
+        switch commandHost {
+        case .local:
+            verifiedRoute = "local"
+        case .ssh:
+            guard let currentRoute = try? await commandLease.withConnection(
+                on: commandHost,
+                operation: { $0?.routeIdentity }
+            ) else {
+                return .failure(.disconnected)
+            }
+            let previousRoute = activeRouteIdentity
+            _ = await retireIfRouteChanged(
+                destinationKey: destinationKey,
+                routeIdentity: currentRoute
+            )
+            if let previousRoute, previousRoute != currentRoute {
+                return .failure(.hostRouteChanged)
+            }
+            verifiedRoute = currentRoute
+        }
+
+        guard !isShutDown,
+              let session = cachedSession,
+              session.destinationKey == destinationKey,
+              session.routeIdentity == verifiedRoute,
+              activeDestinationKey == destinationKey,
+              activeRouteIdentity == verifiedRoute,
+              let tunnel = activeTunnel,
+              tunnel.destinationKey == destinationKey,
+              tunnel.localOrigin == session.localOrigin,
+              tunnel.routeIdentity == verifiedRoute,
+              tunnel.isControlSocketAlive,
+              let wsURL = T3CodeSearchRPC.webSocketURL(forOrigin: session.localOrigin)
+        else {
+            return .failure(.disconnected)
+        }
+        let opLease: T3CodeLocalForwardListener.ViewLease?
+        switch tunnel.retainViewLease() {
+        case let .acquired(lease):
+            opLease = lease
+        case .notApplicable:
+            opLease = nil
+        case .unavailable:
+            return .failure(.disconnected)
+        }
+        defer { opLease?.release() }
+
+        let resolvedProjectID: String
+        let resolvedProjectName: String?
+        let projectDefaultModel: T3ModelSelection?
+
+        let trimmedProjectID = projectID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedRoot = workspaceRoot?.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if let trimmedProjectID, !trimmedProjectID.isEmpty {
+            resolvedProjectID = trimmedProjectID
+            let matched = session.projects.first(where: { $0.id == trimmedProjectID })
+            resolvedProjectName = matched?.title ?? session.projectNamesByID[trimmedProjectID]
+            projectDefaultModel = matched?.defaultModelSelection
+                ?? session.defaultModelSelectionByProjectID[trimmedProjectID]
+        } else if let trimmedRoot, !trimmedRoot.isEmpty {
+            let projectResult = await resolveOrRegisterProject(
+                workspaceRoot: trimmedRoot,
+                session: session,
+                wsURL: wsURL
+            )
+            switch projectResult {
+            case let .success(resolved):
+                resolvedProjectID = resolved.project.id
+                resolvedProjectName = resolved.project.title
+                projectDefaultModel = resolved.defaultModel
+            case let .failure(error):
+                return .failure(error)
+            }
+        } else {
+            return .failure(.invalidProject)
+        }
+
+        var modelSelection = projectDefaultModel ?? session.fallbackModelSelection
+        var runtimeMode = session.fallbackRuntimeMode
+
+        if modelSelection == nil || runtimeMode == nil {
+            switch await fetchServerConfigDefaults(
+                wsURL: wsURL,
+                cookie: session.cookie
+            ) {
+            case let .success(configDefaults):
+                if modelSelection == nil {
+                    modelSelection = configDefaults.modelSelection
+                }
+                if runtimeMode == nil {
+                    runtimeMode = configDefaults.runtimeMode
+                }
+            case let .failure(error):
+                return .failure(error)
+            }
+        }
+
+        guard let resolvedModelSelection = modelSelection else {
+            return .failure(.noModelAvailable)
+        }
+        let resolvedRuntimeMode = runtimeMode ?? "full-access"
+
+        let trimmedTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasCustomTitle = trimmedTitle.map { !$0.isEmpty } ?? false
+        let resolvedTitle = hasCustomTitle ? trimmedTitle! : "New thread"
+
+        let threadID = UUID().uuidString.lowercased()
+        let requestID = UUID().uuidString
+        let commandID = UUID().uuidString
+        guard let createFrame = T3CodeCommandRPC.encodeCreateThreadRequest(
+            requestID: requestID,
+            commandID: commandID,
+            threadID: threadID,
+            projectID: resolvedProjectID,
+            title: resolvedTitle,
+            titleRenamed: hasCustomTitle ? true : nil,
+            modelSelection: resolvedModelSelection,
+            runtimeMode: resolvedRuntimeMode
+        ) else {
+            return .failure(.invalidProject)
+        }
+
+        let createResult = await sendWebSocketCommand(
+            frameText: createFrame,
+            expectedRequestID: requestID,
+            wsURL: wsURL,
+            cookie: session.cookie
+        )
+        switch createResult {
+        case .success:
+            let nowISO = ISO8601DateFormatter().string(from: Date())
+            return .success(
+                T3ThreadSummary(
+                    environmentID: session.environmentID,
+                    threadID: threadID,
+                    title: resolvedTitle,
+                    projectName: resolvedProjectName,
+                    serverOrigin: session.localOrigin.absoluteString,
+                    updatedAt: nowISO
+                )
+            )
+        case let .failure(error):
+            return .failure(error)
+        }
+    }
+
+    private func sendWebSocketCommand(
+        frameText: String,
+        expectedRequestID: String,
+        wsURL: URL,
+        cookie: HTTPCookie
+    ) async -> Result<Void, T3CodeCreateThreadError> {
+        var request = URLRequest(url: wsURL)
+        request.timeoutInterval = 8
+        request.setValue(
+            "\(cookie.name)=\(cookie.value)",
+            forHTTPHeaderField: "Cookie"
+        )
+        let task = Self.ephemeralURLSession.webSocketTask(with: request)
+        task.resume()
+        let timeoutTask = Task {
+            try? await Task.sleep(for: .seconds(8))
+            task.cancel(with: .goingAway, reason: nil)
+        }
+        defer {
+            timeoutTask.cancel()
+            task.cancel(with: .normalClosure, reason: nil)
+        }
+        do {
+            try await withTaskCancellationHandler {
+                try await task.send(.string(frameText))
+            } onCancel: {
+                task.cancel(with: .goingAway, reason: nil)
+            }
+            let deadline = Date().addingTimeInterval(8)
+            while Date() < deadline, !Task.isCancelled {
+                let message = try await withTaskCancellationHandler {
+                    try await task.receive()
+                } onCancel: {
+                    task.cancel(with: .goingAway, reason: nil)
+                }
+                let data: Data
+                switch message {
+                case let .string(text):
+                    data = Data(text.utf8)
+                case let .data(raw):
+                    data = raw
+                @unknown default:
+                    continue
+                }
+                if let decoded = T3CodeCommandRPC.decodeCommandResponse(
+                    data: data,
+                    expectedRequestID: expectedRequestID
+                ) {
+                    switch decoded {
+                    case .success:
+                        return .success(())
+                    case let .failure(reason):
+                        return .failure(.serverRejected(reason))
+                    }
+                }
+            }
+        } catch {
+            if Task.isCancelled {
+                return .failure(.cancelled)
+            }
+            return .failure(.requestFailed(error.localizedDescription))
+        }
+        if Task.isCancelled {
+            return .failure(.cancelled)
+        }
+        return .failure(.timedOut)
+    }
+
+    private func resolveOrRegisterProject(
+        workspaceRoot: String,
+        session: CachedEndpointSession,
+        wsURL: URL
+    ) async
+        -> Result<
+            (project: T3ProjectSummary, defaultModel: T3ModelSelection?),
+            T3CodeCreateThreadError
+        > {
+        let normalizedRoot = URL(fileURLWithPath: workspaceRoot).standardizedFileURL.path
+        if let existing = session.projects.first(where: {
+            URL(fileURLWithPath: $0.workspaceRoot).standardizedFileURL.path == normalizedRoot
+        }) {
+            return .success((
+                existing,
+                existing.defaultModelSelection ?? session
+                    .defaultModelSelectionByProjectID[existing.id]
+            ))
+        }
+        let key = RegisteredProjectKey(
+            routeIdentity: session.routeIdentity,
+            environmentID: session.environmentID,
+            normalizedPath: normalizedRoot
+        )
+        if let cached = registeredProjectsByKey[key] {
+            return .success((
+                cached,
+                cached.defaultModelSelection ?? session.defaultModelSelectionByProjectID[cached.id]
+            ))
+        }
+
+        let flightID: UUID
+        if let existingFlight = activeProjectRegistrationFlights[key] {
+            flightID = existingFlight.id
+        } else {
+            let newProjectID = UUID().uuidString.lowercased()
+            let projectTitle = URL(fileURLWithPath: workspaceRoot).lastPathComponent
+            let resolvedTitle = projectTitle.isEmpty ? workspaceRoot : projectTitle
+            let projectRequestID = UUID().uuidString
+            guard let createProjectFrame = T3CodeCommandRPC.encodeCreateProjectRequest(
+                requestID: projectRequestID,
+                commandID: UUID().uuidString,
+                projectID: newProjectID,
+                title: resolvedTitle,
+                workspaceRoot: workspaceRoot
+            ) else {
+                return .failure(.invalidProject)
+            }
+            let newFlightID = UUID()
+            let createdFlight = ProjectRegistrationFlight(id: newFlightID, key: key)
+            activeProjectRegistrationFlights[key] = createdFlight
+            let cookie = session.cookie
+            createdFlight.task = Task { [weak self] in
+                guard let self else { return }
+                let outcome = await sendWebSocketCommand(
+                    frameText: createProjectFrame,
+                    expectedRequestID: projectRequestID,
+                    wsURL: wsURL,
+                    cookie: cookie
+                )
+                let summaryResult: Result<T3ProjectSummary, T3CodeCreateThreadError>
+                switch outcome {
+                case .success:
+                    summaryResult = .success(
+                        T3ProjectSummary(
+                            id: newProjectID,
+                            title: resolvedTitle,
+                            workspaceRoot: workspaceRoot,
+                            defaultModelSelection: nil
+                        )
+                    )
+                case let .failure(error):
+                    summaryResult = .failure(error)
+                }
+                await finishProjectRegistrationFlight(
+                    id: newFlightID,
+                    key: key,
+                    result: summaryResult
+                )
+            }
+            flightID = newFlightID
+        }
+
+        let registrationResult = await waitForProjectRegistrationFlight(
+            id: flightID,
+            key: key
+        )
+
+        switch registrationResult {
+        case let .success(project):
+            return .success((
+                project,
+                project.defaultModelSelection ?? session
+                    .defaultModelSelectionByProjectID[project.id]
+            ))
+        case let .failure(error):
+            return .failure(error)
+        }
+    }
+
+    private func waitForProjectRegistrationFlight(
+        id: UUID,
+        key: RegisteredProjectKey
+    ) async -> Result<T3ProjectSummary, T3CodeCreateThreadError> {
+        let waiterID = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if let cached = registeredProjectsByKey[key] {
+                    continuation.resume(returning: .success(cached))
+                    return
+                }
+                guard let flight = activeProjectRegistrationFlights[key],
+                      flight.id == id
+                else {
+                    continuation.resume(returning: .failure(.disconnected))
+                    return
+                }
+                if let resolved = flight.result {
+                    continuation.resume(returning: resolved)
+                    return
+                }
+                if Task.isCancelled {
+                    continuation.resume(returning: .failure(.cancelled))
+                    return
+                }
+                flight.waiters[waiterID] = continuation
+            }
+        } onCancel: {
+            Task {
+                await self.cancelProjectRegistrationWaiter(
+                    flightID: id,
+                    key: key,
+                    waiterID: waiterID
+                )
+            }
+        }
+    }
+
+    private func finishProjectRegistrationFlight(
+        id: UUID,
+        key: RegisteredProjectKey,
+        result: Result<T3ProjectSummary, T3CodeCreateThreadError>
+    ) {
+        guard let flight = activeProjectRegistrationFlights[key],
+              flight.id == id
+        else {
+            return
+        }
+        activeProjectRegistrationFlights.removeValue(forKey: key)
+        if case let .success(project) = result,
+           !isShutDown,
+           var currentSession = cachedSession,
+           currentSession.routeIdentity == key.routeIdentity,
+           currentSession.environmentID == key.environmentID {
+            registeredProjectsByKey[key] = project
+            if !currentSession.projects.contains(where: { $0.id == project.id }) {
+                currentSession.projects.append(project)
+                currentSession.projectNamesByID[project.id] = project.title
+                cachedSession = currentSession
+            }
+        }
+        flight.result = result
+        let waiters = flight.waiters
+        flight.waiters.removeAll()
+        for continuation in waiters.values {
+            continuation.resume(returning: result)
+        }
+    }
+
+    private func cancelProjectRegistrationWaiter(
+        flightID: UUID,
+        key: RegisteredProjectKey,
+        waiterID: UUID
+    ) {
+        guard let flight = activeProjectRegistrationFlights[key],
+              flight.id == flightID,
+              let continuation = flight.waiters.removeValue(forKey: waiterID)
+        else {
+            return
+        }
+        continuation.resume(returning: .failure(.cancelled))
+    }
+
+    private func cancelAllProjectRegistrationFlights() {
+        let flights = activeProjectRegistrationFlights.values
+        activeProjectRegistrationFlights.removeAll()
+        for flight in flights {
+            flight.task?.cancel()
+            flight.result = .failure(.disconnected)
+            let waiters = flight.waiters
+            flight.waiters.removeAll()
+            for continuation in waiters.values {
+                continuation.resume(returning: .failure(.disconnected))
+            }
+        }
+    }
+
+    private func fetchServerConfigDefaults(
+        wsURL: URL,
+        cookie: HTTPCookie
+    ) async -> Result<T3CodeCommandRPC.ServerConfigDefaults, T3CodeCreateThreadError> {
+        let requestID = UUID().uuidString
+        guard let frameText = T3CodeCommandRPC.encodeGetServerConfigRequest(
+            requestID: requestID
+        ) else {
+            return .failure(.invalidProject)
+        }
+        var request = URLRequest(url: wsURL)
+        request.timeoutInterval = 6
+        request.setValue(
+            "\(cookie.name)=\(cookie.value)",
+            forHTTPHeaderField: "Cookie"
+        )
+        let task = Self.ephemeralURLSession.webSocketTask(with: request)
+        task.resume()
+        let timeoutTask = Task {
+            try? await Task.sleep(for: .seconds(6))
+            task.cancel(with: .goingAway, reason: nil)
+        }
+        defer {
+            timeoutTask.cancel()
+            task.cancel(with: .normalClosure, reason: nil)
+        }
+        do {
+            try await withTaskCancellationHandler {
+                try await task.send(.string(frameText))
+            } onCancel: {
+                task.cancel(with: .goingAway, reason: nil)
+            }
+            let deadline = Date().addingTimeInterval(6)
+            while Date() < deadline, !Task.isCancelled {
+                let message = try await withTaskCancellationHandler {
+                    try await task.receive()
+                } onCancel: {
+                    task.cancel(with: .goingAway, reason: nil)
+                }
+                let data: Data
+                switch message {
+                case let .string(text):
+                    data = Data(text.utf8)
+                case let .data(raw):
+                    data = raw
+                @unknown default:
+                    continue
+                }
+                if let decoded = T3CodeCommandRPC.decodeServerConfigDefaults(
+                    data: data,
+                    expectedRequestID: requestID
+                ) {
+                    switch decoded {
+                    case let .success(defaults):
+                        return .success(defaults)
+                    case let .failure(error):
+                        return .failure(error)
+                    }
+                }
+            }
+        } catch {
+            if Task.isCancelled {
+                return .failure(.cancelled)
+            }
+            return .failure(.requestFailed(error.localizedDescription))
+        }
+        if Task.isCancelled {
+            return .failure(.cancelled)
+        }
+        return .failure(.timedOut)
+    }
+
     fileprivate static let ephemeralURLSession: URLSession = {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.httpCookieAcceptPolicy = .never
@@ -4470,6 +5166,34 @@ actor T3CodeHostEndpointManager {
         if case .success = result {
             mutationVersionByHostKey[key, default: 0] &+= 1
             discoveryFlightsByHostKey[key] = nil
+        }
+        return result
+    }
+
+    func createThread(
+        hostKey: String,
+        on commandHost: CommandHost,
+        projectID: String?,
+        workspaceRoot: String?,
+        title: String?
+    ) async -> Result<T3ThreadSummary, T3CodeCreateThreadError> {
+        guard !isShutDown else { return .failure(.cancelled) }
+        let key = Self.normalizedKey(hostKey)
+        guard let endpoint = endpointsByHostKey[key] else {
+            return .failure(.disconnected)
+        }
+        let result = await endpoint.createThread(
+            on: commandHost,
+            projectID: projectID,
+            workspaceRoot: workspaceRoot,
+            title: title
+        )
+        switch result {
+        case .success, .failure(.hostRouteChanged):
+            mutationVersionByHostKey[key, default: 0] &+= 1
+            discoveryFlightsByHostKey[key] = nil
+        case .failure:
+            break
         }
         return result
     }
@@ -4789,7 +5513,45 @@ enum T3CodeSettleError: Error, Equatable, Sendable {
     }
 }
 
-/// Wire helpers for T3 Code's `orchestration.dispatchCommand` WebSocket RPC.
+/// Failure modes for creating a T3 Code thread over its WebSocket RPC.
+enum T3CodeCreateThreadError: Error, Equatable, Sendable {
+    case invalidProject
+    case disconnected
+    case hostRouteChanged
+    case noModelAvailable
+    case cancelled
+    case timedOut
+    case serverRejected(String?)
+    case requestFailed(String)
+
+    var message: String {
+        switch self {
+        case .invalidProject:
+            "Choose a project or enter a valid folder path."
+        case .disconnected:
+            "This host's T3 Code server is not currently connected."
+        case .hostRouteChanged:
+            "This host's SSH connection changed. Refreshing projects—please try again."
+        case .noModelAvailable:
+            "No enabled T3 Code provider or model is available on this host yet. Configure a provider in T3 Code first."
+        case .cancelled:
+            "Cancelled."
+        case .timedOut:
+            "Timed out waiting for T3 Code to create that thread."
+        case let .serverRejected(reason):
+            if let reason, !reason.isEmpty {
+                "T3 Code could not create that thread: \(reason)"
+            } else {
+                "T3 Code could not create that thread."
+            }
+        case let .requestFailed(reason):
+            "Could not reach T3 Code to create that thread: \(reason)"
+        }
+    }
+}
+
+/// Wire helpers for T3 Code's `orchestration.dispatchCommand`, `projects.mutate`,
+/// and `server.getConfig` WebSocket RPCs.
 enum T3CodeCommandRPC {
     private struct SettleRequestEnvelope: Encodable {
         let _tag = "Request"
@@ -4802,6 +5564,140 @@ enum T3CodeCommandRPC {
             let type = "thread.settle"
             let commandId: String
             let threadId: String
+        }
+    }
+
+    private struct CreateThreadRequestEnvelope: Encodable {
+        let _tag = "Request"
+        let id: String
+        let tag = "orchestration.dispatchCommand"
+        let payload: Payload
+        let headers: [String] = []
+
+        struct Payload: Encodable {
+            let commandId: String
+            let threadId: String
+            let projectId: String
+            let title: String
+            let titleRenamed: Bool?
+            let modelSelection: T3ModelSelection
+            let runtimeMode: String
+
+            enum CodingKeys: String, CodingKey {
+                case type
+                case createdBy
+                case creationSource
+                case commandId
+                case threadId
+                case projectId
+                case title
+                case titleRenamed
+                case modelSelection
+                case runtimeMode
+                case interactionMode
+                case branch
+                case worktreePath
+            }
+
+            func encode(to encoder: Encoder) throws {
+                var container = encoder.container(keyedBy: CodingKeys.self)
+                try container.encode("thread.create", forKey: .type)
+                try container.encode("user", forKey: .createdBy)
+                try container.encode("web", forKey: .creationSource)
+                try container.encode(commandId, forKey: .commandId)
+                try container.encode(threadId, forKey: .threadId)
+                try container.encode(projectId, forKey: .projectId)
+                try container.encode(title, forKey: .title)
+                try container.encodeIfPresent(titleRenamed, forKey: .titleRenamed)
+                try container.encode(modelSelection, forKey: .modelSelection)
+                try container.encode(runtimeMode, forKey: .runtimeMode)
+                try container.encode("default", forKey: .interactionMode)
+                try container.encodeNil(forKey: .branch)
+                try container.encodeNil(forKey: .worktreePath)
+            }
+        }
+    }
+
+    private struct CreateProjectRequestEnvelope: Encodable {
+        let _tag = "Request"
+        let id: String
+        let tag = "projects.mutate"
+        let payload: Payload
+        let headers: [String] = []
+
+        struct Payload: Encodable {
+            let type = "project.create"
+            let commandId: String
+            let projectId: String
+            let title: String
+            let workspaceRoot: String
+        }
+    }
+
+    private struct GetServerConfigRequestEnvelope: Encodable {
+        let _tag = "Request"
+        let id: String
+        let tag = "server.getConfig"
+        let payload = EmptyPayload()
+        let headers: [String] = []
+
+        struct EmptyPayload: Encodable {}
+    }
+
+    struct ServerConfigDefaults: Equatable, Sendable {
+        let modelSelection: T3ModelSelection?
+        let runtimeMode: String?
+    }
+
+    private struct ServerConfigExitEnvelope: Decodable {
+        let _tag: String
+        let requestId: String?
+        let exit: ExitOutcome?
+
+        struct ExitOutcome: Decodable {
+            let _tag: String
+            let value: ConfigValue?
+            let cause: CausePayload?
+        }
+
+        struct ConfigValue: Decodable {
+            let settings: Settings?
+            let providers: [Provider]?
+        }
+
+        struct Settings: Decodable {
+            let defaultModelSelection: ModelSelectionWire?
+            let defaultRuntimeMode: String?
+        }
+
+        struct ModelSelectionWire: Decodable {
+            let instanceId: String?
+            let provider: String?
+            let model: String?
+
+            var resolved: T3ModelSelection? {
+                let rawInstance = (instanceId ?? provider)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let rawModel = model?.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard let rawInstance, !rawInstance.isEmpty,
+                      let rawModel, !rawModel.isEmpty
+                else {
+                    return nil
+                }
+                return T3ModelSelection(instanceId: rawInstance, model: rawModel)
+            }
+        }
+
+        struct Provider: Decodable {
+            let instanceId: String?
+            let enabled: Bool?
+            let status: String?
+            let models: [ProviderModel]?
+        }
+
+        struct ProviderModel: Decodable {
+            let slug: String?
+            let isDefault: Bool?
         }
     }
 
@@ -4854,6 +5750,112 @@ enum T3CodeCommandRPC {
         return String(data: data, encoding: .utf8)
     }
 
+    static func encodeCreateThreadRequest(
+        requestID: String,
+        commandID: String,
+        threadID: String,
+        projectID: String,
+        title: String,
+        titleRenamed: Bool? = nil,
+        modelSelection: T3ModelSelection,
+        runtimeMode: String = "full-access"
+    ) -> String? {
+        let envelope = CreateThreadRequestEnvelope(
+            id: requestID,
+            payload: .init(
+                commandId: commandID,
+                threadId: threadID,
+                projectId: projectID,
+                title: title,
+                titleRenamed: titleRenamed,
+                modelSelection: modelSelection,
+                runtimeMode: runtimeMode
+            )
+        )
+        guard let data = try? JSONEncoder().encode(envelope) else {
+            return nil
+        }
+        return String(data: data, encoding: .utf8)
+    }
+
+    static func encodeCreateProjectRequest(
+        requestID: String,
+        commandID: String,
+        projectID: String,
+        title: String,
+        workspaceRoot: String
+    ) -> String? {
+        let envelope = CreateProjectRequestEnvelope(
+            id: requestID,
+            payload: .init(
+                commandId: commandID,
+                projectId: projectID,
+                title: title,
+                workspaceRoot: workspaceRoot
+            )
+        )
+        guard let data = try? JSONEncoder().encode(envelope) else {
+            return nil
+        }
+        return String(data: data, encoding: .utf8)
+    }
+
+    static func encodeGetServerConfigRequest(requestID: String) -> String? {
+        let envelope = GetServerConfigRequestEnvelope(id: requestID)
+        guard let data = try? JSONEncoder().encode(envelope) else {
+            return nil
+        }
+        return String(data: data, encoding: .utf8)
+    }
+
+    static func decodeServerConfigDefaults(
+        data: Data,
+        expectedRequestID: String
+    ) -> Result<ServerConfigDefaults, T3CodeCreateThreadError>? {
+        guard let envelope = try? JSONDecoder().decode(ServerConfigExitEnvelope.self, from: data),
+              envelope._tag == "Exit",
+              envelope.requestId == expectedRequestID
+        else {
+            return nil
+        }
+        guard envelope.exit?._tag == "Success", let value = envelope.exit?.value else {
+            let reason = extractFailureReason(from: envelope.exit?.cause)
+            return .failure(.serverRejected(reason))
+        }
+        var modelSelection = value.settings?.defaultModelSelection?.resolved
+        if modelSelection == nil, let providers = value.providers {
+            let prioritized = providers.sorted { lhs, rhs in
+                let lhsScore = (lhs.enabled == true ? 2 : 0) + (lhs.status == "ready" ? 1 : 0)
+                let rhsScore = (rhs.enabled == true ? 2 : 0) + (rhs.status == "ready" ? 1 : 0)
+                return lhsScore > rhsScore
+            }
+            for provider in prioritized where provider.enabled != false {
+                guard let instanceId = provider.instanceId?
+                    .trimmingCharacters(in: .whitespacesAndNewlines),
+                    !instanceId.isEmpty,
+                    let models = provider.models,
+                    !models.isEmpty
+                else {
+                    continue
+                }
+                let chosen = models.first(where: { $0.isDefault == true }) ?? models.first
+                if let slug = chosen?.slug?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !slug.isEmpty {
+                    modelSelection = T3ModelSelection(instanceId: instanceId, model: slug)
+                    break
+                }
+            }
+        }
+        let runtimeMode = value.settings?.defaultRuntimeMode?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return .success(
+            ServerConfigDefaults(
+                modelSelection: modelSelection,
+                runtimeMode: runtimeMode.flatMap { $0.isEmpty ? nil : $0 }
+            )
+        )
+    }
+
     static func decodeCommandResponse(
         data: Data,
         expectedRequestID: String
@@ -4867,7 +5869,10 @@ enum T3CodeCommandRPC {
         if envelope.exit?._tag == "Success" {
             return .success
         }
-        let cause = envelope.exit?.cause
+        return .failure(extractFailureReason(from: envelope.exit?.cause))
+    }
+
+    private static func extractFailureReason(from cause: CausePayload?) -> String? {
         let firstReason = cause?.reasons?.first
         let candidates: [String?] = [
             cause?.error?.message,
@@ -4878,7 +5883,6 @@ enum T3CodeCommandRPC {
             firstReason?.message,
             cause?.message,
         ]
-        let reason = candidates.compactMap { $0 }.first
-        return .failure(reason)
+        return candidates.compactMap { $0 }.first
     }
 }

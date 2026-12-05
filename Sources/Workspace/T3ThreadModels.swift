@@ -1,5 +1,47 @@
 import Foundation
 
+/// A T3 Code provider/model pair used when creating threads.
+public struct T3ModelSelection: Codable, Equatable, Hashable, Sendable {
+    public var instanceId: String
+    public var model: String
+
+    public init(instanceId: String, model: String) {
+        self.instanceId = instanceId
+        self.model = model
+    }
+}
+
+/// A project registered on a T3 Code server.
+public struct T3ProjectSummary: Codable, Equatable, Hashable, Identifiable, Sendable {
+    public var id: String
+    public var title: String
+    public var workspaceRoot: String
+    public var defaultModelSelection: T3ModelSelection?
+    public var updatedAt: String?
+
+    public init(
+        id: String,
+        title: String? = nil,
+        workspaceRoot: String,
+        defaultModelSelection: T3ModelSelection? = nil,
+        updatedAt: String? = nil
+    ) {
+        self.id = id
+        let trimmedRoot = workspaceRoot.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.workspaceRoot = trimmedRoot
+        let trimmedTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let trimmedTitle, !trimmedTitle.isEmpty {
+            self.title = trimmedTitle
+        } else if !trimmedRoot.isEmpty {
+            self.title = URL(fileURLWithPath: trimmedRoot).lastPathComponent
+        } else {
+            self.title = id
+        }
+        self.defaultModelSelection = defaultModelSelection
+        self.updatedAt = updatedAt
+    }
+}
+
 /// A T3 Code thread discovered from a T3 Code server. Ghosthub renders
 /// the thread in an isolated webview pointed at T3 Code's own thread route.
 public struct T3ThreadSummary: Codable, Equatable, Hashable, Sendable {
