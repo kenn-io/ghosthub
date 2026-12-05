@@ -548,11 +548,13 @@ never registers children or creates sessions. Gray unregistered rows offer
 **Add Project** or **Add Directory** only in their **…** menus.
 
 By default (`SidebarPreferences.groupsProjectsByFolder == false`) every
-registered project and directory is a root, ordered as a preorder walk of the
-grouped tree so related folders stay adjacent and `orderedDirectories` keyboard
-order matches both layouts. Expanding a plain folder in the flat list browses
-its listing minus registered paths, which already appear at the top. The rest
-of this section describes the grouped layout.
+registered project and directory is a root, sorted by displayed name
+(`localizedStandardCompare`, then path). `WorkspaceSidebarModel.sections`
+receives the same setting so `orderedDirectories` keyboard order matches the
+visible layout in both modes. Expanding a plain folder in the flat list
+browses its listing minus registered paths, which already appear at the top.
+Its child rows sit in a `LazyVStack`, since they never host sessions or
+previews. The rest of this section describes the grouped layout.
 
 The registered-only view shows known inventory immediately. First folder
 expansion loads one listing to resolve project containers such as `Atlas/main`.

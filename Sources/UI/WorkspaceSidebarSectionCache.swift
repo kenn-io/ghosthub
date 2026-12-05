@@ -14,6 +14,7 @@ public final class WorkspaceSidebarSectionCache {
         var worktreeOrderRawValue: String
         var sessionOrderRawValue: String
         var sessionSort: SidebarSessionSort
+        var groupsProjectsByFolder: Bool
         var agentAttentionByEndpoint: [String: AgentAttention]
     }
 
@@ -32,6 +33,7 @@ public final class WorkspaceSidebarSectionCache {
         worktreeOrderRawValue: String = "",
         sessionOrderRawValue: String = "",
         sessionSort: SidebarSessionSort = .manual,
+        groupsProjectsByFolder: Bool = false,
         agentAttentionByEndpoint: [String: AgentAttention] = [:]
     ) -> [WorkspaceSidebarSection] {
         // Attention only orders rows in the attention sort; ignoring it
@@ -48,6 +50,7 @@ public final class WorkspaceSidebarSectionCache {
             worktreeOrderRawValue: worktreeOrderRawValue,
             sessionOrderRawValue: sessionOrderRawValue,
             sessionSort: sessionSort,
+            groupsProjectsByFolder: groupsProjectsByFolder,
             agentAttentionByEndpoint: attention
         )
         if let cached, cached.input == input {
@@ -64,6 +67,7 @@ public final class WorkspaceSidebarSectionCache {
             worktreeOrderRawValue: worktreeOrderRawValue,
             sessionOrderRawValue: sessionOrderRawValue,
             sessionSort: sessionSort,
+            groupsProjectsByFolder: groupsProjectsByFolder,
             agentAttentionByEndpoint: attention
         )
         cached = (input, sections)

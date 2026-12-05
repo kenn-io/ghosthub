@@ -579,6 +579,7 @@ struct WorkspaceSidebarView: View {
                 worktreeOrderRawValue: worktreeOrderRawValue,
                 sessionOrderRawValue: sessionOrderRawValue,
                 sessionSort: sidebarPreferences.sessionSort,
+                groupsProjectsByFolder: sidebarPreferences.groupsProjectsByFolder,
                 agentAttentionByEndpoint: agentAttentionByEndpoint
             )
         } else {
@@ -592,6 +593,7 @@ struct WorkspaceSidebarView: View {
                 worktreeOrderRawValue: worktreeOrderRawValue,
                 sessionOrderRawValue: sessionOrderRawValue,
                 sessionSort: sidebarPreferences.sessionSort,
+                groupsProjectsByFolder: sidebarPreferences.groupsProjectsByFolder,
                 agentAttentionByEndpoint: agentAttentionByEndpoint
             )
         }

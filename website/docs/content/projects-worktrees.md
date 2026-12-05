@@ -97,8 +97,8 @@ to browse its child folders.
 ### Browse and register child folders
 
 **Projects** lists every registered project and directory at the top level,
-including ones that live inside another registered folder. Folders that sit
-together on disk stay next to each other in the list.
+including ones that live inside another registered folder, sorted by the name
+each row shows.
 
 To nest projects and directories under the registered folder that contains
 them instead, turn on **Group Projects by Folder** in the sidebar options menu

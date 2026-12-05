@@ -433,63 +433,26 @@ enum DirectoryBrowserModel {
     static func roots(
         _ directories: [DirectoryWorkspaceSummary],
         projects: [WorkspaceSidebarProject],
-        groupedByFolder: Bool = true
-    ) -> [DirectoryEntry] {
-        let entries = registrations(directories, projects: projects)
-        guard groupedByFolder else {
-            return flattened(entries, directories: directories, projects: projects)
-        }
-        return entries.filter { entry in
-            !entries.contains { DirectoryPaths.contains($0.path, entry.path) }
-        }
-    }
-
-    /// One entry per registered path. A project wins over a directory at the
-    /// same path so the row keeps the project's name.
-    private static func registrations(
-        _ directories: [DirectoryWorkspaceSummary],
-        projects: [WorkspaceSidebarProject]
+        groupedByFolder: Bool
     ) -> [DirectoryEntry] {
         let entries = projects.map {
             DirectoryEntry(name: $0.project.name, path: $0.project.rootPath)
         } + directories.map { DirectoryEntry(name: $0.name, path: $0.path) }
+        // A project wins over a directory at the same path, keeping its name.
         var seen = Set<Data>()
-        return entries.filter { seen.insert(DirectoryPaths.key($0.path)).inserted }
-    }
-
-    /// The grouped tree's registrations in preorder, so a flat list keeps
-    /// related folders together and matches `orderedDirectories`.
-    private static func flattened(
-        _ entries: [DirectoryEntry],
-        directories: [DirectoryWorkspaceSummary],
-        projects: [WorkspaceSidebarProject]
-    ) -> [DirectoryEntry] {
-        let registered = Dictionary(
-            entries.map { (DirectoryPaths.key($0.path), $0) },
-            uniquingKeysWith: { first, _ in first }
-        )
-        var ordered: [DirectoryEntry] = []
-        var visited = Set<Data>()
-        func visit(_ entry: DirectoryEntry) {
-            let key = DirectoryPaths.key(entry.path)
-            guard visited.insert(key).inserted else { return }
-            if let registration = registered[key] {
-                ordered.append(registration)
-            }
-            guard containsRegistrations(
-                beneath: entry.path, directories: directories, projects: projects
-            ) else { return }
-            for child in children(
-                of: entry.path, entries: [], directories: directories,
-                projects: projects, showUnregisteredFolders: false
-            ) {
-                visit(child)
+        let registrations = entries.filter { seen.insert(DirectoryPaths.key($0.path)).inserted }
+        guard groupedByFolder else {
+            return registrations.sorted {
+                switch $0.name.localizedStandardCompare($1.name) {
+                case .orderedAscending: true
+                case .orderedDescending: false
+                case .orderedSame: $0.path.utf8.lexicographicallyPrecedes($1.path.utf8)
+                }
             }
         }
-        for root in roots(directories, projects: projects) {
-            visit(root)
+        return registrations.filter { entry in
+            !registrations.contains { DirectoryPaths.contains($0.path, entry.path) }
         }
-        return ordered
     }
 
     /// A flat list already shows every registration at the top level, so
@@ -512,11 +475,13 @@ enum DirectoryBrowserModel {
         )
     }
 
-    /// Flatten registered directories in the sidebar hierarchy's preorder
-    /// depth-first order so keyboard navigation and shortcuts match the sidebar.
+    /// Order registered directories as the sidebar shows them, so keyboard
+    /// navigation and shortcuts match it: alphabetical in the flat list, and
+    /// the grouped hierarchy's depth-first preorder otherwise.
     static func orderedDirectories(
         _ directories: [DirectoryWorkspaceSummary],
-        projects: [WorkspaceSidebarProject]
+        projects: [WorkspaceSidebarProject],
+        groupedByFolder: Bool
     ) -> [DirectoryWorkspaceSummary] {
         guard !directories.isEmpty else { return [] }
         var directoriesByPath: [Data: [DirectoryWorkspaceSummary]] = [:]
@@ -550,8 +515,15 @@ enum DirectoryBrowserModel {
             }
         }
 
-        for root in roots(directories, projects: projects) {
-            visit(root)
+        for root in roots(directories, projects: projects, groupedByFolder: groupedByFolder) {
+            if groupedByFolder {
+                visit(root)
+            } else {
+                for directory in directoriesByPath[DirectoryPaths.key(root.path)] ?? []
+                    where emittedIDs.insert(directory.id).inserted {
+                    ordered.append(directory)
+                }
+            }
         }
         for directory in directories where emittedIDs.insert(directory.id).inserted {
             ordered.append(directory)

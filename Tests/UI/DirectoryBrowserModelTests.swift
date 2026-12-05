@@ -295,7 +295,8 @@ struct DirectoryBrowserModelTests {
             project(path: "/hub/widget"),
         ]
         #expect(
-            DirectoryBrowserModel.roots(directories, projects: projects).map(\.path)
+            DirectoryBrowserModel.roots(directories, projects: projects, groupedByFolder: true)
+                .map(\.path)
                 == ["/repo", "/hub", "/hub-other"]
         )
         #expect(DirectoryPaths.contains("/hub/./", "/hub/a/../widget/main"))
@@ -303,45 +304,62 @@ struct DirectoryBrowserModelTests {
         #expect(!DirectoryPaths.contains("/hub", "/hub-other"))
     }
 
-    @Test("a flat list shows every registration once, in the grouped tree's order")
-    func flatRoots() {
+    @Test(
+        "a flat list sorts every registration by its shown name",
+        arguments: [false, true]
+    )
+    func flatRoots(groupedByFolder: Bool) {
         let hostID = UUID()
-        func directory(_ path: String) -> DirectoryWorkspaceSummary {
+        func directory(_ name: String, _ path: String) -> DirectoryWorkspaceSummary {
             DirectoryWorkspaceSummary(
-                id: UUID(), hostID: hostID, name: path, path: path,
-                tmuxSessionName: path, sessionLive: false
+                id: UUID(), hostID: hostID, name: name, path: path,
+                tmuxSessionName: name, sessionLive: false
+            )
+        }
+        func project(_ name: String, _ path: String) -> WorkspaceSidebarProject {
+            WorkspaceSidebarProject(
+                project: ProjectSummary(id: UUID(), hostID: hostID, name: name, rootPath: path),
+                worktrees: [], worktreeRows: []
             )
         }
         let directories = [
-            directory("/hub"),
-            directory("/hub/notes"),
-            directory("/hub-other"),
-            directory("/repo"),
-            directory("/repo/docs"),
-            directory("/hub/deep/archive"),
+            directory("code", "/home/code"),
+            directory("Notes", "/home/code/notes"),
+            directory("shared", "/home/code/atlas"),
+            directory("archive 10", "/archive-10"),
+            directory("archive 9", "/archive-9"),
         ]
         let projects = [
-            project(path: "/repo"),
-            project(path: "/repo/nested-project"),
-            project(path: "/hub/widget"),
+            // Shown as "watchdog" although its folder is "kennel".
+            project("watchdog", "/home/code/kennel"),
+            project("Atlas", "/home/code/atlas"),
+            project("beacon", "/home/beacon"),
         ]
         let roots = DirectoryBrowserModel.roots(
-            directories, projects: projects, groupedByFolder: false
+            directories, projects: projects, groupedByFolder: groupedByFolder
         )
-        #expect(roots.map(\.path) == [
-            "/repo", "/repo/docs", "/repo/nested-project",
-            "/hub", "/hub/deep/archive", "/hub/notes", "/hub/widget",
-            "/hub-other",
-        ])
-        // The project's name wins where a directory shares its path.
-        #expect(roots.first?.name == "widget")
-        // Keyboard navigation walks directories in the order the list shows.
-        let shownDirectories = roots.map(\.path).filter { path in
-            directories.contains { $0.path == path }
+        if !groupedByFolder {
+            #expect(roots.map(\.name) == [
+                "archive 9", "archive 10", "Atlas", "beacon", "code", "Notes", "watchdog",
+            ])
         }
+        // Keyboard navigation walks directories in the order the list shows.
+        var shown: [String] = []
+        func walk(_ entries: [DirectoryEntry]) {
+            for entry in entries {
+                shown += directories.filter { $0.path == entry.path }.map(\.path)
+                guard groupedByFolder else { continue }
+                walk(DirectoryBrowserModel.children(
+                    of: entry.path, entries: [], directories: directories, projects: projects,
+                    showUnregisteredFolders: false
+                ))
+            }
+        }
+        walk(roots)
         #expect(
-            DirectoryBrowserModel.orderedDirectories(directories, projects: projects)
-                .map(\.path) == shownDirectories
+            DirectoryBrowserModel.orderedDirectories(
+                directories, projects: projects, groupedByFolder: groupedByFolder
+            ).map(\.path) == shown
         )
     }
 
