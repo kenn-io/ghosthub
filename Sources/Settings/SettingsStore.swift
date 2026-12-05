@@ -50,6 +50,8 @@ public final class SettingsStore: ObservableObject {
         static let sidebarRowHeight = "ghosthub.settings.sidebar.rowHeight"
         static let sidebarGroupsProjectsByFolder =
             "ghosthub.settings.sidebar.groupProjectsByFolder"
+        static let sidebarT3ThreadVisibility =
+            "ghosthub.settings.sidebar.t3ThreadVisibility"
         static let sshHosts = "ghosthub.settings.hosts.ssh"
         static let exeAccounts = "ghosthub.settings.hosts.exeAccounts"
         static let t3ColorScheme = "ghosthub.settings.t3Appearance.colorScheme"
@@ -378,6 +380,10 @@ public final class SettingsStore: ObservableObject {
         userDefaults.set(
             preferences.groupsProjectsByFolder,
             forKey: DefaultsKey.sidebarGroupsProjectsByFolder
+        )
+        userDefaults.set(
+            preferences.t3ThreadVisibility.rawValue,
+            forKey: DefaultsKey.sidebarT3ThreadVisibility
         )
     }
 
@@ -952,7 +958,11 @@ public final class SettingsStore: ObservableObject {
                 ?? defaults.rowHeight,
             groupsProjectsByFolder: userDefaults.object(
                 forKey: DefaultsKey.sidebarGroupsProjectsByFolder
-            ) as? Bool ?? defaults.groupsProjectsByFolder
+            ) as? Bool ?? defaults.groupsProjectsByFolder,
+            t3ThreadVisibility: userDefaults.string(
+                forKey: DefaultsKey.sidebarT3ThreadVisibility
+            ).flatMap(SidebarT3ThreadVisibility.init(rawValue:))
+                ?? defaults.t3ThreadVisibility
         )
     }
 

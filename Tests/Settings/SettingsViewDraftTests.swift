@@ -62,7 +62,8 @@ struct SettingsViewDraftTests {
             sessionSort: .attention,
             backendLabelStyle: .dot,
             rowHeight: .compact,
-            groupsProjectsByFolder: true
+            groupsProjectsByFolder: true,
+            t3ThreadVisibility: .activeAndWatched
         )
         let result = draft.persist(to: store)
 
@@ -81,7 +82,8 @@ struct SettingsViewDraftTests {
         store.setSidebarPreferences(SidebarPreferences(
             sessionSort: .name,
             backendLabelStyle: .dot,
-            groupsProjectsByFolder: true
+            groupsProjectsByFolder: true,
+            t3ThreadVisibility: .activeAndWatched
         ))
         store.setHideKwtManagedSessions(true)
         store.setShowHiddenWorktreesByDefault(true)
@@ -92,7 +94,8 @@ struct SettingsViewDraftTests {
             sessionSort: .name,
             backendLabelStyle: .dot,
             rowHeight: .compact,
-            groupsProjectsByFolder: true
+            groupsProjectsByFolder: true,
+            t3ThreadVisibility: .activeAndWatched
         ))
         #expect(store.worktreePreferences.hideKwtManagedSessions)
         #expect(store.worktreePreferences.showHiddenWorktreesByDefault)
@@ -101,10 +104,12 @@ struct SettingsViewDraftTests {
         // A choice the user made in Settings itself still wins.
         changed.sidebar.sessionSort = .backend
         changed.sidebar.backendLabelStyle = .text
+        changed.sidebar.t3ThreadVisibility = .activeAndWatched
         changed.hideKwtManagedSessions = false
         _ = changed.persist(to: store)
         #expect(store.sidebarPreferences.sessionSort == .backend)
         #expect(store.sidebarPreferences.backendLabelStyle == .text)
+        #expect(store.sidebarPreferences.t3ThreadVisibility == .activeAndWatched)
         #expect(!store.worktreePreferences.hideKwtManagedSessions)
         #expect(store.worktreePreferences.showHiddenWorktreesByDefault)
     }

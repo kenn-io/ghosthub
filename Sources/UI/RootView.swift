@@ -873,6 +873,9 @@ public struct RootView: View {
             onRemoveWatchedT3Thread: { thread in
                 handlers.removeWatchedT3Thread?(thread)
             },
+            onSettleT3Thread: { thread in
+                settleT3Thread(thread)
+            },
             isT3FinderAvailable: display.isT3FinderAvailable,
             t3FinderCatalogs: display.t3FinderCatalogs,
             watchedT3Threads: display.watchedT3Threads,
@@ -1668,6 +1671,31 @@ public struct RootView: View {
         )
     }
 
+    private func settleT3Thread(_ thread: WorkspaceT3ThreadSelection) {
+        let displayTitle = snapshot.host(id: thread.hostID)?.t3Threads
+            .first(where: {
+                $0.environmentID == thread.environmentID
+                    && $0.threadID == thread.threadID
+            })?.title ?? thread.threadID
+        guard let settle = handlers.settleT3Thread else {
+            presentNonWorktreeWorkspaceAlert(.t3SettleFailure(
+                thread: displayTitle,
+                message: "Settling T3 Code threads is unavailable."
+            ))
+            return
+        }
+        Task {
+            do {
+                try await settle(thread)
+            } catch {
+                presentNonWorktreeWorkspaceAlert(.t3SettleFailure(
+                    thread: displayTitle,
+                    message: error.localizedDescription
+                ))
+            }
+        }
+    }
+
     private func requestThemeApplication(
         _ tmuxSession: WorkspaceTmuxSessionSelection
     ) {
@@ -2007,6 +2035,12 @@ public struct RootView: View {
         case let .savedTmuxSessionDismissFailure(session, message):
             return Alert(
                 title: Text("Could Not Dismiss “\(session)”"),
+                message: Text(message),
+                dismissButton: .default(Text("OK"))
+            )
+        case let .t3SettleFailure(thread, message):
+            return Alert(
+                title: Text("Could Not Settle “\(thread)”"),
                 message: Text(message),
                 dismissButton: .default(Text("OK"))
             )
@@ -2674,6 +2708,8 @@ public struct RootView: View {
                 threadID: thread.threadID
             ))
             activateT3Thread(thread)
+        case let .settleT3Thread(thread):
+            settleT3Thread(thread)
         case let .openZellijSession(zellijSession):
             selectWorkspace(.zellijSession(
                 hostID: zellijSession.hostID,

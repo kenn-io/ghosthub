@@ -457,6 +457,7 @@ enum WorkspaceAlert: Identifiable {
         host: String
     )
     case savedTmuxSessionDismissFailure(session: String, message: String)
+    case t3SettleFailure(thread: String, message: String)
 
     var id: String {
         switch self {
@@ -499,6 +500,8 @@ enum WorkspaceAlert: Identifiable {
             return "saved-tmux-dismiss:confirm:\(saved.entryID)"
         case let .savedTmuxSessionDismissFailure(session, message):
             return "saved-tmux-dismiss:failure:\(session):\(message)"
+        case let .t3SettleFailure(thread, message):
+            return "t3-settle:failure:\(thread):\(message)"
         }
     }
 }

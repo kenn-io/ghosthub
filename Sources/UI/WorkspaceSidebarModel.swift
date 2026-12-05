@@ -443,6 +443,10 @@ public struct WorkspaceSidebarRow: Equatable, Identifiable, Sendable {
     public var savedTmuxSessionInterrupted: [String]
     /// Whether a watched T3 Code thread's host or T3 server is currently offline.
     public var t3ThreadIsOffline: Bool
+    /// Whether a T3 Code thread is already settled on its server.
+    public var t3ThreadIsSettled: Bool
+    /// Whether a T3 Code thread remains listed as active in "Active & watched" mode.
+    public var t3ThreadIsSidebarActive: Bool
 
     public var id: WorkspaceNavigationTarget { target }
 
@@ -555,7 +559,9 @@ public struct WorkspaceSidebarRow: Equatable, Identifiable, Sendable {
         savedTmuxSessionID: String? = nil,
         savedTmuxSessionIsRestoring: Bool = false,
         savedTmuxSessionInterrupted: [String] = [],
-        t3ThreadIsOffline: Bool = false
+        t3ThreadIsOffline: Bool = false,
+        t3ThreadIsSettled: Bool = false,
+        t3ThreadIsSidebarActive: Bool = false
     ) {
         self.target = target
         self.icon = icon
@@ -571,6 +577,8 @@ public struct WorkspaceSidebarRow: Equatable, Identifiable, Sendable {
         self.savedTmuxSessionIsRestoring = savedTmuxSessionIsRestoring
         self.savedTmuxSessionInterrupted = savedTmuxSessionInterrupted
         self.t3ThreadIsOffline = t3ThreadIsOffline
+        self.t3ThreadIsSettled = t3ThreadIsSettled
+        self.t3ThreadIsSidebarActive = t3ThreadIsSidebarActive
     }
 }
 
@@ -1119,7 +1127,9 @@ public enum WorkspaceSidebarModel {
             title: thread.title,
             subtitle: thread.isOffline ? thread.projectName : thread.detail,
             sessionIsRunning: thread.isRunning,
-            t3ThreadIsOffline: thread.isOffline
+            t3ThreadIsOffline: thread.isOffline,
+            t3ThreadIsSettled: thread.isSettled,
+            t3ThreadIsSidebarActive: thread.isSidebarActive
         )
     }
 

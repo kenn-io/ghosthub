@@ -29,11 +29,14 @@ Windows packages ship.
   the cross-host T3 Thread Finder from the **T3** sidebar button, with
   `Cmd-Shift-T`, or from the Command Palette to search active, recent, and
   settled threads by title or message text, open a thread in the current window
-  (`Return`) or a new window (`Cmd-Return`), pin watched threads in the sidebar
-  until removed (`×`, context menu, or `Cmd-Shift-Delete`), and configure
-  embedded T3 appearance (color scheme, chat width, font sizes, diff layout,
-  and word wrap) in **Settings → Appearance → T3 Code**. See
-  [T3 Code](t3-code.md).
+  (`Return`) or a new window (`Cmd-Return`), choose between **Watched only**
+  and **Active & watched** (showing unsettled, snoozed, working, and
+  needs-input threads per host without settled history) in **Settings →
+  Sidebar** or the sidebar options menu, settle threads directly from the
+  sidebar `⋯` / context menu or Command Palette, unwatch or remove rows without
+  settling (`Cmd-Shift-Delete`), and configure embedded T3 appearance (color
+  scheme, chat width, font sizes, diff layout, and word wrap) in **Settings →
+  Appearance → T3 Code**. See [T3 Code](t3-code.md).
 - Command-click a file path or `file:` link in any session to preview it in a
   Ghosthub window. Ghosthub reads the file from the host where the session
   runs, so images and PDFs on remote hosts show without a browser or `scp`.
