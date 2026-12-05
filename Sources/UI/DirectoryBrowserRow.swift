@@ -30,6 +30,7 @@ struct DirectoryBrowserRow: View {
     var routeIdentity: String?
     var unregisterDirectory: DirectoryRemoval?
     var prepareDirectoryRemoval: DirectoryRemovalPreparation?
+    var groupsByFolder = true
 
     @State private var folderExpanded = false
     @State private var listing: DirectoryListing?
@@ -44,8 +45,21 @@ struct DirectoryBrowserRow: View {
     @State private var removing = false
 
     private var loading: Bool {
-        expanded && listing == nil && error == nil
-            && (project == nil || showUnregisteredFolders || reload > 0)
+        expanded && listing == nil && error == nil && (loadsListing || reload > 0)
+    }
+
+    private var presentsProjectRow: Bool {
+        project != nil && entry.presentsProject
+    }
+
+    /// A flat list has no registered children to nest, so a plain folder
+    /// always browses its unregistered child folders.
+    private var showsUnregisteredFolders: Bool {
+        showUnregisteredFolders || (!groupsByFolder && !presentsProjectRow)
+    }
+
+    private var loadsListing: Bool {
+        showsUnregisteredFolders || (groupsByFolder && project == nil)
     }
 
     private var directory: DirectoryWorkspaceSummary? {
@@ -149,13 +163,15 @@ struct DirectoryBrowserRow: View {
                                 }
                                 Divider()
                             }
-                            Button(showUnregisteredFolders ? "Hide Unregistered Folders" :
-                                "Show Unregistered Folders") {
-                                    showUnregisteredFolders.toggle()
-                                    if showUnregisteredFolders {
-                                        expanded = true
+                            if groupsByFolder || presentsProjectRow {
+                                Button(showUnregisteredFolders ? "Hide Unregistered Folders" :
+                                    "Show Unregistered Folders") {
+                                        showUnregisteredFolders.toggle()
+                                        if showUnregisteredFolders {
+                                            expanded = true
+                                        }
                                     }
-                                }
+                            }
                             Button("Refresh Folders") {
                                 listing = nil
                                 expanded = true
@@ -210,12 +226,20 @@ struct DirectoryBrowserRow: View {
                 }
                 if expanded {
                     VStack(alignment: .leading, spacing: 1) {
-                        let children = DirectoryBrowserModel.children(
-                            of: listing?.path ?? entry.path,
-                            entries: listing?.entries ?? [],
-                            directories: directories, projects: childProjects,
-                            showUnregisteredFolders: showUnregisteredFolders
-                        )
+                        let children = groupsByFolder
+                            ? DirectoryBrowserModel.children(
+                                of: listing?.path ?? entry.path,
+                                entries: listing?.entries ?? [],
+                                directories: directories, projects: childProjects,
+                                showUnregisteredFolders: showUnregisteredFolders
+                            )
+                            : showsUnregisteredFolders
+                            ? DirectoryBrowserModel.unregisteredChildren(
+                                of: listing?.path ?? entry.path,
+                                entries: listing?.entries ?? [],
+                                directories: directories, projects: projects
+                            )
+                            : []
                         ForEach(children) { child in
                             childRow(child)
                         }
@@ -227,7 +251,7 @@ struct DirectoryBrowserRow: View {
                             }
                             .accessibilityElement(children: .ignore)
                             .accessibilityLabel("Loading projects…")
-                        } else if !showUnregisteredFolders {
+                        } else if !showsUnregisteredFolders {
                             if children.isEmpty, project == nil {
                                 Text("No registered child folders").font(.caption)
                                     .foregroundStyle(.secondary)
@@ -282,8 +306,10 @@ struct DirectoryBrowserRow: View {
                 "Remove “\(request.directory.name)” (\(request.directory.path)) on \(request.confirmedHost.name) from registered directories? Files, nested project and directory registrations, and running sessions are preserved."
             )
         }
-        .task(id: "\(expanded)-\(showUnregisteredFolders)-\(reload)-\(routeGeneration)") {
-            guard project == nil || showUnregisteredFolders || reload > 0,
+        .task(
+            id: "\(expanded)-\(showsUnregisteredFolders)-\(reload)-\(routeGeneration)"
+        ) {
+            guard loadsListing || reload > 0,
                   DirectoryBrowserModel.shouldLoad(
                       expanded: expanded, hasListing: listing != nil
                   ) else { return }
@@ -316,7 +342,8 @@ struct DirectoryBrowserRow: View {
             projectExpansion: projectExpansion,
             routeIdentity: listing?.routeIdentity ?? routeIdentity,
             unregisterDirectory: unregisterDirectory,
-            prepareDirectoryRemoval: prepareDirectoryRemoval
+            prepareDirectoryRemoval: prepareDirectoryRemoval,
+            groupsByFolder: groupsByFolder
         ))
     }
 
@@ -395,16 +422,84 @@ enum DirectoryBrowserModel {
 
     static func roots(
         _ directories: [DirectoryWorkspaceSummary],
+        projects: [WorkspaceSidebarProject],
+        groupedByFolder: Bool = true
+    ) -> [DirectoryEntry] {
+        let entries = registrations(directories, projects: projects)
+        guard groupedByFolder else {
+            return flattened(entries, directories: directories, projects: projects)
+        }
+        return entries.filter { entry in
+            !entries.contains { DirectoryPaths.contains($0.path, entry.path) }
+        }
+    }
+
+    /// One entry per registered path. A project wins over a directory at the
+    /// same path so the row keeps the project's name.
+    private static func registrations(
+        _ directories: [DirectoryWorkspaceSummary],
         projects: [WorkspaceSidebarProject]
     ) -> [DirectoryEntry] {
         let entries = projects.map {
             DirectoryEntry(name: $0.project.name, path: $0.project.rootPath)
         } + directories.map { DirectoryEntry(name: $0.name, path: $0.path) }
         var seen = Set<Data>()
-        return entries.filter { entry in
-            seen.insert(DirectoryPaths.key(entry.path)).inserted
-                && !entries.contains { DirectoryPaths.contains($0.path, entry.path) }
+        return entries.filter { seen.insert(DirectoryPaths.key($0.path)).inserted }
+    }
+
+    /// The grouped tree's registrations in preorder, so a flat list keeps
+    /// related folders together and matches `orderedDirectories`.
+    private static func flattened(
+        _ entries: [DirectoryEntry],
+        directories: [DirectoryWorkspaceSummary],
+        projects: [WorkspaceSidebarProject]
+    ) -> [DirectoryEntry] {
+        let registered = Dictionary(
+            entries.map { (DirectoryPaths.key($0.path), $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        var ordered: [DirectoryEntry] = []
+        var visited = Set<Data>()
+        func visit(_ entry: DirectoryEntry) {
+            let key = DirectoryPaths.key(entry.path)
+            guard visited.insert(key).inserted else { return }
+            if let registration = registered[key] {
+                ordered.append(registration)
+            }
+            guard containsRegistrations(
+                beneath: entry.path, directories: directories, projects: projects
+            ) else { return }
+            for child in children(
+                of: entry.path, entries: [], directories: directories,
+                projects: projects, showUnregisteredFolders: false
+            ) {
+                visit(child)
+            }
         }
+        for root in roots(directories, projects: projects) {
+            visit(root)
+        }
+        return ordered
+    }
+
+    /// A flat list already shows every registration at the top level, so
+    /// browsing a folder lists only the folders that are not registered.
+    static func unregisteredChildren(
+        of parent: String,
+        entries: [DirectoryEntry],
+        directories: [DirectoryWorkspaceSummary],
+        projects: [WorkspaceSidebarProject]
+    ) -> [DirectoryEntry] {
+        let registered = Set(
+            directories.map { DirectoryPaths.key($0.path) }
+                + projects.map { DirectoryPaths.key($0.project.rootPath) }
+        )
+        return children(
+            of: parent,
+            entries: entries.filter { !registered.contains(DirectoryPaths.key($0.path)) },
+            directories: [],
+            projects: []
+        )
     }
 
     /// Flatten registered directories in the sidebar hierarchy's preorder

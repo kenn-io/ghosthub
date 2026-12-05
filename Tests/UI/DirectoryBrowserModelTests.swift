@@ -302,4 +302,73 @@ struct DirectoryBrowserModelTests {
         #expect(!DirectoryPaths.contains("/hub", "/hub"))
         #expect(!DirectoryPaths.contains("/hub", "/hub-other"))
     }
+
+    @Test("a flat list shows every registration once, in the grouped tree's order")
+    func flatRoots() {
+        let hostID = UUID()
+        func directory(_ path: String) -> DirectoryWorkspaceSummary {
+            DirectoryWorkspaceSummary(
+                id: UUID(), hostID: hostID, name: path, path: path,
+                tmuxSessionName: path, sessionLive: false
+            )
+        }
+        let directories = [
+            directory("/hub"),
+            directory("/hub/notes"),
+            directory("/hub-other"),
+            directory("/repo"),
+            directory("/repo/docs"),
+            directory("/hub/deep/archive"),
+        ]
+        let projects = [
+            project(path: "/repo"),
+            project(path: "/repo/nested-project"),
+            project(path: "/hub/widget"),
+        ]
+        let roots = DirectoryBrowserModel.roots(
+            directories, projects: projects, groupedByFolder: false
+        )
+        #expect(roots.map(\.path) == [
+            "/repo", "/repo/docs", "/repo/nested-project",
+            "/hub", "/hub/deep/archive", "/hub/notes", "/hub/widget",
+            "/hub-other",
+        ])
+        // The project's name wins where a directory shares its path.
+        #expect(roots.first?.name == "widget")
+        // Keyboard navigation walks directories in the order the list shows.
+        let shownDirectories = roots.map(\.path).filter { path in
+            directories.contains { $0.path == path }
+        }
+        #expect(
+            DirectoryBrowserModel.orderedDirectories(directories, projects: projects)
+                .map(\.path) == shownDirectories
+        )
+    }
+
+    @Test("browsing a flat list's folder skips folders already listed at the top")
+    func flatBrowsing() {
+        let registered = project(path: "/hub/widget")
+        let directory = DirectoryWorkspaceSummary(
+            id: UUID(), hostID: registered.project.hostID, name: "notes",
+            path: "/hub/notes", tmuxSessionName: "notes", sessionLive: false
+        )
+        let entries = [
+            DirectoryEntry(name: "widget", path: "/hub/widget"),
+            DirectoryEntry(name: "notes", path: "/hub/notes"),
+            DirectoryEntry(name: "scratch", path: "/hub/scratch"),
+            DirectoryEntry(
+                name: "widget-topic", path: "/hub/widget-topic",
+                projectPath: "/hub/widget"
+            ),
+        ]
+        let children = DirectoryBrowserModel.unregisteredChildren(
+            of: "/hub", entries: entries, directories: [directory], projects: [registered]
+        )
+        #expect(children.map(\.path) == ["/hub/scratch", "/hub/widget-topic"])
+        #expect(children.allSatisfy { !$0.presentsProject })
+        // Registrations deeper down are listed at the top, not synthesized here.
+        #expect(DirectoryBrowserModel.unregisteredChildren(
+            of: "/", entries: [], directories: [directory], projects: [registered]
+        ).isEmpty)
+    }
 }

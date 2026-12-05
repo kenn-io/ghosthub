@@ -55,6 +55,10 @@ struct SidebarOptionsMenu: View {
                 get: { showsHiddenWorktrees },
                 set: { onChange(.showHiddenWorktrees($0)) }
             ))
+            Toggle(
+                "Group Projects by Folder",
+                isOn: preference(\.groupsProjectsByFolder)
+            )
             Divider()
             Button("Sidebar Settings…") { onChange(.openSettings) }
         } label: {

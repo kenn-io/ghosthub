@@ -55,14 +55,19 @@ public struct SidebarPreferences: Equatable, Sendable {
     public var sessionSort: SidebarSessionSort
     public var backendLabelStyle: SidebarBackendLabelStyle
     public var rowHeight: SidebarRowHeight
+    /// Nest registered projects and directories under a registered folder
+    /// that contains them. Off lists every registration at the top level.
+    public var groupsProjectsByFolder: Bool
 
     public init(
         sessionSort: SidebarSessionSort = .manual,
         backendLabelStyle: SidebarBackendLabelStyle = .chip,
-        rowHeight: SidebarRowHeight = .regular
+        rowHeight: SidebarRowHeight = .regular,
+        groupsProjectsByFolder: Bool = false
     ) {
         self.sessionSort = sessionSort
         self.backendLabelStyle = backendLabelStyle
         self.rowHeight = rowHeight
+        self.groupsProjectsByFolder = groupsProjectsByFolder
     }
 }

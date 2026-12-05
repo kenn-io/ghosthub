@@ -167,6 +167,11 @@ public struct SettingsViewDraft: Equatable {
                 sidebar.rowHeight,
                 loaded: loadedSidebar.rowHeight,
                 current: currentSidebar.rowHeight
+            ),
+            groupsProjectsByFolder: Self.edited(
+                sidebar.groupsProjectsByFolder,
+                loaded: loadedSidebar.groupsProjectsByFolder,
+                current: currentSidebar.groupsProjectsByFolder
             )
         ))
         store.setHideRootCheckout(Self.edited(

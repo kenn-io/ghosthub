@@ -48,6 +48,8 @@ public final class SettingsStore: ObservableObject {
         static let sidebarBackendLabelStyle =
             "ghosthub.settings.sidebar.backendLabelStyle"
         static let sidebarRowHeight = "ghosthub.settings.sidebar.rowHeight"
+        static let sidebarGroupsProjectsByFolder =
+            "ghosthub.settings.sidebar.groupProjectsByFolder"
         static let sshHosts = "ghosthub.settings.hosts.ssh"
         static let exeAccounts = "ghosthub.settings.hosts.exeAccounts"
         static let t3ColorScheme = "ghosthub.settings.t3Appearance.colorScheme"
@@ -372,6 +374,10 @@ public final class SettingsStore: ObservableObject {
         userDefaults.set(
             preferences.rowHeight.rawValue,
             forKey: DefaultsKey.sidebarRowHeight
+        )
+        userDefaults.set(
+            preferences.groupsProjectsByFolder,
+            forKey: DefaultsKey.sidebarGroupsProjectsByFolder
         )
     }
 
@@ -943,7 +949,10 @@ public final class SettingsStore: ObservableObject {
             rowHeight: userDefaults.string(
                 forKey: DefaultsKey.sidebarRowHeight
             ).flatMap(SidebarRowHeight.init(rawValue:))
-                ?? defaults.rowHeight
+                ?? defaults.rowHeight,
+            groupsProjectsByFolder: userDefaults.object(
+                forKey: DefaultsKey.sidebarGroupsProjectsByFolder
+            ) as? Bool ?? defaults.groupsProjectsByFolder
         )
     }
 
