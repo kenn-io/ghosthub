@@ -71,8 +71,8 @@ impl WindowState {
 }
 
 impl WindowState {
-    /// Record the session now saved. Returns whether it differs from the
-    /// one saved before, so an unchanged session is not written again.
+    /// Record the session now saved. Returns whether the saved session
+    /// changed, so an unchanged or reopened session is not written again.
     pub(crate) fn set_last_session(
         &self,
         session: Option<crate::last_session::SavedSession>,
@@ -81,7 +81,10 @@ impl WindowState {
             .last_session
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if matches!(&*last, LastSession::Saved(saved) if *saved == session) {
+        if let LastSession::Saved(saved) = &*last
+            && (*saved == session
+                || matches!((saved, &session), (Some(saved), Some(session)) if session.reopened_from(saved)))
+        {
             return false;
         }
         *last = LastSession::Saved(session);

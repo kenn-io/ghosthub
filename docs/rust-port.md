@@ -1421,7 +1421,11 @@ authority.
   still lists that path (and, for a worktree, the same generation) with
   that session. It always reopens through the ordinary tmux attach, which
   takes the session's identity from inventory and fails if the session is
-  gone, never through kwt's open path, which can create one. Hosts count
+  gone, never through kwt's open path, which can create one. That plain
+  session does not replace the saved worktree or directory row, so later
+  launches keep checking it. The row does not record the host's tmux socket
+  directory; after that setting changes, a same-named session on the new
+  server can reopen, which is still only an attach. Hosts count
   finished tmux inventory reads, failed or not, and reopening gives up
   after three reads without the session, after ten minutes, on any
   navigation, or if the host is gone or its endpoint changed. SSH hosts

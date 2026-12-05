@@ -85,6 +85,19 @@ impl SavedSession {
         })
     }
 
+    /// Whether this plain session is the one a reopen of `saved` opened.
+    /// Reopening attaches a worktree or directory session as a plain
+    /// session, so the saved worktree or directory must not be replaced by
+    /// it, or the next launch would match the session by name alone.
+    pub(crate) fn reopened_from(&self, saved: &Self) -> bool {
+        self.target == Target::Plain
+            && saved.target != Target::Plain
+            && self.host_id == saved.host_id
+            && self.endpoint == saved.endpoint
+            && self.session == saved.session
+            && self.socket == saved.socket
+    }
+
     fn from_record(record: SceneSelectionRecord) -> Option<Self> {
         if record.backend != PersistedBackend::Tmux {
             return None;
@@ -524,6 +537,33 @@ mod tests {
             pending.step(&[host], now),
             RestoreStep::Open(SessionSelection::new("ssh:studio", "studio", "app-feature"))
         );
+    }
+
+    #[test]
+    fn a_reopened_worktree_session_stays_saved_as_its_worktree() {
+        let host = ssh_host(&["app-feature", "other"]);
+        let worktree = SessionSelection::kwt_workspace(
+            "ssh:studio",
+            "studio",
+            "app-feature",
+            host::KwtTmuxAttachMode::Direct,
+            None,
+            "/src/app-feature",
+            Some("gen-2".to_owned()),
+        );
+        let saved =
+            |selection: &SessionSelection| SavedSession::of(selection, std::slice::from_ref(&host));
+        let state = crate::window_state::WindowState::disabled();
+        assert!(state.set_last_session(saved(&worktree)));
+
+        // The reopen shows the same session as a plain tmux session.
+        let reopened = SessionSelection::new("ssh:studio", "studio", "app-feature");
+        assert!(!state.set_last_session(saved(&reopened)));
+
+        // Opening another session replaces it.
+        let other = SessionSelection::new("ssh:studio", "studio", "other");
+        assert!(state.set_last_session(saved(&other)));
+        assert!(state.set_last_session(saved(&reopened)));
     }
 
     #[test]
