@@ -65,6 +65,24 @@ struct T3CodeScreenshotTests {
     }
 
     @MainActor
+    @Test("exports standalone Settings → T3 Code screenshot")
+    func exportT3SettingsScreenshot() throws {
+        guard let outputPath = ProcessInfo.processInfo.environment[
+            "GHOSTHUB_T3_SETTINGS_SCREENSHOT_PATH"
+        ], !outputPath.isEmpty else { return }
+
+        let parentDir = URL(fileURLWithPath: outputPath).deletingLastPathComponent()
+        try FileManager.default.createDirectory(
+            at: parentDir,
+            withIntermediateDirectories: true
+        )
+
+        let fixture = try SyntheticWorkspaceFixture(liveThreadID: "t3-settings-preview")
+        defer { fixture.cleanup() }
+        try captureAppearanceSheet(fixture: fixture, to: outputPath)
+    }
+
+    @MainActor
     @Test("exports side-by-side narrow tmux and T3 Code hero screenshots")
     func exportHeroScreenshots() async throws {
         let env = ProcessInfo.processInfo.environment
@@ -684,7 +702,7 @@ struct T3CodeScreenshotTests {
         appearance.diffColorScheme = .redGreen
         appearance.wordWrap = true
         fixture.settingsStore.setT3AppearancePreferences(appearance)
-        fixture.settingsStore.selectedDomain = .appearance
+        fixture.settingsStore.selectedDomain = .t3Code
 
         let controller = NSHostingController(
             rootView: Color.clear
@@ -708,22 +726,7 @@ struct T3CodeScreenshotTests {
         }
         let sheet = try #require(window.attachedSheet)
         sheet.appearance = NSAppearance(named: .darkAqua)
-        settle(window: sheet, duration: 0.25)
-
-        if let rootView = sheet.contentView {
-            let scrollViews = collectScrollViews(in: rootView)
-            if let detailScroll = scrollViews.max(by: { $0.frame.width < $1.frame.width }),
-               let documentView = detailScroll.documentView {
-                let maxY = max(
-                    0,
-                    documentView.bounds.height - detailScroll.contentView.bounds.height
-                )
-                let targetY = max(0, maxY - 170)
-                detailScroll.contentView.scroll(to: NSPoint(x: 0, y: targetY))
-                detailScroll.reflectScrolledClipView(detailScroll.contentView)
-            }
-        }
-        settle(window: sheet, duration: 0.2)
+        settle(window: sheet, duration: 0.3)
 
         let image = try captureSingleWindow(sheet)
         try writePNG(image, to: path)
