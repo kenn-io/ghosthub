@@ -199,6 +199,171 @@ exec "$(dirname "$0")/successful-go" "$@"
     assert Path(f"{output}.revision").exists() == succeeds
 
 
+@pytest.mark.parametrize("clone_failures", [2, 3])
+def test_source_clone_retries_are_bounded_and_disable_terminal_prompts(
+    tmp_path: Path, clone_failures: int
+) -> None:
+    repository, revision, _, fake_bin = bootstrap_fixture(tmp_path)
+    real_git = shutil.which("git")
+    assert real_git is not None
+
+    calls = tmp_path / "git-calls"
+    prompt_values = tmp_path / "git-terminal-prompts"
+    fake_git = fake_bin / "git"
+    fake_git.write_text(
+        f"""#!/bin/sh
+set -eu
+if [ "$#" -ge 1 ] && [ "$1" = "clone" ]; then
+  printf '%s\\n' "${{GIT_TERMINAL_PROMPT:-unset}}" >> "$GIT_PROMPT_VALUES"
+  printf 'clone\\n' >> "$GIT_CALLS"
+  attempts=$(grep -c '^clone$' "$GIT_CALLS")
+  if [ "$attempts" -le "$CLONE_FAILURES" ]; then
+    # Simulate a partial staging directory before failing to ensure cleanup
+    # runs before the next attempt.
+    eval "dest=\\$$#"
+    : > "$dest/partial"
+    echo "fatal: could not read Username for 'https://github.com': terminal prompts disabled" >&2
+    exit 128
+  fi
+fi
+exec "{real_git}" "$@"
+"""
+    )
+    fake_git.chmod(0o755)
+
+    source = tmp_path / "source"
+    output = tmp_path / "output" / "kwt"
+    result = subprocess.run(
+        [
+            "bash",
+            "tools/build_pinned_kwt.sh",
+            str(repository),
+            revision,
+            str(source),
+            str(output),
+        ],
+        cwd=Path(__file__).parents[2],
+        env={
+            **os.environ,
+            "PATH": f"{fake_bin}:{os.environ['PATH']}",
+            "GIT_CALLS": str(calls),
+            "GIT_PROMPT_VALUES": str(prompt_values),
+            "CLONE_FAILURES": str(clone_failures),
+        },
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+    expected_attempts = min(clone_failures + 1, 3)
+    assert calls.read_text().splitlines() == ["clone"] * expected_attempts
+    assert prompt_values.read_text().splitlines() == ["0"] * expected_attempts
+    assert list(tmp_path.glob("source.tmp.*")) == []
+    if clone_failures < 3:
+        assert result.returncode == 0, result.stderr
+        assert (
+            subprocess.run(
+                ["git", "-C", source, "rev-parse", "HEAD"],
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout.strip()
+            == revision
+        )
+        assert Path(f"{output}.revision").exists()
+    else:
+        assert result.returncode == 128
+        assert not source.exists()
+        assert not output.exists()
+        assert not Path(f"{output}.revision").exists()
+
+
+@pytest.mark.parametrize("fetch_failures", [2, 3])
+def test_existing_checkout_fetch_retries_are_bounded(
+    tmp_path: Path, fetch_failures: int
+) -> None:
+    repository, revision, second_revision, fake_bin = bootstrap_fixture(tmp_path)
+    real_git = shutil.which("git")
+    assert real_git is not None
+
+    source = tmp_path / "source"
+    output = tmp_path / "output" / "kwt"
+    initial = subprocess.run(
+        [
+            "bash",
+            "tools/build_pinned_kwt.sh",
+            str(repository),
+            revision,
+            str(source),
+            str(output),
+        ],
+        cwd=Path(__file__).parents[2],
+        env={**os.environ, "PATH": f"{fake_bin}:{os.environ['PATH']}"},
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert initial.returncode == 0, initial.stderr
+
+    calls = tmp_path / "git-fetch-calls"
+    fake_git = fake_bin / "git"
+    fake_git.write_text(
+        f"""#!/bin/sh
+set -eu
+if [ "$#" -ge 3 ] && [ "$1" = "-C" ] && [ "$3" = "fetch" ]; then
+  if [ "${{GIT_TERMINAL_PROMPT:-}}" != "0" ]; then
+    echo "expected GIT_TERMINAL_PROMPT=0" >&2
+    exit 99
+  fi
+  printf 'fetch\\n' >> "$GIT_FETCH_CALLS"
+  attempts=$(grep -c '^fetch$' "$GIT_FETCH_CALLS")
+  if [ "$attempts" -le "$FETCH_FAILURES" ]; then
+    echo "fatal: expected flush after ref listing" >&2
+    exit 128
+  fi
+fi
+exec "{real_git}" "$@"
+"""
+    )
+    fake_git.chmod(0o755)
+
+    result = subprocess.run(
+        [
+            "bash",
+            "tools/build_pinned_kwt.sh",
+            str(repository),
+            second_revision,
+            str(source),
+            str(output),
+        ],
+        cwd=Path(__file__).parents[2],
+        env={
+            **os.environ,
+            "PATH": f"{fake_bin}:{os.environ['PATH']}",
+            "GIT_FETCH_CALLS": str(calls),
+            "FETCH_FAILURES": str(fetch_failures),
+        },
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+    expected_attempts = min(fetch_failures + 1, 3)
+    assert calls.read_text().splitlines() == ["fetch"] * expected_attempts
+    actual_head = subprocess.run(
+        ["git", "-C", source, "rev-parse", "HEAD"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    if fetch_failures < 3:
+        assert result.returncode == 0, result.stderr
+        assert actual_head == second_revision
+    else:
+        assert result.returncode == 128
+        assert actual_head == revision
+
+
 def test_failed_initial_clone_does_not_block_retry(tmp_path: Path) -> None:
     repository, revision, _, fake_bin = bootstrap_fixture(tmp_path)
 

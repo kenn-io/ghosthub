@@ -6,6 +6,9 @@ project_root="$(dirname "$script_dir")"
 # KWT includes Go's TLS verifier, so its compiler is a release input too.
 go_version="$(tr -d '[:space:]' < "$project_root/KWT_GO_VERSION")"
 export GOTOOLCHAIN="go${go_version}"
+# Fail fast instead of trying to open /dev/tty when a non-interactive clone
+# hits a transient HTTP auth challenge.
+export GIT_TERMINAL_PROMPT=0
 
 locked=false
 if [[ $# -eq 5 && "$5" == "--locked" ]]; then
@@ -157,10 +160,28 @@ if [[ ! -d "$source_dir/.git" ]]; then
   }
   trap cleanup_staging EXIT
 
-  staging_dir="$(mktemp -d "${source_dir}.tmp.XXXXXX")"
-  git clone --filter=blob:none --no-checkout "$repository" "$staging_dir"
-  git -C "$staging_dir" fetch --no-tags origin "$revision"
-  git -C "$staging_dir" checkout --detach "$revision"
+  # Retry the partial-clone sequence because clone, fetch, and checkout
+  # (on-demand blob fetches) all talk to the remote and can hit transient
+  # GitHub HTTPS failures on CI runners.
+  for attempt in 1 2 3; do
+    staging_dir="$(mktemp -d "${source_dir}.tmp.XXXXXX")"
+    status=0
+    if git clone --filter=blob:none --no-checkout "$repository" "$staging_dir" \
+      && git -C "$staging_dir" fetch --no-tags origin "$revision" \
+      && git -C "$staging_dir" checkout --detach "$revision"; then
+      break
+    else
+      status=$?
+    fi
+    cleanup_staging
+    staging_dir=""
+    if [[ "$attempt" -eq 3 ]]; then
+      exit "$status"
+    fi
+    printf 'kwt source clone failed; retrying after %s seconds.\n' "$attempt" >&2
+    sleep "$attempt"
+  done
+
   mv "$staging_dir" "$source_dir"
   staging_dir=""
   trap - EXIT
@@ -177,8 +198,20 @@ else
       || true
   )"
   if [[ -z "$requested_revision" || "$current_revision" != "$requested_revision" ]]; then
-    git -C "$source_dir" fetch --no-tags origin "$revision"
-    git -C "$source_dir" checkout --detach "$revision"
+    for attempt in 1 2 3; do
+      status=0
+      if git -C "$source_dir" fetch --no-tags origin "$revision" \
+        && git -C "$source_dir" checkout --force --detach "$revision"; then
+        break
+      else
+        status=$?
+      fi
+      if [[ "$attempt" -eq 3 ]]; then
+        exit "$status"
+      fi
+      printf 'kwt source fetch failed; retrying after %s seconds.\n' "$attempt" >&2
+      sleep "$attempt"
+    done
   fi
 fi
 

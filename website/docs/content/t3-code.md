@@ -165,7 +165,7 @@ Open **Settings → T3 Code** to configure:
 Changes apply live to open T3 thread panes across all Ghosthub windows without
 reloading the T3 app, and persist across SSH tunnel reconnects.
 
-![Ghosthub Appearance settings showing T3 Code color scheme, chat width, font sizes, and diff options](/docs/assets/guide-t3-appearance.png)
+![Ghosthub T3 Code settings showing sidebar thread visibility, color scheme, chat width, font sizes, and diff options](/docs/assets/guide-t3-appearance.png)
 
 ## Keyboard shortcuts
 

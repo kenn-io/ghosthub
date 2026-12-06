@@ -14,9 +14,6 @@ Windows packages ship.
 
 ### Changed
 
-- T3 Code settings have their own **Settings → T3 Code** pane. It holds the
-  sidebar thread list choice that was under **Sidebar** and the embedded
-  appearance options that were under **Appearance**.
 - Agent hook setup now leaves hooks managed by other tools (such as Skillshare
   or dotfiles) untouched, shows who manages them in **Settings → Agents** and
   **Settings → Hosts**, and offers **Replace Hooks** per host to take them over
@@ -24,12 +21,13 @@ Windows packages ship.
   Ghosthub release show **Previous Ghosthub version** and need one click of
   **Replace Hooks** to record ownership going forward.
 
-## [0.15.0] - 2026-12-05
+## [0.15.0] - 2026-12-06
 
 First-class Rex sessions with window tabs and live agent badges, local and
 remote T3 Code threads in native macOS windows, Command-click file previews
 across local and remote hosts, flat top-level Projects in the sidebar,
-untrusted `.kwt.toml` indicators, and wake and tmux 3.4/3.5 reliability fixes.
+untrusted `.kwt.toml` indicators, smoother sidebar scrolling, and wake and
+tmux 3.4/3.5 reliability fixes.
 
 ### Added
 
@@ -52,14 +50,16 @@ untrusted `.kwt.toml` indicators, and wake and tmux 3.4/3.5 reliability fixes.
   [T3 Code](t3-code.md).
 - **T3 Code sidebar and thread actions (macOS):** Switch between **Watched
   only** and **Active & watched** (listing unsettled, snoozed, working, and
-  needs-input threads per host without settled history) in **Settings →
-  Sidebar** or the sidebar options menu. Create new threads on hosts running T3
-  Code from the host **+** menu, T3 Thread Finder, or Command Palette; settle
-  threads directly from the sidebar `⋯` / context menu or Command Palette; and
-  unwatch or remove rows without settling (`Cmd-Shift-Delete`).
-- **Embedded T3 Code appearance (macOS):** Configure color scheme, chat width,
-  font sizes, diff layout, diff colors, and word wrap across local and
-  SSH-forwarded T3 views in **Settings → Appearance → T3 Code**.
+  needs-input threads per host without settled history) in **Settings → T3
+  Code** or **T3 Code Threads** in the sidebar options menu. Create new threads
+  on hosts running T3 Code from the host **+** menu, T3 Thread Finder, or
+  Command Palette; settle threads directly from the sidebar `⋯` / context menu
+  or Command Palette; and unwatch or remove rows without settling
+  (`Cmd-Shift-Delete`).
+- **T3 Code settings and appearance (macOS):** Configure thread visibility,
+  color scheme, chat width, font sizes, diff layout, diff colors, and word wrap
+  across local and SSH-forwarded T3 views in the dedicated **Settings → T3
+  Code** pane.
 - Command-click a file path or `file:` link in any session to preview it in a
   Ghosthub window. Ghosthub reads the file from the host where the session
   runs, so images and PDFs on remote hosts show without a browser or `scp`.
@@ -82,9 +82,10 @@ untrusted `.kwt.toml` indicators, and wake and tmux 3.4/3.5 reliability fixes.
 
 ### Fixed
 
-- Scrolling a sidebar with many sessions no longer stutters. Scrolling and
-  moving the pointer over rows now rebuild only the rows they touch instead
-  of the whole sidebar.
+- Scrolling a sidebar with many sessions no longer stutters: scrolling and
+  moving the pointer over rows now rebuild only the rows they touch instead of
+  the whole sidebar, and rows attach drag-to-reorder drop targets only while
+  you drag a session or worktree.
 - **Restore and Continue**, and **Continue interrupted agents after a
   restart**, no longer restart a Claude Code turn you stopped with Esc.
 - Command-click now opens links when the program in the terminal doesn't track
