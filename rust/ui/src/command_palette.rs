@@ -22,6 +22,8 @@ enum Action {
     Settings(SettingsPane),
     CheckForUpdates,
     ToggleSidebar,
+    NewWindow,
+    Quit,
     SplitPane(workspace::PaneSplitDirection),
     Rex(u64, rex_window::PaneAction),
 }
@@ -166,6 +168,16 @@ fn entries(
         title: format!("{} Sidebar", if sidebar_visible { "Hide" } else { "Show" }),
         subtitle: "View".into(),
         action: Action::ToggleSidebar,
+    });
+    rows.push(Entry {
+        title: "New Window".into(),
+        subtitle: "Window".into(),
+        action: Action::NewWindow,
+    });
+    rows.push(Entry {
+        title: "Quit Ghosthub".into(),
+        subtitle: "Window".into(),
+        action: Action::Quit,
     });
     rows
 }
@@ -480,6 +492,8 @@ impl RootView {
                 cx.notify();
             }
             Action::ToggleSidebar => self.toggle_sidebar(window, cx),
+            Action::NewWindow => self.open_new_window(window, cx),
+            Action::Quit => self.quit(cx),
             Action::SplitPane(direction) => self.trigger_pane_split(*direction, window, cx),
             Action::Rex(presentation, action) => {
                 self.run_rex_action(*presentation, *action, window, cx);

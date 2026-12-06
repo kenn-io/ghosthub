@@ -777,6 +777,10 @@ from source; not yet packaged as public releases).
 - The window reopens at the size you left it, and in the same place where
   your desktop lets an app position its window. If that spot is no longer on
   any display, it opens centered at the default size.
+- Open more windows with **New Window** (`Ctrl+Shift+N`), each with its own
+  sidebar and session. **Quit Ghosthub** (`Ctrl+Shift+Q`) closes them all,
+  and the next launch reopens each one where it was. A window you close while
+  others stay open is not reopened.
 - The window reopens the tmux session it showed when you quit, including a
   worktree or directory session, as soon as its host lists a running tmux
   session with that name. It never starts a session that has ended. If you

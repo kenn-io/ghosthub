@@ -1400,8 +1400,8 @@ authority.
   processes can open it at once. An older pre-release version is reset. A
   newer version is refused and left untouched.
 - **Window frame (the store's first use):** the database is
-  `ghosthub.db` under the state root and opens when the window does. Each move
-  or resize of the normal window saves its frame as a coalesced write. Nothing
+  `ghosthub.db` under the state root and opens when the first window does.
+  Each move or resize of a normal window saves its frame as a coalesced write. Nothing
   is saved while the window is maximized or full screen, so the saved frame is
   the one it returns to. On
   launch the window opens at the saved frame unless it is smaller than
@@ -1411,7 +1411,18 @@ authority.
   saved window state. The desktop decides whether an app may place its
   window: Wayland never allows it, and some X11 window managers (Openbox, for
   one) place new windows themselves. Only the size is restored there.
-- **Last session:** the window saves the tmux session it shows as an
+- **Windows:** each window is its own scene over the shared runtime, with its
+  own sidebar selection, session, and font zoom. **New Window**
+  (`Ctrl+Shift+N`) opens one beside the current window; two windows on the
+  same tmux session are two clients that mirror each other, as on macOS.
+  Each window saves its frame and session under its own key (`main`, then
+  `window-2`, `window-3`, …), and launch reopens every saved window in that
+  order. Closing a window while others stay open forgets its rows; closing
+  the last one keeps them, because closing it quits. **Quit Ghosthub**
+  (`Ctrl+Shift+Q`) closes every scene without forgetting any, so all open
+  windows return. A new window reuses the lowest free key and clears any
+  rows left under it.
+- **Last session:** each window saves the tmux session it shows as an
   attach-only `scene_selection` row (host, endpoint, and session name), and
   clears it on detach. Only sessions on the default tmux server are saved;
   Herdr, Zellij, Rex, protected worktrees, and named tmux servers clear the

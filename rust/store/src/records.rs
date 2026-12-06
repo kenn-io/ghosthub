@@ -100,6 +100,9 @@ pub enum CoalesceKey {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CoalescedWrite {
     WindowGeometry(WindowGeometryRecord),
+    ClearWindowGeometry {
+        window_key: String,
+    },
     SceneSelection(SceneSelectionRecord),
     ClearSceneSelection {
         scene_key: String,
@@ -118,6 +121,9 @@ impl CoalescedWrite {
         match self {
             Self::WindowGeometry(record) => CoalesceKey::WindowGeometry {
                 window_key: record.window_key.clone(),
+            },
+            Self::ClearWindowGeometry { window_key } => CoalesceKey::WindowGeometry {
+                window_key: window_key.clone(),
             },
             Self::SceneSelection(record) => CoalesceKey::SceneSelection {
                 scene_key: record.scene_key.clone(),

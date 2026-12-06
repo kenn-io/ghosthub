@@ -89,6 +89,18 @@ pencil icon to rename it; dragging from that area still moves the window.
 
 ![Ghosthub's editor for a workspace window or tab title](/docs/assets/guide-window-title.png)
 
+### Windows and Linux
+
+In the Rust app, press **Ctrl+Shift+N** or choose **New Window** in the Command
+Palette to open another window. Each window has its own sidebar and shows its
+own session. Opening the same tmux session in two windows shows it in both, and
+typing in either one reaches the session.
+
+**Quit Ghosthub** (**Ctrl+Shift+Q**, or in the Command Palette) closes every
+window, and the next launch reopens each one with its size, position, and
+session. A window you close while others stay open is not reopened; closing
+the last window quits and keeps it.
+
 ## Close a view or window
 
 ++cmd+w++ closes and detaches only the active session view, leaving any other

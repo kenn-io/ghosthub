@@ -153,6 +153,8 @@ pub(crate) struct Scene {
     pub(crate) attachment: Mutex<AttachmentState<AttachRequest>>,
     pub(crate) pane_splits: Mutex<crate::pane_split::PaneSplitQueue>,
     pub(crate) terminal_notice: RwLock<Option<WorkspaceNotice>>,
+    /// This scene's window and its saved state.
+    pub(crate) window: crate::window_state::SceneWindow,
 }
 
 /// Build a scene over the shared runtime and register it so runtime
@@ -165,6 +167,7 @@ pub(crate) fn attach_scene(
     notice: Option<WorkspaceNotice>,
 ) -> Arc<Scene> {
     let id = next_scene_id(&runtime);
+    let window = crate::window_state::SceneWindow::new(&runtime.window_state);
     let scene = Arc::new(Scene {
         id,
         closed: AtomicBool::new(false),
@@ -202,6 +205,7 @@ pub(crate) fn attach_scene(
         attachment: Mutex::new(AttachmentState::new()),
         pane_splits: Mutex::new(crate::pane_split::PaneSplitQueue::default()),
         terminal_notice: RwLock::new(notice),
+        window,
     });
     register_scene(&scene.runtime, &scene);
     scene
@@ -401,6 +405,7 @@ pub(crate) fn release_scene(scene: &Scene) {
         return;
     }
     unregister_scene(&scene.runtime, scene.id);
+    scene.runtime.window_state.release_key(&scene.window.key());
     if crate::runtime::live_scenes(&scene.runtime).is_empty() {
         crate::window_state::flush(&scene.runtime);
     }
