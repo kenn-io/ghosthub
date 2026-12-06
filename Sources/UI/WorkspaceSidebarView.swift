@@ -2,6 +2,7 @@ import Foundation
 import GhosthubSettings
 import GhosthubTerminalSupport
 import GhosthubWorkspace
+import Observation
 import SwiftUI
 
 private struct ProjectRemovalButton: View {
@@ -173,6 +174,14 @@ private struct WorktreeActionsButton: View {
             ? "Includes flagging and available worktree actions."
             : "Flagging requires a verified worktree identity from inventory.")
     }
+}
+
+/// The sidebar row being dragged. Every window shares it, so rows in
+/// another window's sidebar attach their drop targets and accept the drop.
+@MainActor @Observable
+private final class WorkspaceSidebarDragState {
+    static let shared = WorkspaceSidebarDragState()
+    var item: WorkspaceSidebarDragItem?
 }
 
 private enum WorkspaceSidebarDragItem: Equatable {
@@ -433,7 +442,7 @@ struct WorkspaceSidebarView: View {
     @State private var presentedInventoryWarning:
         PresentedInventoryWarning?
     @State private var worktreeChanges = WorktreeChangesStore()
-    @State private var draggedSidebarItem: WorkspaceSidebarDragItem?
+    @Bindable private var dragState = WorkspaceSidebarDragState.shared
     @State private var reorderIndicator:
         WorkspaceSidebarReorderIndicator?
     @State private var tmuxPreviewExpansion =
@@ -777,7 +786,7 @@ struct WorkspaceSidebarView: View {
             VStack(alignment: .leading, spacing: 1) {
                 hostHeader(section, disclosureKey: hostKey)
                     .onDrag {
-                        draggedSidebarItem = item
+                        dragState.item = item
                         return NSItemProvider(object: item.rawValue as NSString)
                     }
                     .accessibilityAction(named: "Move host up") {
@@ -791,7 +800,8 @@ struct WorkspaceSidebarView: View {
             item: item,
             groupItems: sections.map { .host(WorkspaceSidebarModel.hostOrderID($0.host)) },
             orderRawValue: hostOrderRawValue,
-            allowsDragging: false
+            allowsDragging: false,
+            acceptsDropsOnlyWhileDragging: false
         ) { hostOrderRawValue = $0 }
     }
 
@@ -2267,8 +2277,9 @@ struct WorkspaceSidebarView: View {
                     item: .worktree(worktreeID),
                     groupItems: groupItems,
                     orderRawValue: worktreeOrderRawValue,
-                    draggedItem: $draggedSidebarItem,
+                    draggedItem: $dragState.item,
                     indicator: $reorderIndicator,
+                    acceptsDropsOnlyWhileDragging: true,
                     updateOrder: { updatedRawValue in
                         worktreeOrderRawValue = updatedRawValue
                     }
@@ -2513,6 +2524,7 @@ struct WorkspaceSidebarView: View {
         groupItems: [WorkspaceSidebarDragItem],
         orderRawValue: String,
         allowsDragging: Bool = true,
+        acceptsDropsOnlyWhileDragging: Bool = true,
         updateOrder: @escaping (String) -> Void
     ) -> some View {
         content.modifier(
@@ -2520,9 +2532,10 @@ struct WorkspaceSidebarView: View {
                 item: item,
                 groupItems: groupItems,
                 orderRawValue: orderRawValue,
-                draggedItem: $draggedSidebarItem,
+                draggedItem: $dragState.item,
                 indicator: $reorderIndicator,
                 allowsDragging: allowsDragging,
+                acceptsDropsOnlyWhileDragging: acceptsDropsOnlyWhileDragging,
                 updateOrder: updateOrder
             )
         )
@@ -2535,9 +2548,29 @@ struct WorkspaceSidebarView: View {
         @Binding var draggedItem: WorkspaceSidebarDragItem?
         @Binding var indicator: WorkspaceSidebarReorderIndicator?
         var allowsDragging = true
+        /// Rows attach their drop target only while an item from their
+        /// group is being dragged. SwiftUI merges every drop target's
+        /// configuration on each scroll frame, which made the drop targets
+        /// the costliest part of a scrolling row. A view that wraps live
+        /// state, such as a host section with previews, keeps its target
+        /// attached, because switching it rebuilds the wrapped views.
+        var acceptsDropsOnlyWhileDragging = false
         let updateOrder: (String) -> Void
 
+        private var acceptsDrops: Bool {
+            guard acceptsDropsOnlyWhileDragging else { return true }
+            return draggedItem.map(groupItems.contains) == true
+        }
+
         func body(content: Content) -> some View {
+            if acceptsDrops {
+                dropTarget(content)
+            } else {
+                draggableContent(content)
+            }
+        }
+
+        private func dropTarget(_ content: Content) -> some View {
             draggableContent(content)
                 .dropDestination(for: String.self) { values, _ in
                     guard let rawValue = values.first,
