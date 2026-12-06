@@ -55,10 +55,11 @@ sidebar scrolling, and wake and tmux 3.4/3.5 reliability fixes.
   Ghosthub window. Ghosthub reads the file from the host where the session
   runs, so images and PDFs on remote hosts show without a browser or `scp`.
   In tmux, relative paths such as `out/plot.png` use the folder of the pane
-  you clicked, including in split windows.
-- The sidebar marks a project or directory whose `.kwt.toml` kwt ignored
-  because you haven't trusted it yet. Click the shield to copy the
-  `kwt config trust` command to run on that host.
+  you clicked, including in split windows. Herdr, Zellij, and Rex sessions
+  need a full path.
+- An orange shield marks a project or directory whose `.kwt.toml` kwt
+  ignored because the file is untrusted or unsafe. For an untrusted file, the
+  shield's popover gives a copyable `kwt config trust` command for that host.
 
 ### Changed
 
@@ -72,7 +73,7 @@ sidebar scrolling, and wake and tmux 3.4/3.5 reliability fixes.
   at the top level instead of nesting them under a registered parent folder.
   Expanding a folder shows its unregistered child folders. To bring back the
   nested layout, turn on **Group Projects by Folder** in the sidebar options
-  menu.
+  menu or **Settings → Sidebar**.
 - Links in remote sessions open on your Mac only when they are `http`, `https`,
   or `mailto`. A remote program can no longer open other URL types, such as
   app links, on your Mac.
