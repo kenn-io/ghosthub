@@ -213,6 +213,8 @@ public struct HostsSettingsView: View {
     @State private var isTrustingSSHHost = false
     @State private var hostTrustErrorMessage: String?
     @State private var hostConnectionChecks = 0
+    @State private var agentHookSetup = AgentHookSetup()
+    @Environment(\.agentHookSetup) private var sharedAgentHookSetup
     @Binding var sshHosts: [SSHHostDraft]
     @Binding var selectedSSHHostDraftID: UUID?
     @Binding var hostProbeResult: HostProbeSummary?
@@ -254,6 +256,7 @@ public struct HostsSettingsView: View {
         (SSHHost) async -> Result<Void, HostProbeError>
     let loadAgentHooks: (SSHHost?) async -> Result<[AgentHookSetupStatus], HostProbeError>
     let installAgentHooks: (SSHHost?) async -> Result<[AgentHookSetupStatus], HostProbeError>
+    let replaceAgentHooks: (SSHHost?) async -> Result<[AgentHookSetupStatus], HostProbeError>
     /// The hosts as saved, before this window's unsaved edits.
     let savedSSHHosts: [SSHHost]
     /// Starts a new host when the view appears, once.
@@ -310,6 +313,10 @@ public struct HostsSettingsView: View {
             [AgentHookSetupStatus],
             HostProbeError
         > = { _ in .success([]) },
+        replaceAgentHooks: @escaping (SSHHost?) async -> Result<
+            [AgentHookSetupStatus],
+            HostProbeError
+        > = { _ in .success([]) },
         savedSSHHosts: [SSHHost],
         startsNewHost: Binding<Bool> = .constant(false)
     ) {
@@ -341,6 +348,7 @@ public struct HostsSettingsView: View {
         self.installWindowsKwt = installWindowsKwt
         self.loadAgentHooks = loadAgentHooks
         self.installAgentHooks = installAgentHooks
+        self.replaceAgentHooks = replaceAgentHooks
         self.savedSSHHosts = savedSSHHosts
     }
 
@@ -768,7 +776,9 @@ public struct HostsSettingsView: View {
                                     host: draft.sshHost,
                                     refreshID: hostConnectionChecks,
                                     load: loadAgentHooks,
-                                    install: installAgentHooks
+                                    install: installAgentHooks,
+                                    replace: replaceAgentHooks,
+                                    setup: sharedAgentHookSetup ?? agentHookSetup
                                 )
                                 // A connection check may have approved the host
                                 // key or sign-in that an earlier load needed.
@@ -819,7 +829,9 @@ public struct HostsSettingsView: View {
                         AgentHooksSettingsSection(
                             host: nil,
                             load: loadAgentHooks,
-                            install: installAgentHooks
+                            install: installAgentHooks,
+                            replace: replaceAgentHooks,
+                            setup: sharedAgentHookSetup ?? agentHookSetup
                         )
                     }
                 }

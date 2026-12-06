@@ -17,8 +17,8 @@ Windows packages ship.
 First-class Rex sessions with window tabs and live agent badges, local and
 remote T3 Code threads in native macOS windows, Command-click file previews
 across local and remote hosts, flat top-level Projects in the sidebar,
-untrusted `.kwt.toml` indicators, smoother sidebar scrolling, and wake and
-tmux 3.4/3.5 reliability fixes.
+untrusted `.kwt.toml` indicators, foreign agent-hook preservation, smoother
+sidebar scrolling, and wake and tmux 3.4/3.5 reliability fixes.
 
 ### Added
 
@@ -62,6 +62,12 @@ tmux 3.4/3.5 reliability fixes.
 
 ### Changed
 
+- Agent hook setup now leaves hooks managed by other tools (such as Skillshare
+  or dotfiles) untouched, shows who manages them in **Settings → Agents** and
+  **Settings → Hosts**, and offers **Replace Hooks** per host to take them over
+  explicitly. Existing SSH hosts whose hooks were installed by an earlier
+  Ghosthub release show **Previous Ghosthub version** and need one click of
+  **Replace Hooks** to record ownership going forward.
 - **Projects** in the sidebar now lists every registered project and directory
   at the top level instead of nesting them under a registered parent folder.
   Expanding a folder shows its unregistered child folders. To bring back the

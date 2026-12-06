@@ -209,6 +209,170 @@ struct RemoteAgentHooksSettingsTests {
 
         #expect(loads.withLock { $0 } == 2)
     }
+
+    @MainActor
+    private static func accessibilityValue(_ key: String, on element: NSObject) -> Any? {
+        guard element.responds(to: NSSelectorFromString(key)) else { return nil }
+        return element.value(forKey: key)
+    }
+
+    @MainActor
+    private static func accessibilityElement(
+        _ identifier: String,
+        in root: NSObject
+    ) -> NSObject? {
+        var visited: Set<ObjectIdentifier> = []
+        func search(_ element: NSObject) -> NSObject? {
+            guard visited.insert(ObjectIdentifier(element)).inserted else { return nil }
+            if accessibilityValue("accessibilityIdentifier", on: element) as? String == identifier {
+                return element
+            }
+            if let children = accessibilityValue("accessibilityChildren", on: element)
+                as? [NSObject] {
+                for child in children {
+                    if let match = search(child) {
+                        return match
+                    }
+                }
+            }
+            if let view = element as? NSView {
+                for subview in view.subviews {
+                    if let match = search(subview) {
+                        return match
+                    }
+                }
+            }
+            return nil
+        }
+        return search(root)
+    }
+
+    @MainActor
+    @Test("switching to Local Mac and back preserves an in-flight Replace Hooks operation")
+    func switchingToLocalMacPreservesInFlightReplace() async throws {
+        let app = NSApplication.shared
+        let wasEnhanced = app.value(forKey: "accessibilityEnhancedUserInterface")
+        app.setValue(true, forKey: "accessibilityEnhancedUserInterface")
+        defer { app.setValue(wasEnhanced, forKey: "accessibilityEnhancedUserInterface") }
+        let suiteName = testDefaultsSuite()
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let foreign = [AgentHookSetupStatus(
+            agent: "claude",
+            displayName: "Claude Code",
+            available: true,
+            installed: false,
+            current: false,
+            foreign: [
+                AgentHookForeignEntry(
+                    event: "Stop",
+                    command: "kwt agent-hook run --agent claude --source kwt-tmux-agent-state",
+                    managedBy: "skillshare"
+                ),
+            ]
+        )]
+        let replaced = [AgentHookSetupStatus(
+            agent: "claude",
+            displayName: "Claude Code",
+            available: true,
+            installed: true,
+            current: true
+        )]
+        let (finishReplace, releaseReplace) = AsyncStream<Void>.makeStream()
+        let replaceCalls = Mutex(0)
+        let localLoads = Mutex(0)
+
+        var actions = SettingsActions()
+        actions.loadAgentHooks = { host in
+            if host == nil {
+                localLoads.withLock { $0 += 1 }
+                return .success(replaced)
+            }
+            return .success(foreign)
+        }
+        actions.replaceAgentHooks = { _ in
+            replaceCalls.withLock { $0 += 1 }
+            for await _ in finishReplace {
+                break
+            }
+            return .success(replaced)
+        }
+
+        let state = HostsState(host: Self.buildServer)
+        let sshDraftID = try #require(state.selectedDraftID)
+        let hostingView = NSHostingView(
+            rootView: HostsHarness(state: state, actions: actions)
+                .defaultAppStorage(defaults)
+                .frame(width: 800, height: 1400)
+        )
+        hostingView.frame = NSRect(x: 0, y: 0, width: 800, height: 1400)
+        let window = NSWindow(
+            contentRect: hostingView.frame,
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = hostingView
+        window.setFrameOrigin(NSPoint(x: -10_000, y: -10_000))
+        window.orderFrontRegardless()
+        defer { window.close() }
+        func pump() {
+            hostingView.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            hostingView.layoutSubtreeIfNeeded()
+        }
+
+        try await waitUntil {
+            pump()
+            return Self.accessibilityElement("replace-agent-hooks", in: hostingView) != nil
+        }
+        let initialButton = try #require(
+            Self.accessibilityElement("replace-agent-hooks", in: hostingView)
+        )
+        _ = initialButton.perform(NSSelectorFromString("accessibilityPerformPress"))
+        try await waitUntil {
+            pump()
+            return replaceCalls.withLock { $0 } == 1
+        }
+
+        // Switch to Local Mac, wait for Local Mac to load, then return to the SSH host.
+        state.selectedDraftID = nil
+        try await waitUntil {
+            pump()
+            return localLoads.withLock { $0 } >= 1
+        }
+        state.selectedDraftID = sshDraftID
+
+        try await waitUntil {
+            pump()
+            return Self.accessibilityElement("replace-agent-hooks", in: hostingView) != nil
+        }
+        let returnedButton = try #require(
+            Self.accessibilityElement("replace-agent-hooks", in: hostingView)
+        )
+        let title = (Self.accessibilityValue("accessibilityTitle", on: returnedButton) as? String)
+            .flatMap { $0.isEmpty ? nil : $0 }
+            ?? Self.accessibilityValue("accessibilityLabel", on: returnedButton) as? String
+        let enabled = Self.accessibilityValue("accessibilityEnabled", on: returnedButton) as? Bool
+            ?? Self.accessibilityValue("isAccessibilityEnabled", on: returnedButton) as? Bool
+        #expect(title == "Replacing\u{2026}")
+        #expect(enabled == false)
+        _ = returnedButton.perform(NSSelectorFromString("accessibilityPerformPress"))
+        pump()
+        #expect(replaceCalls.withLock { $0 } == 1)
+
+        // Complete the suspended Replace operation; the SSH host updates to Installed
+        // and Replace Hooks disappears.
+        releaseReplace.yield()
+        try await waitUntil {
+            pump()
+            return Self.accessibilityElement("replace-agent-hooks", in: hostingView) == nil
+        }
+        #expect(Self.accessibilityElement("replace-agent-hooks", in: hostingView) == nil)
+        #expect(replaceCalls.withLock { $0 } == 1)
+    }
 }
 
 /// Host Settings state a test changes, as SettingsView owns it in the app.
@@ -265,6 +429,7 @@ private struct HostsHarness: View {
             installWindowsKwt: actions.installWindowsKwt,
             loadAgentHooks: actions.loadAgentHooks,
             installAgentHooks: actions.installAgentHooks,
+            replaceAgentHooks: actions.replaceAgentHooks,
             savedSSHHosts: state.savedHosts
         )
     }

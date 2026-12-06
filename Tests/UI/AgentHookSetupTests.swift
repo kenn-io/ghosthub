@@ -128,4 +128,82 @@ struct AgentHookSetupTests {
         #expect(setup.statuses == Self.installed)
         #expect(!setup.isInstalling)
     }
+
+    @Test("replacing tracks isReplacing separately from isInstalling")
+    func replaceTracksReplacingState() async {
+        let setup = AgentHookSetup()
+        await setup.load(Self.hostA) { _ in .success(Self.notInstalled) }
+        let (finish, release) = AsyncStream<Void>.makeStream()
+        let replacing = Task {
+            await setup.install(Self.hostA, replacing: true) { _ in
+                for await _ in finish {
+                    break
+                }
+                return .success(Self.installed)
+            }
+        }
+        await settle { setup.isReplacing }
+        #expect(setup.isBusy)
+        #expect(setup.isReplacing)
+        #expect(!setup.isInstalling)
+
+        release.yield()
+        await replacing.value
+        #expect(setup.statuses == Self.installed)
+        #expect(!setup.isBusy)
+        #expect(!setup.isReplacing)
+    }
+
+    @Test("switching hosts preserves per-connection busy state and blocks overlapping mutations")
+    func switchingHostsPreservesBusyStatePerConnection() async {
+        let setup = AgentHookSetup()
+        await setup.load(Self.hostA) { _ in .success(Self.notInstalled) }
+        let (finishA, releaseA) = AsyncStream<Void>.makeStream()
+        let (finishB, releaseB) = AsyncStream<Void>.makeStream()
+        let duplicateStarted = Mutex(false)
+
+        let replacingA = Task {
+            await setup.install(Self.hostA, replacing: true) { _ in
+                for await _ in finishA {
+                    break
+                }
+                return .success(Self.installed)
+            }
+        }
+        await settle { setup.isReplacing }
+
+        await setup.load(Self.hostB) { _ in .success(Self.notInstalled) }
+        let installingB = Task {
+            await setup.install(Self.hostB) { _ in
+                for await _ in finishB {
+                    break
+                }
+                return .success(Self.installed)
+            }
+        }
+        await settle { setup.isInstalling }
+
+        // Return to host A while both operations are still suspended.
+        await setup.load(Self.hostA) { _ in .success(Self.notInstalled) }
+        #expect(setup.isBusy)
+        #expect(setup.isReplacing)
+        #expect(!setup.isInstalling)
+
+        // A second mutation on host A is ignored while the first is in flight.
+        await setup.install(Self.hostA, replacing: true) { _ in
+            duplicateStarted.withLock { $0 = true }
+            return .success(Self.installed)
+        }
+        #expect(!duplicateStarted.withLock { $0 })
+
+        releaseB.yield()
+        await installingB.value
+        #expect(setup.isBusy)
+        #expect(setup.isReplacing)
+
+        releaseA.yield()
+        await replacingA.value
+        #expect(!setup.isBusy)
+        #expect(setup.statuses == Self.installed)
+    }
 }
