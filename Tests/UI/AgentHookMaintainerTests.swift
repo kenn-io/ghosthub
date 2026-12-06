@@ -371,4 +371,184 @@ struct OnboardingPresenterTests {
         #expect(!presenter.isPending)
         #expect(settings.onboardingCompleted)
     }
+
+    @Test("foreign hooks do not trigger automatic install or onboarding and name their manager")
+    func foreignHooksDoNotAutoInstallOrNag() async throws {
+        let foreign = AgentHookSetupStatus(
+            agent: "claude",
+            displayName: "Claude Code",
+            available: true,
+            installed: false,
+            current: false,
+            foreign: [
+                AgentHookForeignEntry(
+                    event: "Stop",
+                    command: "kwt agent-hook run --agent claude --source kwt-tmux-agent-state",
+                    managedBy: "skillshare"
+                ),
+            ]
+        )
+        let unlabeled = AgentHookSetupStatus(
+            agent: "codex",
+            displayName: "Codex",
+            available: true,
+            installed: false,
+            current: false,
+            foreign: [
+                AgentHookForeignEntry(
+                    event: "Stop",
+                    command: "custom-kwt agent-hook run --agent codex --source kwt-tmux-agent-state"
+                ),
+            ]
+        )
+        let mixed = AgentHookSetupStatus(
+            agent: "gemini",
+            displayName: "Gemini CLI",
+            available: true,
+            installed: true,
+            current: false,
+            foreign: [
+                AgentHookForeignEntry(
+                    event: "Stop",
+                    command: "kwt",
+                    managedBy: "dotfiles"
+                ),
+            ]
+        )
+
+        let legacyGhosthub = AgentHookSetupStatus(
+            agent: "agy",
+            displayName: "Antigravity CLI",
+            available: true,
+            installed: false,
+            current: false,
+            foreign: [
+                AgentHookForeignEntry(
+                    event: "Stop",
+                    command: "/home/dev/.ghosthub/helpers/kwt/a1d079f0d37c0a71b5517347b9b88c8c1a1258e1/kwt agent-hook run --agent agy --source kwt-tmux-agent-state"
+                ),
+            ]
+        )
+
+        #expect(!AgentHookMaintainer.needsInstall([foreign, unlabeled, mixed, legacyGhosthub]))
+        #expect(AgentHooksSettingsSection.stateLabel(foreign) == "Managed by skillshare")
+        #expect(AgentHooksSettingsSection.stateLabel(unlabeled) == "Not managed by Ghosthub")
+        #expect(AgentHooksSettingsSection.stateLabel(mixed) == "Installed · Managed by dotfiles")
+        #expect(
+            AgentHooksSettingsSection.stateLabel(legacyGhosthub) == "Previous Ghosthub version"
+        )
+        #expect(
+            AgentHooksOverviewSection.summary([foreign, unlabeled])
+                == "Claude Code: Managed by skillshare · Codex: Not managed by Ghosthub"
+        )
+
+        let settings = try makeSettings()
+        let hosts = FakeHosts()
+        hosts.set("local", [foreign])
+        let maintainer = hosts.maintainer()
+
+        await maintainer.maintain(AgentHookTarget.all(sshHosts: []))
+        #expect(hosts.installs().isEmpty)
+
+        // Updating a host via per-host Settings updates Settings → Agents immediately,
+        // and a stale status read that began earlier cannot overwrite it.
+        let staleReadToken = maintainer.beginRead(for: nil)
+        let replaced = [FakeHosts.claude(installed: true, current: true)]
+        maintainer.record(.success(replaced), for: nil)
+        maintainer.record(.success([foreign]), for: nil, afterRead: staleReadToken)
+        let localTarget = try #require(AgentHookTarget.all(sshHosts: []).first)
+        #expect(maintainer.phase(localTarget) == .ready(replaced))
+
+        // An in-flight maintainer status check that began before a replacement
+        // also leaves the completed replacement result intact.
+        let gate = Gate()
+        hosts.statusGate.withLock { $0 = gate }
+        hosts.set("local", [foreign])
+        let staleCheck = Task { await maintainer.check([localTarget], installing: false) }
+        for _ in 0 ..< 1000 where maintainer.phase(localTarget) != .checking {
+            await Task.yield()
+        }
+        maintainer.record(.success(replaced), for: nil)
+        await gate.open()
+        await staleCheck.value
+        #expect(maintainer.phase(localTarget) == .ready(replaced))
+        hosts.statusGate.withLock { $0 = nil }
+
+        // A host with both a foreign agent and a missing clean agent still installs the clean one.
+        let codexMissing = AgentHookSetupStatus(
+            agent: "codex",
+            displayName: "Codex",
+            available: true,
+            installed: false,
+            current: false
+        )
+        #expect(AgentHookMaintainer.needsInstall([foreign, codexMissing]))
+        hosts.set("builder", [foreign, codexMissing])
+        await maintainer.maintain(AgentHookTarget.all(sshHosts: [linux]))
+        #expect(hosts.installs() == ["install builder"])
+
+        let presenter = OnboardingPresenter()
+        hosts.set("local", [foreign])
+        let onboardingMaintainer = hosts.maintainer()
+        await presenter.decideAtLaunch(
+            settings: settings, maintainer: onboardingMaintainer, isNewInstall: false
+        )
+        #expect(!presenter.isPending)
+        #expect(settings.onboardingCompleted)
+    }
+
+    @Test("an in-flight auto-install does not overwrite a newer replacement result")
+    func staleAutoInstallDoesNotOverwriteReplacement() async throws {
+        let foreign = AgentHookSetupStatus(
+            agent: "claude",
+            displayName: "Claude Code",
+            available: true,
+            installed: false,
+            current: false,
+            foreign: [
+                AgentHookForeignEntry(
+                    event: "Stop",
+                    command: "kwt agent-hook run --agent claude --source kwt-tmux-agent-state",
+                    managedBy: "skillshare"
+                ),
+            ]
+        )
+        let codexMissing = AgentHookSetupStatus(
+            agent: "codex",
+            displayName: "Codex",
+            available: true,
+            installed: false,
+            current: false
+        )
+        let codexInstalled = AgentHookSetupStatus(
+            agent: "codex",
+            displayName: "Codex",
+            available: true,
+            installed: true,
+            current: true
+        )
+        let replaced = [FakeHosts.claude(installed: true, current: true), codexInstalled]
+
+        let installGate = Gate()
+        let maintainer = AgentHookMaintainer(
+            status: { _ in .success([foreign, codexMissing]) },
+            install: { _ in
+                await installGate.wait()
+                return .success([foreign, codexInstalled])
+            }
+        )
+        let localTarget = try #require(AgentHookTarget.all(sshHosts: []).first)
+
+        let autoInstall = Task { await maintainer.maintain([localTarget]) }
+        for _ in 0 ..< 1000 where maintainer.phase(localTarget) != .installing {
+            await Task.yield()
+        }
+        #expect(maintainer.phase(localTarget) == .installing)
+
+        maintainer.record(.success(replaced), for: nil)
+        await installGate.open()
+        await autoInstall.value
+
+        #expect(maintainer.phase(localTarget) == .ready(replaced))
+    }
 }

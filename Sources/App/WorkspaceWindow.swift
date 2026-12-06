@@ -997,6 +997,11 @@ struct WorkspaceWindow: View {
                                         .install, on: host
                                     )
                                 },
+                                replaceAgentHooks: { host in
+                                    await sceneModel.agentHooks(
+                                        .replace, on: host
+                                    )
+                                },
                                 reloadTerminalConfig: {
                                     sceneModel.reloadTerminalConfig()
                                 }

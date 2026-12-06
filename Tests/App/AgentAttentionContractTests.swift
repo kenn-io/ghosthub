@@ -112,11 +112,12 @@ extension PinnedKwtContractTests {
         let binary = try #require(environment["GHOSTHUB_KWT_CONTRACT_BINARY"])
         let fixture = try TempDirectoryFixture(shortPath: true)
         let home = try fixture.createSubdirectory("home")
+        let kwtHome = try fixture.createSubdirectory("kwt-home")
         try FileManager.default.createDirectory(
             at: home.appendingPathComponent(".claude"),
             withIntermediateDirectories: true
         )
-        var overrides = ["HOME": home.path]
+        var overrides = ["HOME": home.path, "KWT_HOME": kwtHome.path]
         for variable in [
             "CLAUDE_CONFIG_DIR", "CODEX_HOME", "COPILOT_HOME", "GEMINI_CLI_HOME",
             "HERMES_HOME", "OPENCODE_CONFIG_DIR", "PI_CODING_AGENT_DIR", "QWEN_HOME",
@@ -150,5 +151,65 @@ extension PinnedKwtContractTests {
             encoding: .utf8
         )
         #expect(settings.contains("agent-hook run --agent claude"))
+    }
+
+    @Test("Ghosthub leaves another manager's hooks alone until Replace Hooks runs")
+    func foreignHooksStayIntactUntilReplacedThroughPinnedKwt() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["GHOSTHUB_RUN_PINNED_KWT_CONTRACT_TESTS"] == "1" else { return }
+        let binary = try #require(environment["GHOSTHUB_KWT_CONTRACT_BINARY"])
+        let fixture = try TempDirectoryFixture(shortPath: true)
+        let home = try fixture.createSubdirectory("home")
+        let kwtHome = try fixture.createSubdirectory("kwt-home")
+        let claudeDir = home.appendingPathComponent(".claude")
+        let codexDir = home.appendingPathComponent(".codex")
+        try FileManager.default.createDirectory(at: claudeDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: codexDir, withIntermediateDirectories: true)
+
+        let settingsURL = claudeDir.appendingPathComponent("settings.json")
+        let foreignJSON = #"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"kwt agent-hook run --agent claude --source kwt-tmux-agent-state","_managedBy":"skillshare:kwt"}]}]}}"#
+        try foreignJSON.write(to: settingsURL, atomically: true, encoding: .utf8)
+
+        var overrides = ["HOME": home.path, "KWT_HOME": kwtHome.path]
+        for variable in [
+            "CLAUDE_CONFIG_DIR", "CODEX_HOME", "COPILOT_HOME", "GEMINI_CLI_HOME",
+            "HERMES_HOME", "OPENCODE_CONFIG_DIR", "PI_CODING_AGENT_DIR", "QWEN_HOME",
+            "XDG_CONFIG_HOME",
+        ] {
+            overrides[variable] = ""
+        }
+        let client = KwtAgentHookClient(
+            localRunner: { [overrides] command in
+                let output = AccountCommandRunner.runProcess(
+                    executable: "/bin/sh",
+                    arguments: ["-c", command],
+                    timeout: 10,
+                    environmentOverrides: overrides
+                )
+                return (output.status, output.stdout)
+            },
+            localBinaryPath: binary
+        )
+
+        let before = try await client.run(.status, on: .local)
+        let claudeBefore = try #require(before.first { $0.agent == "claude" })
+        #expect(claudeBefore.hasForeignHooks)
+        #expect(claudeBefore.foreignOwnerLabel == "Managed by skillshare")
+        #expect(!claudeBefore.installed)
+
+        // Plain install installs Codex and leaves Claude's foreign entry untouched.
+        let afterInstall = try await client.run(.install, on: .local)
+        let claudeAfterInstall = try #require(afterInstall.first { $0.agent == "claude" })
+        let codexAfterInstall = try #require(afterInstall.first { $0.agent == "codex" })
+        #expect(claudeAfterInstall.hasForeignHooks)
+        #expect(codexAfterInstall.installed && codexAfterInstall.current)
+        let untouched = try String(contentsOf: settingsURL, encoding: .utf8)
+        #expect(untouched == foreignJSON)
+
+        // Explicit replace takes over Claude's hooks cleanly.
+        let afterReplace = try await client.run(.replace, on: .local)
+        let claudeAfterReplace = try #require(afterReplace.first { $0.agent == "claude" })
+        #expect(claudeAfterReplace.installed && claudeAfterReplace.current)
+        #expect(!claudeAfterReplace.hasForeignHooks)
     }
 }
