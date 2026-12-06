@@ -84,6 +84,10 @@ impl SavedSession {
 pub struct PendingSessionRestore {
     saved: SavedSession,
     navigation_generation: u64,
+    /// The host selected when last checked. Selecting a host other than the
+    /// saved one cancels the reopen, because selecting a host does not
+    /// count as navigation.
+    selected_host: Option<String>,
     deadline: Instant,
     /// The host's read count when last checked; reads before the first
     /// check are not counted.
@@ -104,10 +108,16 @@ pub enum RestoreStep {
 }
 
 impl PendingSessionRestore {
-    fn new(saved: SavedSession, navigation_generation: u64, now: Instant) -> Self {
+    fn new(
+        saved: SavedSession,
+        navigation_generation: u64,
+        selected_host: Option<String>,
+        now: Instant,
+    ) -> Self {
         Self {
             saved,
             navigation_generation,
+            selected_host,
             deadline: now + RESTORE_WINDOW,
             seen_reads: None,
             missing_reads: 0,
@@ -172,20 +182,42 @@ impl Workspace {
             })
             .and_then(SavedSession::from_record);
         state.set_last_session(saved.clone());
-        Some(PendingSessionRestore::new(
-            saved?,
+        Some(self.pending_restore_of(saved?))
+    }
+
+    fn pending_restore_of(&self, saved: SavedSession) -> PendingSessionRestore {
+        PendingSessionRestore::new(
+            saved,
             self.scene
                 .navigation_generation
                 .load(std::sync::atomic::Ordering::Acquire),
+            self.selected_host(),
             Instant::now(),
-        ))
+        )
     }
 
-    /// Whether the person has navigated since launch; any navigation cancels
-    /// the reopen.
-    #[must_use]
-    pub fn session_restore_is_current(&self, pending: &PendingSessionRestore) -> bool {
-        self.navigation_intent_is_current(pending.navigation_generation)
+    /// Whether the person has left the reopen alone since launch. Any
+    /// navigation cancels it, and so does selecting a host other than the
+    /// saved one, so a host that connects later cannot replace the host the
+    /// person is looking at. Selecting or connecting the saved host keeps it.
+    pub fn session_restore_is_current(&self, pending: &mut PendingSessionRestore) -> bool {
+        if !self.navigation_intent_is_current(pending.navigation_generation) {
+            return false;
+        }
+        let selected = self.selected_host();
+        if selected.as_deref() == Some(pending.saved.host_id.as_str()) {
+            pending.selected_host = selected;
+            return true;
+        }
+        selected == pending.selected_host
+    }
+
+    fn selected_host(&self) -> Option<String> {
+        self.scene
+            .selected_host
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     /// Remember the session the window shows, or that it shows none.
@@ -223,13 +255,21 @@ fn now_ms() -> i64 {
 
 #[cfg(test)]
 pub(crate) mod tests_support {
-    use super::{PendingSessionRestore, SavedSession, SessionSelection};
+    use super::{PendingSessionRestore, SavedSession, SessionSelection, Workspace};
 
     /// A pending reopen of `selection`, as if it were saved and read back.
     pub(crate) fn pending_restore(selection: &SessionSelection) -> PendingSessionRestore {
         let saved = SavedSession::of(selection).expect("restorable");
         let saved = SavedSession::from_record(saved.record()).expect("round trip");
-        PendingSessionRestore::new(saved, 0, std::time::Instant::now())
+        PendingSessionRestore::new(saved, 0, None, std::time::Instant::now())
+    }
+
+    /// A pending reopen of `selection` made when `workspace` launched.
+    pub(crate) fn launch_restore(
+        workspace: &Workspace,
+        selection: &SessionSelection,
+    ) -> PendingSessionRestore {
+        workspace.pending_restore_of(SavedSession::of(selection).expect("restorable"))
     }
 }
 

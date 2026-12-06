@@ -16394,3 +16394,47 @@ fn a_reopened_session_follows_published_local_inventory() {
         RestoreStep::GiveUp
     );
 }
+
+#[test]
+fn selecting_another_host_cancels_a_pending_reopen() {
+    use crate::last_session::tests_support::launch_restore;
+
+    let workspace = Workspace::application_with_services(
+        TerminalAppearance::default(),
+        Some(LocalHostSpec::available(
+            LocalConfig::with_distro("Ubuntu").expect("valid config"),
+            WslExecutable::from_absolute(r"C:\Windows\System32\wsl.exe")
+                .expect("absolute WSL path"),
+        )),
+        Arc::new(SystemLocalDiscovery::new()),
+        Arc::new(ManualRefreshRuntime::default()),
+    );
+    workspace
+        .scene
+        .runtime
+        .hosts
+        .write()
+        .expect("host list")
+        .push(HostItem::ssh(
+            "ssh:build",
+            "build",
+            "build.example",
+            HostConnectionState::Disconnected,
+            Vec::new(),
+            None,
+        ));
+    let saved = SessionSelection::new("ssh:build", "build.example", "work");
+
+    // Selecting the saved host, as connecting it does, keeps the reopen;
+    // selecting another host while it connects cancels it.
+    let mut pending = launch_restore(&workspace, &saved);
+    assert!(workspace.session_restore_is_current(&mut pending));
+    workspace
+        .select_host("ssh:build")
+        .expect("select saved host");
+    assert!(workspace.session_restore_is_current(&mut pending));
+    workspace.select_host("wsl").expect("select another host");
+    assert!(!workspace.session_restore_is_current(&mut pending));
+
+    workspace.close();
+}

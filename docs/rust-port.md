@@ -1423,8 +1423,9 @@ authority.
   identity from inventory and fails if the session is gone, never through
   kwt's open path, which can create one. Hosts count finished tmux inventory
   reads, failed or not, and reopening gives up after three reads without the
-  session, after ten minutes, on any navigation, or if the host is gone or
-  its endpoint changed. The row does not record the host's tmux socket
+  session, after ten minutes, on any navigation, when the person selects a
+  host other than the saved one, or if the host is gone or its endpoint
+  changed. The row does not record the host's tmux socket
   directory, so after that setting changes a same-named session on the new
   server can reopen. SSH hosts are not connected at launch, so a saved SSH
   session reopens only if the host is connected within those ten minutes.

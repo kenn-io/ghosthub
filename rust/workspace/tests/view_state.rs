@@ -542,12 +542,12 @@ fn the_open_session_is_saved_for_the_next_launch_until_it_is_closed() {
     workspace.close();
 
     let relaunched = relaunch(&roots);
-    let pending = relaunched.saved_session_restore().expect("saved session");
+    let mut pending = relaunched.saved_session_restore().expect("saved session");
     assert_eq!(
         (pending.host_id(), pending.session()),
         ("ssh:studio", "work")
     );
-    assert!(relaunched.session_restore_is_current(&pending));
+    assert!(relaunched.session_restore_is_current(&mut pending));
     // Detaching leaves nothing to reopen.
     relaunched.remember_open_session(None);
     relaunched.close();
