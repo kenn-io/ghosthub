@@ -146,6 +146,28 @@ jobs:
             !.build/libghostty-variants/*/source
           key: ${{ steps.libghostty-cache.outputs.cache-primary-key }}
 
+      # Building kwt and its six remote helper variants clones kenn-io/kwt and
+      # cross-compiles seven Go binaries. The build script still verifies each
+      # restored binary's stamp and embedded revision and runs
+      # validate_kwt_variants.py, rebuilding if anything is missing or stale.
+      - name: Restore pinned kwt
+        id: kwt-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .build/kwt
+          key: kwt-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('KWT_REVISION', 'KWT_GO_VERSION', 'tools/build_pinned_kwt.sh', 'tools/build_pinned_kwt_variants.sh', 'tools/validate_kwt_variants.py', 'tools/validate_kwt_identity.py') }}
+
+      - name: Build pinned kwt helpers
+        run: make bootstrap-kwt bootstrap-kwt-variants
+
+      # Saved before the bundle build so a later failure does not discard it.
+      - name: Save pinned kwt
+        if: steps.kwt-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .build/kwt
+          key: ${{ steps.kwt-cache.outputs.cache-primary-key }}
+
       - name: Build release bundle on Sequoia
         run: make release-app
 
