@@ -166,6 +166,21 @@ struct ActivationWorkGateTests {
         #expect(counts.sidebarRowEvaluations <= 120)
     }
 
+    @Test("moving the pointer across rows rebuilds no rows")
+    func pointerMovementBuildsNoRows() {
+        let gate = GateEnvironment(sessionCount: 200, worktreeCount: 40)
+        defer { gate.close() }
+        gate.movePointer(toWindowY: 400)
+        RenderWorkCounters.beginRecording()
+        for row in 1 ... 10 {
+            gate.movePointer(toWindowY: 400 - CGFloat(row) * 28)
+        }
+        gate.settle(for: 0.3)
+        let counts = RenderWorkCounters.endRecording()
+        #expect(counts.sidebarDragItems == 0)
+        #expect(counts.sidebarRowEvaluations == 0)
+    }
+
     @Test("expanded projects construct only worktree rows near the viewport", arguments: [100, 500])
     func expandedWorktreeInteractions(worktreeCount: Int) throws {
         let app = NSApplication.shared
@@ -625,6 +640,25 @@ private final class GateEnvironment {
             hostingViews[0].layoutSubtreeIfNeeded()
             hostingViews[0].displayIfNeeded()
         }
+    }
+
+    /// Delivers pointer movement straight to the sidebar window's hosting
+    /// view; tracking areas do not fire for a test process's windows.
+    func movePointer(toWindowY y: CGFloat) {
+        let view = hostingViews[0]
+        guard let event = NSEvent.mouseEvent(
+            with: .mouseMoved,
+            location: NSPoint(x: 120, y: y),
+            modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: view.window?.windowNumber ?? 0,
+            context: nil,
+            eventNumber: 0,
+            clickCount: 0,
+            pressure: 0
+        ) else { return }
+        view.mouseMoved(with: event)
+        settle(for: 0.01)
     }
 
     private func sidebarScrollView() throws -> NSScrollView {
