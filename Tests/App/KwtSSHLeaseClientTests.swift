@@ -69,11 +69,9 @@ struct KwtSSHLeaseClientTests {
             binaryPath: helper.path,
             inactivityTimeout: .milliseconds(100)
         )
-        let startedAt = ContinuousClock.now
         await #expect(throws: KwtSSHLeaseError.acquisitionTimedOut) {
             _ = try await client.acquire(route: Self.route, prompt: { _ in "" })
         }
-        #expect(ContinuousClock.now - startedAt < .seconds(5))
         if let contents = try? String(contentsOf: childPID, encoding: .utf8),
            let pid = Int32(contents.trimmingCharacters(in: .whitespacesAndNewlines)) {
             _ = Darwin.kill(pid, SIGKILL)

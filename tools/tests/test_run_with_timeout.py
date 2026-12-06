@@ -107,23 +107,22 @@ def test_failing_command_is_retried_once_then_fails(tmp_path: Path) -> None:
 
 def test_hung_command_is_killed_and_retried(tmp_path: Path) -> None:
     counter = tmp_path / "attempts"
+    finished_first = tmp_path / "first_finished"
     script = tmp_path / "hang.sh"
     # First attempt hangs (killed by the watchdog); the retry exits 0.
     script.write_text(
         "#!/bin/sh\n"
         f'echo x >> "{counter}"\n'
-        f'if [ "$(wc -l < "{counter}")" -le 1 ]; then sleep 30; fi\n'
+        f'if [ "$(wc -l < "{counter}")" -le 1 ]; then sleep 30; touch "{finished_first}"; fi\n'
         "exit 0\n"
     )
     script.chmod(0o755)
 
-    started = time.monotonic()
     result = run("2", str(script))
-    elapsed = time.monotonic() - started
 
     assert result.returncode == 0, result.stderr
     assert counter.read_text().count("x") == 2
-    assert elapsed < 30, "the watchdog must kill the hung attempt"
+    assert not finished_first.exists(), "the watchdog must kill the hung attempt before it finishes"
 
 
 def test_terminating_wrapper_kills_child_group(tmp_path: Path) -> None:
