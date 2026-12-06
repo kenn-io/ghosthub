@@ -4,6 +4,7 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -36,10 +37,11 @@ pub(crate) struct WindowState {
     keys: Mutex<BTreeSet<String>>,
 }
 
-/// One scene's window: its key in the store and the session last saved
-/// for it.
+/// One scene's window: its key in the store, whether launch should restore
+/// saved state for it, and the session last saved for it.
 pub(crate) struct SceneWindow {
     key: RwLock<String>,
+    restore_on_launch: AtomicBool,
     last_session: Mutex<LastSession>,
 }
 
@@ -54,6 +56,7 @@ impl SceneWindow {
     pub(crate) fn new(state: &WindowState) -> Self {
         Self {
             key: RwLock::new(state.claim_key()),
+            restore_on_launch: AtomicBool::new(true),
             last_session: Mutex::new(LastSession::Unknown),
         }
     }
@@ -63,6 +66,14 @@ impl SceneWindow {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
+    }
+
+    pub(crate) fn restore_on_launch(&self) -> bool {
+        self.restore_on_launch.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn disable_launch_restore(&self) {
+        self.restore_on_launch.store(false, Ordering::Release);
     }
 
     /// Record the session now saved. Returns whether it differs from the
@@ -138,6 +149,16 @@ impl WindowState {
         self.keys().remove(key);
     }
 
+    /// Forget a window's saved session.
+    fn clear_session(&self, key: &str) {
+        let Some(store) = self.store() else {
+            return;
+        };
+        let _ = store.submit_coalesced(CoalescedWrite::ClearSceneSelection {
+            scene_key: key.to_owned(),
+        });
+    }
+
     /// Forget a window's saved frame and session.
     fn forget(&self, key: &str) {
         let Some(store) = self.store() else {
@@ -146,9 +167,7 @@ impl WindowState {
         let _ = store.submit_coalesced(CoalescedWrite::ClearWindowGeometry {
             window_key: key.to_owned(),
         });
-        let _ = store.submit_coalesced(CoalescedWrite::ClearSceneSelection {
-            scene_key: key.to_owned(),
-        });
+        self.clear_session(key);
     }
 
     /// The keys of windows with saved state, the main window first and the
@@ -213,15 +232,21 @@ impl Workspace {
         windows
     }
 
-    /// Open another window. It starts with no saved frame or session.
+    /// Open another window at its initial unmaximized frame, with no saved
+    /// session. Recording the frame right away keeps an empty or maximized
+    /// window in the store if the app quits before the window moves or resizes,
+    /// and disabling launch restore prevents a reused key from reading an
+    /// uncommitted deletion.
     #[must_use]
-    pub fn open_window(&self) -> Self {
+    pub fn open_window(&self, initial_frame: WindowFrame) -> Self {
         let window = self.open_scene();
+        window.scene.window.disable_launch_restore();
         window
             .scene
             .runtime
             .window_state
-            .forget(&window.scene.window.key());
+            .clear_session(&window.scene.window.key());
+        window.record_window_frame(initial_frame);
         window
     }
 
@@ -267,6 +292,9 @@ impl Workspace {
     /// than while it is drawing.
     #[must_use]
     pub fn saved_window_frame(&self) -> Option<WindowFrame> {
+        if !self.scene.window.restore_on_launch() {
+            return None;
+        }
         let store = self.scene.runtime.window_state.store()?;
         let record = store
             .load_window_geometries()
@@ -302,5 +330,88 @@ impl Workspace {
             height: frame.height,
             updated_at_ms,
         }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::thread;
+
+    use config::{ApplicationConfig, Roots, TerminalAppearance};
+    use store::{PersistedBackend, SceneSelectionRecord};
+
+    #[test]
+    fn newly_opened_window_never_restores_even_when_reused_key_still_has_db_rows() {
+        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+        let root = std::env::temp_dir().join(format!(
+            "ghosthub-window-state-{}-{}",
+            std::process::id(),
+            NEXT_ID.fetch_add(1, Ordering::Relaxed)
+        ));
+        let roots = Roots {
+            config: root.join("config").to_string_lossy().into_owned(),
+            state: root.join("state").to_string_lossy().into_owned(),
+            ghosthub_home: root.join("home").to_string_lossy().into_owned(),
+            helpers: root.join("helpers").to_string_lossy().into_owned(),
+        };
+        let first = Workspace::application_with_remote_hosts(
+            TerminalAppearance::default(),
+            None,
+            Vec::new(),
+            ApplicationConfig::load(&roots).unwrap(),
+            roots,
+            None,
+            None,
+            Vec::new(),
+        );
+        let fresh = first.open_window(WindowFrame {
+            x: 50,
+            y: 60,
+            width: 1000,
+            height: 700,
+        });
+        let key = fresh.scene.window.key();
+        assert_eq!(key, "window-2");
+
+        // Simulate an uncommitted deletion on a reused key by ensuring SQLite
+        // actually holds both a session row and a frame row for `key` at the
+        // exact moment `saved_session_restore` and `saved_window_frame` run.
+        let store = fresh.scene.runtime.window_state.store().expect("store");
+        store
+            .submit_coalesced(CoalescedWrite::SceneSelection(SceneSelectionRecord {
+                scene_key: key.clone(),
+                host_id: "ssh:studio".into(),
+                endpoint: "studio".into(),
+                backend: PersistedBackend::Tmux,
+                session_name: "stale".into(),
+                socket_name: None,
+                worktree_path: None,
+                worktree_generation: None,
+                directory_path: None,
+                updated_at_ms: 1,
+            }))
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while !store
+            .load_scene_selections()
+            .unwrap()
+            .iter()
+            .any(|record| record.scene_key == key && record.session_name == "stale")
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for stale row to commit"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+
+        assert!(fresh.saved_session_restore().is_none());
+        assert!(fresh.saved_window_frame().is_none());
+
+        first.close_all_windows();
+        fs::remove_dir_all(root).unwrap();
     }
 }

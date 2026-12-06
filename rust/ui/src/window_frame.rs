@@ -50,12 +50,29 @@ pub(super) fn frame_to_save(bounds: WindowBounds, fullscreen: bool) -> Option<Wi
     }
 }
 
+/// Where a newly opened window should appear: slightly offset from a normal
+/// window, or the unmaximized fallback when the current window is maximized or
+/// full screen.
+pub(super) fn new_window_bounds(
+    current: WindowBounds,
+    fullscreen: bool,
+    fallback: Bounds<Pixels>,
+) -> Bounds<Pixels> {
+    match current {
+        WindowBounds::Windowed(mut bounds) if !fullscreen => {
+            bounds.origin += point(px(32.0), px(32.0));
+            bounds
+        }
+        _ => fallback,
+    }
+}
+
 #[allow(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
     reason = "rounded window coordinates fit i32, and sizes are clamped at zero"
 )]
-fn frame_of(bounds: Bounds<Pixels>) -> WindowFrame {
+pub(super) fn frame_of(bounds: Bounds<Pixels>) -> WindowFrame {
     WindowFrame {
         x: f32::from(bounds.origin.x).round() as i32,
         y: f32::from(bounds.origin.y).round() as i32,
@@ -149,6 +166,33 @@ mod tests {
         assert_eq!(
             frame_of(bounds(10.4, 20.6, 1100.5, 719.5)),
             frame(10, 21, 1101, 720)
+        );
+    }
+
+    #[test]
+    fn new_windows_keep_an_unmaximized_frame_when_opened_from_maximized_or_fullscreen() {
+        let fallback = bounds(90.0, 40.0, 1100.0, 720.0);
+        let screen = bounds(0.0, 0.0, 1920.0, 1080.0);
+        assert_eq!(
+            new_window_bounds(
+                WindowBounds::Windowed(bounds(100.0, 80.0, 1000.0, 700.0)),
+                false,
+                fallback,
+            ),
+            bounds(132.0, 112.0, 1000.0, 700.0)
+        );
+        assert_eq!(
+            new_window_bounds(WindowBounds::Maximized(screen), false, fallback),
+            fallback
+        );
+        assert_eq!(
+            new_window_bounds(WindowBounds::Fullscreen(screen), true, fallback),
+            fallback
+        );
+        // X11 reports fullscreen windows as windowed with screen bounds.
+        assert_eq!(
+            new_window_bounds(WindowBounds::Windowed(screen), true, fallback),
+            fallback
         );
     }
 }

@@ -168,6 +168,10 @@ impl Workspace {
     /// reopened. Reads the database, so call it before the window opens.
     #[must_use]
     pub fn saved_session_restore(&self) -> Option<PendingSessionRestore> {
+        if !self.scene.window.restore_on_launch() {
+            self.scene.window.set_last_session(None);
+            return None;
+        }
         let store = self.scene.runtime.window_state.store()?;
         let key = self.scene.window.key();
         let saved = store

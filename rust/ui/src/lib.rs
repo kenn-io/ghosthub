@@ -10630,6 +10630,7 @@ fn open_workspace_window(
     bounds: Bounds<gpui::Pixels>,
     cx: &mut App,
 ) {
+    workspace.record_window_frame(window_frame::frame_of(bounds));
     cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -10655,13 +10656,17 @@ fn open_workspace_window(
 }
 
 impl RootView {
-    /// Open another window beside this one, at the same size.
+    /// Open another window beside this one, at an unmaximized size.
     fn open_new_window(&self, window: &Window, cx: &mut Context<Self>) {
-        let mut bounds = window.bounds();
-        bounds.origin += gpui::point(px(32.0), px(32.0));
+        let fallback = Bounds::centered(None, size(px(1100.0), px(720.0)), cx);
+        let bounds = window_frame::new_window_bounds(
+            window.window_bounds(),
+            window.is_fullscreen(),
+            fallback,
+        );
         open_workspace_window(
             self.status.clone(),
-            self.workspace.open_window(),
+            self.workspace.open_window(window_frame::frame_of(bounds)),
             bounds,
             cx,
         );
