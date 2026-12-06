@@ -363,6 +363,7 @@ struct RemoteAgentHooksSettingsTests {
             pump()
             return Self.accessibilityElement("replace-agent-hooks", in: hostingView) == nil
         }
+        #expect(Self.accessibilityElement("replace-agent-hooks", in: hostingView) == nil)
         #expect(replaceCalls.withLock { $0 } == 1)
     }
 }
