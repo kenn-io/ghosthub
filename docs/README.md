@@ -54,10 +54,14 @@ so links work from both HTML pages and Markdown copies (including `/docs.md`),
 and register each filename in `website/scripts/sync-assets.sh` so production
 builds cannot miss it.
 
-Public docs track `main`. Label anything not yet shipped as **Unreleased**,
-link to the changelog, and keep download links pointed at the latest stable
-release. Never hardcode the current version number in guides; `RELEASE_VERSION`
-owns it. See [Release](release.md) when preparing or publishing binaries.
+The marketing site (`website/src/`) is kept publication-ready on `main` because
+`make site-deploy` is run manually only after a release is cut—do not add
+**Unreleased** badges to landing-page copy for features shipping in the next
+release. Public guides (`website/docs/content/`) track `main`: label features
+not yet shipped in a release as **Unreleased**, link to the changelog, and keep
+download links pointed at the latest stable release. Never hardcode the current
+version number in guides; `RELEASE_VERSION` owns it. See [Release](release.md)
+when preparing or publishing binaries.
 
 ## Checking documentation changes
 

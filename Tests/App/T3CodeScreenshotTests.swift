@@ -3,6 +3,7 @@ import CoreGraphics
 import Darwin
 import Foundation
 import GhosthubSettings
+import GhosthubTerminal
 import GhosthubTerminalSupport
 import GhosthubTestSupport
 import GhosthubWorkspace
@@ -61,6 +62,368 @@ struct T3CodeScreenshotTests {
             to: outputDirectory
                 .appendingPathComponent("guide-t3-appearance.png").path
         )
+    }
+
+    @MainActor
+    @Test("exports side-by-side narrow tmux and T3 Code hero screenshots")
+    func exportHeroScreenshots() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let directory = env["GHOSTHUB_HERO_SCREENSHOT_DIR"],
+              !directory.isEmpty
+        else { return }
+
+        let baseDir = try #require(
+            env["GHOSTHUB_T3_DEMO_BASE_DIR"].flatMap { $0.isEmpty ? nil : $0 },
+            "Set GHOSTHUB_T3_DEMO_BASE_DIR to an isolated running t3 serve --base-dir directory."
+        )
+        let threadID = try #require(
+            env["GHOSTHUB_T3_DEMO_THREAD_ID"].flatMap { $0.isEmpty ? nil : $0 },
+            "Set GHOSTHUB_T3_DEMO_THREAD_ID to a thread ID on the isolated t3 server."
+        )
+        let repoPath = env["GHOSTHUB_HERO_DEMO_REPO_PATH"] ?? "/tmp/ghosthub-t3-hero/repos/dispatch"
+
+        let outputDirectory = URL(fileURLWithPath: directory, isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: outputDirectory,
+            withIntermediateDirectories: true
+        )
+
+        let liveServer = try await LiveIsolatedT3Session.connect(
+            baseDir: baseDir,
+            threadID: threadID
+        )
+        let fixture = try SyntheticWorkspaceFixture(liveThreadID: threadID)
+        defer { fixture.cleanup() }
+
+        try await captureHeroT3Window(
+            fixture: fixture,
+            liveServer: liveServer,
+            outputPath: outputDirectory.appendingPathComponent("hero-t3.png").path
+        )
+
+        try await captureHeroTmuxWindow(
+            fixture: fixture,
+            repoPath: repoPath,
+            outputPath: outputDirectory.appendingPathComponent("hero-tmux.png").path
+        )
+    }
+
+    @MainActor
+    private func captureHeroT3Window(
+        fixture: SyntheticWorkspaceFixture,
+        liveServer: LiveIsolatedT3Session,
+        outputPath: String
+    ) async throws {
+        let loader = LiveWebViewLoader()
+        let state = ScreenshotWorkspaceState(
+            selection: fixture.initialSelection,
+            isFinderPresented: false
+        )
+
+        var appearance = T3AppearancePreferences()
+        appearance.colorScheme = .dark
+        appearance.usesCustomLayoutAndTypography = true
+        appearance.chatWidth = .full
+        appearance.interfaceFontSize = 13
+        appearance.codeFontSize = 12
+        appearance.diffLayout = .stacked
+        appearance.diffColorScheme = .redGreen
+        appearance.wordWrap = true
+        let appearancePayload = T3DesktopClientSettingsReader.resolvedPayload(
+            preferences: appearance,
+            interfaceAppearance: .dark,
+            desktopSettingsFile: URL(fileURLWithPath: "/nonexistent/client-settings.json")
+        )
+
+        let dataStore = WKWebsiteDataStore.nonPersistent()
+        for cookie in liveServer.cookies {
+            await dataStore.httpCookieStore.setCookie(cookie)
+        }
+
+        let rootView = ScreenshotRootHost(
+            display: fixture.displayState,
+            settingsStore: fixture.settingsStore,
+            worktreeFlagStore: fixture.flagStore,
+            state: state,
+            columnVisibility: .detailOnly,
+            dataStore: dataStore,
+            threadURL: liveServer.threadURL,
+            appearancePayload: appearancePayload,
+            webViewLoader: loader
+        )
+        .defaultAppStorage(fixture.defaults)
+        .preferredColorScheme(.dark)
+
+        let hostingController = NSHostingController(rootView: rootView)
+        let windowSize = NSSize(width: 640, height: 680)
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: windowSize),
+            styleMask: [
+                .titled, .closable, .miniaturizable, .resizable,
+                .fullSizeContentView,
+            ],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.contentViewController = hostingController
+        window.setContentSize(windowSize)
+        window.center()
+
+        let titlebarController = CompactWorkspaceTitlebarController()
+        let titlePresentation = SessionTitlebarPresentation.resolve(
+            activeTmuxSession: nil,
+            activeHerdrSession: nil,
+            activeZellijSession: nil,
+            activeBackendTerminal: nil,
+            activeT3Thread: fixture.activeT3Selection,
+            in: fixture.snapshot
+        )
+        titlebarController.install(on: window)
+        titlebarController.update(
+            isSidebarVisible: false,
+            sidebarWidth: 0,
+            canCreateWorktree: false,
+            sessionTitle: titlePresentation,
+            onToggleSidebar: {},
+            onQuickLaunch: {},
+            onSettings: {},
+            onNewWorktree: {}
+        )
+
+        window.orderFrontRegardless()
+        defer { window.close() }
+
+        try await loader.waitUntilFinished(timeout: 15)
+        let webView = try #require(loader.webView)
+        try await waitForT3ThreadContent(in: webView, timeout: 15)
+        await settleAsync(window: window, duration: .milliseconds(700))
+
+        let webSnapshot = try await webView.takeSnapshot(configuration: nil)
+        let image = try captureWindowComposite(
+            window,
+            webView: webView,
+            webSnapshot: webSnapshot
+        )
+        try writePNG(image, to: outputPath)
+    }
+
+    @MainActor
+    private func captureHeroTmuxWindow(
+        fixture: SyntheticWorkspaceFixture,
+        repoPath: String,
+        outputPath: String
+    ) async throws {
+        let tmuxPath = [
+            "/opt/homebrew/bin/tmux",
+            "/usr/local/bin/tmux",
+            "/usr/bin/tmux",
+        ].first(where: { FileManager.default.isExecutableFile(atPath: $0) })
+        let resolvedTmux = try #require(tmuxPath, "tmux binary is required for hero-tmux capture")
+
+        let server = try TestTmuxServer(
+            tmuxPath: resolvedTmux,
+            socket: .runOwned(purpose: "hero-shot")
+        )
+        defer { server.stop() }
+
+        let scriptURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ghosthub-hero-tmux-\(UUID().uuidString).sh")
+        defer { try? FileManager.default.removeItem(at: scriptURL) }
+        let script = """
+        #!/bin/sh
+        clear
+        printf '\\033[1;36mdev@gpu-01\\033[0m \\033[1;34m~/code/dispatch\\033[0m \\033[35mfix/stream-backoff\\033[0m\\n'
+        printf '\\033[32m❯\\033[0m go test -race -v ./...\\n'
+        printf '\\033[90m=== RUN   TestNextDelayGrowthAndCap\\033[0m\\n'
+        printf '\\033[32m--- PASS:\\033[0m TestNextDelayGrowthAndCap (0.00s)\\n'
+        printf '\\033[90m=== RUN   TestNextDelayDeterministicJitter\\033[0m\\n'
+        printf '\\033[32m--- PASS:\\033[0m TestNextDelayDeterministicJitter (0.00s)\\n'
+        printf '\\033[90m=== RUN   TestNextDelayResetAndOverflow\\033[0m\\n'
+        printf '\\033[32m--- PASS:\\033[0m TestNextDelayResetAndOverflow (0.00s)\\n'
+        printf '\\033[32mPASS\\033[0m\\n'
+        printf 'ok  \\texample.test/dispatch\\t0.214s\\n\\n'
+        printf '\\033[1;36mdev@gpu-01\\033[0m \\033[1;34m~/code/dispatch\\033[0m \\033[35mfix/stream-backoff\\033[0m\\n'
+        printf '\\033[32m❯\\033[0m git diff --stat\\n'
+        printf ' reconnect.go      |  \\033[32m48 +++++++++++++++\\033[31m--\\033[0m\\n'
+        printf ' reconnect_test.go | \\033[32m134 +++++++++++++++++++++++\\033[31m--\\033[0m\\n'
+        printf ' 2 files changed, 182 insertions(+), 4 deletions(-)\\n\\n'
+        printf '\\033[1;36mdev@gpu-01\\033[0m \\033[1;34m~/code/dispatch\\033[0m \\033[35mfix/stream-backoff\\033[0m\\n'
+        printf '\\033[32m❯\\033[0m git status -sb\\n'
+        printf '\\033[32m##\\033[0m \\033[1mfix/stream-backoff\\033[0m\\n'
+        printf ' \\033[33mM\\033[0m reconnect.go\\n'
+        printf ' \\033[33mM\\033[0m reconnect_test.go\\n\\n'
+        printf '\\033[1;36mdev@gpu-01\\033[0m \\033[1;34m~/code/dispatch\\033[0m \\033[35mfix/stream-backoff\\033[0m\\n'
+        printf '\\033[32m❯\\033[0m '
+        exec /bin/sleep 120
+        """
+        try script.write(to: scriptURL, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o700],
+            ofItemAtPath: scriptURL.path
+        )
+
+        try server.createSession("eval-runner", command: scriptURL.path)
+
+        func runTmux(_ arguments: [String]) throws {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: resolvedTmux)
+            process.arguments = server.connectionArguments + arguments
+            process.environment = ProcessInfo.processInfo.environment
+            try process.run()
+            process.waitUntilExit()
+        }
+
+        try runTmux(["set-option", "-g", "status-right", " \"gpu-01\""])
+        try runTmux(["set-option", "-g", "status-left", "[eval-runner] "])
+        try runTmux(["set-option", "-g", "status-left-length", "20"])
+        try runTmux(["set-option", "-g", "status-style", "bg=#1c2430,fg=#9bb0c9"])
+        try runTmux([
+            "set-option",
+            "-g",
+            "window-status-current-style",
+            "bg=#263242,fg=#7fd8ff,bold",
+        ])
+        try runTmux(["rename-window", "-t", "eval-runner:0", "zsh"])
+
+        let remoteHost = try #require(
+            fixture.snapshot.hosts.first(where: { $0.kind == .remote })
+        )
+        let activeTmux = WorkspaceTmuxSessionSelection(
+            hostID: remoteHost.id,
+            name: "eval-runner"
+        )
+        let tmuxDisplay = WorkspaceDisplayState(
+            snapshot: fixture.snapshot,
+            activeTmuxSession: activeTmux,
+            activeTmuxSessionIsConnected: true,
+            isT3FinderAvailable: true,
+            t3FinderCatalogs: fixture.displayState.t3FinderCatalogs,
+            watchedT3Threads: fixture.displayState.watchedT3Threads,
+            unwatchedT3AttentionCount: fixture.displayState.unwatchedT3AttentionCount
+        )
+        let state = ScreenshotWorkspaceState(
+            selection: WorkspaceSelection(selectedHostID: remoteHost.id),
+            isFinderPresented: false
+        )
+
+        let configTempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ghosthub-hero-config-\(UUID().uuidString)", isDirectory: true)
+        let configDir = configTempRoot
+            .appendingPathComponent(".config", isDirectory: true)
+            .appendingPathComponent("ghosthub", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: configDir,
+            withIntermediateDirectories: true
+        )
+        defer { try? FileManager.default.removeItem(at: configTempRoot) }
+
+        let pipeline = LibghosttyConfigPipeline(
+            paths: .init(configDirectory: configDir)
+        )
+        let heroGhosttyConf = """
+        window-vsync = false
+        font-size = 13
+        background = 12151a
+        foreground = e6ebf2
+        window-padding-x = 12
+        window-padding-y = 10
+        """
+        try heroGhosttyConf.write(
+            to: pipeline.paths.terminalAppearanceConfigFile,
+            atomically: true,
+            encoding: .utf8
+        )
+
+        let runtime = LibghosttyRuntime(pipeline: pipeline)
+        let coordinator = TerminalSurfaceCoordinator(runtime: runtime)
+        var attachEnv = ["TMUX": ""]
+        if let tmuxTmpDir = ProcessInfo.processInfo.environment["TMUX_TMPDIR"] {
+            attachEnv["TMUX_TMPDIR"] = tmuxTmpDir
+        }
+        let surface = try #require(
+            coordinator.surface(
+                for: SurfaceKey(
+                    worktreeID: nil,
+                    hostID: remoteHost.id,
+                    target: .tmuxSession
+                ),
+                configuration: TerminalSurfaceConfiguration(
+                    workingDirectory: repoPath,
+                    command: "\(resolvedTmux) \(server.connectionArguments.joined(separator: " ")) attach-session -t eval-runner",
+                    environmentVariables: attachEnv
+                )
+            )
+        )
+        do {
+            let rootView = RootView(
+                display: tmuxDisplay,
+                content: ContentBuilders(
+                    tmuxSessionContentBuilder: { _, _, _, _ in
+                        AnyView(HeroTerminalSurfaceRepresentable(view: surface))
+                    }
+                ),
+                settingsStore: fixture.settingsStore,
+                worktreeFlagStore: fixture.flagStore,
+                selection: Binding(
+                    get: { state.selection },
+                    set: { state.selection = $0 }
+                )
+            )
+            .defaultAppStorage(fixture.defaults)
+            .preferredColorScheme(.dark)
+
+            let hostingController = NSHostingController(rootView: rootView)
+            let windowSize = NSSize(width: 780, height: 680)
+            let window = NSWindow(
+                contentRect: NSRect(origin: .zero, size: windowSize),
+                styleMask: [
+                    .titled, .closable, .miniaturizable, .resizable,
+                    .fullSizeContentView,
+                ],
+                backing: .buffered,
+                defer: false
+            )
+            window.isReleasedWhenClosed = false
+            window.appearance = NSAppearance(named: .darkAqua)
+            window.contentViewController = hostingController
+            window.setContentSize(windowSize)
+            window.center()
+
+            let titlebarController = CompactWorkspaceTitlebarController()
+            let titlePresentation = SessionTitlebarPresentation.resolve(
+                activeTmuxSession: activeTmux,
+                activeHerdrSession: nil,
+                activeZellijSession: nil,
+                activeBackendTerminal: nil,
+                activeT3Thread: nil,
+                in: fixture.snapshot
+            )
+            titlebarController.install(on: window)
+            titlebarController.update(
+                isSidebarVisible: true,
+                sidebarWidth: WorkspaceSidebarWidthPolicy.defaultWidth,
+                canCreateWorktree: true,
+                sessionTitle: titlePresentation,
+                onToggleSidebar: {},
+                onQuickLaunch: {},
+                onSettings: {},
+                onNewWorktree: {}
+            )
+
+            window.orderFrontRegardless()
+            defer { window.close() }
+
+            // Wait for libghostty to attach to tmux and draw the final frame.
+            await settleAsync(window: window, duration: .milliseconds(1600))
+            let image = try captureSingleWindow(window)
+            try writePNG(image, to: outputPath)
+            await surface.shutdown()
+        } catch {
+            await surface.shutdown()
+            throw error
+        }
     }
 
     @MainActor
@@ -684,11 +1047,22 @@ private struct LiveT3WebView: NSViewRepresentable {
     func updateNSView(_ nsView: WKWebView, context: Context) {}
 }
 
+private struct HeroTerminalSurfaceRepresentable: NSViewRepresentable {
+    let view: TerminalSurfaceView
+
+    func makeNSView(context: Context) -> TerminalSurfaceView {
+        view
+    }
+
+    func updateNSView(_ nsView: TerminalSurfaceView, context: Context) {}
+}
+
 private struct ScreenshotRootHost: View {
     let display: WorkspaceDisplayState
     let settingsStore: SettingsStore
     let worktreeFlagStore: WorktreeFlagStore
     @ObservedObject var state: ScreenshotWorkspaceState
+    var columnVisibility: NavigationSplitViewVisibility = .all
     let dataStore: WKWebsiteDataStore
     let threadURL: URL
     let appearancePayload: T3ResolvedAppearancePayload
@@ -712,6 +1086,7 @@ private struct ScreenshotRootHost: View {
             settingsStore: settingsStore,
             worktreeFlagStore: worktreeFlagStore,
             selection: $state.selection,
+            columnVisibility: .constant(columnVisibility),
             isT3ThreadFinderPresented: $state.isFinderPresented
         )
     }

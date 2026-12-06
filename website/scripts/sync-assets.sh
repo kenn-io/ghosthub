@@ -16,6 +16,8 @@ mkdir -p src/assets
 
 assets=(
   hero.png
+  hero-tmux.png
+  hero-t3.png
   guide-sessions.png
   guide-herdr-core.png
   guide-rust-remote-zellij-kill.png

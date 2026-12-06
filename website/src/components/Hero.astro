@@ -4,11 +4,15 @@ import { GITHUB_URL } from '../config';
 import AppIcon from './AppIcon.astro';
 import InstallCommand from './InstallCommand.astro';
 import ZoomableImage from './ZoomableImage.astro';
-import hero from '../assets/hero.png';
+import heroT3 from '../assets/hero-t3.png';
+import heroTmux from '../assets/hero-tmux.png';
 
-const heroAlt =
-  'Ghosthub main window with local and remote tmux, Herdr, and Zellij sessions '
-  + 'alongside tmux-backed worktrees';
+const heroTmuxAlt =
+  'Ghosthub window with local and remote tmux, Herdr, Rex, Zellij, and T3 Code sessions '
+  + 'in the sidebar beside a remote tmux terminal on gpu-01';
+const heroT3Alt =
+  'Ghosthub window with sidebar collapsed hosting a remote T3 Code coding agent thread '
+  + 'on gpu-01 over SSH';
 ---
 
 <section class="hero">
@@ -19,10 +23,10 @@ const heroAlt =
     </p>
     <h1>A native hub for local and remote multiplexers</h1>
     <p class="sub">
-      Ghosthub isn't just a terminal. Manage tmux, Herdr, Rex, Zellij, and
-      non-terminal multiplexers like T3 Code across your Mac and SSH hosts in
-      one native sidebar&mdash;browse, preview, switch, and reconnect without
-      opening a local shell, with experimental support for Herdr Core.
+      Run local and remote T3 Code threads right beside your tmux, Herdr, Rex,
+      and Zellij sessions. Ghosthub brings your Mac and SSH hosts into one
+      native sidebar with automatic reconnect, live previews, and no local shell
+      setup.
     </p>
     <div class="install-action">
       <InstallCommand>
@@ -36,18 +40,42 @@ const heroAlt =
       {' '}<span aria-hidden="true">&middot;</span>{' '}
       <a href={GITHUB_URL}>View on GitHub</a>
     </p>
-    <figure class="window">
-      <ZoomableImage label={heroAlt}>
-        <Image
-          src={hero}
-          alt={heroAlt}
-          widths={[640, 960, 1280, 1920, 2400]}
-          sizes="(max-width: 1000px) 100vw, 960px"
-          loading="eager"
-          fetchpriority="high"
-        />
-      </ZoomableImage>
-    </figure>
+  </div>
+  <div class="hero-stage">
+    <div class="hero-pair">
+      <figure class="window">
+        <ZoomableImage label={heroTmuxAlt}>
+          <Image
+            src={heroTmux}
+            alt={heroTmuxAlt}
+            widths={[560, 780, 1120, 1560]}
+            sizes="(max-width: 860px) calc(100vw - 3rem), 580px"
+            loading="eager"
+            fetchpriority="high"
+          />
+        </ZoomableImage>
+        <figcaption>
+          <span class="window-badge">tmux</span>
+          <span class="window-caption">libghostty terminal &amp; sidebar</span>
+        </figcaption>
+      </figure>
+      <figure class="window window-t3">
+        <ZoomableImage label={heroT3Alt}>
+          <Image
+            src={heroT3}
+            alt={heroT3Alt}
+            widths={[480, 640, 960, 1280]}
+            sizes="(max-width: 860px) calc(100vw - 3rem), 500px"
+            loading="eager"
+            fetchpriority="high"
+          />
+        </ZoomableImage>
+        <figcaption>
+          <span class="window-badge window-badge-t3">T3 Code</span>
+          <span class="window-caption">Remote agent thread over SSH</span>
+        </figcaption>
+      </figure>
+    </div>
   </div>
 </section>
 
@@ -123,16 +151,38 @@ const heroAlt =
     color: var(--text-dim);
   }
 
+  .hero-stage {
+    width: min(1140px, 100% - 3rem);
+    margin: 2.35rem auto 0;
+  }
+
+  .hero-pair {
+    display: grid;
+    grid-template-columns: 78fr 64fr;
+    gap: 1.1rem;
+    align-items: start;
+  }
+
   .window {
-    margin: 2.5rem auto 0;
-    max-width: 960px;
+    margin: 0;
     border: 1px solid var(--line);
     border-radius: 14px;
     overflow: hidden;
     background: var(--bg-raise);
     box-shadow:
-      0 40px 90px rgb(0 0 0 / 0.55),
-      0 0 80px color-mix(in srgb, var(--accent) 6%, transparent);
+      0 32px 80px rgb(0 0 0 / 0.55),
+      0 0 70px color-mix(in srgb, var(--accent) 5%, transparent);
+    transition: border-color 0.18s;
+  }
+
+  .window:hover {
+    border-color: color-mix(in srgb, var(--accent) 32%, var(--line));
+  }
+
+  .window-t3 {
+    box-shadow:
+      0 32px 80px rgb(0 0 0 / 0.55),
+      0 0 80px color-mix(in srgb, var(--accent) 9%, transparent);
   }
 
   .window :global(img) {
@@ -141,13 +191,63 @@ const heroAlt =
     height: auto;
   }
 
+  figcaption {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.65rem 0.9rem;
+    border-top: 1px solid var(--line);
+    background: color-mix(in srgb, var(--bg) 68%, var(--bg-raise));
+    text-align: left;
+  }
+
+  .window-badge {
+    flex: none;
+    padding: 0.14rem 0.45rem;
+    border: 1px solid color-mix(in srgb, var(--text-dim) 28%, transparent);
+    border-radius: 5px;
+    background: rgb(255 255 255 / 0.04);
+    color: var(--text);
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    font-weight: 700;
+    letter-spacing: 0.01em;
+    line-height: 1.35;
+  }
+
+  .window-badge-t3 {
+    border-color: color-mix(in srgb, var(--accent) 38%, transparent);
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
+    color: var(--accent);
+  }
+
+  .window-caption {
+    color: var(--text-dim);
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+    line-height: 1.35;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  @media (max-width: 860px) {
+    .hero-pair {
+      grid-template-columns: 1fr;
+      max-width: 640px;
+      margin-inline: auto;
+      gap: 1.25rem;
+    }
+  }
+
   @media (prefers-reduced-motion: no-preference) {
     .lockup,
     h1,
     .sub,
     .install-action,
     .meta,
-    .window {
+    .hero-stage {
       animation: rise 0.55s cubic-bezier(0.2, 0.7, 0.3, 1) both;
     }
 
@@ -167,7 +267,7 @@ const heroAlt =
       animation-delay: 0.24s;
     }
 
-    .window {
+    .hero-stage {
       animation-delay: 0.3s;
     }
   }
