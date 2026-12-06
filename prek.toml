@@ -39,6 +39,15 @@ hooks = [
     priority = 5,
   },
   {
+    id = "swift-test-discipline",
+    name = "Check Swift tests for wall-clock timing checks",
+    language = "system",
+    entry = "python3 tools/check_swift_tests.py",
+    files = "^Tests/.*Tests\\.swift$",
+    pass_filenames = true,
+    priority = 6,
+  },
+  {
     id = "swift-warning-check",
     name = "Swift compiler check (macOS)",
     language = "system",
