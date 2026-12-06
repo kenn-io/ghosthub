@@ -290,6 +290,10 @@ pub struct KwtWorktree {
     session_name: String,
     tmux_socket_name: Option<String>,
     tmux_attach_mode: KwtTmuxAttachMode,
+    #[serde(default)]
+    unreadable: bool,
+    #[serde(default)]
+    unreadable_reason: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
@@ -819,6 +823,14 @@ impl KwtWorktree {
     pub const fn tmux_attach_mode(&self) -> KwtTmuxAttachMode {
         self.tmux_attach_mode
     }
+    #[must_use]
+    pub const fn unreadable(&self) -> bool {
+        self.unreadable
+    }
+    #[must_use]
+    pub fn unreadable_reason(&self) -> Option<&str> {
+        self.unreadable_reason.as_deref()
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
@@ -1045,6 +1057,26 @@ mod tests {
         )
         .expect("project registration accepts config_trust");
         assert_eq!(registered.config_trust(), Some(KwtConfigTrust::Untrusted));
+    }
+
+    #[test]
+    fn inventory_decodes_unreadable_worktrees_alongside_healthy_siblings() {
+        let inventory = KwtInventory::parse(
+            br#"[{"repository":"one","name":"One","path":"/r/one","last_touched":null,"registration_fingerprint":"fp-1"}]"#,
+            br#"[
+                {"path":"/w/one-main","branch":"main","commit_hash":"abc","is_main":true,"created_at":null,"generation":"g1","repository":"one","session_name":"one-main","tmux_socket_name":null,"tmux_attach_mode":"direct"},
+                {"path":"/w/one-stalled","branch":"topic","commit_hash":"def","is_main":false,"created_at":null,"generation":"g2","repository":"one","session_name":"one-topic","tmux_socket_name":"kwt","tmux_attach_mode":"direct","unreadable":true,"unreadable_reason":"permission denied"}
+            ]"#,
+            b"[]",
+        )
+        .expect("pinned kwt unreadable worktree fields must decode");
+
+        let worktrees = inventory.projects()[0].worktrees();
+        assert_eq!(worktrees.len(), 2);
+        assert!(!worktrees[0].unreadable());
+        assert_eq!(worktrees[0].unreadable_reason(), None);
+        assert!(worktrees[1].unreadable());
+        assert_eq!(worktrees[1].unreadable_reason(), Some("permission denied"));
     }
 
     #[test]

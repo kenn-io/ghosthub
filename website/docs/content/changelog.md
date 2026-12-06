@@ -79,6 +79,10 @@ sidebar scrolling, and wake and tmux 3.4/3.5 reliability fixes.
 
 ### Fixed
 
+- One unreadable or permission-stalled worktree (such as a checkout blocked on a
+  macOS permission prompt) no longer holds the kwt worktree lock or breaks
+  worktree inventory for healthy siblings, and timed-out or canceled worktree
+  lock waits now report the holding process PID and command.
 - Scrolling a sidebar with many sessions no longer stutters: scrolling and
   moving the pointer over rows now rebuild only the rows they touch instead of
   the whole sidebar, and rows attach drag-to-reorder drop targets only while
