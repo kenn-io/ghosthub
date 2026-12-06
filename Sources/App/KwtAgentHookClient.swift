@@ -162,9 +162,11 @@ struct KwtAgentHookClient: Sendable {
         if result.status == 0 {
             return response.agents
         }
-        // `kwt agent-hook install --json` exits non-zero when it skips hooks
-        // written by another manager, after printing the updated status JSON.
-        if action == .install, response.agents.contains(where: \.hasForeignHooks) {
+        // `kwt agent-hook install --json` exits 1 when it skips hooks written
+        // by another manager, after printing the updated status JSON. Other
+        // non-zero exits (such as SSH exit 255) stay failures.
+        if action == .install, result.status == 1,
+           response.agents.contains(where: \.hasForeignHooks) {
             return response.agents
         }
         throw KwtAgentHookError(action: action, host: hostLabel)

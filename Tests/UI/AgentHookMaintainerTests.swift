@@ -416,13 +416,30 @@ struct OnboardingPresenterTests {
             ]
         )
 
-        #expect(!AgentHookMaintainer.needsInstall([foreign, unlabeled, mixed]))
+        let legacyGhosthub = AgentHookSetupStatus(
+            agent: "agy",
+            displayName: "Antigravity CLI",
+            available: true,
+            installed: false,
+            current: false,
+            foreign: [
+                AgentHookForeignEntry(
+                    event: "Stop",
+                    command: "/home/dev/.ghosthub/helpers/kwt/a1d079f0d37c0a71b5517347b9b88c8c1a1258e1/kwt agent-hook run --agent agy --source kwt-tmux-agent-state"
+                ),
+            ]
+        )
+
+        #expect(!AgentHookMaintainer.needsInstall([foreign, unlabeled, mixed, legacyGhosthub]))
         #expect(AgentHooksSettingsSection.stateLabel(foreign) == "Managed by skillshare")
-        #expect(AgentHooksSettingsSection.stateLabel(unlabeled) == "Managed externally")
+        #expect(AgentHooksSettingsSection.stateLabel(unlabeled) == "Not managed by Ghosthub")
         #expect(AgentHooksSettingsSection.stateLabel(mixed) == "Installed · Managed by dotfiles")
         #expect(
+            AgentHooksSettingsSection.stateLabel(legacyGhosthub) == "Previous Ghosthub version"
+        )
+        #expect(
             AgentHooksOverviewSection.summary([foreign, unlabeled])
-                == "Claude Code: Managed by skillshare · Codex: Managed externally"
+                == "Claude Code: Managed by skillshare · Codex: Not managed by Ghosthub"
         )
 
         let settings = try makeSettings()
@@ -433,9 +450,30 @@ struct OnboardingPresenterTests {
         await maintainer.maintain(AgentHookTarget.all(sshHosts: []))
         #expect(hosts.installs().isEmpty)
 
+        // Updating a host via per-host Settings updates Settings → Agents immediately.
+        let replaced = [FakeHosts.claude(installed: true, current: true)]
+        maintainer.record(.success(replaced), for: nil)
+        let localTarget = try #require(AgentHookTarget.all(sshHosts: []).first)
+        #expect(maintainer.phase(localTarget) == .ready(replaced))
+
+        // A host with both a foreign agent and a missing clean agent still installs the clean one.
+        let codexMissing = AgentHookSetupStatus(
+            agent: "codex",
+            displayName: "Codex",
+            available: true,
+            installed: false,
+            current: false
+        )
+        #expect(AgentHookMaintainer.needsInstall([foreign, codexMissing]))
+        hosts.set("builder", [foreign, codexMissing])
+        await maintainer.maintain(AgentHookTarget.all(sshHosts: [linux]))
+        #expect(hosts.installs() == ["install builder"])
+
         let presenter = OnboardingPresenter()
+        hosts.set("local", [foreign])
+        let onboardingMaintainer = hosts.maintainer()
         await presenter.decideAtLaunch(
-            settings: settings, maintainer: maintainer, isNewInstall: false
+            settings: settings, maintainer: onboardingMaintainer, isNewInstall: false
         )
         #expect(!presenter.isPending)
         #expect(settings.onboardingCompleted)

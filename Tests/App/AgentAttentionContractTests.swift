@@ -112,11 +112,12 @@ extension PinnedKwtContractTests {
         let binary = try #require(environment["GHOSTHUB_KWT_CONTRACT_BINARY"])
         let fixture = try TempDirectoryFixture(shortPath: true)
         let home = try fixture.createSubdirectory("home")
+        let kwtHome = try fixture.createSubdirectory("kwt-home")
         try FileManager.default.createDirectory(
             at: home.appendingPathComponent(".claude"),
             withIntermediateDirectories: true
         )
-        var overrides = ["HOME": home.path]
+        var overrides = ["HOME": home.path, "KWT_HOME": kwtHome.path]
         for variable in [
             "CLAUDE_CONFIG_DIR", "CODEX_HOME", "COPILOT_HOME", "GEMINI_CLI_HOME",
             "HERMES_HOME", "OPENCODE_CONFIG_DIR", "PI_CODING_AGENT_DIR", "QWEN_HOME",
@@ -159,6 +160,7 @@ extension PinnedKwtContractTests {
         let binary = try #require(environment["GHOSTHUB_KWT_CONTRACT_BINARY"])
         let fixture = try TempDirectoryFixture(shortPath: true)
         let home = try fixture.createSubdirectory("home")
+        let kwtHome = try fixture.createSubdirectory("kwt-home")
         let claudeDir = home.appendingPathComponent(".claude")
         let codexDir = home.appendingPathComponent(".codex")
         try FileManager.default.createDirectory(at: claudeDir, withIntermediateDirectories: true)
@@ -168,7 +170,7 @@ extension PinnedKwtContractTests {
         let foreignJSON = #"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"kwt agent-hook run --agent claude --source kwt-tmux-agent-state","_managedBy":"skillshare:kwt"}]}]}}"#
         try foreignJSON.write(to: settingsURL, atomically: true, encoding: .utf8)
 
-        var overrides = ["HOME": home.path]
+        var overrides = ["HOME": home.path, "KWT_HOME": kwtHome.path]
         for variable in [
             "CLAUDE_CONFIG_DIR", "CODEX_HOME", "COPILOT_HOME", "GEMINI_CLI_HOME",
             "HERMES_HOME", "OPENCODE_CONFIG_DIR", "PI_CODING_AGENT_DIR", "QWEN_HOME",

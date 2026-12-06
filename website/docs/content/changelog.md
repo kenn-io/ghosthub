@@ -20,7 +20,9 @@ Windows packages ship.
 - Agent hook setup now leaves hooks managed by other tools (such as Skillshare
   or dotfiles) untouched, shows who manages them in **Settings → Agents** and
   **Settings → Hosts**, and offers **Replace Hooks** per host to take them over
-  explicitly.
+  explicitly. Existing SSH hosts whose hooks were installed by an earlier
+  Ghosthub release show **Previous Ghosthub version** and need one click of
+  **Replace Hooks** to record ownership going forward.
 
 ## [0.15.0] - 2026-12-05
 

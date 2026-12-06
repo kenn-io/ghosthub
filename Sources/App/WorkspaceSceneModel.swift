@@ -7976,9 +7976,11 @@ final class WorkspaceSceneModel: ObservableObject {
     ) async -> Result<[AgentHookSetupStatus], HostProbeError> {
         // Settings may hold unsaved connection edits, so the result says
         // nothing about the saved host's kwt; inventory tracks that.
-        await KwtAgentHookClient().run(action, on: host) { [weak self] host in
+        let result = await KwtAgentHookClient().run(action, on: host) { [weak self] host in
             try await self?.ensureRemoteKwtForOperation(on: host)
         }
+        AgentHookMaintainer.shared.record(result, for: host)
+        return result
     }
 
     func registerRemoteProject(

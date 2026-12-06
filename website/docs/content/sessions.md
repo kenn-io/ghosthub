@@ -510,7 +510,9 @@ To set up a single host instead:
 
 If another tool (such as Skillshare or a dotfiles repo) manages an agent's kwt
 hooks, Ghosthub leaves them untouched and shows the manager name in Settings.
-Click **Replace Hooks** on that host if you want Ghosthub to take them over.
+Existing SSH hosts whose hooks were installed by an earlier Ghosthub release
+show **Previous Ghosthub version**. Click **Replace Hooks** on that host if you
+want Ghosthub to take them over and record ownership going forward.
 
 In Codex, run `/hooks` once on each host to trust new hooks.
 

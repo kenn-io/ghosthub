@@ -43,16 +43,26 @@ public struct AgentHookSetupStatus: Decodable, Equatable, Sendable {
     public var foreignOwnerLabel: String {
         var managers: [String] = []
         var hasUnlabeled = false
+        var allLegacyGhosthubHelpers = !foreign.isEmpty
         for entry in foreign {
             let manager = entry.managedBy?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             if manager.isEmpty {
                 hasUnlabeled = true
-            } else if !managers.contains(manager) {
-                managers.append(manager)
+                if !entry.command.contains("/.ghosthub/helpers/kwt/") {
+                    allLegacyGhosthubHelpers = false
+                }
+            } else {
+                allLegacyGhosthubHelpers = false
+                if !managers.contains(manager) {
+                    managers.append(manager)
+                }
             }
         }
+        if allLegacyGhosthubHelpers {
+            return "Previous Ghosthub version"
+        }
         if managers.isEmpty {
-            return "Managed externally"
+            return "Not managed by Ghosthub"
         }
         let joined = managers.joined(separator: ", ")
         return hasUnlabeled

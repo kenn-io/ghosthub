@@ -119,6 +119,13 @@ struct KwtAgentHookClientTests {
                 hostLabel: "This Mac"
             )
         }
+        #expect(throws: KwtAgentHookError(action: .install, host: "This Mac")) {
+            _ = try KwtAgentHookClient.decode(
+                (status: 255, stdout: Self.marker + foreignPayload),
+                action: .install,
+                hostLabel: "This Mac"
+            )
+        }
         #expect(throws: KwtAgentHookError(action: .replace, host: "This Mac")) {
             _ = try KwtAgentHookClient.decode(
                 (status: 1, stdout: Self.marker + foreignPayload),

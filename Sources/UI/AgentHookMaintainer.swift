@@ -95,6 +95,16 @@ public final class AgentHookMaintainer {
         phases[AgentHookConnection(target.host)]
     }
 
+    /// Updates the cached status for `host` after a per-host Settings action
+    /// succeeds, so Settings → Agents stays in sync without relaunching.
+    public func record(
+        _ result: Result<[AgentHookSetupStatus], HostProbeError>,
+        for host: SSHHost?
+    ) {
+        guard case let .success(statuses) = result else { return }
+        phases[AgentHookConnection(host)] = .ready(statuses)
+    }
+
     /// Installs or updates hooks where needed on targets not yet brought
     /// up to date this launch. A failed target is tried again next time.
     public func maintain(_ targets: [AgentHookTarget]) async {
