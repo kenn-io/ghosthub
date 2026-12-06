@@ -56,6 +56,125 @@ private struct ProjectRemovalButton: View {
     }
 }
 
+/// Hover state for one sidebar row and its trailing action control.
+struct SidebarRowHover {
+    var isRowHovered = false
+    var isControlHovered = false
+    var setControlHovered: (Bool) -> Void = { _ in }
+}
+
+/// Keeps hover state inside one row. Rows slide under a resting pointer
+/// while the sidebar scrolls, and hover state on the sidebar itself would
+/// rebuild every visible row on each crossing.
+///
+/// Leaving the row hides its controls after `dismissDelay`, unless the
+/// pointer reached the row's action control first.
+private struct SidebarHoverRow<Content: View>: View {
+    var tracksHover = true
+    var dismissDelay: Duration = .milliseconds(150)
+    @ViewBuilder let content: (SidebarRowHover) -> Content
+
+    @State private var isRowHovered = false
+    @State private var isControlHovered = false
+    @State private var dismissTask: Task<Void, Never>?
+
+    var body: some View {
+        content(SidebarRowHover(
+            isRowHovered: isRowHovered,
+            isControlHovered: isControlHovered,
+            setControlHovered: setControlHovered
+        ))
+        .onHover { isHovered in
+            guard tracksHover else { return }
+            if isHovered {
+                dismissTask?.cancel()
+                isRowHovered = true
+            } else {
+                scheduleDismiss()
+            }
+        }
+    }
+
+    private func setControlHovered(_ isHovered: Bool) {
+        if isHovered {
+            dismissTask?.cancel()
+            isControlHovered = true
+        } else if isControlHovered {
+            isControlHovered = false
+            scheduleDismiss()
+        }
+    }
+
+    private func scheduleDismiss() {
+        dismissTask?.cancel()
+        guard dismissDelay > .zero else {
+            if !isControlHovered {
+                isRowHovered = false
+            }
+            return
+        }
+        dismissTask = Task { @MainActor in
+            try? await Task.sleep(for: dismissDelay)
+            guard !Task.isCancelled, !isControlHovered else { return }
+            isRowHovered = false
+        }
+    }
+}
+
+/// Owns its focus state so focusable rows appearing during a scroll do not
+/// invalidate the whole sidebar, as a `@FocusState` on the sidebar would.
+private struct WorktreeActionsButton: View {
+    let worktree: WorktreeSummary
+    let hasFlagKey: Bool
+    let groups: [[NativePopupMenuAction]]
+    let isRowHovered: Bool
+    let isActionHovered: Bool
+    let isSelected: Bool
+    let onHover: (Bool) -> Void
+
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        let presentation = WorkspaceWorktreeActionPresentation(
+            isRowHovered: isRowHovered,
+            isActionHovered: isActionHovered,
+            isSelected: isSelected,
+            isFocused: isFocused
+        )
+        NativePopupMenuButton(groups: groups) {
+            ZStack {
+                Color.clear
+                if presentation.isVisible {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 10, weight: .semibold))
+                }
+            }
+            .frame(width: presentation.hitTargetWidth, height: 30)
+            .background {
+                if presentation.isVisible {
+                    RoundedRectangle(cornerRadius: 5)
+                        .fill(Color.primary.opacity(
+                            isActionHovered ? 0.14 : 0.05
+                        ))
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.secondary)
+        .focused($isFocused)
+        .onHover(perform: onHover)
+        .help(hasFlagKey
+            ? "Worktree actions"
+            : "Refresh worktree inventory to enable flagging.")
+        .accessibilityLabel("Worktree actions for \(worktree.name)")
+        .accessibilityIdentifier("worktree-actions-\(worktree.id.uuidString)")
+        .accessibilityHint(hasFlagKey
+            ? "Includes flagging and available worktree actions."
+            : "Flagging requires a verified worktree identity from inventory.")
+    }
+}
+
 private enum WorkspaceSidebarDragItem: Equatable {
     case host(String)
     case worktree(UUID)
@@ -313,16 +432,7 @@ struct WorkspaceSidebarView: View {
     let inventoryRefreshComplete: Bool
     @State private var presentedInventoryWarning:
         PresentedInventoryWarning?
-    @State private var hoveredSessionActionRowID: WorkspaceNavigationTarget?
-    @State private var hoveredSessionActionControlRowID:
-        WorkspaceNavigationTarget?
-    @State private var sessionActionHoverDismissTask: Task<Void, Never>?
-    @State private var hoveredWorktreeID: UUID?
-    @State private var hoveredWorktreeActionID: UUID?
-    @FocusState private var focusedWorktreeActionID: UUID?
-    @State private var worktreeHoverDismissTask: Task<Void, Never>?
     @State private var worktreeChanges = WorktreeChangesStore()
-    @State private var hoveredProjectID: UUID?
     @State private var draggedSidebarItem: WorkspaceSidebarDragItem?
     @State private var reorderIndicator:
         WorkspaceSidebarReorderIndicator?
@@ -330,7 +440,6 @@ struct WorkspaceSidebarView: View {
         TmuxSessionPreviewExpansionState()
     @State private var tmuxPreviewMountState = TmuxSessionPreviewMountState()
     @State private var disclosureState = WorkspaceSidebarDisclosureState()
-    @State private var hoveredHostID: UUID?
     @Binding private var hostOrderRawValue: String
     @Binding private var worktreeOrderRawValue: String
     @Binding private var sessionOrderRawValue: String
@@ -706,7 +815,6 @@ struct WorkspaceSidebarView: View {
     ) -> some View {
         let host = section.host
         let expanded = isExpanded(disclosureKey)
-        let isHovered = hoveredHostID == host.id
         let warning = inventoryWarningsByHost[host.id]
         let isSelected = Self.isRowSelected(
             section.row,
@@ -718,71 +826,67 @@ struct WorkspaceSidebarView: View {
         // The status dot and name sit flush with the sidebar title. The
         // chevron trails the name, as in macOS sidebar sections, and the
         // + menu stays visible so session creation is discoverable.
-        return HStack(spacing: 2) {
-            Button {
-                toggle(disclosureKey)
-            } label: {
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(
-                            warning == nil && host.lastKnownReachable
-                                ? Color.green : Color.orange
-                        )
-                        .frame(width: 6, height: 6)
-                        .accessibilityHidden(true)
-                    Text(host.sidebarTitle)
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(
-                            colorSchemeContrast == .increased || isSelected
-                                ? Color.primary : Color.secondary
-                        )
-                        .lineLimit(1)
-                        .layoutPriority(1)
-                    if let subtitle = host.sidebarSubtitle, !subtitle.isEmpty {
-                        Text(subtitle)
-                            .font(.system(size: 11))
-                            .foregroundStyle(.tertiary)
+        return SidebarHoverRow(dismissDelay: .zero) { hover in
+            let isHovered = hover.isRowHovered
+            HStack(spacing: 2) {
+                Button {
+                    toggle(disclosureKey)
+                } label: {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(
+                                warning == nil && host.lastKnownReachable
+                                    ? Color.green : Color.orange
+                            )
+                            .frame(width: 6, height: 6)
+                            .accessibilityHidden(true)
+                        Text(host.sidebarTitle)
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(
+                                colorSchemeContrast == .increased || isSelected
+                                    ? Color.primary : Color.secondary
+                            )
                             .lineLimit(1)
-                            .truncationMode(.tail)
+                            .layoutPriority(1)
+                        if let subtitle = host.sidebarSubtitle, !subtitle.isEmpty {
+                            Text(subtitle)
+                                .font(.system(size: 11))
+                                .foregroundStyle(.tertiary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 9, weight: .bold))
+                            .rotationEffect(.degrees(expanded ? 90 : 0))
+                            .foregroundStyle(.tertiary)
+                            .opacity(isHovered || !expanded ? 1 : 0)
+                            .accessibilityHidden(true)
                     }
-                    Spacer(minLength: 0)
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 9, weight: .bold))
-                        .rotationEffect(.degrees(expanded ? 90 : 0))
-                        .foregroundStyle(.tertiary)
-                        .opacity(isHovered || !expanded ? 1 : 0)
-                        .accessibilityHidden(true)
+                    .padding(.horizontal, 4)
+                    .frame(height: 26)
+                    .background { SidebarRowSelectionBackground(isSelected: isSelected) }
+                    .contentShape(Rectangle())
                 }
-                .padding(.horizontal, 4)
-                .frame(height: 26)
-                .background { SidebarRowSelectionBackground(isSelected: isSelected) }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .workspaceAccessibility(
-                WorkspaceAccessibilityModel.disclosureDescriptor(
-                    title: host.sidebarTitle,
-                    isExpanded: expanded
+                .buttonStyle(.plain)
+                .workspaceAccessibility(
+                    WorkspaceAccessibilityModel.disclosureDescriptor(
+                        title: host.sidebarTitle,
+                        isExpanded: expanded
+                    )
                 )
-            )
-            .accessibilityIdentifier("sidebar-host-\(host.id.uuidString)")
+                .accessibilityIdentifier("sidebar-host-\(host.id.uuidString)")
 
-            if let warning {
-                inventoryWarningButton(
-                    warning,
-                    host: host,
-                    accessibilityLabel:
-                    "Show connection issue for \(host.sidebarTitle)"
-                )
-            }
+                if let warning {
+                    inventoryWarningButton(
+                        warning,
+                        host: host,
+                        accessibilityLabel:
+                        "Show connection issue for \(host.sidebarTitle)"
+                    )
+                }
 
-            hostMenuButton(host)
-        }
-        .onHover { hovering in
-            if hovering {
-                hoveredHostID = host.id
-            } else if hoveredHostID == host.id {
-                hoveredHostID = nil
+                hostMenuButton(host)
             }
         }
         .contextMenu {
@@ -1418,227 +1522,211 @@ struct WorkspaceSidebarView: View {
             t3RemoveTitle: t3RemoveTitle
         )
         let hasSessionActions = showsSessionMenu && !sessionActionGroups.isEmpty
-        let isActionHovered = hasSessionActions
-            && hoveredSessionActionControlRowID == row.id
-        let actionPresentation = WorkspaceSessionActionPresentation(
-            hasActions: hasSessionActions,
-            isRowHovered: hoveredSessionActionRowID == row.id,
-            isActionHovered: isActionHovered,
-            isSelected: isSelected
-        )
-        return HStack(spacing: 0) {
-            Button {
-                if case let .backendTerminal(hostID, kind, address) = row.target {
-                    selection.select(row.target, in: snapshot, visibility: visibility)
-                    onOpenBackendTerminal(WorkspaceBackendTerminalSelection(
-                        hostID: hostID, kind: kind, address: address
-                    ))
-                    return
-                }
-                if case let .t3Thread(hostID, environmentID, threadID) = row.target {
-                    selection.select(row.target, in: snapshot, visibility: visibility)
-                    onOpenT3Thread(WorkspaceT3ThreadSelection(
-                        hostID: hostID,
-                        environmentID: environmentID,
-                        threadID: threadID
-                    ))
-                    return
-                }
-                if case let .herdrSession(hostID, name) = row.target {
-                    let herdrSelection = WorkspaceHerdrSessionSelection(
-                        hostID: hostID,
-                        name: name
-                    )
-                    selection.select(
-                        row.target,
-                        in: snapshot,
-                        visibility: visibility
-                    )
-                    if row.herdrSessionState == .stopped {
-                        onRestartHerdrSession(herdrSelection)
-                    } else {
-                        onOpenHerdrSession(herdrSelection)
-                    }
-                    return
-                }
-                if case let .zellijSession(hostID, name) = row.target {
-                    let zellijSelection = WorkspaceZellijSessionSelection(
-                        hostID: hostID,
-                        name: name
-                    )
-                    selection.select(
-                        row.target,
-                        in: snapshot,
-                        visibility: visibility
-                    )
-                    onOpenZellijSession(zellijSelection)
-                    return
-                }
-                if let saved = row.savedTmuxSession {
-                    selection.select(row.target, in: snapshot, visibility: visibility)
-                    onRestoreSavedTmuxSession(saved)
-                    return
-                }
-                if case let .tmuxSession(hostID, name, socketName) = row.target {
-                    let tmuxSelection = WorkspaceTmuxSessionSelection(
-                        hostID: hostID,
-                        name: name,
-                        socketName: socketName
-                    )
-                    Self.activateTmuxSession(
-                        tmuxSelection,
-                        rowTarget: row.target,
-                        selection: $selection,
-                        snapshot: snapshot,
-                        visibility: visibility,
-                        onOpen: onOpenTmuxSession
-                    )
-                    return
-                }
-                if case let .worktree(worktreeID) = row.target,
-                   let worktree = snapshot.worktree(id: worktreeID),
-                   let tmuxSelection = WorkspaceSidebarModel
-                   .tmuxSessionSelection(for: worktree) {
-                    Self.activateTmuxSession(
-                        tmuxSelection,
-                        rowTarget: row.target,
-                        selection: $selection,
-                        snapshot: snapshot,
-                        visibility: visibility,
-                        onOpen: onOpenTmuxSession
-                    )
-                    return
-                }
-                if case let .directoryWorkspace(directoryWorkspaceID) =
-                    row.target,
-                    let workspace = snapshot.directoryWorkspace(
-                        id: directoryWorkspaceID
-                    ) {
-                    Self.activateTmuxSession(
-                        WorkspaceSidebarModel.tmuxSessionSelection(
-                            for: workspace
-                        ),
-                        rowTarget: row.target,
-                        selection: $selection,
-                        snapshot: snapshot,
-                        visibility: visibility,
-                        onOpen: onOpenTmuxSession
-                    )
-                    return
-                }
-                onNavigateAwayFromSession()
-                selection.select(
-                    row.target,
-                    in: snapshot,
-                    visibility: visibility
-                )
-            } label: {
-                HStack(spacing: 6) {
-                    if let backend = row.sessionBackend {
-                        SidebarSessionRowContent(
-                            title: row.title,
-                            detail: row.sessionDetail,
-                            backend: backend,
-                            labelStyle: sidebarPreferences.backendLabelStyle,
-                            agentAttention: agentAttention,
-                            showsRecentOutput: isTmuxSessionWorking,
-                            inactiveLabel: row.inactiveLabel,
-                            isSelected: isSelected
-                        )
-                        .padding(.trailing, actionPresentation.reservedWidth)
-                    } else {
-                        if let status = row.worktreeStatus {
-                            SidebarWorktreeRowContent(
-                                title: row.title,
-                                status: status,
-                                titleColor: flagPresentation.titleColor,
-                                isFlagged: isWorktreeFlagged
-                            )
-                        } else {
-                            legacyRowContent(
-                                title: row.title,
-                                subtitle: row.subtitle,
-                                sessionIsRunning: row.sessionIsRunning
-                            )
-                        }
-                        if let agentAttention {
-                            AgentStateBadge(attention: agentAttention)
-                        } else if isTmuxSessionWorking {
-                            tmuxSessionActivityIndicator
-                        }
-                    }
-                    if isSelected, differentiateWithoutColor {
-                        Image(systemName: "checkmark")
-                            .font(.system(size: 10, weight: .bold))
-                            .accessibilityHidden(true)
-                    }
-                }
-                .contentShape(Rectangle())
-                .padding(
-                    .leading,
-                    WorkspaceSidebarHierarchy.indent(
-                        level: row.indentLevel
-                    )
-                )
-                .padding(.horizontal, 8)
-                .padding(.trailing, reservedTrailingActionWidth)
-                .frame(minHeight: sidebarPreferences.rowHeight.points)
-                .background {
-                    SidebarRowSelectionBackground(isSelected: isSelected)
-                }
-            }
-            .help(Self.rowHelp(row))
-            .buttonStyle(.plain)
-            .disabled(herdrOperationIsPending || row.savedTmuxSessionIsRestoring)
-            .opacity(row.isInactive && !isSelected ? 0.68 : 1)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .workspaceAccessibility(
-                WorkspaceAccessibilityModel.descriptor(
-                    for: row,
-                    isSelected: isSelected,
-                    hasRecentTmuxOutput: isTmuxSessionWorking
-                        && agentAttention == nil,
-                    agentAttention: agentAttention,
-                    isWorktreeFlagged: isWorktreeFlagged
-                )
+        return SidebarHoverRow(tracksHover: hasSessionActions) { hover in
+            let isActionHovered = hasSessionActions && hover.isControlHovered
+            let actionPresentation = WorkspaceSessionActionPresentation(
+                hasActions: hasSessionActions,
+                isRowHovered: hover.isRowHovered,
+                isActionHovered: isActionHovered,
+                isSelected: isSelected
             )
-            .accessibilityAddTraits(isSelected ? .isSelected : [])
-        }
-        .overlay(alignment: .trailing) {
-            if hasSessionActions {
-                NativePopupMenuButton(groups: sessionActionGroups) {
-                    sessionActionLabel(
-                        actionPresentation,
-                        isActionHovered: isActionHovered
+            HStack(spacing: 0) {
+                Button {
+                    if case let .backendTerminal(hostID, kind, address) = row.target {
+                        selection.select(row.target, in: snapshot, visibility: visibility)
+                        onOpenBackendTerminal(WorkspaceBackendTerminalSelection(
+                            hostID: hostID, kind: kind, address: address
+                        ))
+                        return
+                    }
+                    if case let .t3Thread(hostID, environmentID, threadID) = row.target {
+                        selection.select(row.target, in: snapshot, visibility: visibility)
+                        onOpenT3Thread(WorkspaceT3ThreadSelection(
+                            hostID: hostID,
+                            environmentID: environmentID,
+                            threadID: threadID
+                        ))
+                        return
+                    }
+                    if case let .herdrSession(hostID, name) = row.target {
+                        let herdrSelection = WorkspaceHerdrSessionSelection(
+                            hostID: hostID,
+                            name: name
+                        )
+                        selection.select(
+                            row.target,
+                            in: snapshot,
+                            visibility: visibility
+                        )
+                        if row.herdrSessionState == .stopped {
+                            onRestartHerdrSession(herdrSelection)
+                        } else {
+                            onOpenHerdrSession(herdrSelection)
+                        }
+                        return
+                    }
+                    if case let .zellijSession(hostID, name) = row.target {
+                        let zellijSelection = WorkspaceZellijSessionSelection(
+                            hostID: hostID,
+                            name: name
+                        )
+                        selection.select(
+                            row.target,
+                            in: snapshot,
+                            visibility: visibility
+                        )
+                        onOpenZellijSession(zellijSelection)
+                        return
+                    }
+                    if let saved = row.savedTmuxSession {
+                        selection.select(row.target, in: snapshot, visibility: visibility)
+                        onRestoreSavedTmuxSession(saved)
+                        return
+                    }
+                    if case let .tmuxSession(hostID, name, socketName) = row.target {
+                        let tmuxSelection = WorkspaceTmuxSessionSelection(
+                            hostID: hostID,
+                            name: name,
+                            socketName: socketName
+                        )
+                        Self.activateTmuxSession(
+                            tmuxSelection,
+                            rowTarget: row.target,
+                            selection: $selection,
+                            snapshot: snapshot,
+                            visibility: visibility,
+                            onOpen: onOpenTmuxSession
+                        )
+                        return
+                    }
+                    if case let .worktree(worktreeID) = row.target,
+                       let worktree = snapshot.worktree(id: worktreeID),
+                       let tmuxSelection = WorkspaceSidebarModel
+                       .tmuxSessionSelection(for: worktree) {
+                        Self.activateTmuxSession(
+                            tmuxSelection,
+                            rowTarget: row.target,
+                            selection: $selection,
+                            snapshot: snapshot,
+                            visibility: visibility,
+                            onOpen: onOpenTmuxSession
+                        )
+                        return
+                    }
+                    if case let .directoryWorkspace(directoryWorkspaceID) =
+                        row.target,
+                        let workspace = snapshot.directoryWorkspace(
+                            id: directoryWorkspaceID
+                        ) {
+                        Self.activateTmuxSession(
+                            WorkspaceSidebarModel.tmuxSessionSelection(
+                                for: workspace
+                            ),
+                            rowTarget: row.target,
+                            selection: $selection,
+                            snapshot: snapshot,
+                            visibility: visibility,
+                            onOpen: onOpenTmuxSession
+                        )
+                        return
+                    }
+                    onNavigateAwayFromSession()
+                    selection.select(
+                        row.target,
+                        in: snapshot,
+                        visibility: visibility
                     )
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel("Session actions for \(row.title)")
-                }
-                .buttonStyle(.plain)
-                .onHover { isHovered in
-                    if isHovered {
-                        sessionActionHoverDismissTask?.cancel()
-                        hoveredSessionActionControlRowID = row.id
-                    } else if hoveredSessionActionControlRowID == row.id {
-                        hoveredSessionActionControlRowID = nil
-                        scheduleSessionActionHoverDismiss(row.id)
+                } label: {
+                    HStack(spacing: 6) {
+                        if let backend = row.sessionBackend {
+                            SidebarSessionRowContent(
+                                title: row.title,
+                                detail: row.sessionDetail,
+                                backend: backend,
+                                labelStyle: sidebarPreferences.backendLabelStyle,
+                                agentAttention: agentAttention,
+                                showsRecentOutput: isTmuxSessionWorking,
+                                inactiveLabel: row.inactiveLabel,
+                                isSelected: isSelected
+                            )
+                            .padding(.trailing, actionPresentation.reservedWidth)
+                        } else {
+                            if let status = row.worktreeStatus {
+                                SidebarWorktreeRowContent(
+                                    title: row.title,
+                                    status: status,
+                                    titleColor: flagPresentation.titleColor,
+                                    isFlagged: isWorktreeFlagged
+                                )
+                            } else {
+                                legacyRowContent(
+                                    title: row.title,
+                                    subtitle: row.subtitle,
+                                    sessionIsRunning: row.sessionIsRunning
+                                )
+                            }
+                            if let agentAttention {
+                                AgentStateBadge(attention: agentAttention)
+                            } else if isTmuxSessionWorking {
+                                tmuxSessionActivityIndicator
+                            }
+                        }
+                        if isSelected, differentiateWithoutColor {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 10, weight: .bold))
+                                .accessibilityHidden(true)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                    .padding(
+                        .leading,
+                        WorkspaceSidebarHierarchy.indent(
+                            level: row.indentLevel
+                        )
+                    )
+                    .padding(.horizontal, 8)
+                    .padding(.trailing, reservedTrailingActionWidth)
+                    .frame(minHeight: sidebarPreferences.rowHeight.points)
+                    .background {
+                        SidebarRowSelectionBackground(isSelected: isSelected)
                     }
                 }
-                .help("Session actions")
-                .padding(
-                    .trailing,
-                    WorkspaceSessionActionPresentation.trailingInset
-                        + reservedTrailingActionWidth
+                .help(Self.rowHelp(row))
+                .buttonStyle(.plain)
+                .disabled(herdrOperationIsPending || row.savedTmuxSessionIsRestoring)
+                .opacity(row.isInactive && !isSelected ? 0.68 : 1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .workspaceAccessibility(
+                    WorkspaceAccessibilityModel.descriptor(
+                        for: row,
+                        isSelected: isSelected,
+                        hasRecentTmuxOutput: isTmuxSessionWorking
+                            && agentAttention == nil,
+                        agentAttention: agentAttention,
+                        isWorktreeFlagged: isWorktreeFlagged
+                    )
                 )
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
-        }
-        .onHover { isHovered in
-            guard hasSessionActions else { return }
-            if isHovered {
-                sessionActionHoverDismissTask?.cancel()
-                hoveredSessionActionRowID = row.id
-            } else {
-                scheduleSessionActionHoverDismiss(row.id)
+            .overlay(alignment: .trailing) {
+                if hasSessionActions {
+                    NativePopupMenuButton(groups: sessionActionGroups) {
+                        sessionActionLabel(
+                            actionPresentation,
+                            isActionHovered: isActionHovered
+                        )
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("Session actions for \(row.title)")
+                    }
+                    .buttonStyle(.plain)
+                    .onHover(perform: hover.setControlHovered)
+                    .help("Session actions")
+                    .padding(
+                        .trailing,
+                        WorkspaceSessionActionPresentation.trailingInset
+                            + reservedTrailingActionWidth
+                    )
+                }
             }
         }
         .contextMenu {
@@ -2043,20 +2131,6 @@ struct WorkspaceSidebarView: View {
         return groups
     }
 
-    private func scheduleSessionActionHoverDismiss(
-        _ rowID: WorkspaceNavigationTarget
-    ) {
-        sessionActionHoverDismissTask?.cancel()
-        sessionActionHoverDismissTask = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(150))
-            guard !Task.isCancelled,
-                  hoveredSessionActionControlRowID != rowID,
-                  hoveredSessionActionRowID == rowID
-            else { return }
-            hoveredSessionActionRowID = nil
-        }
-    }
-
     private func tmuxSessionSelection(
         for row: WorkspaceSidebarRow
     ) -> WorkspaceTmuxSessionSelection? {
@@ -2123,23 +2197,16 @@ struct WorkspaceSidebarView: View {
                 runningTmuxSession: runningTmuxSession
             )
         }
-        let isActionHovered = hoveredWorktreeActionID == worktreeID
-        let actionPresentation =
-            WorkspaceWorktreeActionPresentation(
-                isRowHovered: hoveredWorktreeID == worktreeID,
-                isActionHovered: isActionHovered,
-                isSelected: Self.isRowSelected(
-                    row,
-                    selection: selection,
-                    rowTmuxSession: tmuxSessionSelection(for: row),
-                    activeTmuxSession: activeTmuxSession,
-                    activeHerdrSession: activeHerdrSession,
-                    activeBackendTerminal: activeBackendTerminal,
-                    activeT3Thread: activeT3Thread,
-                    activeZellijSession: activeZellijSession
-                ),
-                isFocused: focusedWorktreeActionID == worktreeID
-            )
+        let isSelected = Self.isRowSelected(
+            row,
+            selection: selection,
+            rowTmuxSession: tmuxSessionSelection(for: row),
+            activeTmuxSession: activeTmuxSession,
+            activeHerdrSession: activeHerdrSession,
+            activeBackendTerminal: activeBackendTerminal,
+            activeT3Thread: activeT3Thread,
+            activeZellijSession: activeZellijSession
+        )
         let disclosurePresentation =
             WorkspaceWorktreeDisclosurePresentation(
                 rowIndentLevel: row.indentLevel
@@ -2147,82 +2214,33 @@ struct WorkspaceSidebarView: View {
         var contentRow = row
         contentRow.indentLevel = disclosurePresentation.contentIndentLevel
         let worktreeRow = AnyView(
-            sidebarButton(
-                contentRow,
-                reservedTrailingActionWidth:
-                actionPresentation.reservedWidth,
-                isWorktreeFlagged: isFlagged
-            )
-            .overlay(alignment: .trailing) {
-                NativePopupMenuButton(groups: actionGroups.map { group in
-                    group.map { action in
-                        NativePopupMenuAction(
-                            action.title,
-                            role: action.isDestructive ? .destructive : nil,
-                            isEnabled: action.isEnabled
-                        ) {
-                            performAction(action)
-                        }
-                    }
-                }) {
-                    ZStack {
-                        Color.clear
-                        if actionPresentation.isVisible {
-                            Image(systemName: "ellipsis")
-                                .font(.system(
-                                    size: 10,
-                                    weight: .semibold
-                                ))
-                        }
-                    }
-                    .frame(
-                        width: actionPresentation.hitTargetWidth,
-                        height: 30
+            SidebarHoverRow { hover in
+                sidebarButton(
+                    contentRow,
+                    reservedTrailingActionWidth:
+                    WorkspaceWorktreeActionPresentation.controlWidth,
+                    isWorktreeFlagged: isFlagged
+                )
+                .overlay(alignment: .trailing) {
+                    WorktreeActionsButton(
+                        worktree: worktree,
+                        hasFlagKey: row.worktreeFlagKey != nil,
+                        groups: actionGroups.map { group in
+                            group.map { action in
+                                NativePopupMenuAction(
+                                    action.title,
+                                    role: action.isDestructive ? .destructive : nil,
+                                    isEnabled: action.isEnabled
+                                ) {
+                                    performAction(action)
+                                }
+                            }
+                        },
+                        isRowHovered: hover.isRowHovered,
+                        isActionHovered: hover.isControlHovered,
+                        isSelected: isSelected,
+                        onHover: hover.setControlHovered
                     )
-                    .background {
-                        if actionPresentation.isVisible {
-                            RoundedRectangle(cornerRadius: 5)
-                                .fill(Color.primary.opacity(
-                                    isActionHovered ? 0.14 : 0.05
-                                ))
-                        }
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
-                .focused(
-                    $focusedWorktreeActionID,
-                    equals: worktreeID
-                )
-                .onHover { isHovered in
-                    if isHovered {
-                        worktreeHoverDismissTask?.cancel()
-                        hoveredWorktreeActionID = worktreeID
-                    } else if hoveredWorktreeActionID == worktreeID {
-                        hoveredWorktreeActionID = nil
-                        scheduleWorktreeHoverDismiss(worktreeID)
-                    }
-                }
-                .help(row.worktreeFlagKey == nil
-                    ? "Refresh worktree inventory to enable flagging."
-                    : "Worktree actions")
-                .accessibilityLabel(
-                    "Worktree actions for \(worktree.name)"
-                )
-                .accessibilityIdentifier(
-                    "worktree-actions-\(worktree.id.uuidString)"
-                )
-                .accessibilityHint(row.worktreeFlagKey == nil
-                    ? "Flagging requires a verified worktree identity from inventory."
-                    : "Includes flagging and available worktree actions.")
-            }
-            .onHover { isHovered in
-                if isHovered {
-                    worktreeHoverDismissTask?.cancel()
-                    hoveredWorktreeID = worktreeID
-                } else {
-                    scheduleWorktreeHoverDismiss(worktreeID)
                 }
             }
             .contextMenu {
@@ -2615,18 +2633,6 @@ struct WorkspaceSidebarView: View {
         }
     }
 
-    private func scheduleWorktreeHoverDismiss(_ worktreeID: UUID) {
-        worktreeHoverDismissTask?.cancel()
-        worktreeHoverDismissTask = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(150))
-            guard !Task.isCancelled,
-                  hoveredWorktreeActionID != worktreeID,
-                  hoveredWorktreeID == worktreeID
-            else { return }
-            hoveredWorktreeID = nil
-        }
-    }
-
     private func projectHierarchyRow(
         _ project: WorkspaceSidebarProject,
         disclosureKey: String,
@@ -2638,106 +2644,100 @@ struct WorkspaceSidebarView: View {
         let canRemove = snapshot.host(
             id: project.project.hostID
         )?.canRegisterProjects == true
-        return HStack(spacing: 0) {
-            hierarchyDisclosureButton(
-                project.row,
-                disclosureKey: disclosureKey,
-                expansion: folderExpansion
-            )
+        return SidebarHoverRow(dismissDelay: .zero) { hover in
+            HStack(spacing: 0) {
+                hierarchyDisclosureButton(
+                    project.row,
+                    disclosureKey: disclosureKey,
+                    expansion: folderExpansion
+                )
 
-            sidebarButton(project.row)
+                sidebarButton(project.row)
 
-            if !folderActions.isEmpty {
-                NativePopupMenuButton(groups: [folderActions]) {
-                    Image(systemName: "ellipsis")
+                if !folderActions.isEmpty {
+                    NativePopupMenuButton(groups: [folderActions]) {
+                        Image(systemName: "ellipsis")
+                            .frame(width: 24, height: 28)
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                    .help("Folder actions")
+                    .accessibilityLabel("Folder actions for \(project.project.sidebarTitle)")
+                    .accessibilityActions {
+                        ForEach(Array(folderActions.enumerated()), id: \.offset) { _, action in
+                            Button(action.title) { action.action() }
+                        }
+                    }
+                }
+
+                if project.project.pathIssue != nil {
+                    Button {
+                        onLocateProject(project.project)
+                    } label: {
+                        Image(systemName: "folder.badge.questionmark")
+                            .foregroundStyle(.orange)
+                            .frame(width: 28, height: 30)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Folder unavailable. Locate its new location.")
+                    .accessibilityLabel("Locate folder for \(project.project.name)")
+                    .accessibilityIdentifier("locate-project-folder")
+                    .disabled(!canRemove)
+                }
+
+                if let trust = project.project.configTrust, trust.isIgnored {
+                    kwtConfigTrustNotice(
+                        trust,
+                        name: project.project.name,
+                        hostID: project.project.hostID,
+                        path: project.project.rootPath
+                    )
+                }
+
+                NativePopupMenuButton(
+                    groups: [
+                        [
+                            NativePopupMenuAction(
+                                "New Worktree…",
+                                isEnabled: canCreate
+                            ) {
+                                onNewWorktree(project.project)
+                            },
+                            NativePopupMenuAction(
+                                "Import Pull Request…",
+                                isEnabled: canImport
+                            ) {
+                                onImportPullRequest(project.project)
+                            },
+                        ],
+                    ]
+                ) {
+                    Image(systemName: "plus")
+                        .font(.system(size: 11, weight: .semibold))
                         .frame(width: 24, height: 28)
+                        .contentShape(Rectangle())
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(
+                            "Project actions for \(project.project.sidebarTitle)"
+                        )
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(.secondary)
-                .help("Folder actions")
-                .accessibilityLabel("Folder actions for \(project.project.sidebarTitle)")
-                .accessibilityActions {
-                    ForEach(Array(folderActions.enumerated()), id: \.offset) { _, action in
-                        Button(action.title) { action.action() }
-                    }
-                }
-            }
-
-            if project.project.pathIssue != nil {
-                Button {
-                    onLocateProject(project.project)
-                } label: {
-                    Image(systemName: "folder.badge.questionmark")
-                        .foregroundStyle(.orange)
-                        .frame(width: 28, height: 30)
-                }
-                .buttonStyle(.plain)
-                .help("Folder unavailable. Locate its new location.")
-                .accessibilityLabel("Locate folder for \(project.project.name)")
-                .accessibilityIdentifier("locate-project-folder")
-                .disabled(!canRemove)
-            }
-
-            if let trust = project.project.configTrust, trust.isIgnored {
-                kwtConfigTrustNotice(
-                    trust,
-                    name: project.project.name,
-                    hostID: project.project.hostID,
-                    path: project.project.rootPath
+                .help(projectActionHelp(for: project.project))
+                .accessibilityHint(
+                    canCreate || canImport
+                        ? "Create a kwt worktree or import a pull request."
+                        : projectActionHelp(for: project.project)
                 )
-            }
+                .accessibilityIdentifier("project-actions")
 
-            NativePopupMenuButton(
-                groups: [
-                    [
-                        NativePopupMenuAction(
-                            "New Worktree…",
-                            isEnabled: canCreate
-                        ) {
-                            onNewWorktree(project.project)
-                        },
-                        NativePopupMenuAction(
-                            "Import Pull Request…",
-                            isEnabled: canImport
-                        ) {
-                            onImportPullRequest(project.project)
-                        },
-                    ],
-                ]
-            ) {
-                Image(systemName: "plus")
-                    .font(.system(size: 11, weight: .semibold))
-                    .frame(width: 24, height: 28)
-                    .contentShape(Rectangle())
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(
-                        "Project actions for \(project.project.sidebarTitle)"
+                if canRemove {
+                    ProjectRemovalButton(
+                        project: project.project,
+                        isRowHovered: hover.isRowHovered,
+                        onRemove: onRequestRemoveProject
                     )
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
-            .help(projectActionHelp(for: project.project))
-            .accessibilityHint(
-                canCreate || canImport
-                    ? "Create a kwt worktree or import a pull request."
-                    : projectActionHelp(for: project.project)
-            )
-            .accessibilityIdentifier("project-actions")
-
-            if canRemove {
-                ProjectRemovalButton(
-                    project: project.project,
-                    isRowHovered:
-                    hoveredProjectID == project.project.id,
-                    onRemove: onRequestRemoveProject
-                )
-            }
-        }
-        .onHover { isHovered in
-            if isHovered {
-                hoveredProjectID = project.project.id
-            } else if hoveredProjectID == project.project.id {
-                hoveredProjectID = nil
+                }
             }
         }
     }

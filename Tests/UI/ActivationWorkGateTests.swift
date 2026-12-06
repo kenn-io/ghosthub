@@ -154,6 +154,33 @@ struct ActivationWorkGateTests {
         #expect(gate.windowModels[0].expandedPreviewIDs.count == 100)
     }
 
+    @Test("scrolling builds only newly visible rows")
+    func scrollingBuildsOnlyNewRows() throws {
+        let gate = GateEnvironment(sessionCount: 200, worktreeCount: 40)
+        defer { gate.close() }
+        RenderWorkCounters.beginRecording()
+        try gate.scrollSidebar(steps: 40, by: 30)
+        let counts = RenderWorkCounters.endRecording()
+        #expect(counts.sidebarSectionComputations == 0)
+        #expect(counts.sidebarDragItems == 0)
+        #expect(counts.sidebarRowEvaluations <= 120)
+    }
+
+    @Test("moving the pointer across rows rebuilds no rows")
+    func pointerMovementBuildsNoRows() {
+        let gate = GateEnvironment(sessionCount: 200, worktreeCount: 40)
+        defer { gate.close() }
+        gate.movePointer(toWindowY: 400)
+        RenderWorkCounters.beginRecording()
+        for row in 1 ... 10 {
+            gate.movePointer(toWindowY: 400 - CGFloat(row) * 28)
+        }
+        gate.settle(for: 0.3)
+        let counts = RenderWorkCounters.endRecording()
+        #expect(counts.sidebarDragItems == 0)
+        #expect(counts.sidebarRowEvaluations == 0)
+    }
+
     @Test("expanded projects construct only worktree rows near the viewport", arguments: [100, 500])
     func expandedWorktreeInteractions(worktreeCount: Int) throws {
         let app = NSApplication.shared
@@ -603,10 +630,45 @@ private final class GateEnvironment {
         settle(for: 0.001)
     }
 
-    func scrollSidebar(toBottom: Bool) throws {
-        let scrollView = try #require(viewDescendants(of: hostingViews[0])
+    /// Scrolls one small step at a time, laying out after each, the way a
+    /// trackpad scroll reaches SwiftUI.
+    func scrollSidebar(steps: Int, by distance: CGFloat) throws {
+        let scrollView = try sidebarScrollView()
+        for step in 1 ... steps {
+            scrollView.contentView.scroll(to: NSPoint(x: 0, y: CGFloat(step) * distance))
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+            hostingViews[0].layoutSubtreeIfNeeded()
+            hostingViews[0].displayIfNeeded()
+        }
+    }
+
+    /// Delivers pointer movement straight to the sidebar window's hosting
+    /// view; tracking areas do not fire for a test process's windows.
+    func movePointer(toWindowY y: CGFloat) {
+        let view = hostingViews[0]
+        guard let event = NSEvent.mouseEvent(
+            with: .mouseMoved,
+            location: NSPoint(x: 120, y: y),
+            modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: view.window?.windowNumber ?? 0,
+            context: nil,
+            eventNumber: 0,
+            clickCount: 0,
+            pressure: 0
+        ) else { return }
+        view.mouseMoved(with: event)
+        settle(for: 0.01)
+    }
+
+    private func sidebarScrollView() throws -> NSScrollView {
+        try #require(viewDescendants(of: hostingViews[0])
             .compactMap { $0 as? NSScrollView }
             .first { ($0.documentView?.bounds.height ?? 0) > $0.contentView.bounds.height })
+    }
+
+    func scrollSidebar(toBottom: Bool) throws {
+        let scrollView = try sidebarScrollView()
         let document = try #require(scrollView.documentView)
         scrollView.contentView.scroll(to: NSPoint(
             x: 0,
