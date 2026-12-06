@@ -450,11 +450,29 @@ struct OnboardingPresenterTests {
         await maintainer.maintain(AgentHookTarget.all(sshHosts: []))
         #expect(hosts.installs().isEmpty)
 
-        // Updating a host via per-host Settings updates Settings → Agents immediately.
+        // Updating a host via per-host Settings updates Settings → Agents immediately,
+        // and a stale status read that began earlier cannot overwrite it.
+        let staleReadToken = maintainer.beginRead(for: nil)
         let replaced = [FakeHosts.claude(installed: true, current: true)]
         maintainer.record(.success(replaced), for: nil)
+        maintainer.record(.success([foreign]), for: nil, afterRead: staleReadToken)
         let localTarget = try #require(AgentHookTarget.all(sshHosts: []).first)
         #expect(maintainer.phase(localTarget) == .ready(replaced))
+
+        // An in-flight maintainer status check that began before a replacement
+        // also leaves the completed replacement result intact.
+        let gate = Gate()
+        hosts.statusGate.withLock { $0 = gate }
+        hosts.set("local", [foreign])
+        let staleCheck = Task { await maintainer.check([localTarget], installing: false) }
+        for _ in 0 ..< 1000 where maintainer.phase(localTarget) != .checking {
+            await Task.yield()
+        }
+        maintainer.record(.success(replaced), for: nil)
+        await gate.open()
+        await staleCheck.value
+        #expect(maintainer.phase(localTarget) == .ready(replaced))
+        hosts.statusGate.withLock { $0 = nil }
 
         // A host with both a foreign agent and a missing clean agent still installs the clean one.
         let codexMissing = AgentHookSetupStatus(

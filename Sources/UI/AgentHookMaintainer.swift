@@ -68,6 +68,9 @@ public final class AgentHookMaintainer {
     /// the same target waits for it, so an install asked for during a check
     /// still happens.
     @ObservationIgnored private var inFlight: [AgentHookConnection: Task<Void, Never>] = [:]
+    /// Counts completed hook mutations per connection so a status read that
+    /// started before an install or replace cannot overwrite its cached result.
+    @ObservationIgnored private var mutations: [AgentHookConnection: Int] = [:]
 
     public init(status: Operation? = nil, install: Operation? = nil) {
         self.status = status
@@ -95,14 +98,29 @@ public final class AgentHookMaintainer {
         phases[AgentHookConnection(target.host)]
     }
 
+    /// Captures the connection's mutation generation before a read-only status
+    /// check starts so `record(_:for:afterRead:)` can drop stale responses.
+    public func beginRead(for host: SSHHost?) -> Int {
+        mutations[AgentHookConnection(host), default: 0]
+    }
+
     /// Updates the cached status for `host` after a per-host Settings action
     /// succeeds, so Settings → Agents stays in sync without relaunching.
+    /// Pass `readToken` from `beginRead(for:)` for read-only status queries so
+    /// a read started before an install or replace cannot overwrite its result.
     public func record(
         _ result: Result<[AgentHookSetupStatus], HostProbeError>,
-        for host: SSHHost?
+        for host: SSHHost?,
+        afterRead readToken: Int? = nil
     ) {
         guard case let .success(statuses) = result else { return }
-        phases[AgentHookConnection(host)] = .ready(statuses)
+        let connection = AgentHookConnection(host)
+        if let readToken {
+            guard mutations[connection, default: 0] == readToken else { return }
+        } else {
+            mutations[connection, default: 0] += 1
+        }
+        phases[connection] = .ready(statuses)
     }
 
     /// Installs or updates hooks where needed on targets not yet brought
@@ -164,16 +182,28 @@ public final class AgentHookMaintainer {
             phases[connection] = .failed("Agent hooks are not available.")
             return
         }
+        let readToken = mutations[connection, default: 0]
         phases[connection] = .checking
         var result = await status(target.host)
+        if mutations[connection, default: 0] != readToken {
+            return
+        }
+        var didInstall = false
         if installing, let install,
            case let .success(statuses) = result,
            Self.needsInstall(statuses) {
             phases[connection] = .installing
             result = await install(target.host)
+            didInstall = true
+        }
+        if !didInstall, mutations[connection, default: 0] != readToken {
+            return
         }
         switch result {
         case let .success(statuses):
+            if didInstall {
+                mutations[connection, default: 0] += 1
+            }
             phases[connection] = .ready(statuses)
         case let .failure(error):
             phases[connection] = .failed(error.displayMessage)
