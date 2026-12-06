@@ -56,6 +56,60 @@ private struct ProjectRemovalButton: View {
     }
 }
 
+/// Owns its focus state so focusable rows appearing during a scroll do not
+/// invalidate the whole sidebar, as a `@FocusState` on the sidebar would.
+private struct WorktreeActionsButton: View {
+    let worktree: WorktreeSummary
+    let hasFlagKey: Bool
+    let groups: [[NativePopupMenuAction]]
+    let isRowHovered: Bool
+    let isActionHovered: Bool
+    let isSelected: Bool
+    let onHover: (Bool) -> Void
+
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        let presentation = WorkspaceWorktreeActionPresentation(
+            isRowHovered: isRowHovered,
+            isActionHovered: isActionHovered,
+            isSelected: isSelected,
+            isFocused: isFocused
+        )
+        NativePopupMenuButton(groups: groups) {
+            ZStack {
+                Color.clear
+                if presentation.isVisible {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 10, weight: .semibold))
+                }
+            }
+            .frame(width: presentation.hitTargetWidth, height: 30)
+            .background {
+                if presentation.isVisible {
+                    RoundedRectangle(cornerRadius: 5)
+                        .fill(Color.primary.opacity(
+                            isActionHovered ? 0.14 : 0.05
+                        ))
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.secondary)
+        .focused($isFocused)
+        .onHover(perform: onHover)
+        .help(hasFlagKey
+            ? "Worktree actions"
+            : "Refresh worktree inventory to enable flagging.")
+        .accessibilityLabel("Worktree actions for \(worktree.name)")
+        .accessibilityIdentifier("worktree-actions-\(worktree.id.uuidString)")
+        .accessibilityHint(hasFlagKey
+            ? "Includes flagging and available worktree actions."
+            : "Flagging requires a verified worktree identity from inventory.")
+    }
+}
+
 private enum WorkspaceSidebarDragItem: Equatable {
     case host(String)
     case worktree(UUID)
@@ -319,7 +373,6 @@ struct WorkspaceSidebarView: View {
     @State private var sessionActionHoverDismissTask: Task<Void, Never>?
     @State private var hoveredWorktreeID: UUID?
     @State private var hoveredWorktreeActionID: UUID?
-    @FocusState private var focusedWorktreeActionID: UUID?
     @State private var worktreeHoverDismissTask: Task<Void, Never>?
     @State private var worktreeChanges = WorktreeChangesStore()
     @State private var hoveredProjectID: UUID?
@@ -2123,23 +2176,16 @@ struct WorkspaceSidebarView: View {
                 runningTmuxSession: runningTmuxSession
             )
         }
-        let isActionHovered = hoveredWorktreeActionID == worktreeID
-        let actionPresentation =
-            WorkspaceWorktreeActionPresentation(
-                isRowHovered: hoveredWorktreeID == worktreeID,
-                isActionHovered: isActionHovered,
-                isSelected: Self.isRowSelected(
-                    row,
-                    selection: selection,
-                    rowTmuxSession: tmuxSessionSelection(for: row),
-                    activeTmuxSession: activeTmuxSession,
-                    activeHerdrSession: activeHerdrSession,
-                    activeBackendTerminal: activeBackendTerminal,
-                    activeT3Thread: activeT3Thread,
-                    activeZellijSession: activeZellijSession
-                ),
-                isFocused: focusedWorktreeActionID == worktreeID
-            )
+        let isSelected = Self.isRowSelected(
+            row,
+            selection: selection,
+            rowTmuxSession: tmuxSessionSelection(for: row),
+            activeTmuxSession: activeTmuxSession,
+            activeHerdrSession: activeHerdrSession,
+            activeBackendTerminal: activeBackendTerminal,
+            activeT3Thread: activeT3Thread,
+            activeZellijSession: activeZellijSession
+        )
         let disclosurePresentation =
             WorkspaceWorktreeDisclosurePresentation(
                 rowIndentLevel: row.indentLevel
@@ -2150,52 +2196,28 @@ struct WorkspaceSidebarView: View {
             sidebarButton(
                 contentRow,
                 reservedTrailingActionWidth:
-                actionPresentation.reservedWidth,
+                WorkspaceWorktreeActionPresentation.controlWidth,
                 isWorktreeFlagged: isFlagged
             )
             .overlay(alignment: .trailing) {
-                NativePopupMenuButton(groups: actionGroups.map { group in
-                    group.map { action in
-                        NativePopupMenuAction(
-                            action.title,
-                            role: action.isDestructive ? .destructive : nil,
-                            isEnabled: action.isEnabled
-                        ) {
-                            performAction(action)
+                WorktreeActionsButton(
+                    worktree: worktree,
+                    hasFlagKey: row.worktreeFlagKey != nil,
+                    groups: actionGroups.map { group in
+                        group.map { action in
+                            NativePopupMenuAction(
+                                action.title,
+                                role: action.isDestructive ? .destructive : nil,
+                                isEnabled: action.isEnabled
+                            ) {
+                                performAction(action)
+                            }
                         }
-                    }
-                }) {
-                    ZStack {
-                        Color.clear
-                        if actionPresentation.isVisible {
-                            Image(systemName: "ellipsis")
-                                .font(.system(
-                                    size: 10,
-                                    weight: .semibold
-                                ))
-                        }
-                    }
-                    .frame(
-                        width: actionPresentation.hitTargetWidth,
-                        height: 30
-                    )
-                    .background {
-                        if actionPresentation.isVisible {
-                            RoundedRectangle(cornerRadius: 5)
-                                .fill(Color.primary.opacity(
-                                    isActionHovered ? 0.14 : 0.05
-                                ))
-                        }
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
-                .focused(
-                    $focusedWorktreeActionID,
-                    equals: worktreeID
-                )
-                .onHover { isHovered in
+                    },
+                    isRowHovered: hoveredWorktreeID == worktreeID,
+                    isActionHovered: hoveredWorktreeActionID == worktreeID,
+                    isSelected: isSelected
+                ) { isHovered in
                     if isHovered {
                         worktreeHoverDismissTask?.cancel()
                         hoveredWorktreeActionID = worktreeID
@@ -2204,18 +2226,6 @@ struct WorkspaceSidebarView: View {
                         scheduleWorktreeHoverDismiss(worktreeID)
                     }
                 }
-                .help(row.worktreeFlagKey == nil
-                    ? "Refresh worktree inventory to enable flagging."
-                    : "Worktree actions")
-                .accessibilityLabel(
-                    "Worktree actions for \(worktree.name)"
-                )
-                .accessibilityIdentifier(
-                    "worktree-actions-\(worktree.id.uuidString)"
-                )
-                .accessibilityHint(row.worktreeFlagKey == nil
-                    ? "Flagging requires a verified worktree identity from inventory."
-                    : "Includes flagging and available worktree actions.")
             }
             .onHover { isHovered in
                 if isHovered {

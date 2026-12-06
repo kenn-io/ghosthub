@@ -60,6 +60,8 @@ Windows packages ship.
 
 ### Fixed
 
+- Scrolling a sidebar with many sessions no longer stutters. Each scroll step
+  now builds only the rows coming into view instead of rebuilding the sidebar.
 - **Restore and Continue**, and **Continue interrupted agents after a
   restart**, no longer restart a Claude Code turn you stopped with Esc.
 - T3 Code discovery reads the local runtime file directly without spawning a
