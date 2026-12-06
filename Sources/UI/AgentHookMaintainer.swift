@@ -196,7 +196,7 @@ public final class AgentHookMaintainer {
             result = await install(target.host)
             didInstall = true
         }
-        if !didInstall, mutations[connection, default: 0] != readToken {
+        if mutations[connection, default: 0] != readToken {
             return
         }
         switch result {

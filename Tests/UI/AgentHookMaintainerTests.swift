@@ -496,4 +496,59 @@ struct OnboardingPresenterTests {
         #expect(!presenter.isPending)
         #expect(settings.onboardingCompleted)
     }
+
+    @Test("an in-flight auto-install does not overwrite a newer replacement result")
+    func staleAutoInstallDoesNotOverwriteReplacement() async throws {
+        let foreign = AgentHookSetupStatus(
+            agent: "claude",
+            displayName: "Claude Code",
+            available: true,
+            installed: false,
+            current: false,
+            foreign: [
+                AgentHookForeignEntry(
+                    event: "Stop",
+                    command: "kwt agent-hook run --agent claude --source kwt-tmux-agent-state",
+                    managedBy: "skillshare"
+                ),
+            ]
+        )
+        let codexMissing = AgentHookSetupStatus(
+            agent: "codex",
+            displayName: "Codex",
+            available: true,
+            installed: false,
+            current: false
+        )
+        let codexInstalled = AgentHookSetupStatus(
+            agent: "codex",
+            displayName: "Codex",
+            available: true,
+            installed: true,
+            current: true
+        )
+        let replaced = [FakeHosts.claude(installed: true, current: true), codexInstalled]
+
+        let installGate = Gate()
+        let maintainer = AgentHookMaintainer(
+            status: { _ in .success([foreign, codexMissing]) },
+            install: { _ in
+                await installGate.wait()
+                return .success([foreign, codexInstalled])
+            }
+        )
+        let localTarget = try #require(AgentHookTarget.all(sshHosts: []).first)
+
+        let autoInstall = Task { await maintainer.maintain([localTarget]) }
+        for _ in 0 ..< 1000 where maintainer.phase(localTarget) != .installing {
+            await Task.yield()
+        }
+        #expect(maintainer.phase(localTarget) == .installing)
+
+        maintainer.record(.success(replaced), for: nil)
+        await installGate.open()
+        await autoInstall.value
+
+        #expect(maintainer.phase(localTarget) == .ready(replaced))
+    }
 }
