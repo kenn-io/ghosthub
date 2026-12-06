@@ -303,6 +303,7 @@ final class SettingsViewTests: XCTestCase {
         let store = makeSettingsStore()
         for domain in [
             SettingsDomain.keyboard,
+            .t3Code,
             .worktrees,
             .agents,
             .integrations,

@@ -4,6 +4,7 @@ public enum SettingsDomain: String, CaseIterable, Identifiable, Sendable {
     case appearance
     case sidebar
     case terminal
+    case t3Code
     case keyboard
     case worktrees
     case agents
@@ -21,6 +22,8 @@ public enum SettingsDomain: String, CaseIterable, Identifiable, Sendable {
             return "Sidebar"
         case .terminal:
             return "Terminal"
+        case .t3Code:
+            return "T3 Code"
         case .keyboard:
             return "Keyboard"
         case .worktrees:
@@ -45,6 +48,8 @@ public enum SettingsDomain: String, CaseIterable, Identifiable, Sendable {
             return "How hosts, sessions, and worktrees appear in the sidebar."
         case .terminal:
             return "Terminal interaction and ghostty.conf configuration."
+        case .t3Code:
+            return "Which threads the sidebar lists and how threads look."
         case .keyboard:
             return "Application and workspace navigation shortcuts."
         case .worktrees:

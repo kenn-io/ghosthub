@@ -320,7 +320,7 @@ independent T3 Code backend (one `T3CodeHostEndpoint` per durable `hostKey`).
   survive T3 auto-settlement, and remain dimmed (`offline`) when a host is
   unavailable. `SidebarT3ThreadVisibility` defaults to `.watchedOnly` (only
   watched threads appear in the sidebar); `.activeAndWatched` (configurable in
-  **Settings → Sidebar → Contents** and the sidebar options menu) additionally
+  **Settings → T3 Code** and the sidebar options menu) additionally
   projects non-watched catalog threads matching `T3ThreadSummary.isSidebarActive`
   (unsettled, snoozed, working, or needing input, excluding settled history) on
   online hosts and clears `unwatchedT3AttentionCount`. **Settle Thread** (row
@@ -365,8 +365,7 @@ independent T3 Code backend (one `T3CodeHostEndpoint` per durable `hostKey`).
   origin-scoped `localStorage`), Ghosthub resolves allowlisted T3 appearance
   keys centrally (`T3DesktopClientSettingsReader` reading local
   `~/.t3/userdata/client-settings.json`, optionally overridden by
-  `SettingsStore.t3AppearancePreferences` under **Settings → Appearance → T3
-  Code**). `T3ThreadWebViewModel` injects `t3code:client-settings:v1` and
+  `SettingsStore.t3AppearancePreferences` under **Settings → T3 Code**). `T3ThreadWebViewModel` injects `t3code:client-settings:v1` and
   `t3code:theme-appearance-mode` at `.atDocumentStart` and live-applies setting
   changes across open warm `WKWebView`s via `localStorage` + `StorageEvent`
   dispatch without reloading the SPA.

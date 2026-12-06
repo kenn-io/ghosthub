@@ -69,8 +69,9 @@ version.
 
 By default, Ghosthub keeps the sidebar uncluttered by showing only the T3
 threads you explicitly watch. If you prefer to see every active thread per host
-right in the sidebar, switch **T3 Code threads** to **Active & watched** in
-**Settings → Sidebar → Contents** or the sidebar's options menu (**⋯**).
+right in the sidebar, switch **Threads** to **Active & watched** in
+**Settings → T3 Code** or **T3 Code Threads** in the sidebar's options menu
+(**⋯**).
 **Active & watched** lists unsettled, snoozed, working, and needs-input threads
 under each online host alongside watched threads, while leaving settled history
 out of the sidebar.
@@ -147,7 +148,7 @@ port changes on reconnect. Because browser `localStorage` is scoped to
 `host:port`, Ghosthub manages T3 Code's embedded appearance centrally and
 applies it across every local and remote T3 web view automatically.
 
-Open **Settings → Appearance → T3 Code** to configure:
+Open **Settings → T3 Code** to configure:
 
 - **Color scheme:** Choose **Match Ghosthub** (default), **Follow System**,
   **Light**, or **Dark**.

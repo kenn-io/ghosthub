@@ -9,6 +9,8 @@ extension SettingsDomain {
             return "sidebar.left"
         case .terminal:
             return "cursorarrow.motionlines"
+        case .t3Code:
+            return "bubble.left.and.text.bubble.right"
         case .keyboard:
             return "keyboard"
         case .worktrees:
