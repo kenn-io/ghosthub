@@ -1,6 +1,11 @@
 import GhosthubSettings
 import GhosthubWorkspace
 import Observation
+import SwiftUI
+
+extension EnvironmentValues {
+    @Entry var agentHookSetup: AgentHookSetup?
+}
 
 /// The connection fields that decide which machine an agent hook status
 /// describes. Renaming a host does not change it. A nil host means this Mac.

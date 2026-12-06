@@ -113,8 +113,8 @@ struct AgentHooksSettingsSection: View {
     let load: AgentHookSetup.Operation
     let install: AgentHookSetup.Operation
     let replace: AgentHookSetup.Operation
+    let setup: AgentHookSetup
 
-    @State private var setup = AgentHookSetup()
     @State private var retries = 0
 
     private var statuses: [AgentHookSetupStatus]? {

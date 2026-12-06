@@ -213,6 +213,8 @@ public struct HostsSettingsView: View {
     @State private var isTrustingSSHHost = false
     @State private var hostTrustErrorMessage: String?
     @State private var hostConnectionChecks = 0
+    @State private var agentHookSetup = AgentHookSetup()
+    @Environment(\.agentHookSetup) private var sharedAgentHookSetup
     @Binding var sshHosts: [SSHHostDraft]
     @Binding var selectedSSHHostDraftID: UUID?
     @Binding var hostProbeResult: HostProbeSummary?
@@ -775,7 +777,8 @@ public struct HostsSettingsView: View {
                                     refreshID: hostConnectionChecks,
                                     load: loadAgentHooks,
                                     install: installAgentHooks,
-                                    replace: replaceAgentHooks
+                                    replace: replaceAgentHooks,
+                                    setup: sharedAgentHookSetup ?? agentHookSetup
                                 )
                                 // A connection check may have approved the host
                                 // key or sign-in that an earlier load needed.
@@ -827,7 +830,8 @@ public struct HostsSettingsView: View {
                             host: nil,
                             load: loadAgentHooks,
                             install: installAgentHooks,
-                            replace: replaceAgentHooks
+                            replace: replaceAgentHooks,
+                            setup: sharedAgentHookSetup ?? agentHookSetup
                         )
                     }
                 }

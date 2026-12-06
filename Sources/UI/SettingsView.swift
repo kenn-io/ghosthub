@@ -210,6 +210,7 @@ public struct SettingsView: View {
     @State private var isInstallingWindowsKwt = false
     @State private var exeAccountRefreshID: UUID?
     @State private var startsNewSSHHost: Bool
+    @State private var agentHookSetup = AgentHookSetup()
     public init(
         store: SettingsStore,
         actions: SettingsActions = SettingsActions(),
@@ -463,6 +464,7 @@ public struct SettingsView: View {
             savedSSHHosts: store.sshHosts,
             startsNewHost: $startsNewSSHHost
         )
+        .environment(\.agentHookSetup, agentHookSetup)
     }
 
     private var integrationsDetail: some View {
