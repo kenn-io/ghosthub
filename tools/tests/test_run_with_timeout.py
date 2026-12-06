@@ -109,11 +109,15 @@ def test_hung_command_is_killed_and_retried(tmp_path: Path) -> None:
     counter = tmp_path / "attempts"
     finished_first = tmp_path / "first_finished"
     script = tmp_path / "hang.sh"
-    # First attempt hangs (killed by the watchdog); the retry exits 0.
+    # First attempt hangs (killed by the watchdog); the retry exits 0. A child
+    # shell sleeps and writes the marker, so a watchdog that kills only the
+    # parent leaves it holding the output pipes until it writes the marker.
     script.write_text(
         "#!/bin/sh\n"
         f'echo x >> "{counter}"\n'
-        f'if [ "$(wc -l < "{counter}")" -le 1 ]; then sleep 30; touch "{finished_first}"; fi\n'
+        f'if [ "$(wc -l < "{counter}")" -le 1 ]; then\n'
+        f"    sh -c 'sleep 30; touch \"$0\"' \"{finished_first}\"\n"
+        "fi\n"
         "exit 0\n"
     )
     script.chmod(0o755)
