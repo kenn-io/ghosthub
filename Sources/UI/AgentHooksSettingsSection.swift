@@ -1,6 +1,31 @@
 import GhosthubSettings
 import SwiftUI
 
+/// One hook entry carrying kwt's marker that kwt did not write.
+public struct AgentHookForeignEntry: Decodable, Equatable, Sendable {
+    public var event: String
+    public var matcher: String?
+    public var command: String
+    public var managedBy: String?
+
+    public init(
+        event: String,
+        matcher: String? = nil,
+        command: String,
+        managedBy: String? = nil
+    ) {
+        self.event = event
+        self.matcher = matcher
+        self.command = command
+        self.managedBy = managedBy
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case event, matcher, command
+        case managedBy = "managed_by"
+    }
+}
+
 /// One agent's hook installation on a host, as reported by
 /// `kwt agent-hook status --json`.
 public struct AgentHookSetupStatus: Decodable, Equatable, Sendable {
@@ -9,23 +34,61 @@ public struct AgentHookSetupStatus: Decodable, Equatable, Sendable {
     public var available: Bool
     public var installed: Bool
     public var current: Bool
+    public var foreign: [AgentHookForeignEntry]
+
+    public var hasForeignHooks: Bool {
+        !foreign.isEmpty
+    }
+
+    public var foreignOwnerLabel: String {
+        var managers: [String] = []
+        var hasUnlabeled = false
+        for entry in foreign {
+            let manager = entry.managedBy?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if manager.isEmpty {
+                hasUnlabeled = true
+            } else if !managers.contains(manager) {
+                managers.append(manager)
+            }
+        }
+        if managers.isEmpty {
+            return "Managed externally"
+        }
+        let joined = managers.joined(separator: ", ")
+        return hasUnlabeled
+            ? "Managed by \(joined) and another tool"
+            : "Managed by \(joined)"
+    }
 
     public init(
         agent: String,
         displayName: String,
         available: Bool,
         installed: Bool,
-        current: Bool
+        current: Bool,
+        foreign: [AgentHookForeignEntry] = []
     ) {
         self.agent = agent
         self.displayName = displayName
         self.available = available
         self.installed = installed
         self.current = current
+        self.foreign = foreign
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        agent = try container.decode(String.self, forKey: .agent)
+        displayName = try container.decode(String.self, forKey: .displayName)
+        available = try container.decode(Bool.self, forKey: .available)
+        installed = try container.decode(Bool.self, forKey: .installed)
+        current = try container.decode(Bool.self, forKey: .current)
+        foreign = try container
+            .decodeIfPresent([AgentHookForeignEntry].self, forKey: .foreign) ?? []
     }
 
     private enum CodingKeys: String, CodingKey {
-        case agent, available, installed, current
+        case agent, available, installed, current, foreign
         case displayName = "display_name"
     }
 }
@@ -39,6 +102,7 @@ struct AgentHooksSettingsSection: View {
     var refreshID = 0
     let load: AgentHookSetup.Operation
     let install: AgentHookSetup.Operation
+    let replace: AgentHookSetup.Operation
 
     @State private var setup = AgentHookSetup()
     @State private var retries = 0
@@ -52,7 +116,11 @@ struct AgentHooksSettingsSection: View {
     }
 
     private var needsInstall: Bool {
-        agents.contains { !$0.current }
+        agents.contains { !$0.current && !$0.hasForeignHooks }
+    }
+
+    private var hasForeignHooks: Bool {
+        agents.contains(where: \.hasForeignHooks)
     }
 
     var body: some View {
@@ -96,18 +164,36 @@ struct AgentHooksSettingsSection: View {
                     .foregroundStyle(.red)
                     .fixedSize(horizontal: false, vertical: true)
 
-                if statuses == nil, !setup.isInstalling {
+                if statuses == nil, !setup.isBusy {
                     Button("Retry") { retries += 1 }
                         .accessibilityIdentifier("retry-agent-hooks")
                 }
             }
 
-            if needsInstall {
-                Button(setup.isInstalling ? "Installing\u{2026}" : "Install Hooks") {
-                    Task { await setup.install(host, using: install) }
+            if hasForeignHooks {
+                Text("Replacing overwrites existing kwt hooks managed outside Ghosthub.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if needsInstall || hasForeignHooks {
+                HStack(spacing: 8) {
+                    if needsInstall {
+                        Button(setup.isInstalling ? "Installing\u{2026}" : "Install Hooks") {
+                            Task { await setup.install(host, using: install) }
+                        }
+                        .disabled(setup.isBusy)
+                        .accessibilityIdentifier("install-agent-hooks")
+                    }
+                    if hasForeignHooks {
+                        Button(setup.isReplacing ? "Replacing\u{2026}" : "Replace Hooks") {
+                            Task { await setup.install(host, replacing: true, using: replace) }
+                        }
+                        .disabled(setup.isBusy)
+                        .accessibilityIdentifier("replace-agent-hooks")
+                    }
                 }
-                .disabled(setup.isInstalling)
-                .accessibilityIdentifier("install-agent-hooks")
             }
         }
         .task(id: LoadRequest(
@@ -126,6 +212,11 @@ struct AgentHooksSettingsSection: View {
     }
 
     static func stateLabel(_ status: AgentHookSetupStatus) -> String {
+        if status.hasForeignHooks {
+            return status.installed
+                ? "Installed · \(status.foreignOwnerLabel)"
+                : status.foreignOwnerLabel
+        }
         if status.current {
             return "Installed"
         }

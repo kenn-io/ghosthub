@@ -66,6 +66,10 @@ public struct SettingsActions {
         (SSHHost?) async -> Result<[AgentHookSetupStatus], HostProbeError> = { _ in
             .failure(.message("Agent hooks are unavailable."))
         }
+    var replaceAgentHooks:
+        (SSHHost?) async -> Result<[AgentHookSetupStatus], HostProbeError> = { _ in
+            .failure(.message("Agent hooks are unavailable."))
+        }
     var reloadTerminalConfig: () -> Void = {}
 
     public init(
@@ -147,6 +151,12 @@ public struct SettingsActions {
         > = { _ in
             .failure(.message("Agent hooks are unavailable."))
         },
+        replaceAgentHooks: @escaping (SSHHost?) async -> Result<
+            [AgentHookSetupStatus],
+            HostProbeError
+        > = { _ in
+            .failure(.message("Agent hooks are unavailable."))
+        },
         reloadTerminalConfig: @escaping () -> Void = {}
     ) {
         self.refreshHosts = refreshHosts
@@ -170,6 +180,7 @@ public struct SettingsActions {
         self.installWindowsKwt = installWindowsKwt
         self.loadAgentHooks = loadAgentHooks
         self.installAgentHooks = installAgentHooks
+        self.replaceAgentHooks = replaceAgentHooks
         self.reloadTerminalConfig = reloadTerminalConfig
     }
 }
@@ -448,6 +459,7 @@ public struct SettingsView: View {
             installWindowsKwt: actions.installWindowsKwt,
             loadAgentHooks: actions.loadAgentHooks,
             installAgentHooks: actions.installAgentHooks,
+            replaceAgentHooks: actions.replaceAgentHooks,
             savedSSHHosts: store.sshHosts,
             startsNewHost: $startsNewSSHHost
         )

@@ -128,7 +128,7 @@ public final class AgentHookMaintainer {
     }
 
     public static func needsInstall(_ statuses: [AgentHookSetupStatus]) -> Bool {
-        statuses.contains { $0.available && !$0.current }
+        statuses.contains { $0.available && !$0.current && !$0.hasForeignHooks }
     }
 
     private func check(_ target: AgentHookTarget, installing: Bool) async {

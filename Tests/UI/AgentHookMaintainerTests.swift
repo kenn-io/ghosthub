@@ -371,4 +371,73 @@ struct OnboardingPresenterTests {
         #expect(!presenter.isPending)
         #expect(settings.onboardingCompleted)
     }
+
+    @Test("foreign hooks do not trigger automatic install or onboarding and name their manager")
+    func foreignHooksDoNotAutoInstallOrNag() async throws {
+        let foreign = AgentHookSetupStatus(
+            agent: "claude",
+            displayName: "Claude Code",
+            available: true,
+            installed: false,
+            current: false,
+            foreign: [
+                AgentHookForeignEntry(
+                    event: "Stop",
+                    command: "kwt agent-hook run --agent claude --source kwt-tmux-agent-state",
+                    managedBy: "skillshare"
+                ),
+            ]
+        )
+        let unlabeled = AgentHookSetupStatus(
+            agent: "codex",
+            displayName: "Codex",
+            available: true,
+            installed: false,
+            current: false,
+            foreign: [
+                AgentHookForeignEntry(
+                    event: "Stop",
+                    command: "custom-kwt agent-hook run --agent codex --source kwt-tmux-agent-state"
+                ),
+            ]
+        )
+        let mixed = AgentHookSetupStatus(
+            agent: "gemini",
+            displayName: "Gemini CLI",
+            available: true,
+            installed: true,
+            current: false,
+            foreign: [
+                AgentHookForeignEntry(
+                    event: "Stop",
+                    command: "kwt",
+                    managedBy: "dotfiles"
+                ),
+            ]
+        )
+
+        #expect(!AgentHookMaintainer.needsInstall([foreign, unlabeled, mixed]))
+        #expect(AgentHooksSettingsSection.stateLabel(foreign) == "Managed by skillshare")
+        #expect(AgentHooksSettingsSection.stateLabel(unlabeled) == "Managed externally")
+        #expect(AgentHooksSettingsSection.stateLabel(mixed) == "Installed · Managed by dotfiles")
+        #expect(
+            AgentHooksOverviewSection.summary([foreign, unlabeled])
+                == "Claude Code: Managed by skillshare · Codex: Managed externally"
+        )
+
+        let settings = try makeSettings()
+        let hosts = FakeHosts()
+        hosts.set("local", [foreign])
+        let maintainer = hosts.maintainer()
+
+        await maintainer.maintain(AgentHookTarget.all(sshHosts: []))
+        #expect(hosts.installs().isEmpty)
+
+        let presenter = OnboardingPresenter()
+        await presenter.decideAtLaunch(
+            settings: settings, maintainer: maintainer, isNewInstall: false
+        )
+        #expect(!presenter.isPending)
+        #expect(settings.onboardingCompleted)
+    }
 }

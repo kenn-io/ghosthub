@@ -17,6 +17,10 @@ Windows packages ship.
 - T3 Code settings have their own **Settings → T3 Code** pane. It holds the
   sidebar thread list choice that was under **Sidebar** and the embedded
   appearance options that were under **Appearance**.
+- Agent hook setup now leaves hooks managed by other tools (such as Skillshare
+  or dotfiles) untouched, shows who manages them in **Settings → Agents** and
+  **Settings → Hosts**, and offers **Replace Hooks** per host to take them over
+  explicitly.
 
 ## [0.15.0] - 2026-12-05
 

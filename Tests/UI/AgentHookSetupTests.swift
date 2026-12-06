@@ -128,4 +128,29 @@ struct AgentHookSetupTests {
         #expect(setup.statuses == Self.installed)
         #expect(!setup.isInstalling)
     }
+
+    @Test("replacing tracks isReplacing separately from isInstalling")
+    func replaceTracksReplacingState() async {
+        let setup = AgentHookSetup()
+        await setup.load(Self.hostA) { _ in .success(Self.notInstalled) }
+        let (finish, release) = AsyncStream<Void>.makeStream()
+        let replacing = Task {
+            await setup.install(Self.hostA, replacing: true) { _ in
+                for await _ in finish {
+                    break
+                }
+                return .success(Self.installed)
+            }
+        }
+        await settle { setup.isReplacing }
+        #expect(setup.isBusy)
+        #expect(setup.isReplacing)
+        #expect(!setup.isInstalling)
+
+        release.yield()
+        await replacing.value
+        #expect(setup.statuses == Self.installed)
+        #expect(!setup.isBusy)
+        #expect(!setup.isReplacing)
+    }
 }

@@ -265,6 +265,7 @@ private struct HostsHarness: View {
             installWindowsKwt: actions.installWindowsKwt,
             loadAgentHooks: actions.loadAgentHooks,
             installAgentHooks: actions.installAgentHooks,
+            replaceAgentHooks: actions.replaceAgentHooks,
             savedSSHHosts: state.savedHosts
         )
     }

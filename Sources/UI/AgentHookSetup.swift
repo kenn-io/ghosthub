@@ -32,13 +32,24 @@ final class AgentHookSetup {
     private(set) var errorMessage: String?
     private var shown: AgentHookConnection?
     private var installing: AgentHookConnection?
+    private var replacing = false
     /// Counts installs whose result was shown. A load that was running
     /// when one finished may have read the host before the install.
     private var shownInstalls = 0
 
+    /// Whether the host Settings shows is running an install or replace now.
+    var isBusy: Bool {
+        installing != nil && installing == shown
+    }
+
     /// Whether the host Settings shows is installing hooks now.
     var isInstalling: Bool {
-        installing != nil && installing == shown
+        isBusy && !replacing
+    }
+
+    /// Whether the host Settings shows is replacing foreign hooks now.
+    var isReplacing: Bool {
+        isBusy && replacing
     }
 
     /// Shows `host` and loads its status. Run it from a task that is
@@ -57,15 +68,21 @@ final class AgentHookSetup {
         apply(result)
     }
 
-    /// Installs hooks on `host`. The install finishes even if the person
-    /// moves to another host, but then its result is not shown.
-    func install(_ host: SSHHost?, using install: Operation) async {
+    /// Installs or replaces hooks on `host`. The operation finishes even if
+    /// the person moves to another host, but then its result is not shown.
+    func install(
+        _ host: SSHHost?,
+        replacing: Bool = false,
+        using install: Operation
+    ) async {
         let connection = AgentHookConnection(host)
         installing = connection
+        self.replacing = replacing
         errorMessage = nil
         let result = await install(host)
         if installing == connection {
             installing = nil
+            self.replacing = false
         }
         guard shown == connection else { return }
         apply(result)

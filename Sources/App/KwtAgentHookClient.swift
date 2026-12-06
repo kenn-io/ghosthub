@@ -11,7 +11,7 @@ struct KwtAgentHookError: Error, Equatable, LocalizedError {
     var errorDescription: String? {
         switch action {
         case .status: "Could not read agent hook status on \(host)."
-        case .install: "Agent hook setup failed on \(host)."
+        case .install, .replace: "Agent hook setup failed on \(host)."
         }
     }
 }
@@ -19,9 +19,18 @@ struct KwtAgentHookError: Error, Equatable, LocalizedError {
 /// Runs `kwt agent-hook` with the exact kwt Ghosthub manages for a host.
 /// Hooks record agent state on tmux panes; see `kwt agent-hook --help`.
 struct KwtAgentHookClient: Sendable {
-    enum Action: String, Sendable {
+    enum Action: Equatable, Sendable {
         case status
         case install
+        case replace
+
+        var commandArguments: String {
+            switch self {
+            case .status: "status --json"
+            case .install: "install --json"
+            case .replace: "install --replace --json"
+            }
+        }
     }
 
     typealias LocalRunner = @Sendable (_ command: String) -> (status: Int32, stdout: String)
@@ -134,7 +143,7 @@ struct KwtAgentHookClient: Sendable {
     static func command(_ action: Action, binaryPrelude: String) -> String {
         binaryPrelude
             + "printf 'GHOSTHUB_KWT_AGENT_HOOK_JSON\\n'; "
-            + "exec \"$ghosthub_kwt_path\" agent-hook \(action.rawValue) --json"
+            + "exec \"$ghosthub_kwt_path\" agent-hook \(action.commandArguments)"
     }
 
     static func decode(
@@ -143,15 +152,22 @@ struct KwtAgentHookClient: Sendable {
         hostLabel: String
     ) throws -> [AgentHookSetupStatus] {
         let output = result.stdout.replacingOccurrences(of: "\r\n", with: "\n")
-        guard result.status == 0,
-              let marker = output.range(of: jsonMarker, options: .backwards),
+        guard let marker = output.range(of: jsonMarker, options: .backwards),
               let response = try? JSONDecoder().decode(
                   Response.self, from: Data(output[marker.upperBound...].utf8)
               )
         else {
             throw KwtAgentHookError(action: action, host: hostLabel)
         }
-        return response.agents
+        if result.status == 0 {
+            return response.agents
+        }
+        // `kwt agent-hook install --json` exits non-zero when it skips hooks
+        // written by another manager, after printing the updated status JSON.
+        if action == .install, response.agents.contains(where: \.hasForeignHooks) {
+            return response.agents
+        }
+        throw KwtAgentHookError(action: action, host: hostLabel)
     }
 
     private struct Response: Decodable {
