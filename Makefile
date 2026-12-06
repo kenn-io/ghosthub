@@ -73,6 +73,10 @@ KWT_VERSION ?= $(or $(KWT_REPORTED_VERSION),unknown)
 KWT_SOURCE_REVISION ?= unpinned
 endif
 SWIFT_TEST_FILTER ?=
+# Set SWIFT_SKIP_BUILD=1 when tests are already compiled (for example after
+# `make swift-warning-check` in CI) so timed test targets reuse that build
+# instead of recompiling under different compiler flags.
+SWIFT_SKIP_BUILD ?=
 
 .PHONY: help ensure-go ensure-tmux bootstrap-kwt bootstrap-kwt-variants ensure-kwt ensure-kwt-variants bootstrap-libghostty bootstrap-libghostty-release check-libghostty check-libghostty-release test-libghostty-bootstrap test-stage-release-app-bundles test-assemble-app-bundle test-kwt-contract test-essential-workflows test-ssh-authentication-live test-ssh-authentication-docker build swift-warning-check build-release debug-app release-app release-dmg release-appcast nightly-app nightly-dmg nightly-appcast run-release-app run-app swift-test test-tmux-attach purge-test-tmux python-test test rust-format-check rust-test rust-test-wsl-live rust-test-ssh-controller-live rust-lint rust-deny rust-check smoke-test docs-build docs-serve site-docs-serve site-deploy reset-app-state install-hooks format format-check
 
@@ -327,10 +331,13 @@ ensure-tmux:
 	}
 
 test-kwt-contract: ensure-kwt ensure-tmux bootstrap-libghostty
+	@if [[ "$(SWIFT_SKIP_BUILD)" != "1" ]]; then \
+		$(SWIFT) build --build-tests; \
+	fi
 	@GHOSTHUB_RUN_PINNED_KWT_CONTRACT_TESTS=1 \
 		GHOSTHUB_KWT_CONTRACT_BINARY="$(KWT_BINARY_PATH)" \
 		sh tools/run_with_timeout.sh 600 sh tools/run_swift_tests.sh \
-			$(SWIFT) test --filter PinnedKwtContractTests
+			$(SWIFT) test --skip-build --filter PinnedKwtContractTests
 
 # Bounds window redraws and checks activation-triggered settings and preview work.
 test-activation-gate:
@@ -393,7 +400,7 @@ test-essential-workflows: test-kwt-contract
 		WorkspaceSidebarModelTests \
 	; do \
 		sh tools/run_with_timeout.sh 600 sh tools/run_swift_tests.sh \
-			$(SWIFT) test --filter $$filter; \
+			$(SWIFT) test --skip-build --filter $$filter; \
 	done
 
 test-ssh-authentication-live: bootstrap-libghostty ensure-kwt
@@ -588,25 +595,34 @@ test-herdr-core:
 .PHONY: test-rex
 test-rex: bootstrap-libghostty ensure-kwt
 	@test -x "$(REX_BINARY)" || { echo 'Set REX_BINARY to the rex command from Rex Server.' >&2; exit 1; }
+	@if [[ "$(SWIFT_SKIP_BUILD)" != "1" ]]; then \
+		$(SWIFT) build --build-tests; \
+	fi
 	@GHOSTHUB_TEST_REX_BINARY="$(REX_BINARY)" GHOSTHUB_TEST_KWT_BINARY="$(KWT_BINARY_PATH)" \
 		GHOSTHUB_TEST_REX_REQUIRED=1 \
 		sh tools/run_with_timeout.sh 300 sh tools/run_swift_tests.sh \
-		$(SWIFT) test --filter 'TerminalSurfaceViewInputTests/testRex' --no-parallel
+		$(SWIFT) test --skip-build --filter 'TerminalSurfaceViewInputTests/testRex' --no-parallel
 
 test-tmux-attach: bootstrap-libghostty
 	@set -euo pipefail; \
+	if [[ "$(SWIFT_SKIP_BUILD)" != "1" ]]; then \
+		$(SWIFT) build --build-tests; \
+	fi; \
 	sh tools/run_with_timeout.sh 600 sh tools/run_swift_tests.sh \
-		$(SWIFT) test --filter GhosthubTmuxTests; \
+		$(SWIFT) test --skip-build --filter GhosthubTmuxTests; \
 	sh tools/run_with_timeout.sh 600 sh tools/run_swift_tests.sh \
-		$(SWIFT) test --filter TmuxInjectionSmokeTests
+		$(SWIFT) test --skip-build --filter TmuxInjectionSmokeTests
 
 .PHONY: test-zellij-attach
 test-zellij-attach: bootstrap-libghostty
 	@test -x "$(ZELLIJ_BINARY_PATH)" || \
 		{ printf 'Set ZELLIJ_BINARY_PATH to a macOS Zellij executable.\n' >&2; exit 1; }
+	@if [[ "$(SWIFT_SKIP_BUILD)" != "1" ]]; then \
+		$(SWIFT) build --build-tests; \
+	fi
 	@GHOSTHUB_TEST_ZELLIJ="$(abspath $(ZELLIJ_BINARY_PATH))" \
 		sh tools/run_with_timeout.sh 180 sh tools/run_swift_tests.sh \
-		$(SWIFT) test --filter TerminalSurfaceViewInputTests/testExistingZellijSessionAttachesByExactName
+		$(SWIFT) test --skip-build --filter TerminalSurfaceViewInputTests/testExistingZellijSessionAttachesByExactName
 
 purge-test-tmux:
 	@sh tools/purge_test_tmux.sh
