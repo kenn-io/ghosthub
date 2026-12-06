@@ -22,7 +22,7 @@ group:
   | **herdr** | live Herdr desktop tab or terminal (macOS) |
   | **herdr tui** | running or stopped session from the older Herdr terminal app |
   | **rex** | session on a running Rex server |
-  | **t3** | watched [T3 Code thread](t3-code.md) (macOS, Unreleased) |
+  | **t3** | watched or active [T3 Code thread](t3-code.md) (macOS, experimental) |
 
 - **Projects** lists Git worktrees and registered directories backed by tmux
   sessions.
@@ -299,15 +299,13 @@ supported on Linux yet.
 
 ## T3 Code threads
 
-> **Unreleased (macOS, experimental):** Tracked on `main`; see the
-> [Changelog](changelog.md#unreleased).
-
-Ghosthub on macOS can also discover local and SSH-hosted
-[T3 Code](https://github.com/pingdotgg/t3code) servers, search across all
-reachable hosts from the compact **T3** finder (++shift+cmd+t++), and pin
-watched threads as **t3** rows in the sidebar backed by reused per-host web
-views. See [T3 Code](t3-code.md) for server setup (`t3 service install`),
-watchlist behavior, and embedded appearance settings.
+Ghosthub on macOS discovers local and SSH-hosted
+[T3 Code](https://github.com/pingdotgg/t3code) servers, searches across all
+reachable hosts from the compact **T3** finder (++shift+cmd+t++), creates new
+threads on hosts running T3 Code, settles threads directly from the sidebar or
+Command Palette, and lists watched (or **Active & watched**) threads as **t3**
+rows backed by reused per-host web views. See [T3 Code](t3-code.md) for server
+setup (`t3 service install`), sidebar modes, and embedded appearance settings.
 
 ## Attach and detach
 

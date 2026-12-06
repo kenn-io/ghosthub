@@ -138,7 +138,8 @@ checks again at the next launch.
 1. Open Ghosthub.
 2. Expand your Mac under **Hosts** in the sidebar.
 3. Click any session in your Mac's list. The label at the end of each row names
-   its backend: **tmux**, **zellij**, **herdr**, **herdr tui**, or **rex**.
+   its backend: **tmux**, **zellij**, **herdr**, **herdr tui**, **rex**, or
+   **t3**.
 
 Ghosthub attaches straight to that session with the backend's normal client.
 Existing tmux windows and panes, Herdr workspaces, Rex windows and panes, and
@@ -153,7 +154,7 @@ agent show up here too; see
 
 1. Click the **+** at the right end of your Mac's row in the sidebar.
 2. Choose **New tmux Session…**, or when available, **New Zellij Session…**,
-   **New Herdr Session…**, or **New Rex Session…**.
+   **New Herdr Session…**, **New Rex Session…**, or **New T3 Thread…**.
 3. Enter a name and create it.
 
 This standalone session is not tied to any Git repository. Close the Ghosthub

@@ -43,6 +43,10 @@ also stores per-host T3 browser session cookies (`~/.ghosthub/t3-sessions.json`)
 and your watched thread list (`~/.ghosthub/t3-watchlist.json`) with `0600`
 permissions, and keeps each host's WebKit data store isolated by host key.
 
+When you Command-click a file path or `file:` link to preview it, Ghosthub
+stores a temporary private copy under `~/.ghosthub/previews/` and deletes it
+when you close the preview window.
+
 Ghosthub's libghostty terminal config lives separately at:
 
 ```text

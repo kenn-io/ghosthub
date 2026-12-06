@@ -50,8 +50,8 @@ shortcut to Command-number overrides the native tab fallback.
 | Hide or show the sidebar | ++cmd+b++ |
 | Create a worktree | ++shift+cmd+n++ |
 | Import a pull request | ++shift+cmd+i++ |
-| Find T3 Thread… *(Unreleased)* | ++shift+cmd+t++ |
-| Close T3 Thread (close view and remove from sidebar) *(Unreleased)* | ++shift+cmd+delete++ |
+| Find T3 Thread… | ++shift+cmd+t++ |
+| Close T3 Thread (close view and remove from sidebar) | ++shift+cmd+delete++ |
 | Split the active tmux, Herdr TUI, or Rex pane right | ++cmd+d++ |
 | Split the active tmux, Herdr TUI, or Rex pane down | ++shift+cmd+d++ |
 | Focus the Rex pane to the left, right, above, or below | ++option+cmd+left++, ++option+cmd+right++, ++option+cmd+up++, ++option+cmd+down++ |
@@ -65,8 +65,9 @@ shortcut to Command-number overrides the native tab fallback.
 | Hide the Find bar | ++shift+cmd+f++ |
 
 **New tmux Session**, **New Herdr TUI Session**, **New Zellij Session**,
-**New Rex Window**, **Next Rex Window**, **Previous Rex Window**, and **Close
-Pane…** are in menus and the Command Palette and start unbound. The Rex commands
+**New Rex Window**, **Next Rex Window**, **Previous Rex Window**, **New T3
+Thread…**, **Settle T3 Thread**, and **Close Pane…** are in menus and the
+Command Palette and start unbound. The Rex commands
 **New Floating Pane**, **Float or Tile Pane**, and **Minimize Floating Window**
 are also in the Command Palette and start unbound. Rex focus, zoom, and window
 shortcuts apply only while viewing a Rex session; otherwise those keys pass

@@ -12,6 +12,13 @@ Windows packages ship.
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-05
+
+First-class Rex sessions with window tabs and live agent badges, local and
+remote T3 Code threads in native macOS windows, Command-click file previews
+across local and remote hosts, flat top-level Projects in the sidebar,
+untrusted `.kwt.toml` indicators, and wake and tmux 3.4/3.5 reliability fixes.
+
 ### Added
 
 - Rex is now a full first-class session backend on macOS (local and SSH hosts):
@@ -24,20 +31,23 @@ Windows packages ship.
   agent badges in the sidebar and native window tabs, reading both native OSC
   7501 Program Status reports and kwt agent hooks and ranking Rex sessions
   alongside tmux in **Needs Attention** sort.
-- **T3 Code threads (macOS, experimental):** Watch multiple T3 Code threads
-  side by side across your Mac and SSH hosts in separate Ghosthub windows. Open
-  the cross-host T3 Thread Finder from the **T3** sidebar button, with
-  `Cmd-Shift-T`, or from the Command Palette to search active, recent, and
-  settled threads by title or message text, open a thread in the current window
-  (`Return`) or a new window (`Cmd-Return`), choose between **Watched only**
-  and **Active & watched** (showing unsettled, snoozed, working, and
+- **T3 Code threads (macOS, experimental):** Watch local and remote T3 Code
+  threads side by side across your Mac and SSH hosts in separate native
+  Ghosthub windows. Open the cross-host T3 Thread Finder from the **T3**
+  sidebar button (`Cmd-Shift-T`) or the Command Palette to search active,
+  recent, and settled threads by title or message text, and open threads in the
+  current window (`Return`) or a new window (`Cmd-Return`). See
+  [T3 Code](t3-code.md).
+- **T3 Code sidebar and thread actions (macOS):** Switch between **Watched
+  only** and **Active & watched** (listing unsettled, snoozed, working, and
   needs-input threads per host without settled history) in **Settings →
-  Sidebar** or the sidebar options menu, create new threads on hosts running T3
-  Code from the host **+** menu, T3 Finder, or Command Palette, settle threads
-  directly from the sidebar `⋯` / context menu or Command Palette, unwatch or
-  remove rows without settling (`Cmd-Shift-Delete`), and configure embedded T3 appearance (color
-  scheme, chat width, font sizes, diff layout, and word wrap) in **Settings →
-  Appearance → T3 Code**. See [T3 Code](t3-code.md).
+  Sidebar** or the sidebar options menu. Create new threads on hosts running T3
+  Code from the host **+** menu, T3 Thread Finder, or Command Palette; settle
+  threads directly from the sidebar `⋯` / context menu or Command Palette; and
+  unwatch or remove rows without settling (`Cmd-Shift-Delete`).
+- **Embedded T3 Code appearance (macOS):** Configure color scheme, chat width,
+  font sizes, diff layout, diff colors, and word wrap across local and
+  SSH-forwarded T3 views in **Settings → Appearance → T3 Code**.
 - Command-click a file path or `file:` link in any session to preview it in a
   Ghosthub window. Ghosthub reads the file from the host where the session
   runs, so images and PDFs on remote hosts show without a browser or `scp`.
@@ -65,11 +75,6 @@ Windows packages ship.
   of the whole sidebar.
 - **Restore and Continue**, and **Continue interrupted agents after a
   restart**, no longer restart a Claude Code turn you stopped with Esc.
-- T3 Code discovery reads the local runtime file directly without spawning a
-  login shell, uses non-login SSH probes with a 5-minute cooldown for remote
-  hosts that do not run T3 Code, opens the T3 Thread Finder popover cleanly
-  below the sidebar button, and keeps the T3 Appearance controls aligned inside
-  Settings.
 - Command-click now opens links when the program in the terminal doesn't track
   the mouse, such as a tmux session with its `mouse` option off. Before, it
   worked only while a program reported mouse events.
@@ -819,7 +824,8 @@ from source; not yet packaged as public releases).
   session. Previously, if the browser was still sending data when the server
   closed the connection, the connection could reset and hide the reason.
 
-[Unreleased]: https://github.com/kenn-io/ghosthub/compare/v0.14.0...HEAD
+[Unreleased]: https://github.com/kenn-io/ghosthub/compare/v0.15.0...HEAD
+[0.15.0]: https://github.com/kenn-io/ghosthub/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/kenn-io/ghosthub/compare/v0.13.1...v0.14.0
 [0.13.1]: https://github.com/kenn-io/ghosthub/compare/v0.13.0...v0.13.1
 [0.13.0]: https://github.com/kenn-io/ghosthub/compare/v0.12.0...v0.13.0

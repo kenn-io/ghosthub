@@ -13,9 +13,9 @@ and panes.
 
 ## Use the sidebar
 
-Each host in the sidebar lists its standalone tmux, Zellij, Herdr, and Rex
-sessions in one list labeled by backend, followed by its projects and worktrees.
-Click any row to attach. Switching between tmux sessions hides the previous view
+Each host in the sidebar lists its standalone tmux, Zellij, Herdr, Rex, and
+T3 Code sessions in one list labeled by backend, followed by its projects and
+worktrees. Click any row to attach. Switching between tmux sessions hides the
 without detaching its client; switching away from Herdr or Zellij detaches that
 view while leaving the server running. Stopped Herdr sessions appear dimmed and
 labeled **stopped** at the bottom. Expand a host to see its sessions and any
@@ -35,10 +35,10 @@ the whole window while keeping it attached.
 
 Press ++shift+cmd+p++ and type to search:
 
-- hosts, projects, worktrees, and standalone tmux, Herdr, Rex, or Zellij
-  sessions
+- hosts, projects, worktrees, and standalone tmux, Herdr, Rex, Zellij, or T3
+  Code sessions
 - Settings pages
-- session actions
+- session and T3 thread actions
 - appearance and theme commands
 
 Press **Return** to run the highlighted item.

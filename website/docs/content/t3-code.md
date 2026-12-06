@@ -5,8 +5,7 @@ icon: lucide/message-square
 
 # T3 Code
 
-> **Unreleased (macOS, experimental):** Tracked on `main`; see the
-> [Changelog](changelog.md#unreleased).
+> **macOS (experimental):** Native T3 Code thread hosting is available on macOS.
 
 Ghosthub is not just a terminal—it is a native hub for local and remote
 multiplexers. [T3 Code](https://github.com/pingdotgg/t3code) multiplexes
@@ -192,5 +191,5 @@ reserves your new binding automatically.
   thread timeline, composer, and right-hand metadata/PR card.
 - External and pull-request links open in your default browser; non-web URL
   schemes are blocked.
-- Ghosthub never installs T3 Code, starts or stops a T3 server, or manages T3
-  providers, permissions, or thread lifecycle.
+- Ghosthub never installs T3 Code, starts or stops a T3 server, deletes or
+  archives threads, or changes T3 provider credentials or permissions.
