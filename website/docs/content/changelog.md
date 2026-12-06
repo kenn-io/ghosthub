@@ -18,6 +18,11 @@ Windows packages ship.
   sidebar thread list choice that was under **Sidebar** and the embedded
   appearance options that were under **Appearance**.
 
+### Fixed
+
+- Sidebar scrolling does about a quarter less work per frame. Rows set up
+  drag-to-reorder drop targets only while you drag a session or worktree.
+
 ## [0.15.0] - 2026-12-05
 
 First-class Rex sessions with window tabs and live agent badges, local and
