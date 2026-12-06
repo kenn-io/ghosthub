@@ -135,6 +135,9 @@ The Rust app supports these configurable shortcuts:
 | Toggle Sidebar | **Ctrl+Shift+B** |
 | Next Session | **Ctrl+Tab** |
 | Previous Session | **Ctrl+Shift+Tab** |
+| Split Right | **Ctrl+Shift+D** |
+| Split Down | **Ctrl+Shift+E** |
+| Find in Terminal | **Ctrl+Shift+F** |
 | Increase Font Size | **Ctrl+=** or **Ctrl+Plus** |
 | Decrease Font Size | **Ctrl+-** |
 | Reset Font Size | **Ctrl+0** |

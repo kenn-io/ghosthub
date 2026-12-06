@@ -201,19 +201,18 @@ pub(crate) fn random_mismatch_marker() -> Result<String, HostError> {
     ))
 }
 
-fn tmux_quote(argument: &str) -> String {
+pub(crate) fn tmux_quote(argument: &str) -> String {
     crate::remote::shell_quoted_argument(argument)
 }
 
 /// Build an atomic tmux command queue that verifies the attached client's
 /// stable identity, displayed session identity, and active pane in the
-/// client's own `after-refresh-client` hook context before running
-/// `split-window`.
-pub(crate) fn guarded_split_arguments(
+/// client's own `after-refresh-client` hook context before running `action`.
+pub(crate) fn guarded_client_arguments(
     expected_session: &SessionIdentity,
     expected_client: &TmuxClientIdentity,
     pane_id: &str,
-    direction: PaneSplitDirection,
+    action: &str,
     marker: &str,
     hook_index: u32,
 ) -> Vec<String> {
@@ -233,12 +232,11 @@ pub(crate) fn guarded_split_arguments(
     let condition = format!(
         "#{{&&:{session_condition},#{{&&:{exact_client},#{{==:#{{pane_id}},{pane_id}}}}}}}"
     );
-    let action = format!("split-window {} -t {pane_id}", direction.tmux_flag());
-    let mismatch_action = format!("display-message -p {marker}");
+    let mismatch_action = format!("display-message -p {}", tmux_quote(marker));
     let guarded_action = format!(
         "if-shell -F {} {} {}",
         tmux_quote(&condition),
-        tmux_quote(&action),
+        tmux_quote(action),
         tmux_quote(&mismatch_action),
     );
     let remove_hook = format!("set-hook -gu {hook_name}");
@@ -263,6 +261,29 @@ pub(crate) fn guarded_split_arguments(
         "-gu".into(),
         hook_name,
     ]
+}
+
+/// Build an atomic tmux command queue that verifies the attached client's
+/// stable identity, displayed session identity, and active pane in the
+/// client's own `after-refresh-client` hook context before running
+/// `split-window`.
+pub(crate) fn guarded_split_arguments(
+    expected_session: &SessionIdentity,
+    expected_client: &TmuxClientIdentity,
+    pane_id: &str,
+    direction: PaneSplitDirection,
+    marker: &str,
+    hook_index: u32,
+) -> Vec<String> {
+    let action = format!("split-window {} -t {pane_id}", direction.tmux_flag());
+    guarded_client_arguments(
+        expected_session,
+        expected_client,
+        pane_id,
+        &action,
+        marker,
+        hook_index,
+    )
 }
 
 pub(crate) fn cleanup_hook_arguments(hook_index: u32) -> [String; 3] {

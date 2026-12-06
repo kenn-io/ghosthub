@@ -178,23 +178,39 @@ impl AttachedTmuxClient {
     }
 }
 
+fn parse_tmux_major_minor(version: &str) -> Option<(u32, u32)> {
+    let version = version.trim();
+    let version = version.strip_prefix("tmux ").unwrap_or(version);
+    let version = version.strip_prefix("next-").unwrap_or(version);
+    let (major, rest) = version.split_once('.')?;
+    let minor_end = rest
+        .find(|character: char| !character.is_ascii_digit())
+        .unwrap_or(rest.len());
+    Some((
+        major.parse::<u32>().ok()?,
+        rest[..minor_end].parse::<u32>().ok()?,
+    ))
+}
+
 /// Whether a tmux server version (`#{version}` or `tmux -V`) can verify one
 /// exact attached client inside a hook, which client-guarded commands need.
 #[must_use]
 pub fn tmux_supports_exact_client_guard(version: &str) -> bool {
-    let version = version.trim();
-    let version = version.strip_prefix("tmux ").unwrap_or(version);
-    let version = version.strip_prefix("next-").unwrap_or(version);
-    let Some((major, rest)) = version.split_once('.') else {
-        return false;
-    };
-    let minor_end = rest
-        .find(|character: char| !character.is_ascii_digit())
-        .unwrap_or(rest.len());
-    match (major.parse::<u32>(), rest[..minor_end].parse::<u32>()) {
-        (Ok(major), Ok(minor)) => (major, minor) >= (3, 4),
-        _ => false,
-    }
+    parse_tmux_major_minor(version).is_some_and(|version| version >= (3, 4))
+}
+
+/// Whether a tmux server version reports `#{search_count}` and
+/// `#{search_count_partial}` for active-pane Find totals (tmux 3.5+).
+#[must_use]
+pub fn tmux_supports_search_count(version: &str) -> bool {
+    parse_tmux_major_minor(version).is_some_and(|version| version >= (3, 5))
+}
+
+/// Whether a tmux server version parses `--` as an option terminator in
+/// copy-mode `send-keys -X search-backward-text` (tmux 3.6+).
+#[must_use]
+pub fn tmux_supports_copy_mode_option_terminator(version: &str) -> bool {
+    parse_tmux_major_minor(version).is_some_and(|version| version >= (3, 6))
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -1027,7 +1043,8 @@ mod tests {
         CreateOnce, HerdrLaunchOnce, HerdrLaunchTarget, HerdrSessionName, HerdrSessionNameError,
         HerdrSessionRecord, HerdrSessionState, RepairOrOpenPlan, SessionName, SessionNameError,
         ZellijLaunchOnce, ZellijSessionName, ZellijSessionNameError,
-        tmux_supports_exact_client_guard,
+        tmux_supports_copy_mode_option_terminator, tmux_supports_exact_client_guard,
+        tmux_supports_search_count,
     };
     use static_assertions::assert_not_impl_any;
 
@@ -1042,6 +1059,13 @@ mod tests {
                 "{unsupported}"
             );
         }
+        assert!(!tmux_supports_search_count("3.4"));
+        assert!(tmux_supports_search_count("3.5"));
+        assert!(tmux_supports_search_count("3.5a"));
+        assert!(tmux_supports_search_count("3.6"));
+        assert!(!tmux_supports_copy_mode_option_terminator("3.5a"));
+        assert!(tmux_supports_copy_mode_option_terminator("3.6"));
+        assert!(tmux_supports_copy_mode_option_terminator("next-3.6"));
     }
 
     assert_not_impl_any!(CreateOnce: Clone, serde::Serialize);

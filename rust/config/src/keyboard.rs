@@ -13,19 +13,21 @@ pub enum ShortcutAction {
     PreviousSession,
     SplitRight,
     SplitDown,
+    Find,
     IncreaseFontSize,
     DecreaseFontSize,
     ResetFontSize,
 }
 
 impl ShortcutAction {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::CommandPalette,
         Self::ToggleSidebar,
         Self::NextSession,
         Self::PreviousSession,
         Self::SplitRight,
         Self::SplitDown,
+        Self::Find,
         Self::IncreaseFontSize,
         Self::DecreaseFontSize,
         Self::ResetFontSize,
@@ -40,6 +42,7 @@ impl ShortcutAction {
             Self::PreviousSession => "Previous Session",
             Self::SplitRight => "Split Right",
             Self::SplitDown => "Split Down",
+            Self::Find => "Find in Terminal",
             Self::IncreaseFontSize => "Increase Font Size",
             Self::DecreaseFontSize => "Decrease Font Size",
             Self::ResetFontSize => "Reset Font Size",
@@ -54,6 +57,7 @@ impl ShortcutAction {
             Self::PreviousSession => (true, "tab"),
             Self::SplitRight => (true, "d"),
             Self::SplitDown => (true, "e"),
+            Self::Find => (true, "f"),
             Self::IncreaseFontSize => (false, "="),
             Self::DecreaseFontSize => (false, "-"),
             Self::ResetFontSize => (false, "0"),
@@ -245,6 +249,7 @@ impl KeyboardPreferences {
                     ShortcutAction::CommandPalette
                         | ShortcutAction::SplitRight
                         | ShortcutAction::SplitDown
+                        | ShortcutAction::Find
                 ) && self.shortcuts.values().any(
                     |shortcut| matches!(shortcut, Shortcut::Binding(chord) if chord == &default),
                 );

@@ -14,6 +14,7 @@ pub use model::DiagnosticKind as HostErrorKind;
 mod agent_hooks;
 mod command_process;
 pub use agent_hooks::{AgentHookAction, AgentHookStatus};
+mod find;
 mod herdr;
 mod kwt;
 mod local;
@@ -28,6 +29,7 @@ pub mod update;
 mod windows_system;
 mod zellij;
 
+pub use find::{TmuxFindError, TmuxFindFailureKind, TmuxFindMutation, TmuxFindState};
 pub use kwt::{
     KwtBranchCandidate, KwtBundle, KwtConfigTrust, KwtDirectoryWorkspace,
     KwtDirectoryWorkspaceOpen, KwtInventory, KwtProject, KwtProjectInventory, KwtProjectPathIssue,

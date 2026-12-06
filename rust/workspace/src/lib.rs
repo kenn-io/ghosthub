@@ -44,8 +44,10 @@ pub use last_session::{PendingSessionRestore, RestoreStep};
 pub use window_state::WindowFrame;
 mod font_zoom;
 mod keyboard;
+mod pane_find;
 mod pane_split;
 pub use font_zoom::TerminalFontZoom;
+pub use pane_find::{PaneFindDirection, PaneFindResult};
 mod pump;
 mod remote_attention;
 mod remote_herdr;
@@ -1592,6 +1594,11 @@ pub enum WorkspaceEvent {
         selection: SessionSelection,
         name: String,
         result: Result<(), String>,
+    },
+    PaneFindFinished {
+        presentation_id: u64,
+        generation: u64,
+        result: Result<PaneFindResult, String>,
     },
     ClipboardWrite {
         text: String,

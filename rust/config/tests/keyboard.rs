@@ -222,3 +222,47 @@ fn pane_split_shortcuts_can_be_reassigned_cleared_restored_and_yield_to_saved_bi
         .is_err()
     );
 }
+
+#[test]
+fn find_shortcut_defaults_to_ctrl_shift_f_and_yields_to_saved_bindings() {
+    let mut keyboard = ApplicationConfig::default().keyboard().clone();
+    assert_eq!(
+        keyboard
+            .binding(ShortcutAction::Find)
+            .unwrap()
+            .config_value(),
+        "ctrl+shift+f"
+    );
+    keyboard.set(ShortcutAction::Find, Some("alt+f")).unwrap();
+    assert_eq!(
+        keyboard
+            .binding(ShortcutAction::Find)
+            .unwrap()
+            .config_value(),
+        "alt+f"
+    );
+    keyboard.set(ShortcutAction::Find, Some("none")).unwrap();
+    assert!(keyboard.binding(ShortcutAction::Find).is_none());
+    keyboard.set(ShortcutAction::Find, None).unwrap();
+    assert_eq!(
+        keyboard
+            .binding(ShortcutAction::Find)
+            .unwrap()
+            .config_value(),
+        "ctrl+shift+f"
+    );
+
+    let config =
+        ApplicationConfig::from_toml("[keyboard.shortcuts]\ntoggle-sidebar = 'ctrl+shift+f'")
+            .unwrap();
+    let mut keyboard = config.keyboard().clone();
+    assert!(keyboard.binding(ShortcutAction::Find).is_none());
+    keyboard.set(ShortcutAction::ToggleSidebar, None).unwrap();
+    assert_eq!(
+        keyboard
+            .binding(ShortcutAction::Find)
+            .unwrap()
+            .config_value(),
+        "ctrl+shift+f"
+    );
+}

@@ -765,6 +765,11 @@ from source; not yet packaged as public releases).
 
 ### Added
 
+- Search the active pane's full scrollback in POSIX tmux 3.4+ sessions in the
+  Rust app—locally, in WSL, and over SSH—with **Ctrl+Shift+F** (configurable in
+  **Settings → Keyboard**) or **Find in Terminal** in the Command Palette.
+  tmux 3.5+ shows exact match counts, **Enter** / **Shift+Enter** step through
+  matches, **Escape** exits copy mode, and queries stay in memory only.
 - Restore tmux sessions kwt saved before a host restarted, on this machine and
   over SSH. Saved sessions appear as dimmed **saved** or **interrupted** rows
   in the sidebar. Click one to restore and open it, or restore every saved

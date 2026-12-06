@@ -8,6 +8,7 @@ mod about_settings;
 mod agent_hooks_settings;
 mod command_palette;
 mod keyboard_settings;
+mod pane_find;
 mod rex_window;
 mod session_rename;
 mod sidebar;
@@ -376,6 +377,8 @@ pub struct RootView {
     project_focus: FocusHandle,
     settings_focus: FocusHandle,
     palette_focus: FocusHandle,
+    pane_find_focus: FocusHandle,
+    pane_find: Option<pane_find::State>,
     palette: Option<command_palette::Dialog>,
     observed_keyboard: Option<workspace::KeyboardPreferences>,
     keyboard_bindings: Vec<(workspace::ShortcutAction, gpui::KeybindingKeystroke)>,
@@ -1990,6 +1993,8 @@ impl RootView {
             project_focus: cx.focus_handle(),
             settings_focus: cx.focus_handle(),
             palette_focus: cx.focus_handle(),
+            pane_find_focus: cx.focus_handle(),
+            pane_find: None,
             palette: None,
             observed_keyboard: None,
             keyboard_bindings: Vec::new(),
@@ -4106,6 +4111,11 @@ impl RootView {
                     result,
                     ..
                 } => self.finish_session_rename(operation_id, result),
+                WorkspaceEvent::PaneFindFinished {
+                    presentation_id,
+                    generation,
+                    result,
+                } => self.finish_pane_find(presentation_id, generation, result),
                 WorkspaceEvent::Error(error) => self.diagnostic = Some(error),
             }
         }
@@ -4123,6 +4133,37 @@ impl RootView {
         let identity = Arc::as_ptr(surface).cast::<()>() as usize;
         Some(identity) != self.observed_surface_identity
             || surface.load().generation() != self.observed_surface_generation
+    }
+
+    fn should_bubble_application_shortcut(
+        &self,
+        action: Option<workspace::ShortcutAction>,
+    ) -> bool {
+        let is_zoom = action.and_then(keyboard_settings::font_zoom).is_some();
+        matches!(
+            action,
+            Some(
+                workspace::ShortcutAction::ToggleSidebar
+                    | workspace::ShortcutAction::CommandPalette
+            )
+        ) || is_zoom
+            || (matches!(
+                action,
+                Some(workspace::ShortcutAction::SplitRight | workspace::ShortcutAction::SplitDown)
+            ) && self.workspace.snapshot().supports_pane_split())
+            || (action == Some(workspace::ShortcutAction::Find)
+                && self.workspace.snapshot().supports_pane_find())
+            || (matches!(
+                action,
+                Some(
+                    workspace::ShortcutAction::NextSession
+                        | workspace::ShortcutAction::PreviousSession
+                )
+            ) && self
+                .session_navigation_target(
+                    action == Some(workspace::ShortcutAction::PreviousSession),
+                )
+                .is_some())
     }
 
     fn on_key_down(
@@ -4153,29 +4194,7 @@ impl RootView {
         }
         let action = self.application_shortcut(keystroke);
         let is_zoom = action.and_then(keyboard_settings::font_zoom).is_some();
-        if matches!(
-            action,
-            Some(
-                workspace::ShortcutAction::ToggleSidebar
-                    | workspace::ShortcutAction::CommandPalette
-            )
-        ) || is_zoom
-            || (matches!(
-                action,
-                Some(workspace::ShortcutAction::SplitRight | workspace::ShortcutAction::SplitDown)
-            ) && self.workspace.snapshot().supports_pane_split())
-            || (matches!(
-                action,
-                Some(
-                    workspace::ShortcutAction::NextSession
-                        | workspace::ShortcutAction::PreviousSession
-                )
-            ) && self
-                .session_navigation_target(
-                    action == Some(workspace::ShortcutAction::PreviousSession),
-                )
-                .is_some())
-        {
+        if self.should_bubble_application_shortcut(action) {
             // Bubble to the application's handler after retained key events,
             // without also sending the shortcut to the terminal.
             if event.is_held && !is_zoom {
@@ -5010,8 +5029,11 @@ impl RootView {
                 presentation_id,
                 surface,
                 ..
-            } => self
-                .terminal_element(*presentation_id, surface, snapshot, cx)
+            } => div()
+                .relative()
+                .size_full()
+                .child(self.terminal_element(*presentation_id, surface, snapshot, cx))
+                .children(self.pane_find_bar(cx))
                 .into_any_element(),
         }
     }
@@ -5066,7 +5088,15 @@ impl RootView {
             shell = shell.child(self.workspace_tree(snapshot, cx));
         }
         shell
-            .child(div().flex_1().min_w_0().h_full().child(main))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .child(main)
+                    .children(self.pane_find_bar(cx)),
+            )
             .into_any_element()
     }
 
@@ -8268,6 +8298,7 @@ impl RootView {
 
     fn synchronize_render_state(&mut self, snapshot: &workspace::WorkspaceSnapshot) {
         self.observed_revision = snapshot.revision();
+        self.sync_pane_find_lifecycle(snapshot);
         // Saving waits while the last session is still being reopened, so
         // the empty window at launch does not replace it.
         if self.pending_session_restore.is_none()

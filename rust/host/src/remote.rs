@@ -1066,6 +1066,115 @@ impl<R: CommandRunner + Clone> RemoteTmuxHost<R> {
         Ok(())
     }
 
+    /// Execute one active-pane Find mutation inside tmux copy mode for one
+    /// live remote POSIX tmux 3.4+ session, verifying the attached client's
+    /// stable identity, displayed session, and active pane atomically before
+    /// mutating tmux.
+    ///
+    /// Queries stay in memory only and never appear in errors or diagnostics.
+    ///
+    /// # Errors
+    /// Returns a sanitized `TmuxFindError` if the connection, client, session,
+    /// or pane changed, tmux is older than 3.4, or tmux fails to search.
+    #[allow(clippy::too_many_arguments)]
+    pub fn find_in_tmux_pane(
+        &self,
+        snapshot: &RemoteTmuxSnapshot,
+        socket_name: Option<&str>,
+        session_name: &str,
+        expected_session: &SessionIdentity,
+        expected_client: &session::TmuxClientIdentity,
+        mutation: &crate::TmuxFindMutation,
+        cancellation: &CancellationToken,
+    ) -> Result<Option<crate::TmuxFindState>, crate::TmuxFindError> {
+        crate::find::validate_find_inputs(
+            session_name,
+            expected_session,
+            expected_client,
+            mutation,
+        )?;
+        if cancellation.is_cancelled() {
+            return Ok(None);
+        }
+        let probe_command = self
+            .kwt_tmux_probe(
+                snapshot,
+                socket_name,
+                &[
+                    "-f",
+                    "/dev/null",
+                    "list-clients",
+                    "-F",
+                    crate::find::FIND_CLIENT_PROBE_FORMAT,
+                ],
+            )
+            .map_err(|error| crate::find::classify_find_host_error(error.kind()))?;
+        let probe = self
+            .run_framed_remote_shell(
+                snapshot.lease(),
+                &probe_command,
+                "GHOSTHUB_TMUX_FIND_PROBE_",
+                cancellation,
+            )
+            .map_err(|error| crate::find::classify_find_host_error(error.kind()))?;
+        if cancellation.is_cancelled() {
+            return Ok(None);
+        }
+        if probe.status == 255 {
+            return Err(crate::TmuxFindError::transport());
+        }
+        if probe.status != 0 {
+            return Err(crate::TmuxFindError::command());
+        }
+        let (pane_id, version) = crate::find::parse_attached_client_pane_and_version(
+            &probe.stdout,
+            expected_session,
+            expected_client,
+        )?;
+        let built = crate::find::build_guarded_find_command(
+            expected_session,
+            expected_client,
+            &pane_id,
+            &version,
+            mutation,
+        )?;
+        let args: Vec<_> = built.arguments.iter().map(String::as_str).collect();
+        let find_command = self
+            .kwt_tmux_probe(snapshot, socket_name, &args)
+            .map_err(|error| crate::find::classify_find_host_error(error.kind()))?;
+        let cleanup_args: Vec<_> = built.cleanup_arguments.iter().map(String::as_str).collect();
+        let cleanup_command = self
+            .kwt_tmux_probe(snapshot, socket_name, &cleanup_args)
+            .map_err(|error| crate::find::classify_find_host_error(error.kind()))?;
+        let command = format!(
+            "{find_command}; ghosthub_status=$?; {cleanup_command} >/dev/null 2>&1; exit \"$ghosthub_status\""
+        );
+        let output = self.run_framed_remote_shell(
+            snapshot.lease(),
+            &command,
+            "GHOSTHUB_TMUX_FIND_",
+            cancellation,
+        );
+        if cancellation.is_cancelled() {
+            let _ignored = self.run_framed_remote_shell(
+                snapshot.lease(),
+                &cleanup_command,
+                "GHOSTHUB_TMUX_FIND_CLEANUP_",
+                &CancellationToken::new(),
+            );
+            return Ok(None);
+        }
+        let output = output.map_err(|error| crate::find::classify_find_host_error(error.kind()))?;
+        crate::find::decode_find_output(
+            &output,
+            mutation,
+            &built.guard_marker,
+            &built.state_marker,
+            built.includes_count,
+            true,
+        )
+    }
+
     /// Split the active pane of one live remote Herdr TUI session.
     ///
     /// # Errors

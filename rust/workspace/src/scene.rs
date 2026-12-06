@@ -152,6 +152,7 @@ pub(crate) struct Scene {
     pub(crate) font_size: Mutex<Option<u16>>,
     pub(crate) attachment: Mutex<AttachmentState<AttachRequest>>,
     pub(crate) pane_splits: Mutex<crate::pane_split::PaneSplitQueue>,
+    pub(crate) pane_finds: Mutex<crate::pane_find::PaneFindQueue>,
     pub(crate) terminal_notice: RwLock<Option<WorkspaceNotice>>,
 }
 
@@ -201,6 +202,7 @@ pub(crate) fn attach_scene(
         font_size: Mutex::new(None),
         attachment: Mutex::new(AttachmentState::new()),
         pane_splits: Mutex::new(crate::pane_split::PaneSplitQueue::default()),
+        pane_finds: Mutex::new(crate::pane_find::PaneFindQueue::default()),
         terminal_notice: RwLock::new(notice),
     });
     register_scene(&scene.runtime, &scene);
@@ -270,6 +272,7 @@ pub(crate) fn join_runtime(runtime: Arc<Runtime>) -> Arc<Scene> {
 /// operations. Other scenes' confirmations and attempts are untouched.
 pub(crate) fn begin_scene_navigation(scene: &Scene) -> u64 {
     crate::rex::detach(scene);
+    crate::pane_find::end_scene_find(scene);
     scene
         .interrupted_tmux
         .lock()
@@ -4310,6 +4313,7 @@ fn cancel_dropped_event(scene: &Scene, event: WorkspaceEvent) {
         | WorkspaceEvent::KwtPullRequestsLoaded { .. }
         | WorkspaceEvent::KwtWorktreeCreated { .. }
         | WorkspaceEvent::SavedTmuxSessionRestored { .. }
+        | WorkspaceEvent::PaneFindFinished { .. }
         | WorkspaceEvent::RemoteSessionInterrupted(_)
         | WorkspaceEvent::Error(_) => {}
         // Dialog-settling events travel the lossless lane and are never
