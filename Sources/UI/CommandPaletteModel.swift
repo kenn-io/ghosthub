@@ -526,6 +526,7 @@ public enum CommandPaletteModel {
                 .appearance,
                 .sidebar,
                 .terminal,
+                .t3Code,
                 .keyboard,
                 .worktrees,
                 .agents,

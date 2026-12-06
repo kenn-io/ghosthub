@@ -344,6 +344,8 @@ public struct SettingsView: View {
                 sidebarDetail
             case .terminal:
                 terminalDetail
+            case .t3Code:
+                t3CodeDetail
             case .keyboard:
                 keyboardDetail
             case .worktrees:
@@ -782,20 +784,9 @@ public struct SettingsView: View {
                     "Group projects by folder",
                     isOn: $draft.sidebar.groupsProjectsByFolder
                 )
-                settingRow("T3 Code threads") {
-                    Picker("T3 Code threads", selection: $draft.sidebar.t3ThreadVisibility) {
-                        ForEach(SidebarT3ThreadVisibility.allCases) { mode in
-                            Text(mode.title).tag(mode)
-                        }
-                    }
-                    .labelsHidden()
-                    .frame(width: 210)
-                }
                 Text(
                     "Hidden worktree sessions stay available under their"
-                        + " project. Active & watched lists unsettled,"
-                        + " snoozed, and working T3 Code threads under each"
-                        + " host without showing settled history."
+                        + " project."
                 )
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)
@@ -804,107 +795,29 @@ public struct SettingsView: View {
         }
     }
 
-    private var appearanceDetail: some View {
+    private var t3CodeDetail: some View {
         VStack(alignment: .leading, spacing: 18) {
-            settingsSection("App Appearance") {
-                settingRow("App appearance") {
-                    Picker("App appearance", selection: $draft.interfaceAppearance) {
-                        Text("Follow System").tag(AppearancePreference.system)
-                        Text("Light").tag(AppearancePreference.light)
-                        Text("Dark").tag(AppearancePreference.dark)
-                    }
-                    .labelsHidden()
-                    .frame(width: 260)
-                }
-            }
-
-            settingsSection("Tmux Theme") {
-                settingRow("Theme") {
-                    Picker("Theme", selection: $draft.terminalTheme) {
-                        ForEach(TerminalTheme.allCases) { theme in
-                            Text(theme.title).tag(theme)
+            settingsSection("Sidebar") {
+                settingRow("Threads") {
+                    Picker("Threads", selection: $draft.sidebar.t3ThreadVisibility) {
+                        ForEach(SidebarT3ThreadVisibility.allCases) { mode in
+                            Text(mode.title).tag(mode)
                         }
                     }
                     .labelsHidden()
-                    .frame(width: 260)
+                    .frame(width: 210)
                 }
-
-                terminalThemePreview(theme: draft.terminalTheme)
-
-                Toggle(
-                    "Apply theme to shared tmux sessions",
-                    isOn: $draft.appliesTerminalThemeToTmuxSessions
-                )
-                .accessibilityIdentifier(
-                    "settings.apply-theme-to-tmux-sessions"
-                )
-
                 Text(
-                    "Ghosthub applies the selected colors when it creates a new tmux session. Existing sessions keep their current appearance unless the shared-session override is enabled. Follow ghostty.conf uses the effective foreground and background resolved from Ghosthub's config, including the active light or dark theme. The override changes tmux window, status, and message colors for every attached client. Session > Apply Theme to Current Session, also available in the command palette, applies the current selection immediately without enabling the override."
+                    "Active & watched lists unsettled, snoozed, and working"
+                        + " threads under each host without showing settled"
+                        + " history."
                 )
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             }
 
-            settingsSection("Terminal Font") {
-                Toggle("Override font from ghostty.conf", isOn: $draft.usesCustomTerminalFont)
-
-                if draft.usesCustomTerminalFont {
-                    settingRow("Font family") {
-                        Picker("Font family", selection: $draft.terminalFontFamily) {
-                            ForEach(availableTerminalFontFamilies, id: \.self) { family in
-                                Text(family).tag(family)
-                            }
-                        }
-                        .labelsHidden()
-                        .frame(width: 260)
-                    }
-
-                    settingRow("Font size") {
-                        Picker("Font size", selection: $draft.terminalFontSize) {
-                            ForEach(availableTerminalFontSizes, id: \.self) { size in
-                                Text(fontSizeLabel(size)).tag(size)
-                            }
-                        }
-                        .labelsHidden()
-                        .frame(width: 140)
-                    }
-                }
-
-                Text(
-                    "When font override is off, Ghosthub leaves font-family and font-size entirely to ghostty.conf. When it is on, the override lives in a Ghosthub-owned terminal appearance file."
-                )
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            }
-
-            settingsSection("Cursor") {
-                settingRow("Cursor style") {
-                    Picker("Cursor style", selection: $draft.cursorStyle) {
-                        Text("Block").tag(CursorStyle.block)
-                        Text("Line").tag(CursorStyle.bar)
-                        Text("Underline").tag(CursorStyle.underline)
-                    }
-                    .labelsHidden()
-                    .frame(width: 180)
-                }
-
-                Toggle(
-                    "Let shell integration control cursor shape",
-                    isOn: $draft.allowShellIntegrationToControlCursor
-                )
-
-                Text(
-                    "Cursor shape can either follow Ghosthub's chosen cursor style or let shell integration change it dynamically."
-                )
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            }
-
-            settingsSection("T3 Code") {
+            settingsSection("Appearance") {
                 settingRow("Color scheme") {
                     Picker("Color scheme", selection: $draft.t3Appearance.colorScheme) {
                         ForEach(T3AppearanceColorScheme.allCases) { scheme in
@@ -1030,6 +943,109 @@ public struct SettingsView: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 }
+            }
+
+        }
+    }
+
+    private var appearanceDetail: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            settingsSection("App Appearance") {
+                settingRow("App appearance") {
+                    Picker("App appearance", selection: $draft.interfaceAppearance) {
+                        Text("Follow System").tag(AppearancePreference.system)
+                        Text("Light").tag(AppearancePreference.light)
+                        Text("Dark").tag(AppearancePreference.dark)
+                    }
+                    .labelsHidden()
+                    .frame(width: 260)
+                }
+            }
+
+            settingsSection("Tmux Theme") {
+                settingRow("Theme") {
+                    Picker("Theme", selection: $draft.terminalTheme) {
+                        ForEach(TerminalTheme.allCases) { theme in
+                            Text(theme.title).tag(theme)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 260)
+                }
+
+                terminalThemePreview(theme: draft.terminalTheme)
+
+                Toggle(
+                    "Apply theme to shared tmux sessions",
+                    isOn: $draft.appliesTerminalThemeToTmuxSessions
+                )
+                .accessibilityIdentifier(
+                    "settings.apply-theme-to-tmux-sessions"
+                )
+
+                Text(
+                    "Ghosthub applies the selected colors when it creates a new tmux session. Existing sessions keep their current appearance unless the shared-session override is enabled. Follow ghostty.conf uses the effective foreground and background resolved from Ghosthub's config, including the active light or dark theme. The override changes tmux window, status, and message colors for every attached client. Session > Apply Theme to Current Session, also available in the command palette, applies the current selection immediately without enabling the override."
+                )
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+
+            settingsSection("Terminal Font") {
+                Toggle("Override font from ghostty.conf", isOn: $draft.usesCustomTerminalFont)
+
+                if draft.usesCustomTerminalFont {
+                    settingRow("Font family") {
+                        Picker("Font family", selection: $draft.terminalFontFamily) {
+                            ForEach(availableTerminalFontFamilies, id: \.self) { family in
+                                Text(family).tag(family)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 260)
+                    }
+
+                    settingRow("Font size") {
+                        Picker("Font size", selection: $draft.terminalFontSize) {
+                            ForEach(availableTerminalFontSizes, id: \.self) { size in
+                                Text(fontSizeLabel(size)).tag(size)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 140)
+                    }
+                }
+
+                Text(
+                    "When font override is off, Ghosthub leaves font-family and font-size entirely to ghostty.conf. When it is on, the override lives in a Ghosthub-owned terminal appearance file."
+                )
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+
+            settingsSection("Cursor") {
+                settingRow("Cursor style") {
+                    Picker("Cursor style", selection: $draft.cursorStyle) {
+                        Text("Block").tag(CursorStyle.block)
+                        Text("Line").tag(CursorStyle.bar)
+                        Text("Underline").tag(CursorStyle.underline)
+                    }
+                    .labelsHidden()
+                    .frame(width: 180)
+                }
+
+                Toggle(
+                    "Let shell integration control cursor shape",
+                    isOn: $draft.allowShellIntegrationToControlCursor
+                )
+
+                Text(
+                    "Cursor shape can either follow Ghosthub's chosen cursor style or let shell integration change it dynamically."
+                )
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             }
 
             settingsSection("Config Files") {

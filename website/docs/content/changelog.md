@@ -12,6 +12,12 @@ Windows packages ship.
 
 ## [Unreleased]
 
+### Changed
+
+- T3 Code settings have their own **Settings → T3 Code** pane. It holds the
+  sidebar thread list choice that was under **Sidebar** and the embedded
+  appearance options that were under **Appearance**.
+
 ## [0.15.0] - 2026-12-05
 
 First-class Rex sessions with window tabs and live agent badges, local and
