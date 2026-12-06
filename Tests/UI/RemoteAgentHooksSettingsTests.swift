@@ -211,6 +211,12 @@ struct RemoteAgentHooksSettingsTests {
     }
 
     @MainActor
+    private static func accessibilityValue(_ key: String, on element: NSObject) -> Any? {
+        guard element.responds(to: NSSelectorFromString(key)) else { return nil }
+        return element.value(forKey: key)
+    }
+
+    @MainActor
     private static func accessibilityElement(
         _ identifier: String,
         in root: NSObject
@@ -218,12 +224,11 @@ struct RemoteAgentHooksSettingsTests {
         var visited: Set<ObjectIdentifier> = []
         func search(_ element: NSObject) -> NSObject? {
             guard visited.insert(ObjectIdentifier(element)).inserted else { return nil }
-            if element.responds(to: NSSelectorFromString("accessibilityIdentifier")),
-               element.value(forKey: "accessibilityIdentifier") as? String == identifier {
+            if accessibilityValue("accessibilityIdentifier", on: element) as? String == identifier {
                 return element
             }
-            if element.responds(to: NSSelectorFromString("accessibilityChildren")),
-               let children = element.value(forKey: "accessibilityChildren") as? [NSObject] {
+            if let children = accessibilityValue("accessibilityChildren", on: element)
+                as? [NSObject] {
                 for child in children {
                     if let match = search(child) {
                         return match
@@ -347,9 +352,11 @@ struct RemoteAgentHooksSettingsTests {
         let returnedButton = try #require(
             Self.accessibilityElement("replace-agent-hooks", in: hostingView)
         )
-        let title = returnedButton.value(forKey: "accessibilityTitle") as? String
-            ?? returnedButton.value(forKey: "accessibilityLabel") as? String
-        let enabled = returnedButton.value(forKey: "accessibilityEnabled") as? Bool
+        let title = (Self.accessibilityValue("accessibilityTitle", on: returnedButton) as? String)
+            .flatMap { $0.isEmpty ? nil : $0 }
+            ?? Self.accessibilityValue("accessibilityLabel", on: returnedButton) as? String
+        let enabled = Self.accessibilityValue("accessibilityEnabled", on: returnedButton) as? Bool
+            ?? Self.accessibilityValue("isAccessibilityEnabled", on: returnedButton) as? Bool
         #expect(title == "Replacing\u{2026}")
         #expect(enabled == false)
         _ = returnedButton.perform(NSSelectorFromString("accessibilityPerformPress"))
