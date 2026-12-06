@@ -38,7 +38,9 @@ use terminal::{
 };
 
 mod agent_hooks;
+mod last_session;
 mod window_state;
+pub use last_session::{PendingSessionRestore, RestoreStep};
 pub use window_state::WindowFrame;
 mod font_zoom;
 mod keyboard;
@@ -621,6 +623,9 @@ pub struct HostItem {
     rex_helper: Option<String>,
     rex_diagnostic: Option<HostDiagnostic>,
     saved_tmux_sessions: Vec<host::SavedTmuxSession>,
+    /// How many tmux inventory reads of this host have finished, whether
+    /// they listed sessions or failed.
+    inventory_reads: u64,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -928,6 +933,7 @@ impl HostItem {
             rex_helper: None,
             rex_diagnostic: None,
             saved_tmux_sessions: Vec::new(),
+            inventory_reads: 0,
         }
     }
 
@@ -967,6 +973,7 @@ impl HostItem {
             rex_helper: None,
             rex_diagnostic: None,
             saved_tmux_sessions: Vec::new(),
+            inventory_reads: 0,
         }
     }
 

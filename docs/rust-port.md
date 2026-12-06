@@ -1410,7 +1410,26 @@ authority.
   up to two seconds. If the database cannot be opened, the app runs without
   saved window state. The desktop decides whether an app may place its
   window: Wayland never allows it, and some X11 window managers (Openbox, for
-  one) place new windows themselves. Only the size is restored there. Reopening the last session is not built yet.
+  one) place new windows themselves. Only the size is restored there.
+- **Last session:** the window saves the tmux session it shows as an
+  attach-only `scene_selection` row (host, endpoint, and session name), and
+  clears it on detach. Only sessions on the default tmux server are saved;
+  Herdr, Zellij, Rex, protected worktrees, and named tmux servers clear the
+  row instead. A kwt worktree or directory session is saved by its tmux
+  name like any other, because the shown selection does not reliably keep
+  its workspace: on launch the window reopens the running session with that
+  name, even if kwt replaced the worktree under the same name meanwhile. It
+  always reopens through the ordinary tmux attach, which takes the session's
+  identity from inventory and fails if the session is gone, never through
+  kwt's open path, which can create one. Hosts count finished tmux inventory
+  reads, failed or not, and reopening gives up after three reads without the
+  session, after ten minutes, on any navigation, when the person selects a
+  host other than the saved one, or if the host is gone or its endpoint
+  changed. The row does not record the host's tmux socket
+  directory, so after that setting changes a same-named session on the new
+  server can reopen. SSH hosts are not connected at launch, so a saved SSH
+  session reopens only if the host is connected within those ten minutes.
+  There is no pending indicator or retry yet.
 - Persisted history is display-only and may hold attach-only descriptors, never
   creation, repair, or kill authority.
 - The Reconciler consumes only published inventory generations from host read

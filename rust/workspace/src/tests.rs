@@ -16336,3 +16336,105 @@ fn queued_remote_workspace_open_is_cancelled_by_close_and_detach() {
         });
     }
 }
+
+#[test]
+fn a_reopened_session_follows_published_local_inventory() {
+    use crate::last_session::tests_support::pending_restore;
+    use crate::scene::set_local_host_unavailable;
+
+    let (workspace, _runtime) = kwt_worktree_workspace_fixture();
+    let host_id = workspace.snapshot().hosts()[0].id().to_owned();
+    let endpoint = workspace.snapshot().hosts()[0].endpoint().to_owned();
+    let selection = SessionSelection::new(&host_id, &endpoint, "notes");
+    let mut pending = pending_restore(&selection);
+    let now = std::time::Instant::now();
+
+    // A failed read and then the read that lists the session.
+    assert_eq!(
+        pending.step(workspace.snapshot().hosts(), now),
+        RestoreStep::Wait
+    );
+    let snapshot = HostSnapshot::test_fixture(
+        "Ubuntu",
+        "boot",
+        42,
+        vec![session::DiscoveredSession::new(
+            "notes",
+            session::SessionIdentity::new(42, "$1", 100),
+            0,
+        )],
+    );
+    set_local_host_unavailable(
+        &workspace.scene.runtime,
+        DiagnosticKind::Timeout,
+        "timed out".to_owned(),
+    );
+    assert_eq!(
+        pending.step(workspace.snapshot().hosts(), now),
+        RestoreStep::Wait
+    );
+    set_inventory_state(&workspace.scene.runtime, &ready_content(&snapshot));
+    assert_eq!(
+        pending.step(workspace.snapshot().hosts(), now),
+        RestoreStep::Open(selection.clone())
+    );
+
+    let mut gone = pending_restore(&selection);
+    let empty = HostSnapshot::test_fixture("Ubuntu", "boot", 42, Vec::new());
+    set_inventory_state(&workspace.scene.runtime, &ready_content(&empty));
+    assert_eq!(
+        gone.step(workspace.snapshot().hosts(), now),
+        RestoreStep::Wait
+    );
+    for _ in 0..3 {
+        set_inventory_state(&workspace.scene.runtime, &ready_content(&empty));
+    }
+    assert_eq!(
+        gone.step(workspace.snapshot().hosts(), now),
+        RestoreStep::GiveUp
+    );
+}
+
+#[test]
+fn selecting_another_host_cancels_a_pending_reopen() {
+    use crate::last_session::tests_support::launch_restore;
+
+    let workspace = Workspace::application_with_services(
+        TerminalAppearance::default(),
+        Some(LocalHostSpec::available(
+            LocalConfig::with_distro("Ubuntu").expect("valid config"),
+            WslExecutable::from_absolute(r"C:\Windows\System32\wsl.exe")
+                .expect("absolute WSL path"),
+        )),
+        Arc::new(SystemLocalDiscovery::new()),
+        Arc::new(ManualRefreshRuntime::default()),
+    );
+    workspace
+        .scene
+        .runtime
+        .hosts
+        .write()
+        .expect("host list")
+        .push(HostItem::ssh(
+            "ssh:build",
+            "build",
+            "build.example",
+            HostConnectionState::Disconnected,
+            Vec::new(),
+            None,
+        ));
+    let saved = SessionSelection::new("ssh:build", "build.example", "work");
+
+    // Selecting the saved host, as connecting it does, keeps the reopen;
+    // selecting another host while it connects cancels it.
+    let mut pending = launch_restore(&workspace, &saved);
+    assert!(workspace.session_restore_is_current(&mut pending));
+    workspace
+        .select_host("ssh:build")
+        .expect("select saved host");
+    assert!(workspace.session_restore_is_current(&mut pending));
+    workspace.select_host("wsl").expect("select another host");
+    assert!(!workspace.session_restore_is_current(&mut pending));
+
+    workspace.close();
+}

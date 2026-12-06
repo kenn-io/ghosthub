@@ -9189,9 +9189,11 @@ pub(crate) fn set_inventory_state(runtime: &Runtime, state: &WorkspaceContent) {
                     host.sessions.clone_from(sessions);
                     reconcile_kwt_session_availability(host);
                     host.diagnostic = None;
+                    host.inventory_reads += 1;
                 }
                 WorkspaceContent::Error { message } => {
                     host.connection = HostConnectionState::Unavailable;
+                    host.inventory_reads += 1;
                     host.diagnostic = Some(HostDiagnostic::new(
                         DiagnosticKind::Transport,
                         message.clone(),
@@ -9262,6 +9264,7 @@ pub(crate) fn set_local_host_unavailable(runtime: &Runtime, kind: DiagnosticKind
     if let Some(host) = hosts.iter_mut().find(|host| is_local_host_id(&host.id)) {
         host.connection = HostConnectionState::Unavailable;
         host.diagnostic = Some(HostDiagnostic::new(kind, message.clone()));
+        host.inventory_reads += 1;
         if runtime.host_scoped_inventory {
             runtime.revision.fetch_add(1, Ordering::Release);
             return;

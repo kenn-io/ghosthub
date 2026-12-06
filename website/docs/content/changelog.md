@@ -763,6 +763,11 @@ from source; not yet packaged as public releases).
 - The window reopens at the size you left it, and in the same place where
   your desktop lets an app position its window. If that spot is no longer on
   any display, it opens centered at the default size.
+- The window reopens the tmux session it showed when you quit, including a
+  worktree or directory session, as soon as its host lists a running tmux
+  session with that name. It never starts a session that has ended. If you
+  open something else or select another host first, or the session does not
+  appear within ten minutes, the window stays where you put it.
 - Split panes right (`Ctrl+Shift+D`) or down (`Ctrl+Shift+E`) in active tmux,
   Herdr TUI, and Rex sessions in the Rust app—locally, in WSL, and over
   SSH—from the keyboard or Command Palette, with customizable bindings in

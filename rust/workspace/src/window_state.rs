@@ -1,8 +1,8 @@
-//! The window's saved position and size, kept in the persistence store so
-//! the window reopens where the person left it.
+//! The window's saved state: its position and size, and the session it
+//! showed, kept in the persistence store for the next launch.
 
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use store::{CoalescedWrite, PersistenceStore, StoreConfig, WindowGeometryRecord};
@@ -30,6 +30,14 @@ pub struct WindowFrame {
 pub(crate) struct WindowState {
     path: Option<PathBuf>,
     store: OnceLock<Option<PersistenceStore>>,
+    last_session: Mutex<LastSession>,
+}
+
+/// The session last written to the store.
+enum LastSession {
+    /// Not read yet, so the next session is always written.
+    Unknown,
+    Saved(Option<crate::last_session::SavedSession>),
 }
 
 impl WindowState {
@@ -38,6 +46,7 @@ impl WindowState {
         Self {
             path: None,
             store: OnceLock::new(),
+            last_session: Mutex::new(LastSession::Unknown),
         }
     }
 
@@ -45,18 +54,38 @@ impl WindowState {
         Self {
             path: Some(Path::new(state_root).join(DATABASE_FILE)),
             store: OnceLock::new(),
+            last_session: Mutex::new(LastSession::Unknown),
         }
     }
 
     /// The store, or `None` when there is no state root or the database
     /// cannot be opened. The app then runs without saved window state.
-    fn store(&self) -> Option<&PersistenceStore> {
+    pub(crate) fn store(&self) -> Option<&PersistenceStore> {
         self.store
             .get_or_init(|| {
                 let path = self.path.as_ref()?;
                 PersistenceStore::open(path, StoreConfig::default()).ok()
             })
             .as_ref()
+    }
+}
+
+impl WindowState {
+    /// Record the session now saved. Returns whether it differs from the
+    /// one saved before, so an unchanged session is not written again.
+    pub(crate) fn set_last_session(
+        &self,
+        session: Option<crate::last_session::SavedSession>,
+    ) -> bool {
+        let mut last = self
+            .last_session
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if matches!(&*last, LastSession::Saved(saved) if *saved == session) {
+            return false;
+        }
+        *last = LastSession::Saved(session);
+        true
     }
 }
 
