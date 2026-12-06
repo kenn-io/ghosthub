@@ -11,8 +11,6 @@ use store::{CoalescedWrite, PersistedBackend, SceneSelectionRecord};
 
 use crate::{HostConnectionState, HostItem, SessionKind, SessionSelection, Workspace};
 
-/// The app has one window; this is its row in the store.
-const SCENE_KEY: &str = "main";
 /// A host that comes back after this long must not take the window over.
 const RESTORE_WINDOW: Duration = Duration::from_mins(10);
 /// Finished inventory reads without the session before reopening gives up.
@@ -52,9 +50,9 @@ impl SavedSession {
         })
     }
 
-    fn record(&self) -> SceneSelectionRecord {
+    fn record(&self, scene_key: String) -> SceneSelectionRecord {
         SceneSelectionRecord {
-            scene_key: SCENE_KEY.to_owned(),
+            scene_key,
             host_id: self.host_id.clone(),
             endpoint: self.endpoint.clone(),
             backend: PersistedBackend::Tmux,
@@ -166,22 +164,22 @@ impl PendingSessionRestore {
 }
 
 impl Workspace {
-    /// The session the window showed when the app last quit, waiting to be
+    /// The session this window showed when the app last quit, waiting to be
     /// reopened. Reads the database, so call it before the window opens.
     #[must_use]
     pub fn saved_session_restore(&self) -> Option<PendingSessionRestore> {
-        let state = &self.scene.runtime.window_state;
-        let store = state.store()?;
+        if !self.scene.window.restore_on_launch() {
+            self.scene.window.set_last_session(None);
+            return None;
+        }
+        let store = self.scene.runtime.window_state.store()?;
+        let key = self.scene.window.key();
         let saved = store
             .load_scene_selections()
             .ok()
-            .and_then(|records| {
-                records
-                    .into_iter()
-                    .find(|record| record.scene_key == SCENE_KEY)
-            })
+            .and_then(|records| records.into_iter().find(|record| record.scene_key == key))
             .and_then(SavedSession::from_record);
-        state.set_last_session(saved.clone());
+        self.scene.window.set_last_session(saved.clone());
         Some(self.pending_restore_of(saved?))
     }
 
@@ -226,19 +224,19 @@ impl Workspace {
         if self.scene.closed.load(std::sync::atomic::Ordering::Acquire) {
             return;
         }
-        let state = &self.scene.runtime.window_state;
-        let Some(store) = state.store() else {
+        let Some(store) = self.scene.runtime.window_state.store() else {
             return;
         };
         let saved = selection.and_then(SavedSession::of);
-        if !state.set_last_session(saved.clone()) {
+        if !self.scene.window.set_last_session(saved.clone()) {
             return;
         }
+        let scene_key = self.scene.window.key();
         let write = saved.map_or_else(
             || CoalescedWrite::ClearSceneSelection {
-                scene_key: SCENE_KEY.to_owned(),
+                scene_key: scene_key.clone(),
             },
-            |saved| CoalescedWrite::SceneSelection(saved.record()),
+            |saved| CoalescedWrite::SceneSelection(saved.record(scene_key.clone())),
         );
         // A closed store means the last window is closing.
         let _ = store.submit_coalesced(write);
@@ -260,7 +258,7 @@ pub(crate) mod tests_support {
     /// A pending reopen of `selection`, as if it were saved and read back.
     pub(crate) fn pending_restore(selection: &SessionSelection) -> PendingSessionRestore {
         let saved = SavedSession::of(selection).expect("restorable");
-        let saved = SavedSession::from_record(saved.record()).expect("round trip");
+        let saved = SavedSession::from_record(saved.record("main".to_owned())).expect("round trip");
         PendingSessionRestore::new(saved, 0, None, std::time::Instant::now())
     }
 

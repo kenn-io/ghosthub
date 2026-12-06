@@ -53,7 +53,9 @@ pub(super) fn font_zoom(action: ShortcutAction) -> Option<workspace::TerminalFon
         | ShortcutAction::NextSession
         | ShortcutAction::PreviousSession
         | ShortcutAction::SplitRight
-        | ShortcutAction::SplitDown => None,
+        | ShortcutAction::SplitDown
+        | ShortcutAction::NewWindow
+        | ShortcutAction::Quit => None,
     }
 }
 
@@ -132,6 +134,8 @@ impl RootView {
                 ShortcutAction::ToggleSidebar => self.toggle_sidebar(window, cx),
                 ShortcutAction::NextSession => self.cycle_session(false, window, cx),
                 ShortcutAction::PreviousSession => self.cycle_session(true, window, cx),
+                ShortcutAction::NewWindow => self.open_new_window(window, cx),
+                ShortcutAction::Quit => self.quit(cx),
                 ShortcutAction::SplitRight
                 | ShortcutAction::SplitDown
                 | ShortcutAction::IncreaseFontSize

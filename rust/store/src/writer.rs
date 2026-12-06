@@ -1052,6 +1052,20 @@ fn apply_coalesced_batch(
         .map_err(|error| StoreError::Database(format!("commit coalesced tx: {error}")))
 }
 
+fn delete_keyed(
+    tx: &rusqlite::Transaction<'_>,
+    table: &'static str,
+    column: &'static str,
+    key: &str,
+) -> Result<(), StoreError> {
+    tx.execute(
+        &format!("DELETE FROM {table} WHERE {column} = ?1"),
+        params![key],
+    )
+    .map_err(|error| StoreError::Database(format!("delete {table}: {error}")))?;
+    Ok(())
+}
+
 fn apply_coalesced_write(
     tx: &rusqlite::Transaction<'_>,
     write: &CoalescedWrite,
@@ -1110,12 +1124,11 @@ fn apply_coalesced_write(
             )
             .map_err(|error| StoreError::Database(format!("upsert scene_selection: {error}")))?;
         }
+        CoalescedWrite::ClearWindowGeometry { window_key } => {
+            delete_keyed(tx, "window_geometry", "window_key", window_key)?;
+        }
         CoalescedWrite::ClearSceneSelection { scene_key } => {
-            tx.execute(
-                "DELETE FROM scene_selection WHERE scene_key = ?1",
-                params![scene_key],
-            )
-            .map_err(|error| StoreError::Database(format!("delete scene_selection: {error}")))?;
+            delete_keyed(tx, "scene_selection", "scene_key", scene_key)?;
         }
         CoalescedWrite::PresentationHistory(record) => {
             tx.execute(

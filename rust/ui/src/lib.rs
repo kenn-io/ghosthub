@@ -4125,6 +4125,27 @@ impl RootView {
             || surface.load().generation() != self.observed_surface_generation
     }
 
+    /// Whether an application shortcut acts while a terminal has focus,
+    /// instead of reaching the terminal as an ordinary key.
+    fn shortcut_applies_in_terminal(&self, action: workspace::ShortcutAction) -> bool {
+        use workspace::ShortcutAction;
+        match action {
+            ShortcutAction::ToggleSidebar
+            | ShortcutAction::CommandPalette
+            | ShortcutAction::NewWindow
+            | ShortcutAction::Quit
+            | ShortcutAction::IncreaseFontSize
+            | ShortcutAction::DecreaseFontSize
+            | ShortcutAction::ResetFontSize => true,
+            ShortcutAction::SplitRight | ShortcutAction::SplitDown => {
+                self.workspace.snapshot().supports_pane_split()
+            }
+            ShortcutAction::NextSession | ShortcutAction::PreviousSession => self
+                .session_navigation_target(action == ShortcutAction::PreviousSession)
+                .is_some(),
+        }
+    }
+
     fn on_key_down(
         &mut self,
         presentation_id: u64,
@@ -4153,29 +4174,7 @@ impl RootView {
         }
         let action = self.application_shortcut(keystroke);
         let is_zoom = action.and_then(keyboard_settings::font_zoom).is_some();
-        if matches!(
-            action,
-            Some(
-                workspace::ShortcutAction::ToggleSidebar
-                    | workspace::ShortcutAction::CommandPalette
-            )
-        ) || is_zoom
-            || (matches!(
-                action,
-                Some(workspace::ShortcutAction::SplitRight | workspace::ShortcutAction::SplitDown)
-            ) && self.workspace.snapshot().supports_pane_split())
-            || (matches!(
-                action,
-                Some(
-                    workspace::ShortcutAction::NextSession
-                        | workspace::ShortcutAction::PreviousSession
-                )
-            ) && self
-                .session_navigation_target(
-                    action == Some(workspace::ShortcutAction::PreviousSession),
-                )
-                .is_some())
-        {
+        if action.is_some_and(|action| self.shortcut_applies_in_terminal(action)) {
             // Bubble to the application's handler after retained key events,
             // without also sending the shortcut to the terminal.
             if event.is_held && !is_zoom {
@@ -9830,8 +9829,10 @@ fn clear_terminal_input_state(
 }
 
 impl Drop for RootView {
+    /// Every way a window closes ends here, the title bar's close button
+    /// included. Quitting has already closed the scene, so it is kept.
     fn drop(&mut self) {
-        self.workspace.close();
+        self.workspace.close_window();
     }
 }
 
@@ -10591,7 +10592,8 @@ pub const fn terminal_wheel_action(completed_steps: i32) -> Option<MouseAction> 
     }
 }
 
-/// Start the GPUI event loop and open Ghosthub's first native window.
+/// Start the GPUI event loop and open Ghosthub's windows: each window saved
+/// when the app last quit, or one new window.
 ///
 /// # Panics
 ///
@@ -10605,37 +10607,77 @@ pub fn run(status: PortStatus, workspace: Workspace) {
             .iter()
             .map(|display| display.bounds())
             .collect();
-        let bounds = window_frame::initial_bounds(
-            workspace.saved_window_frame(),
-            &displays,
-            Bounds::centered(None, size(px(1100.0), px(720.0)), cx),
-        );
-
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(TitlebarOptions {
-                    title: Some(WINDOW_TITLE.into()),
-                    appears_transparent: true,
-                    ..Default::default()
-                }),
-                window_background: WindowBackgroundAppearance::Opaque,
-                window_decorations: Some(WindowDecorations::Client),
-                ..Default::default()
-            },
-            move |window, cx| {
-                let closing_workspace = workspace.clone();
-                window.on_window_should_close(cx, move |_, _| {
-                    closing_workspace.close();
-                    true
-                });
-                cx.new(|cx| RootView::new(status, workspace.clone(), window, cx))
-            },
-        )
-        .expect("failed to open the Ghosthub window");
-
+        for workspace in workspace.launch_windows() {
+            let bounds = window_frame::initial_bounds(
+                workspace.saved_window_frame(),
+                &displays,
+                Bounds::centered(None, size(px(1100.0), px(720.0)), cx),
+            );
+            open_workspace_window(status.clone(), workspace, bounds, cx);
+        }
         cx.activate(true);
     });
+}
+
+/// Open one window over its own scene of the shared workspace.
+///
+/// # Panics
+///
+/// Panics if GPUI cannot create the window.
+fn open_workspace_window(
+    status: PortStatus,
+    workspace: Workspace,
+    bounds: Bounds<gpui::Pixels>,
+    cx: &mut App,
+) {
+    workspace.record_window_frame(window_frame::frame_of(bounds));
+    cx.open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(TitlebarOptions {
+                title: Some(WINDOW_TITLE.into()),
+                appears_transparent: true,
+                ..Default::default()
+            }),
+            window_background: WindowBackgroundAppearance::Opaque,
+            window_decorations: Some(WindowDecorations::Client),
+            ..Default::default()
+        },
+        move |window, cx| {
+            let closing_workspace = workspace.clone();
+            window.on_window_should_close(cx, move |_, _| {
+                closing_workspace.close_window();
+                true
+            });
+            cx.new(|cx| RootView::new(status, workspace, window, cx))
+        },
+    )
+    .expect("failed to open the Ghosthub window");
+}
+
+impl RootView {
+    /// Open another window beside this one, at an unmaximized size.
+    fn open_new_window(&self, window: &Window, cx: &mut Context<Self>) {
+        let fallback = Bounds::centered(None, size(px(1100.0), px(720.0)), cx);
+        let bounds = window_frame::new_window_bounds(
+            window.window_bounds(),
+            window.is_fullscreen(),
+            fallback,
+        );
+        open_workspace_window(
+            self.status.clone(),
+            self.workspace.open_window(window_frame::frame_of(bounds)),
+            bounds,
+            cx,
+        );
+    }
+
+    /// Close every window and quit. Each window keeps its saved state, so
+    /// the next launch reopens all of them.
+    fn quit(&self, cx: &mut Context<Self>) {
+        self.workspace.close_all_windows();
+        cx.quit();
+    }
 }
 
 #[cfg(target_os = "linux")]

@@ -197,6 +197,46 @@ fn records_persist_across_reopen_in_wal_mode() {
 }
 
 #[test]
+fn a_cleared_window_forgets_its_frame_and_session_and_keeps_the_others() {
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("ghosthub.db");
+    let store = PersistenceStore::open(&db_path, StoreConfig::default()).unwrap();
+    for (key, session) in [("main", "dev-shell"), ("window-2", "notes")] {
+        store.submit_coalesced(geometry(key, 1440, 100)).unwrap();
+        store
+            .submit_coalesced(selection(key, session, 101))
+            .unwrap();
+    }
+    store
+        .submit_coalesced(CoalescedWrite::ClearWindowGeometry {
+            window_key: "window-2".to_owned(),
+        })
+        .unwrap();
+    store
+        .submit_coalesced(CoalescedWrite::ClearSceneSelection {
+            scene_key: "window-2".to_owned(),
+        })
+        .unwrap();
+    assert!(store.shutdown(GENEROUS).completed_before_deadline);
+
+    let reopened = PersistenceStore::open(&db_path, StoreConfig::default()).unwrap();
+    let frames: Vec<_> = reopened
+        .load_window_geometries()
+        .unwrap()
+        .into_iter()
+        .map(|record| record.window_key)
+        .collect();
+    let sessions: Vec<_> = reopened
+        .load_scene_selections()
+        .unwrap()
+        .into_iter()
+        .map(|record| (record.scene_key, record.session_name))
+        .collect();
+    assert_eq!(frames, ["main"]);
+    assert_eq!(sessions, [("main".to_owned(), "dev-shell".to_owned())]);
+}
+
+#[test]
 fn a_view_recorded_before_the_presentation_is_named_keeps_its_time() {
     let dir = tempdir().unwrap();
     let db_path = dir.path().join("viewed.db");

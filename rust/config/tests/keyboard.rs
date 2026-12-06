@@ -222,3 +222,26 @@ fn pane_split_shortcuts_can_be_reassigned_cleared_restored_and_yield_to_saved_bi
         .is_err()
     );
 }
+
+#[test]
+fn window_shortcuts_default_to_ctrl_shift_n_and_q_and_yield_to_saved_bindings() {
+    let keyboard = ApplicationConfig::default().keyboard().clone();
+    for (action, default) in [
+        (ShortcutAction::NewWindow, "ctrl+shift+n"),
+        (ShortcutAction::Quit, "ctrl+shift+q"),
+    ] {
+        assert_eq!(keyboard.binding(action).unwrap().config_value(), default);
+    }
+
+    let config = ApplicationConfig::from_toml(
+        "[keyboard.shortcuts]\ntoggle-sidebar = 'ctrl+shift+n'\nnext-session = 'ctrl+shift+q'",
+    )
+    .unwrap();
+    assert!(
+        config
+            .keyboard()
+            .binding(ShortcutAction::NewWindow)
+            .is_none()
+    );
+    assert!(config.keyboard().binding(ShortcutAction::Quit).is_none());
+}

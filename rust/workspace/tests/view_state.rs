@@ -557,3 +557,95 @@ fn the_open_session_is_saved_for_the_next_launch_until_it_is_closed() {
     again.close();
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn every_open_window_is_reopened_and_a_closed_one_is_forgotten() {
+    use workspace::{SessionSelection, WindowFrame};
+    let relaunch = |roots: &Roots| {
+        Workspace::application_with_remote_hosts(
+            TerminalAppearance::default(),
+            None,
+            Vec::new(),
+            ApplicationConfig::load(roots).unwrap(),
+            roots.clone(),
+            None,
+            None,
+            Vec::new(),
+        )
+    };
+    let frame = |x| WindowFrame {
+        x,
+        y: 0,
+        width: 1000,
+        height: 700,
+    };
+    let session = |name| SessionSelection::new("ssh:studio", "studio", name);
+    let shown = |windows: &[Workspace]| {
+        windows
+            .iter()
+            .map(|window| {
+                let restore = window.saved_session_restore();
+                (
+                    window.saved_window_frame().map(|frame| frame.x),
+                    restore.map(|pending| pending.session().to_owned()),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let (root, roots, first) = settings_fixture();
+    first.record_window_frame(frame(10));
+    first.remember_open_session(Some(&session("api")));
+    // Empty additional window: only its initial unmaximized frame is recorded
+    // at creation (no later move, resize, or restorable session — the same as
+    // a window that stays empty or is maximized before quitting).
+    let _second = first.open_window(frame(20));
+    let third = first.open_window(frame(30));
+    third.remember_open_session(Some(&session("notes")));
+    // Quitting keeps every window, including the empty additional one.
+    first.close_all_windows();
+
+    let relaunched = relaunch(&roots);
+    let windows = relaunched.launch_windows();
+    assert_eq!(
+        shown(&windows),
+        [
+            (Some(10), Some("api".to_owned())),
+            (Some(20), None),
+            (Some(30), Some("notes".to_owned())),
+        ]
+    );
+    // A new window starts empty beside the reopened ones, and closing a window
+    // with a saved session then immediately reusing its key must never restore
+    // the closed window's session or stale frame.
+    let fourth = relaunched.open_window(frame(40));
+    assert_eq!(shown(std::slice::from_ref(&fourth)), [(None, None)]);
+    fourth.close_window();
+
+    windows[2].close_window();
+    let reused = relaunched.open_window(frame(50));
+    assert_eq!(shown(std::slice::from_ref(&reused)), [(None, None)]);
+    // Quitting after reusing the key persists the new window's initial frame
+    // with no session rather than the closed window's old session.
+    relaunched.close_all_windows();
+
+    let after_reuse = relaunch(&roots);
+    let reopened = after_reuse.launch_windows();
+    assert_eq!(
+        shown(&reopened),
+        [
+            (Some(10), Some("api".to_owned())),
+            (Some(20), None),
+            (Some(50), None),
+        ]
+    );
+
+    // Closing windows while another stays open forgets them; the last one
+    // closed is kept.
+    reopened[0].close_window();
+    reopened[2].close_window();
+    reopened[1].close_window();
+    let again = relaunch(&roots).launch_windows();
+    assert_eq!(shown(&again), [(Some(20), None)]);
+    again[0].close_window();
+    fs::remove_dir_all(root).unwrap();
+}

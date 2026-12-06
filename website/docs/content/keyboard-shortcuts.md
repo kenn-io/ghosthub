@@ -135,6 +135,8 @@ The Rust app supports these configurable shortcuts:
 | Toggle Sidebar | **Ctrl+Shift+B** |
 | Next Session | **Ctrl+Tab** |
 | Previous Session | **Ctrl+Shift+Tab** |
+| New Window | **Ctrl+Shift+N** |
+| Quit Ghosthub | **Ctrl+Shift+Q** |
 | Increase Font Size | **Ctrl+=** or **Ctrl+Plus** |
 | Decrease Font Size | **Ctrl+-** |
 | Reset Font Size | **Ctrl+0** |
