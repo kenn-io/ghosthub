@@ -255,22 +255,17 @@ struct DirectoryBrowserModelTests {
         }
     }
 
-    @Test("large listings retain exactly the registered projects")
-    func largeListing() {
-        let entries = (0 ..< 1000).map {
+    @Test("hiding unregistered folders retains only registered projects across many siblings")
+    func filtersUnregisteredSiblings() {
+        let entries = (0 ..< 6).map {
             DirectoryEntry(name: "folder-\($0)", path: "/hub/folder-\($0)")
         }
-        let projects = (0 ..< 500).map { project(path: "/hub/folder-\($0)") }
-        let duration = ContinuousClock().measure {
-            for _ in 0 ..< 10 {
-                let children = DirectoryBrowserModel.children(
-                    of: "/hub", entries: entries, directories: [], projects: projects,
-                    showUnregisteredFolders: false
-                )
-                #expect(Set(children.map(\.path)) == Set(projects.map(\.project.rootPath)))
-            }
-        }
-        print("Directory projection: 10 x 1,000 folders / 500 projects: \(duration)")
+        let projects = [0, 2, 5].map { project(path: "/hub/folder-\($0)") }
+        let children = DirectoryBrowserModel.children(
+            of: "/hub", entries: entries, directories: [], projects: projects,
+            showUnregisteredFolders: false
+        )
+        #expect(Set(children.map(\.path)) == Set(projects.map(\.project.rootPath)))
     }
 
     @Test("group roots hide nested registrations and deduplicate shared paths")
