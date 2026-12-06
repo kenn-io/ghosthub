@@ -45,8 +45,8 @@
 Ghosthub is a dedicated Mac hub for local and remote multiplexers—not just a
 terminal. Alongside tmux, Herdr, Rex, Zellij, and experimental Herdr Core
 terminals, Ghosthub hosts non-terminal agent multiplexers like
-[T3 Code](https://github.com/pingdotgg/t3code) in native macOS windows over
-your existing SSH connections. It replaces the workflow of juggling sessions
+[T3 Code](https://github.com/pingdotgg/t3code) in native macOS windows across
+your Mac and SSH hosts. It replaces the workflow of juggling sessions
 across a general-purpose terminal and browser tabs: opening a local shell,
 running `ssh`, listing sessions, and reattaching by hand whenever a connection
 drops. In Ghosthub, you pick a host and session in the sidebar and land straight
@@ -66,11 +66,12 @@ requests in [GitHub issues](https://github.com/kenn-io/ghosthub/issues).
 
 ## What it does
 
-- Manage tmux, Herdr, Rex, Zellij, and watched T3 Code threads across your Mac
-  and SSH hosts in one labeled sidebar without opening a local shell.
+- Manage tmux, Herdr, Rex, Zellij, and local or remote T3 Code threads across
+  your Mac and SSH hosts in one labeled sidebar without opening a local shell.
 - Search live and settled T3 Code threads across all reachable hosts with
-  **Command-Shift-T**, host multiple threads side by side in native windows,
-  and forward remote T3 servers automatically over SSH.
+  **Command-Shift-T**, create new threads and settle finished ones from the
+  sidebar, open multiple threads side by side in native windows, and forward
+  remote T3 servers automatically over SSH.
 - Open local and remote sessions side by side in native Mac windows and tabs,
   and reconnect automatically after ordinary SSH drops.
 - See when coding agents need attention (**Approval**, **Input**, **Done**, or
@@ -156,6 +157,7 @@ page, such as [sessions.md](https://ghosthub.ai/docs/sessions.md).
 
 | If you want to… | Read |
 | --- | --- |
+| Run local and remote T3 Code threads | [T3 Code](https://ghosthub.ai/docs/t3-code/) |
 | Connect another machine or reorder hosts | [Remote hosts](https://ghosthub.ai/docs/remote-hosts/) |
 | Create worktrees or find a moved project | [Projects and worktrees](https://ghosthub.ai/docs/projects-worktrees/) |
 | Save a command for a new tmux session | [Launch profiles](https://ghosthub.ai/docs/launch-profiles/) |

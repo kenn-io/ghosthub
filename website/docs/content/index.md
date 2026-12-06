@@ -31,8 +31,8 @@ to pick a build.
 | Install Ghosthub and open your first session | [Getting Started](/docs/getting-started/) |
 | See what changed in each release | [Changelog](/docs/changelog/) |
 | Attach to tmux, Herdr, Rex, or Zellij, or manage sessions | [Sessions](/docs/sessions/) |
-| Watch T3 Code threads across hosts *(Unreleased)* | [T3 Code](/docs/t3-code/) |
-| Preview local and remote files from terminal links | [Links and file previews](/docs/sessions/#copy-paste-and-links) |
+| Work with local and remote T3 Code threads | [T3 Code](/docs/t3-code/) |
+| Preview local and remote files from terminal links | [Links and file previews](/docs/sessions/#paste-text-or-images-and-open-links) |
 | Pick up work started by a tool or agent | [Agent sessions](/docs/sessions/#sessions-started-by-tools-and-agents) |
 | Save a command for a new remote tmux session | [Launch profiles](/docs/launch-profiles/) |
 | Connect a Mac, Linux, or experimental Windows host | [Remote Hosts](/docs/remote-hosts/) |
