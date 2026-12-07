@@ -276,7 +276,7 @@ struct TerminalFilePreviewPresenterTests {
         #expect(copyToolbarItem(in: controller) == nil)
     }
 
-    @Test("an image preview copies PNG and TIFF via Copy and survives window close")
+    @Test("an image preview copies PNG and TIFF asynchronously and survives immediate close")
     func imagePreviewCopiesAndSurvivesClose() async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("preview-window-\(UUID().uuidString)")
@@ -286,7 +286,7 @@ struct TerminalFilePreviewPresenterTests {
             at: file.deletingLastPathComponent(),
             withIntermediateDirectories: true
         )
-        let originalPNG = try makeImageData(width: 24, height: 12, type: .png)
+        let originalPNG = try makeQuadrantImageData(width: 32, height: 16, type: .png)
         try originalPNG.write(to: file)
 
         let pasteboard = NSPasteboard.withUniqueName()
@@ -314,53 +314,208 @@ struct TerminalFilePreviewPresenterTests {
         )
         #expect(controller.validateUserInterfaceItem(copyMenuItem))
 
-        // Exercise the exact AppKit responder chain used by Edit -> Copy (Cmd-C).
+        // Trigger Copy via AppKit's responder chain, then close immediately so
+        // the temporary cache folder is removed while the background copy runs.
         let handled = controller.window?.firstResponder?
             .tryToPerform(#selector(NSText.copy(_:)), with: nil)
         #expect(handled == true)
 
         let previewed = try #require(controller.previewFileURL)
         controller.close()
-
-        // Closing removes the temporary cache file, while the pasteboard keeps
-        // the copied image bytes and no dangling file URL.
         #expect(!FileManager.default.fileExists(atPath: previewed.deletingLastPathComponent().path))
+
+        await controller.waitForPendingCopy()
+
         #expect(pasteboard.data(forType: .png) == originalPNG)
         let tiffData = try #require(pasteboard.data(forType: .tiff))
         let tiffImage = try #require(NSImage(data: tiffData))
-        #expect(tiffImage.size == NSSize(width: 24, height: 12))
+        #expect(tiffImage.size == NSSize(width: 32, height: 16))
         #expect(pasteboard.data(forType: .fileURL) == nil)
     }
 
-    @Test("rotated non-PNG images copy upright as PNG and TIFF without lingering orientation")
-    func rotatedJPEGCopiesUpright() throws {
+    @Test("background image copy runs off the main thread and does not clobber a newer clipboard")
+    func backgroundCopyOffMainThreadAndRespectsNewerPasteboard() async throws {
         let root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("preview-rotate-\(UUID().uuidString)")
+            .appendingPathComponent("preview-async-copy-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        let jpegURL = root.appendingPathComponent("rotated.jpg")
-        // 16x8 raw pixels tagged with EXIF orientation 6 (90° CW -> 8x16 upright).
-        let jpegData = try makeImageData(
-            width: 16,
-            height: 8,
-            type: .jpeg,
-            orientation: .right
-        )
-        try jpegData.write(to: jpegURL)
+        let file = root.appendingPathComponent("photo.png")
+        try makeQuadrantImageData(width: 32, height: 16, type: .png).write(to: file)
 
         let pasteboard = NSPasteboard.withUniqueName()
         defer { pasteboard.releaseGlobally() }
-        #expect(TerminalPreviewImageClipboard.canCopyImage(at: jpegURL))
-        #expect(TerminalPreviewImageClipboard.copyImage(at: jpegURL, to: pasteboard))
+        pasteboard.clearContents()
+        pasteboard.setString("before", forType: .string)
+
+        let gate = CopyGate()
+        let controller = TerminalFilePreviewWindowController(
+            title: "photo.png",
+            subtitle: "host: /photo.png",
+            pasteboard: pasteboard,
+            prepareImage: { data in
+                await gate.enter(wasMainThread: Self.isOnMainThread())
+                return TerminalPreviewImageClipboard.prepareImage(from: data)
+            }
+        )
+        defer { controller.close() }
+        controller.showFile(file)
+
+        let copyTask = Task { await controller.copyImageToPasteboard() }
+        let ranOnMainThread = await gate.waitUntilEntered()
+        #expect(!ranOnMainThread)
+
+        // Simulate a newer clipboard write arriving while encoding is in flight.
+        pasteboard.clearContents()
+        pasteboard.setString("newer-clipboard", forType: .string)
+        await gate.resume()
+
+        let wrote = await copyTask.value
+        #expect(!wrote)
+        #expect(pasteboard.string(forType: .string) == "newer-clipboard")
+        #expect(pasteboard.data(forType: .png) == nil)
+    }
+
+    struct OrientationCase: Sendable {
+        let orientation: CGImagePropertyOrientation
+        let expectedWidth: Int
+        let expectedHeight: Int
+        // Expected quadrant colors in upright top-left visual order: (TL, TR, BL, BR).
+        let topLeft: RGBColor
+        let topRight: RGBColor
+        let bottomLeft: RGBColor
+        let bottomRight: RGBColor
+    }
+
+    struct RGBColor: Sendable {
+        let r: UInt8
+        let g: UInt8
+        let b: UInt8
+
+        static let red = RGBColor(r: 240, g: 20, b: 20)
+        static let green = RGBColor(r: 20, g: 220, b: 20)
+        static let blue = RGBColor(r: 20, g: 40, b: 240)
+        static let yellow = RGBColor(r: 240, g: 220, b: 20)
+    }
+
+    @Test(
+        "EXIF-oriented JPEGs place every colored quadrant in its expected upright position",
+        arguments: [
+            OrientationCase(
+                orientation: .upMirrored,
+                expectedWidth: 32,
+                expectedHeight: 16,
+                topLeft: .green,
+                topRight: .red,
+                bottomLeft: .yellow,
+                bottomRight: .blue
+            ),
+            OrientationCase(
+                orientation: .down,
+                expectedWidth: 32,
+                expectedHeight: 16,
+                topLeft: .yellow,
+                topRight: .blue,
+                bottomLeft: .green,
+                bottomRight: .red
+            ),
+            OrientationCase(
+                orientation: .downMirrored,
+                expectedWidth: 32,
+                expectedHeight: 16,
+                topLeft: .blue,
+                topRight: .yellow,
+                bottomLeft: .red,
+                bottomRight: .green
+            ),
+            OrientationCase(
+                orientation: .leftMirrored,
+                expectedWidth: 16,
+                expectedHeight: 32,
+                topLeft: .red,
+                topRight: .blue,
+                bottomLeft: .green,
+                bottomRight: .yellow
+            ),
+            OrientationCase(
+                orientation: .right,
+                expectedWidth: 16,
+                expectedHeight: 32,
+                topLeft: .blue,
+                topRight: .red,
+                bottomLeft: .yellow,
+                bottomRight: .green
+            ),
+            OrientationCase(
+                orientation: .rightMirrored,
+                expectedWidth: 16,
+                expectedHeight: 32,
+                topLeft: .yellow,
+                topRight: .green,
+                bottomLeft: .blue,
+                bottomRight: .red
+            ),
+            OrientationCase(
+                orientation: .left,
+                expectedWidth: 16,
+                expectedHeight: 32,
+                topLeft: .green,
+                topRight: .yellow,
+                bottomLeft: .red,
+                bottomRight: .blue
+            ),
+        ]
+    )
+    func orientedJPEGCopiesUprightWithCorrectPixels(testCase: OrientationCase) throws {
+        // Raw 32x16 pixels have 16x8 solid-color quadrants (aligned to JPEG
+        // 8x8 blocks): TL=red, TR=green, BL=blue, BR=yellow.
+        let jpegData = try makeQuadrantImageData(
+            width: 32,
+            height: 16,
+            type: .jpeg,
+            orientation: testCase.orientation
+        )
+
+        let prepared = try #require(TerminalPreviewImageClipboard.prepareImage(from: jpegData))
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        #expect(TerminalPreviewImageClipboard.write(prepared, to: pasteboard))
 
         let copiedPNG = try #require(pasteboard.data(forType: .png))
         let source = try #require(CGImageSourceCreateWithData(copiedPNG as CFData, nil))
         let decoded = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
-        #expect(decoded.width == 8)
-        #expect(decoded.height == 16)
+        #expect(decoded.width == testCase.expectedWidth)
+        #expect(decoded.height == testCase.expectedHeight)
         let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
         #expect(properties?[kCGImagePropertyOrientation] == nil)
         #expect(pasteboard.data(forType: .tiff) != nil)
+
+        // Sample the center of each upright quadrant (in top-left pixel coords)
+        // with tolerance for JPEG chroma subsampling.
+        let qxLeft = testCase.expectedWidth / 4
+        let qxRight = (testCase.expectedWidth * 3) / 4
+        let qyTop = testCase.expectedHeight / 4
+        let qyBottom = (testCase.expectedHeight * 3) / 4
+        let pixels = try rgbaPixels(of: decoded)
+        assertColorNear(
+            pixels.color(atX: qxLeft, y: qyTop),
+            testCase.topLeft,
+            tolerance: 35
+        )
+        assertColorNear(
+            pixels.color(atX: qxRight, y: qyTop),
+            testCase.topRight,
+            tolerance: 35
+        )
+        assertColorNear(
+            pixels.color(atX: qxLeft, y: qyBottom),
+            testCase.bottomLeft,
+            tolerance: 35
+        )
+        assertColorNear(
+            pixels.color(atX: qxRight, y: qyBottom),
+            testCase.bottomRight,
+            tolerance: 35
+        )
     }
 
     @Test("non-image and corrupt files disable Copy Image and leave the pasteboard untouched")
@@ -406,6 +561,7 @@ struct TerminalFilePreviewPresenterTests {
             )
             #expect(!controller.validateUserInterfaceItem(copyMenuItem))
             controller.copy(nil)
+            await controller.waitForPendingCopy()
             #expect(pasteboard.string(forType: .string) == "keep-me")
             #expect(pasteboard.data(forType: .png) == nil)
         }
@@ -419,7 +575,9 @@ struct TerminalFilePreviewPresenterTests {
         }
     }
 
-    private func makeImageData(
+    /// Creates a raw image with four distinct quadrants in top-left visual
+    /// coordinates: TL=red, TR=green, BL=blue, BR=yellow.
+    private func makeQuadrantImageData(
         width: Int,
         height: Int,
         type: UTType,
@@ -434,8 +592,23 @@ struct TerminalFilePreviewPresenterTests {
             space: CGColorSpaceCreateDeviceRGB(),
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ))
-        context.setFillColor(red: 0.15, green: 0.45, blue: 0.85, alpha: 1)
-        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        let halfW = width / 2
+        let halfH = height / 2
+        // CGContext has bottom-left origin, so visual top is y = halfH..<height.
+        func fill(_ rect: CGRect, _ color: RGBColor) {
+            context.setFillColor(
+                red: CGFloat(color.r) / 255,
+                green: CGFloat(color.g) / 255,
+                blue: CGFloat(color.b) / 255,
+                alpha: 1
+            )
+            context.fill(rect)
+        }
+        fill(CGRect(x: 0, y: halfH, width: halfW, height: halfH), .red)
+        fill(CGRect(x: halfW, y: halfH, width: halfW, height: halfH), .green)
+        fill(CGRect(x: 0, y: 0, width: halfW, height: halfH), .blue)
+        fill(CGRect(x: halfW, y: 0, width: halfW, height: halfH), .yellow)
+
         let image = try #require(context.makeImage())
         let data = NSMutableData()
         let destination = try #require(CGImageDestinationCreateWithData(
@@ -451,6 +624,91 @@ struct TerminalFilePreviewPresenterTests {
         CGImageDestinationAddImage(destination, image, properties as CFDictionary)
         #expect(CGImageDestinationFinalize(destination))
         return data as Data
+    }
+
+    private struct RGBABuffer {
+        let width: Int
+        let bytes: [UInt8]
+
+        func color(atX x: Int, y: Int) -> RGBColor {
+            let offset = (y * width + x) * 4
+            return RGBColor(r: bytes[offset], g: bytes[offset + 1], b: bytes[offset + 2])
+        }
+    }
+
+    private func rgbaPixels(of image: CGImage) throws -> RGBABuffer {
+        var bytes = [UInt8](repeating: 0, count: image.width * image.height * 4)
+        let context = try #require(CGContext(
+            data: &bytes,
+            width: image.width,
+            height: image.height,
+            bitsPerComponent: 8,
+            bytesPerRow: image.width * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        return RGBABuffer(width: image.width, bytes: bytes)
+    }
+
+    private func assertColorNear(
+        _ actual: RGBColor,
+        _ expected: RGBColor,
+        tolerance: Int,
+        sourceLocation: SourceLocation = #_sourceLocation
+    ) {
+        #expect(
+            abs(Int(actual.r) - Int(expected.r)) <= tolerance,
+            "red channel \(actual.r) differed from \(expected.r)",
+            sourceLocation: sourceLocation
+        )
+        #expect(
+            abs(Int(actual.g) - Int(expected.g)) <= tolerance,
+            "green channel \(actual.g) differed from \(expected.g)",
+            sourceLocation: sourceLocation
+        )
+        #expect(
+            abs(Int(actual.b) - Int(expected.b)) <= tolerance,
+            "blue channel \(actual.b) differed from \(expected.b)",
+            sourceLocation: sourceLocation
+        )
+    }
+
+    private nonisolated static func isOnMainThread() -> Bool {
+        Thread.isMainThread
+    }
+
+    private actor CopyGate {
+        private var enteredResult: Bool?
+        private var enterContinuation: CheckedContinuation<Bool, Never>?
+        private var resumed = false
+        private var resumeContinuation: CheckedContinuation<Void, Never>?
+
+        func enter(wasMainThread: Bool) async {
+            enteredResult = wasMainThread
+            enterContinuation?.resume(returning: wasMainThread)
+            enterContinuation = nil
+            if !resumed {
+                await withCheckedContinuation { continuation in
+                    resumeContinuation = continuation
+                }
+            }
+        }
+
+        func waitUntilEntered() async -> Bool {
+            if let enteredResult {
+                return enteredResult
+            }
+            return await withCheckedContinuation { continuation in
+                enterContinuation = continuation
+            }
+        }
+
+        func resume() {
+            resumed = true
+            resumeContinuation?.resume()
+            resumeContinuation = nil
+        }
     }
 
     private func localFetcher() -> TerminalFilePreviewFetcher {

@@ -88,21 +88,27 @@ final class TerminalFilePreviewPresenter {
     }
 }
 
-/// Copies a previewed raster image directly into a pasteboard as in-memory PNG
-/// and TIFF data so the copied image remains valid after the preview window
+/// Prepares and writes a previewed raster image into a pasteboard as in-memory
+/// PNG and TIFF data so the copied image remains valid after the preview window
 /// closes and deletes its temporary cache file.
 enum TerminalPreviewImageClipboard {
-    static func canCopyImage(at url: URL) -> Bool {
-        guard let source = imageSource(at: url) else { return false }
-        return CGImageSourceGetCount(source) > 0
+    struct PreparedImage: Sendable {
+        let pngData: Data?
+        let tiffData: Data?
     }
 
-    @discardableResult
-    static func copyImage(at url: URL, to pasteboard: NSPasteboard = .general) -> Bool {
-        guard let source = imageSource(at: url),
-              CGImageSourceGetCount(source) > 0,
-              let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil)
+    static func canCopyImage(at url: URL) -> Bool {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              isRasterImage(source)
         else { return false }
+        return true
+    }
+
+    static func prepareImage(from data: Data) -> PreparedImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              isRasterImage(source),
+              let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil)
+        else { return nil }
 
         let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
         let orientation = (properties?[kCGImagePropertyOrientation] as? UInt32)
@@ -112,11 +118,7 @@ enum TerminalPreviewImageClipboard {
         let pngData: Data?
         let tiffData: Data?
         if sourceType == .png, orientation == .up {
-            pngData = (try? Data(contentsOf: url)) ?? encode(
-                cgImage,
-                as: .png,
-                properties: properties
-            )
+            pngData = data
             tiffData = encode(cgImage, as: .tiff, properties: properties)
         } else {
             let upright = applyOrientation(orientation, to: cgImage)
@@ -125,25 +127,34 @@ enum TerminalPreviewImageClipboard {
             tiffData = encode(upright, as: .tiff, properties: normalizedProperties)
         }
 
-        guard pngData != nil || tiffData != nil else { return false }
+        guard pngData != nil || tiffData != nil else { return nil }
+        return PreparedImage(pngData: pngData, tiffData: tiffData)
+    }
+
+    @MainActor
+    @discardableResult
+    static func write(
+        _ prepared: PreparedImage,
+        to pasteboard: NSPasteboard = .general
+    ) -> Bool {
+        guard prepared.pngData != nil || prepared.tiffData != nil else { return false }
         let item = NSPasteboardItem()
-        if let pngData {
+        if let pngData = prepared.pngData {
             item.setData(pngData, forType: .png)
         }
-        if let tiffData {
+        if let tiffData = prepared.tiffData {
             item.setData(tiffData, forType: .tiff)
         }
         pasteboard.clearContents()
         return pasteboard.writeObjects([item])
     }
 
-    private static func imageSource(at url: URL) -> CGImageSource? {
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-              let rawType = CGImageSourceGetType(source) as String?,
+    private static func isRasterImage(_ source: CGImageSource) -> Bool {
+        guard let rawType = CGImageSourceGetType(source) as String?,
               let type = UTType(rawType),
               type.conforms(to: .image)
-        else { return nil }
-        return source
+        else { return false }
+        return CGImageSourceGetCount(source) > 0
     }
 
     private static func encode(
@@ -258,12 +269,24 @@ final class TerminalFilePreviewWindowController:
     private(set) var canCopyImage = false
     private(set) var errorMessage: String?
     private let pasteboard: NSPasteboard
+    private let prepareImage: @Sendable (Data) async -> TerminalPreviewImageClipboard.PreparedImage?
     private let container = NSView()
     private weak var copyToolbarItem: NSToolbarItem?
+    private var activeCopyTask: Task<Bool, Never>?
+    private var activeCopyRequestID: UUID?
     private var copyFeedbackTask: Task<Void, Never>?
 
-    init(title: String, subtitle: String, pasteboard: NSPasteboard = .general) {
+    init(
+        title: String,
+        subtitle: String,
+        pasteboard: NSPasteboard = .general,
+        prepareImage: @escaping @Sendable (Data) async -> TerminalPreviewImageClipboard
+            .PreparedImage? = { data in
+                TerminalPreviewImageClipboard.prepareImage(from: data)
+            }
+    ) {
         self.pasteboard = pasteboard
+        self.prepareImage = prepareImage
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 760, height: 560),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
@@ -322,14 +345,71 @@ final class TerminalFilePreviewWindowController:
     }
 
     @objc func copyImage(_: Any?) {
-        guard copyImageToPasteboard() else { return }
-        showCopiedFeedback()
+        _ = startCopyImage()
     }
 
     @discardableResult
-    func copyImageToPasteboard() -> Bool {
-        guard canCopyImage, let previewFileURL else { return false }
-        return TerminalPreviewImageClipboard.copyImage(at: previewFileURL, to: pasteboard)
+    func copyImageToPasteboard() async -> Bool {
+        guard let task = startCopyImage() else { return false }
+        return await task.value
+    }
+
+    func waitForPendingCopy() async {
+        _ = await activeCopyTask?.value
+    }
+
+    @discardableResult
+    private func startCopyImage() -> Task<Bool, Never>? {
+        guard canCopyImage,
+              let url = previewFileURL,
+              let handle = try? FileHandle(forReadingFrom: url)
+        else { return nil }
+
+        // Keep an open descriptor so an immediate Cmd-W that unlinks the cache
+        // file cannot prevent the background copy from finishing.
+        activeCopyTask?.cancel()
+        let pasteboard = pasteboard
+        let prepareImage = prepareImage
+        let expectedChangeCount = pasteboard.changeCount
+        let requestID = UUID()
+        activeCopyRequestID = requestID
+
+        let task = Task<Bool, Never> { @MainActor [weak self] in
+            let prepared = await Task.detached(priority: .userInitiated) {
+                defer { try? handle.close() }
+                guard !Task.isCancelled,
+                      let data = try? handle.readToEnd(),
+                      !Task.isCancelled
+                else { return TerminalPreviewImageClipboard.PreparedImage?.none }
+                return await prepareImage(data)
+            }.value
+
+            guard !Task.isCancelled, let prepared else {
+                if self?.activeCopyRequestID == requestID {
+                    self?.activeCopyTask = nil
+                }
+                return false
+            }
+
+            // Do not overwrite a newer clipboard entry made while encoding ran.
+            guard pasteboard.changeCount == expectedChangeCount else {
+                if self?.activeCopyRequestID == requestID {
+                    self?.activeCopyTask = nil
+                }
+                return false
+            }
+
+            let wrote = TerminalPreviewImageClipboard.write(prepared, to: pasteboard)
+            if let self, activeCopyRequestID == requestID {
+                activeCopyTask = nil
+                if wrote, previewFileURL == url {
+                    showCopiedFeedback()
+                }
+            }
+            return wrote
+        }
+        activeCopyTask = task
+        return task
     }
 
     func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
