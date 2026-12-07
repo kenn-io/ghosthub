@@ -705,10 +705,12 @@ impl T3ThreadNavigationPolicy {
                 return T3NavigationAction::Cancel;
             }
             // Never allow a subframe to hit a different loopback port (cookies
-            // are scoped by hostname independent of port).
+            // are scoped by hostname independent of port), and fail closed on
+            // malformed or userinfo-bearing http(s) URLs.
             if matches!(scheme.as_str(), "http" | "https")
-                && is_loopback_origin_str(target_url)
-                && !Self::is_same_origin(target_url, server_origin)
+                && (parse_origin_parts(target_url).is_none()
+                    || (is_loopback_origin_str(target_url)
+                        && !Self::is_same_origin(target_url, server_origin)))
             {
                 return T3NavigationAction::Cancel;
             }
@@ -1209,6 +1211,34 @@ mod tests {
                 false,
             ),
             T3NavigationAction::Cancel
+        );
+        // Subframes with userinfo or malformed http(s) authorities must fail closed.
+        assert_eq!(
+            T3ThreadNavigationPolicy::navigation_decision(
+                Some("http://user@127.0.0.1:9999/steal"),
+                Some("http://127.0.0.1:4200"),
+                false,
+                false,
+            ),
+            T3NavigationAction::Cancel
+        );
+        assert_eq!(
+            T3ThreadNavigationPolicy::navigation_decision(
+                Some("http://user:pass@localhost:9999/steal"),
+                Some("http://127.0.0.1:4200"),
+                false,
+                false,
+            ),
+            T3NavigationAction::Cancel
+        );
+        assert_eq!(
+            T3ThreadNavigationPolicy::navigation_decision(
+                Some("https://example.com/embed"),
+                Some("http://127.0.0.1:4200"),
+                false,
+                false,
+            ),
+            T3NavigationAction::Allow
         );
         assert_eq!(
             T3ThreadNavigationPolicy::navigation_decision(

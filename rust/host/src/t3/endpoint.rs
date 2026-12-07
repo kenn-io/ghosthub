@@ -607,10 +607,10 @@ impl T3HostEndpoint {
                         Duration::from_secs(8),
                     ) {
                         Ok(bytes) => bytes,
-                        Err(error) => return T3DiscoveryResult::Failure(format!("{error:?}")),
+                        Err(error) => return T3DiscoveryResult::Failure(error.to_string()),
                     }
                 }
-                Err(error) => return T3DiscoveryResult::Failure(format!("{error:?}")),
+                Err(error) => return T3DiscoveryResult::Failure(error.to_string()),
             };
 
         let parsed = match T3ShellParser::parse_snapshot(
@@ -2957,20 +2957,46 @@ impl T3HostEndpointManager {
         force_reauth: bool,
         cancellation: &CancellationToken,
     ) -> Result<T3PreparedEndpoint, T3EndpointError> {
-        if self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .is_shut_down
-        {
+        let key = normalize_host_key(host_key);
+        let (start_retirement_version, endpoint) = {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if state.is_shut_down {
+                return Err(T3EndpointError::Cancelled);
+            }
+            let retirement_version = state
+                .retirement_version_by_host_key
+                .get(&key)
+                .copied()
+                .unwrap_or(0);
+            let endpoint = state
+                .endpoints_by_host_key
+                .entry(key.clone())
+                .or_insert_with(|| (self.make_endpoint)(&key))
+                .clone();
+            (retirement_version, endpoint)
+        };
+        let result =
+            endpoint.prepare_endpoint_load(command_host, force_repair, force_reauth, cancellation);
+        let retired = {
+            let state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let current_retirement_version = state
+                .retirement_version_by_host_key
+                .get(&key)
+                .copied()
+                .unwrap_or(0);
+            state.is_shut_down || current_retirement_version != start_retirement_version
+        };
+        if retired {
+            endpoint.shutdown_and_retire(false);
             return Err(T3EndpointError::Cancelled);
         }
-        self.endpoint(host_key).prepare_endpoint_load(
-            command_host,
-            force_repair,
-            force_reauth,
-            cancellation,
-        )
+        result
     }
 
     /// Settles a thread on `host_key` and invalidates any pre-mutation discovery flight.

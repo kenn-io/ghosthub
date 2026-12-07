@@ -255,6 +255,11 @@ impl State {
                     },
                 );
             }
+            T3DiscoveryResult::Failure(message) if message == "Cancelled." => {
+                // Internal fencing/retirement aborts must never overwrite a
+                // host's cached availability or surface a "Cancelled." error.
+                return false;
+            }
             T3DiscoveryResult::Failure(message) => {
                 let entry = inner.hosts.entry(host_id.to_owned()).or_default();
                 entry.available = false;
@@ -315,6 +320,13 @@ impl State {
     pub(crate) fn retire_endpoint_for_host_key(&self, host_key: &str) {
         if let Some(endpoints) = &self.endpoints {
             endpoints.retire_host(host_key, true);
+        }
+    }
+
+    pub(crate) fn release_tunnel_for_host(&self, host_id: &str) {
+        let host_key = host_key_for_host(host_id == "local", host_id);
+        if let Some(endpoints) = &self.endpoints {
+            endpoints.release_tunnel(&host_key);
         }
     }
 
@@ -838,8 +850,14 @@ impl Workspace {
             .endpoints()
             .cloned()
             .ok_or_else(|| WorkspaceError::new("T3 Code backend is unavailable"))?;
+        let expected_version = self.scene.runtime.t3.host_version(host_id);
         let (host_key, command_host) = resolve_command_host(&self.scene.runtime, host_id)?;
-        endpoints
+        if self.scene.runtime.t3.host_version(host_id) != expected_version
+            || op.cancellation.is_cancelled()
+        {
+            return Err(WorkspaceError::new("Cancelled."));
+        }
+        let prepared = endpoints
             .prepare_endpoint_load(
                 &host_key,
                 &command_host,
@@ -847,7 +865,13 @@ impl Workspace {
                 force_reauth,
                 &op.cancellation,
             )
-            .map_err(|error| WorkspaceError::new(error.to_string()))
+            .map_err(|error| WorkspaceError::new(error.to_string()))?;
+        if self.scene.runtime.t3.host_version(host_id) != expected_version
+            || op.cancellation.is_cancelled()
+        {
+            return Err(WorkspaceError::new("Cancelled."));
+        }
+        Ok(prepared)
     }
 
     /// Retires a host's T3 Code tunnel, cached catalog, and optionally persisted cookie.

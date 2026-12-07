@@ -143,6 +143,7 @@ pub(crate) fn monitor_remote_lease_liveness(runtime: &Runtime) {
         );
         drop(stale_presentations);
         drop(context);
+        runtime.t3.release_tunnel_for_host(&host_id);
     }
 }
 

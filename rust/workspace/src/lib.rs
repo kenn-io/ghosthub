@@ -5035,7 +5035,7 @@ impl Workspace {
         // Same mutation-then-fence discipline as save_appearance: the
         // persistence and the runtime publication of this host are one
         // serialized transition, refused for a closed scene.
-        let _mutation = self
+        let mutation = self
             .scene
             .runtime
             .settings_mutation
@@ -5091,7 +5091,17 @@ impl Workspace {
                 .map_err(|error| WorkspaceError::new(error.to_string()))?;
             Path::new(&roots.state).join("ssh/kwt")
         };
-        self.publish_saved_ssh_host(&navigation, original_id, &host, &ssh_kwt_home)?;
+        let retired_t3_host_id =
+            self.publish_saved_ssh_host(&navigation, original_id, &host, &ssh_kwt_home)?;
+        drop(navigation);
+        drop(mutation);
+        if let Some(retired_id) = retired_t3_host_id {
+            let host_key = model::t3::host_key_for_host(false, &retired_id);
+            self.scene
+                .runtime
+                .t3
+                .retire_endpoint_for_host_key(&host_key);
+        }
         Ok(id)
     }
 
@@ -5105,7 +5115,7 @@ impl Workspace {
         // fence, and the removal loop takes other scenes' navigation locks
         // only under it, so two scenes' settings mutations serialize
         // instead of deadlocking across navigation locks.
-        let _mutation = self
+        let mutation = self
             .scene
             .runtime
             .settings_mutation
@@ -5135,6 +5145,13 @@ impl Workspace {
                 .map_err(|error| WorkspaceError::new(error.to_string()))?;
         }
         self.remove_ssh_host_runtime(&navigation, id, None);
+        drop(navigation);
+        drop(mutation);
+        let host_key = model::t3::host_key_for_host(false, id);
+        self.scene
+            .runtime
+            .t3
+            .retire_endpoint_for_host_key(&host_key);
         Ok(())
     }
 
@@ -5344,7 +5361,11 @@ impl Workspace {
                 }
                 stale_context.flatten()
             };
+            let had_context = stale_context.is_some();
             drop(stale_context);
+            if had_context {
+                self.scene.runtime.t3.release_tunnel_for_host(id);
+            }
             return Err(WorkspaceError::new(format!(
                 "start SSH connection: {error}"
             )));
@@ -5365,23 +5386,23 @@ impl Workspace {
     }
 
     fn cancel_host_connection_scoped(&self, id: &str, generation: Option<u64>) -> bool {
-        // Publication before the fence, matching connect_host; a retained
-        // handle of a closed scene cannot cancel work active scenes use or
-        // publish shared disconnected state, so the cancellation is
-        // rejected rather than performed.
-        let _publication = self
-            .scene
-            .runtime
-            .remote_publication
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Ok(_navigation) = lock_live_navigation(&self.scene) else {
-            return false;
-        };
-        if is_local_host_id(id) {
-            return cancel_refresh(&self.scene.runtime);
-        }
         let cancelled = {
+            // Publication before the fence, matching connect_host; a retained
+            // handle of a closed scene cannot cancel work active scenes use or
+            // publish shared disconnected state, so the cancellation is
+            // rejected rather than performed.
+            let _publication = self
+                .scene
+                .runtime
+                .remote_publication
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Ok(_navigation) = lock_live_navigation(&self.scene) else {
+                return false;
+            };
+            if is_local_host_id(id) {
+                return cancel_refresh(&self.scene.runtime);
+            }
             let _snapshot_write = begin_snapshot_write(&self.scene.runtime);
             let cancelled = {
                 let mut entries = self
@@ -5422,6 +5443,7 @@ impl Workspace {
                 cancellation.cancel();
             }
             drop(stale_context);
+            self.scene.runtime.t3.release_tunnel_for_host(id);
             true
         } else {
             false
@@ -5494,7 +5516,7 @@ impl Workspace {
         original_id: Option<&str>,
         settings: &SshHostSettings,
         kwt_home: &Path,
-    ) -> Result<(), WorkspaceError> {
+    ) -> Result<Option<String>, WorkspaceError> {
         debug_assert!(
             navigation.fences(&self.scene),
             "the fence must belong to the initiating scene"
@@ -5503,7 +5525,7 @@ impl Workspace {
             .with_kwt_bundles(self.scene.runtime.remote_kwt_bundles.clone());
         let new_id = config.id().to_owned();
         if self.update_ssh_host_metadata(original_id, &config) {
-            return Ok(());
+            return Ok(None);
         }
         // One writer guard spans the removal and the re-add: selections
         // re-pointed at the renamed id and the renamed host's list entry
@@ -5587,7 +5609,7 @@ impl Workspace {
         // the original id selected at the renamed id; re-asserting it here
         // from a pre-captured flag could overwrite a selection made since.
         self.scene.runtime.revision.fetch_add(1, Ordering::Release);
-        Ok(())
+        Ok(original_id.map(str::to_owned))
     }
 
     /// Tear down runtime and per-scene state for one host id. On a host
@@ -5637,7 +5659,7 @@ impl Workspace {
             cancel_remote_constructive(&mut entry);
             cancel_remote_attachment(&mut entry);
         }
-        self.scene.runtime.t3.retire_host(id, true);
+        self.scene.runtime.t3.clear_host(id);
         self.scene
             .runtime
             .hosts

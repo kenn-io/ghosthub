@@ -36,6 +36,18 @@ pub enum ShellFetchError {
     Transport(String),
 }
 
+impl std::fmt::Display for ShellFetchError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unauthorized => f.write_str("T3 Code rejected the session cookie."),
+            Self::HttpStatus(status) => {
+                write!(f, "T3 Code catalog request failed (HTTP {status}).")
+            }
+            Self::Transport(message) => f.write_str(message),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ExchangeCookieError {
     HttpStatus(u16),
