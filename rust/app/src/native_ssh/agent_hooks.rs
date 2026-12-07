@@ -161,7 +161,7 @@ fn install_leaves_another_tools_hooks_alone_until_replace() {
         let before = hooks(&fixture, id, AgentHookAction::Status);
         let owners = &claude(&before).foreign;
         assert_eq!(owners.len(), 1, "{id}: {owners:?}");
-        assert_eq!(owners[0].managed_by.as_deref(), Some("skillshare:kwt"));
+        assert_eq!(owners[0].managed_by.as_deref(), Some("skillshare"));
 
         // kwt exits 1 after skipping the hook; that is still a result.
         let installed = hooks(&fixture, id, AgentHookAction::Install);

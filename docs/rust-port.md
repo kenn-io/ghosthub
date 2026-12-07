@@ -195,11 +195,23 @@ export GHOSTHUB_STATE_HOME="$capture_root/state"
 ./rust/target/debug/ghosthub
 ```
 
-For headless screenshots, launch under `xvfb-run -a -s '-screen 0 1280x800x24'`,
-use `xdotool` to wait for, position, and focus the window, and capture with
-FFmpeg. Always inspect the image because a created X11 window does not prove
-GPUI painted it. Keep the bundled defaults instead of installing capture-only
-fonts. `make rust-test-fonts-live` verifies regular and bold Latin, Greek, and
+For screenshots, run `make rust-capture SCREENSHOT_DIR=/path` on any machine
+with Docker, including an Apple silicon Mac. It builds the app in a pinned
+Ubuntu 24.04 container, starts it under Xvfb with disposable state and private
+tmux and KWT servers, and runs a scenario script that takes the screenshots.
+`tools/rust_capture/sidebar.sh` is the example; pass your own with
+`CAPTURE_SCENARIO=path`. A scenario defines `capture()`, which calls `shot NAME`
+and may use `palette TEXT`, `xdotool`, and `capture_tmux`, and may define
+`prepare()` to write synthetic state under `$CAPTURE_HOME` before the app
+starts. Cargo's build output stays in the `ghosthub-rust-capture-cache`
+Docker volume, one build directory per checkout; remove the volume with
+`docker volume rm` to reclaim the space.
+
+Xvfb has no GPU, so GPUI paints through Mesa's software Vulkan driver. Mesa 22.3
+(Debian 12) opens the window but never paints it, so older images capture black
+frames. `shot` fails on a blank frame instead of saving it. Still inspect each
+image before attaching it. Keep the bundled defaults instead of installing
+capture-only fonts. `make rust-test-fonts-live` verifies regular and bold Latin, Greek, and
 Cyrillic glyph widths at the default size to catch proportional fallback. Font
 sources and update instructions live in
 [the font inventory](https://github.com/kenn-io/ghosthub/blob/main/rust/ui/fonts/README.md).

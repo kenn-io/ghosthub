@@ -157,6 +157,8 @@ help:
 		'      Exercise native Linux SSH attachment with a disposable OpenSSH server.' \
 		'  make rust-deny' \
 		'      Check the complete Windows/Linux Rust dependency graph with cargo-deny.' \
+		'  make rust-capture SCREENSHOT_DIR=/path [CAPTURE_SCENARIO=tools/rust_capture/sidebar.sh]' \
+		'      Screenshot the Linux Rust app in a Docker container with synthetic state.' \
 		'  make format' \
 		'      Apply the repository SwiftFormat rules in place.' \
 		'  make format-check' \
@@ -656,6 +658,14 @@ rust-format-check:
 
 rust-test:
 	@cd "$(RUST_DIR)" && $(CARGO) test --workspace --locked
+
+CAPTURE_SCENARIO ?= tools/rust_capture/sidebar.sh
+
+.PHONY: rust-capture
+rust-capture: ensure-kwt-variants
+	@test -n "$(SCREENSHOT_DIR)" || { printf 'Set SCREENSHOT_DIR to an output directory.\n' >&2; exit 2; }
+	@KWT_VARIANTS_DIR="$(KWT_VARIANTS_DIR)" sh tools/rust_capture/run.sh \
+		"$(CAPTURE_SCENARIO)" "$(SCREENSHOT_DIR)"
 
 .PHONY: rust-test-fonts-live
 rust-test-fonts-live:
