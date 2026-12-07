@@ -375,6 +375,67 @@ struct TerminalFilePreviewPresenterTests {
         #expect(pasteboard.data(forType: .png) == nil)
     }
 
+    @Test("overlapping copies across two preview windows let the latest window win")
+    func overlappingCopiesAcrossWindowsLatestWins() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("preview-overlap-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let firstURL = root.appendingPathComponent("first.png")
+        let secondURL = root.appendingPathComponent("second.png")
+        let firstPNG = try makeQuadrantImageData(width: 32, height: 16, type: .png)
+        let secondPNG = try makeQuadrantImageData(width: 48, height: 24, type: .png)
+        try firstPNG.write(to: firstURL)
+        try secondPNG.write(to: secondURL)
+
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+
+        let firstGate = CopyGate()
+        let secondGate = CopyGate()
+        let firstController = TerminalFilePreviewWindowController(
+            title: "first.png",
+            subtitle: "host: /first.png",
+            pasteboard: pasteboard,
+            prepareImage: { data in
+                await firstGate.enter(wasMainThread: Self.isOnMainThread())
+                return TerminalPreviewImageClipboard.prepareImage(from: data)
+            }
+        )
+        let secondController = TerminalFilePreviewWindowController(
+            title: "second.png",
+            subtitle: "host: /second.png",
+            pasteboard: pasteboard,
+            prepareImage: { data in
+                await secondGate.enter(wasMainThread: Self.isOnMainThread())
+                return TerminalPreviewImageClipboard.prepareImage(from: data)
+            }
+        )
+        defer {
+            firstController.close()
+            secondController.close()
+        }
+        firstController.showFile(firstURL)
+        secondController.showFile(secondURL)
+
+        // Start copy in window A, then start copy in window B before A finishes,
+        // and let A finish its preparation first.
+        let firstTask = Task { await firstController.copyImageToPasteboard() }
+        _ = await firstGate.waitUntilEntered()
+
+        let secondTask = Task { await secondController.copyImageToPasteboard() }
+        _ = await secondGate.waitUntilEntered()
+
+        await firstGate.resume()
+        let firstWrote = await firstTask.value
+        #expect(!firstWrote)
+
+        await secondGate.resume()
+        let secondWrote = await secondTask.value
+        #expect(secondWrote)
+        #expect(pasteboard.data(forType: .png) == secondPNG)
+    }
+
     struct OrientationCase: Sendable {
         let orientation: CGImagePropertyOrientation
         let expectedWidth: Int

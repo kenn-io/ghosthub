@@ -242,6 +242,66 @@ enum TerminalPreviewImageClipboard {
     }
 }
 
+@MainActor
+private final class TerminalPreviewClipboardCoordinator {
+    static let shared = TerminalPreviewClipboardCoordinator()
+
+    private struct ActiveCopy {
+        let requestID: UUID
+        let task: Task<Bool, Never>
+    }
+
+    private var activeCopies: [NSPasteboard.Name: ActiveCopy] = [:]
+
+    func startCopy(
+        from url: URL,
+        pasteboard: NSPasteboard,
+        prepareImage: @escaping @Sendable (Data) async -> TerminalPreviewImageClipboard
+            .PreparedImage?,
+        onCopied: @escaping @MainActor () -> Void
+    ) -> Task<Bool, Never>? {
+        // Keep an open descriptor so an immediate Cmd-W that unlinks the cache
+        // file cannot prevent the background copy from finishing.
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+
+        let key = pasteboard.name
+        activeCopies[key]?.task.cancel()
+        let expectedChangeCount = pasteboard.changeCount
+        let requestID = UUID()
+
+        let task = Task<Bool, Never> { @MainActor [weak self] in
+            let prepared = await Task.detached(priority: .userInitiated) {
+                defer { try? handle.close() }
+                guard !Task.isCancelled,
+                      let data = try? handle.readToEnd(),
+                      !Task.isCancelled
+                else { return TerminalPreviewImageClipboard.PreparedImage?.none }
+                return await prepareImage(data)
+            }.value
+
+            guard let self else { return false }
+            defer {
+                if activeCopies[key]?.requestID == requestID {
+                    activeCopies[key] = nil
+                }
+            }
+            guard !Task.isCancelled,
+                  activeCopies[key]?.requestID == requestID,
+                  let prepared,
+                  pasteboard.changeCount == expectedChangeCount
+            else { return false }
+
+            let wrote = TerminalPreviewImageClipboard.write(prepared, to: pasteboard)
+            if wrote {
+                onCopied()
+            }
+            return wrote
+        }
+        activeCopies[key] = ActiveCopy(requestID: requestID, task: task)
+        return task
+    }
+}
+
 /// A window that shows a spinner while the copy arrives, then the file in
 /// Quick Look, or why it could not be shown.
 @MainActor
@@ -272,8 +332,7 @@ final class TerminalFilePreviewWindowController:
     private let prepareImage: @Sendable (Data) async -> TerminalPreviewImageClipboard.PreparedImage?
     private let container = NSView()
     private weak var copyToolbarItem: NSToolbarItem?
-    private var activeCopyTask: Task<Bool, Never>?
-    private var activeCopyRequestID: UUID?
+    private var lastCopyTask: Task<Bool, Never>?
     private var copyFeedbackTask: Task<Void, Never>?
 
     init(
@@ -355,60 +414,22 @@ final class TerminalFilePreviewWindowController:
     }
 
     func waitForPendingCopy() async {
-        _ = await activeCopyTask?.value
+        _ = await lastCopyTask?.value
     }
 
     @discardableResult
     private func startCopyImage() -> Task<Bool, Never>? {
-        guard canCopyImage,
-              let url = previewFileURL,
-              let handle = try? FileHandle(forReadingFrom: url)
-        else { return nil }
-
-        // Keep an open descriptor so an immediate Cmd-W that unlinks the cache
-        // file cannot prevent the background copy from finishing.
-        activeCopyTask?.cancel()
-        let pasteboard = pasteboard
-        let prepareImage = prepareImage
-        let expectedChangeCount = pasteboard.changeCount
-        let requestID = UUID()
-        activeCopyRequestID = requestID
-
-        let task = Task<Bool, Never> { @MainActor [weak self] in
-            let prepared = await Task.detached(priority: .userInitiated) {
-                defer { try? handle.close() }
-                guard !Task.isCancelled,
-                      let data = try? handle.readToEnd(),
-                      !Task.isCancelled
-                else { return TerminalPreviewImageClipboard.PreparedImage?.none }
-                return await prepareImage(data)
-            }.value
-
-            guard !Task.isCancelled, let prepared else {
-                if self?.activeCopyRequestID == requestID {
-                    self?.activeCopyTask = nil
-                }
-                return false
+        guard canCopyImage, let url = previewFileURL else { return nil }
+        let task = TerminalPreviewClipboardCoordinator.shared.startCopy(
+            from: url,
+            pasteboard: pasteboard,
+            prepareImage: prepareImage,
+            onCopied: { [weak self] in
+                guard let self, previewFileURL == url else { return }
+                showCopiedFeedback()
             }
-
-            // Do not overwrite a newer clipboard entry made while encoding ran.
-            guard pasteboard.changeCount == expectedChangeCount else {
-                if self?.activeCopyRequestID == requestID {
-                    self?.activeCopyTask = nil
-                }
-                return false
-            }
-
-            let wrote = TerminalPreviewImageClipboard.write(prepared, to: pasteboard)
-            if let self, activeCopyRequestID == requestID {
-                activeCopyTask = nil
-                if wrote, previewFileURL == url {
-                    showCopiedFeedback()
-                }
-            }
-            return wrote
-        }
-        activeCopyTask = task
+        )
+        lastCopyTask = task
         return task
     }
 
