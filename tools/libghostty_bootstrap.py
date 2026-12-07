@@ -371,6 +371,7 @@ def ensure_source_checkout(
 
 def apply_ghosthub_source_patches(paths: BootstrapPaths, *, git: str = "git") -> None:
     apply_upstream_source_patches(paths, git=git)
+    patch_mirrored_transitive_deps(paths.source_checkout_root / "build.zig.zon")
     patch_build_config_bundle_id(paths.source_checkout_root / "src" / "build_config.zig")
     patch_public_header(paths.source_checkout_root / "include" / "ghostty.h")
     patch_preserve_presented_frame(paths.source_checkout_root / "src" / "renderer" / "metal" / "Target.zig")
@@ -429,6 +430,56 @@ def apply_upstream_source_patches(paths: BootstrapPaths, *, git: str = "git") ->
                 "or update it for the new source layout.\n"
                 f"{describe_command_failure(error)}"
             ) from error
+
+
+def patch_mirrored_transitive_deps(path: Path) -> None:
+    """Pin transitive git dependencies to Ghostty's mirrored tarballs.
+
+    Ghostty 1.4.0 leaves transitive `translate_c` -> `aro` (Codeberg git) and
+    `vaxis` -> `zigimg` (GitHub git) unpinned at the root `build.zig.zon`, so
+    `zig build --fetch=all` contacts those git hosts directly. Listing the same
+    hashes non-lazily at the root makes Zig fetch Ghostty's mirrored tarballs
+    on deps.files.ghostty.org instead (matching upstream Ghostty post-1.4.0).
+    """
+    aro_block = (
+        "        .aro = .{\n"
+        "            // ziglang/arocc (via translate_c)\n"
+        "            // Must not be lazy, or Zig falls back to the Codeberg git URL in translate_c.\n"
+        '            .url = "https://deps.files.ghostty.org/aro-d0c8c4d9c55daa7ef6e40cf0f630a5b5e900989b.tar.gz",\n'
+        '            .hash = "aro-0.0.0-JSD1QtuBNwCASyBtNF3pqTl_W3oAJQGEVyFAtrBSE_Pa",\n'
+        "        },\n"
+    )
+    patch_source_file(
+        path,
+        original='        .translate_c = .{ .path = "./pkg/translate-c" },\n',
+        replacement='        .translate_c = .{ .path = "./pkg/translate-c" },\n' + aro_block,
+        already_applied=aro_block,
+        description="Ghostty mirrored aro transitive dependency",
+    )
+
+    vaxis_block = (
+        "        .vaxis = .{\n"
+        "            // rockorager/libvaxis\n"
+        '            .url = "https://deps.files.ghostty.org/vaxis-6fd944a27fb3d6f596e981076381a3131f2448b4.tar.gz",\n'
+        '            .hash = "vaxis-0.6.0-BWNV_MafDAAEzkVUvrW9NFUqnnMUoeHqrs2mecnD6D7w",\n'
+        "            .lazy = true,\n"
+        "        },\n"
+    )
+    zigimg_block = (
+        "        .zigimg = .{\n"
+        "            // sergot/zigimg (via vaxis)\n"
+        "            // Must not be lazy, or Zig falls back to the git URL in vaxis.\n"
+        '            .url = "https://deps.files.ghostty.org/zigimg-c701c9f99779d7ddf594dcc6da8f858fd277d61f.tar.gz",\n'
+        '            .hash = "zigimg-0.1.0-8_eo2ri_FwBqF5UYiggLz4IGjHJO_n9-B6gT9Ayqg8G4",\n'
+        "        },\n"
+    )
+    patch_source_file(
+        path,
+        original=vaxis_block,
+        replacement=vaxis_block + zigimg_block,
+        already_applied=zigimg_block,
+        description="Ghostty mirrored zigimg transitive dependency",
+    )
 
 
 def patch_build_config_bundle_id(path: Path) -> None:
