@@ -12,7 +12,8 @@ use config::{
 };
 use host::t3::{
     ReleasedT3Tunnel, RetiredT3Host, T3CommandHost, T3DiscoveryResult, T3HostEndpointManager,
-    T3PreparedEndpoint, T3SearchTarget, T3SshHostContext, T3WatchlistStore, format_utc_rfc3339,
+    T3PreparedEndpoint, T3SearchTarget, T3SshHostContext, T3ViewLease, T3WatchlistStore,
+    format_utc_rfc3339,
 };
 use model::DiagnosticKind;
 use model::t3::{
@@ -102,6 +103,7 @@ pub(crate) struct State {
     endpoints: Option<Arc<T3HostEndpointManager>>,
     watchlist: Option<Arc<T3WatchlistStore>>,
     watchlist_sync_lock: Mutex<()>,
+    browser_exposed_leases: Mutex<HashMap<String, T3ViewLease>>,
     inner: Mutex<T3HostsState>,
 }
 
@@ -112,6 +114,7 @@ impl State {
             endpoints: None,
             watchlist: None,
             watchlist_sync_lock: Mutex::new(()),
+            browser_exposed_leases: Mutex::new(HashMap::new()),
             inner: Mutex::new(T3HostsState::default()),
         }
     }
@@ -123,6 +126,7 @@ impl State {
             endpoints: Some(Arc::new(T3HostEndpointManager::in_state_root(root))),
             watchlist: Some(Arc::new(T3WatchlistStore::in_state_root(root))),
             watchlist_sync_lock: Mutex::new(()),
+            browser_exposed_leases: Mutex::new(HashMap::new()),
             inner: Mutex::new(T3HostsState::default()),
         }
     }
@@ -136,8 +140,18 @@ impl State {
             endpoints: Some(endpoints),
             watchlist: Some(watchlist),
             watchlist_sync_lock: Mutex::new(()),
+            browser_exposed_leases: Mutex::new(HashMap::new()),
             inner: Mutex::new(T3HostsState::default()),
         }
+    }
+
+    pub(crate) fn retain_browser_exposed_lease(&self, lease: T3ViewLease) {
+        let origin = lease.origin().as_str().to_owned();
+        self.browser_exposed_leases
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(origin)
+            .or_insert(lease);
     }
 
     pub(crate) fn endpoints(&self) -> Option<&Arc<T3HostEndpointManager>> {
@@ -428,6 +442,10 @@ impl Drop for State {
         if let Some(endpoints) = &self.endpoints {
             endpoints.shutdown_all();
         }
+        self.browser_exposed_leases
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
     }
 }
 
@@ -971,6 +989,15 @@ impl Workspace {
                     let _ = workspace.refresh_t3_host(&host_id, force);
                 }),
             );
+        }
+    }
+
+    /// Retains a browser-exposed loopback listener lease on the process-wide
+    /// runtime until application exit so freed loopback ports cannot be claimed
+    /// by another local account after disconnect, replacement, or window close.
+    pub fn retain_t3_browser_lease(&self, prepared: T3PreparedEndpoint) {
+        if let Some(lease) = prepared.listener_lease {
+            self.scene.runtime.t3.retain_browser_exposed_lease(lease);
         }
     }
 

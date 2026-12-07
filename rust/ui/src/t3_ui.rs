@@ -31,7 +31,6 @@ enum T3AsyncEvent {
     OpenReady {
         generation: u64,
         host_id: String,
-        host_key: String,
         prepared: T3PreparedEndpoint,
         url: String,
     },
@@ -51,7 +50,6 @@ enum T3AsyncEvent {
 }
 
 pub(super) struct T3UiState {
-    prepared_endpoints: HashMap<String, T3PreparedEndpoint>,
     tx: Sender<T3AsyncEvent>,
     rx: Receiver<T3AsyncEvent>,
     pub(super) finder: Option<T3FinderState>,
@@ -68,7 +66,6 @@ impl Default for T3UiState {
     fn default() -> Self {
         let (tx, rx) = mpsc::channel();
         Self {
-            prepared_endpoints: HashMap::new(),
             tx,
             rx,
             finder: None,
@@ -132,6 +129,7 @@ pub(super) struct T3FinderState {
     pub(super) pending_search_at: Option<Instant>,
     pub(super) server_hits: Vec<T3ServerSearchHit>,
     pub(super) failed_host_names: Vec<String>,
+    pub(super) observed_available_hosts: HashSet<String>,
 }
 
 impl T3FinderState {
@@ -148,6 +146,34 @@ impl T3FinderState {
     fn backspace(&mut self) {
         self.query.pop();
         self.selected_key = None;
+    }
+
+    /// Pins the highlighted thread's identity when results first appear or
+    /// after a query change so async server hits overtaking index 0 cannot
+    /// change what Enter opens.
+    fn pin_selection(&mut self, items: &[T3ThreadFinderItem]) {
+        if items.is_empty() {
+            self.selected_key = None;
+            return;
+        }
+        let still_present = self
+            .selected_key
+            .as_ref()
+            .is_some_and(|key| items.iter().any(|item| finder_item_key(item) == *key));
+        if !still_present {
+            self.selected_key = Some(finder_item_key(&items[0]));
+        }
+    }
+
+    /// Records the currently available T3 hosts and returns `true` when at
+    /// least one previously unavailable host became available while an active
+    /// query (>= 2 chars) is not already waiting on a debounced search.
+    fn note_available_hosts(&mut self, current_available: HashSet<String>) -> bool {
+        let host_became_available = current_available
+            .iter()
+            .any(|id| !self.observed_available_hosts.contains(id));
+        self.observed_available_hosts = current_available;
+        host_became_available && self.query.trim().len() >= 2 && self.pending_search_at.is_none()
     }
 
     fn selected_index(&self, items: &[T3ThreadFinderItem]) -> usize {
@@ -433,6 +459,43 @@ fn watched_entry_for_thread(host_key: &str, thread: &T3ThreadSummary) -> Watched
     )
 }
 
+fn apply_create_completed(
+    new_thread: &mut Option<T3NewThreadState>,
+    diagnostic: &mut Option<String>,
+    request_id: u64,
+    host_id: &str,
+    active_host_ids: &HashSet<String>,
+    result: Result<T3ThreadSummary, String>,
+) -> Option<(Option<T3ThreadSummary>, bool)> {
+    match result {
+        Ok(created) => {
+            let still_open = new_thread
+                .as_ref()
+                .is_some_and(|dialog| dialog.request_id == request_id);
+            if still_open {
+                *new_thread = None;
+                let to_open = active_host_ids.contains(host_id).then_some(created);
+                Some((to_open, true))
+            } else {
+                None
+            }
+        }
+        Err(message) => {
+            if let Some(dialog) = new_thread
+                && dialog.request_id == request_id
+            {
+                dialog.submitting = false;
+                if message != "Cancelled." {
+                    dialog.error = Some(message);
+                }
+            } else if message != "Cancelled." && new_thread.is_none() {
+                *diagnostic = Some(message);
+            }
+            None
+        }
+    }
+}
+
 impl RootView {
     pub(super) fn trigger_host_t3_refresh(&mut self, host_id: &str) {
         if host_id == "wsl" {
@@ -467,19 +530,23 @@ impl RootView {
         let mut changed = false;
         let now = Instant::now();
 
-        // Kick off initial and periodic T3 discovery for ready hosts, and prune
-        // disconnected/removed hosts (releasing retained loopback view leases).
+        // Kick off initial and periodic T3 discovery for ready hosts. Any
+        // browser-exposed loopback listener leases stay pinned on `Runtime`
+        // until application exit so freed ports cannot be hijacked after
+        // disconnect or endpoint replacement.
         let snapshot = self.workspace.snapshot();
         let mut active_host_ids = HashSet::new();
-        let mut active_host_keys = HashSet::new();
+        let mut available_t3_hosts = HashSet::new();
         for host in snapshot.hosts() {
             if host.id() == "wsl" {
                 continue;
             }
+            if host.t3_available() {
+                available_t3_hosts.insert(host.id().to_owned());
+            }
             let ready = !host.is_ssh() || host.connection() == HostConnectionState::Ready;
             if ready {
                 active_host_ids.insert(host.id().to_owned());
-                active_host_keys.insert(t3_host_key(host.id()));
                 if let Some(force) = self.t3.due_host_refresh(host.id(), now) {
                     let workspace = self.workspace.clone();
                     let host_id = host.id().to_owned();
@@ -494,9 +561,25 @@ impl RootView {
         self.t3
             .polled_hosts
             .retain(|id, _| active_host_ids.contains(id));
-        self.t3
-            .prepared_endpoints
-            .retain(|host_key, _| active_host_keys.contains(host_key));
+
+        if let Some(finder) = &self.t3.finder {
+            let current_items = self
+                .workspace
+                .t3_finder_items(&finder.query, &finder.server_hits);
+            if let Some(finder) = &mut self.t3.finder {
+                finder.pin_selection(&current_items);
+            }
+        }
+
+        let rerun_finder_search = self
+            .t3
+            .finder
+            .as_mut()
+            .is_some_and(|finder| finder.note_available_hosts(available_t3_hosts));
+        if rerun_finder_search {
+            self.schedule_t3_finder_search(true);
+            changed = true;
+        }
 
         if let Some(finder) = &mut self.t3.finder
             && let Some((generation, query)) = finder.take_due_search(now)
@@ -525,19 +608,22 @@ impl RootView {
                     finder.searching = false;
                     finder.server_hits = result.hits;
                     finder.failed_host_names = result.failed_host_names;
+                    let items = self
+                        .workspace
+                        .t3_finder_items(&finder.query, &finder.server_hits);
+                    finder.pin_selection(&items);
                 }
             }
             T3AsyncEvent::OpenReady {
                 generation,
                 host_id,
-                host_key,
                 prepared,
                 url,
             } => {
                 if generation == self.t3.latest_open_generation
                     && active_host_ids.contains(&host_id)
                 {
-                    self.t3.prepared_endpoints.insert(host_key, prepared);
+                    self.workspace.retain_t3_browser_lease(prepared);
                     self.diagnostic = None;
                     cx.open_url(&url);
                 }
@@ -558,35 +644,23 @@ impl RootView {
                 request_id,
                 host_id,
                 result,
-            } => match result {
-                Ok(created) => {
-                    let still_open = self
-                        .t3
-                        .new_thread
-                        .as_ref()
-                        .is_some_and(|dialog| dialog.request_id == request_id);
-                    if still_open {
-                        self.t3.new_thread = None;
+            } => {
+                if let Some((created, clear_diag)) = apply_create_completed(
+                    &mut self.t3.new_thread,
+                    &mut self.diagnostic,
+                    request_id,
+                    &host_id,
+                    active_host_ids,
+                    result,
+                ) {
+                    if clear_diag {
                         self.diagnostic = None;
-                        if active_host_ids.contains(&host_id) {
-                            self.open_t3_thread_summary(&host_id, &created, cx);
-                        }
+                    }
+                    if let Some(thread) = created {
+                        self.open_t3_thread_summary(&host_id, &thread, cx);
                     }
                 }
-                Err(message) => {
-                    if message == "Cancelled." {
-                        return;
-                    }
-                    if let Some(dialog) = &mut self.t3.new_thread
-                        && dialog.request_id == request_id
-                    {
-                        dialog.submitting = false;
-                        dialog.error = Some(message);
-                    } else if self.t3.new_thread.is_none() {
-                        self.diagnostic = Some(message);
-                    }
-                }
-            },
+            }
             T3AsyncEvent::SettleCompleted { result } => match result {
                 Ok(()) => {
                     self.diagnostic = None;
@@ -616,7 +690,20 @@ impl RootView {
         self.session_action_menu = None;
         self.t3.action_menu = None;
         self.t3.new_thread = None;
-        self.t3.finder = Some(T3FinderState::default());
+        let snapshot = self.workspace.snapshot();
+        let observed_available_hosts: HashSet<String> = snapshot
+            .hosts()
+            .iter()
+            .filter(|h| h.id() != "wsl" && h.t3_available())
+            .map(|h| h.id().to_owned())
+            .collect();
+        let initial_items = self.workspace.t3_finder_items("", &[]);
+        let mut finder = T3FinderState {
+            observed_available_hosts,
+            ..T3FinderState::default()
+        };
+        finder.pin_selection(&initial_items);
+        self.t3.finder = Some(finder);
         self.workspace.refresh_all_t3_hosts_async(true);
         window.focus(&self.t3_finder_focus);
         cx.notify();
@@ -686,7 +773,6 @@ impl RootView {
         let watch_entry = Some(watched_entry_for_thread(&host_key, thread));
         self.launch_t3_thread_in_browser(
             host_id,
-            &host_key,
             &thread.environment_id,
             &thread.thread_id,
             watch_entry,
@@ -711,20 +797,12 @@ impl RootView {
                     .find(|t| t.environment_id == environment_id && t.thread_id == thread_id)
             })
             .map(|summary| watched_entry_for_thread(&host_key, summary));
-        self.launch_t3_thread_in_browser(
-            host_id,
-            &host_key,
-            environment_id,
-            thread_id,
-            watch_entry,
-            cx,
-        );
+        self.launch_t3_thread_in_browser(host_id, environment_id, thread_id, watch_entry, cx);
     }
 
     fn launch_t3_thread_in_browser(
         &mut self,
         host_id: &str,
-        host_key: &str,
         environment_id: &str,
         thread_id: &str,
         watch_entry: Option<WatchedT3Thread>,
@@ -735,7 +813,6 @@ impl RootView {
         let workspace = self.workspace.clone();
         let tx = self.t3.tx.clone();
         let host_id = host_id.to_owned();
-        let host_key = host_key.to_owned();
         let environment_id = environment_id.to_owned();
         let thread_id = thread_id.to_owned();
         let _ = thread::Builder::new()
@@ -757,7 +834,6 @@ impl RootView {
                             let _ = tx.send(T3AsyncEvent::OpenReady {
                                 generation,
                                 host_id,
-                                host_key,
                                 prepared,
                                 url,
                             });
@@ -1338,8 +1414,12 @@ impl RootView {
                 }
                 let subtitle = subtitle_parts.join(" · ");
 
+                let row_id = format!(
+                    "t3-finder-item-{}-{}-{}",
+                    item.host_id, item.thread.environment_id, item.thread.thread_id
+                );
                 let mut row = div()
-                    .id(("t3-finder-item", index))
+                    .id(gpui::SharedString::from(row_id))
                     .px_2()
                     .py_1()
                     .rounded_md()
@@ -1594,6 +1674,14 @@ impl RootView {
             && finder.query != query_before
         {
             self.schedule_t3_finder_search(false);
+            if let Some(finder) = &self.t3.finder {
+                let updated_items = self
+                    .workspace
+                    .t3_finder_items(&finder.query, &finder.server_hits);
+                if let Some(finder) = &mut self.t3.finder {
+                    finder.pin_selection(&updated_items);
+                }
+            }
         }
         cx.stop_propagation();
         cx.notify();
@@ -1832,6 +1920,13 @@ impl RootView {
                             })),
                     ),
             )
+            .when(dialog.submitting, |el| {
+                el.child(
+                    div().text_xs().text_color(rgb(0x9b_a4b3)).child(
+                        "Closing this dialog lets thread creation finish in the background.",
+                    ),
+                )
+            })
             .when_some(dialog.error.as_ref(), |el, error| {
                 el.child(
                     div()
@@ -1858,7 +1953,7 @@ impl RootView {
                             .text_color(rgb(0xd4_dae4))
                             .cursor_pointer()
                             .hover(|el| el.bg(rgb(0x26_2d3a)))
-                            .child("Cancel")
+                            .child(if dialog.submitting { "Close" } else { "Cancel" })
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.t3.new_thread = None;
                                 window.focus(&this.focus);
@@ -2204,6 +2299,129 @@ mod tests {
         // When async results arrive and reorder items, selection stays on thr-b.
         let reordered = vec![item_b, item_a];
         assert_eq!(finder.selected_index(&reordered), 0);
+    }
+
+    #[test]
+    fn finder_pins_initial_highlight_before_server_results_overtake_index_zero() {
+        let local_item = T3ThreadFinderItem {
+            section: T3ThreadFinderSection::Recent,
+            host_id: "local".to_owned(),
+            host_key: "local".to_owned(),
+            host_name: "Local".to_owned(),
+            thread: T3ThreadSummary {
+                thread_id: "thr-local".to_owned(),
+                ..sample_thread(false, false)
+            },
+            is_watched: false,
+            last_opened_at: None,
+            match_snippet: None,
+        };
+        let server_item = T3ThreadFinderItem {
+            section: T3ThreadFinderSection::Active,
+            host_id: "local".to_owned(),
+            host_key: "local".to_owned(),
+            host_name: "Local".to_owned(),
+            thread: T3ThreadSummary {
+                thread_id: "thr-server".to_owned(),
+                ..sample_thread(true, false)
+            },
+            is_watched: false,
+            last_opened_at: None,
+            match_snippet: Some("message match".to_owned()),
+        };
+
+        let mut finder = T3FinderState::default();
+        // Initial local results appear and pin thr-local without needing an arrow key.
+        finder.pin_selection(std::slice::from_ref(&local_item));
+        let overtaken = vec![server_item, local_item];
+        assert_eq!(finder.selected_index(&overtaken), 1);
+    }
+
+    #[test]
+    fn finder_reruns_search_when_newly_available_host_appears() {
+        let mut finder = T3FinderState::default();
+        finder.push_text("oauth");
+        let t0 = Instant::now();
+        // Still waiting on debounce -> newly available host does not bypass debounce.
+        assert_eq!(finder.schedule_search(1, t0, false), None);
+        let mut avail = HashSet::new();
+        avail.insert("local".to_owned());
+        assert!(!finder.note_available_hosts(avail.clone()));
+
+        // Once the debounced search has been dispatched, a second host coming online
+        // triggers an immediate rerun of the active query.
+        assert_eq!(
+            finder.take_due_search(t0 + T3_FINDER_SEARCH_DEBOUNCE),
+            Some((1, "oauth".to_owned()))
+        );
+        avail.insert("remote-1".to_owned());
+        assert!(finder.note_available_hosts(avail.clone()));
+        // Repeating the same available set does not retrigger.
+        assert!(!finder.note_available_hosts(avail));
+    }
+
+    #[test]
+    fn create_completed_clears_submitting_on_cancel_and_ignores_dismissed_dialogs() {
+        let mut active = HashSet::new();
+        active.insert("remote-1".to_owned());
+        let mut diagnostic = None;
+
+        // Cancellation (e.g. SSH disconnect) must clear submitting without flashing "Cancelled.".
+        let mut dialog = Some(T3NewThreadState {
+            request_id: 7,
+            submitting: true,
+            ..T3NewThreadState::new("remote-1".to_owned(), Some("proj-1".to_owned()))
+        });
+        assert!(
+            apply_create_completed(
+                &mut dialog,
+                &mut diagnostic,
+                7,
+                "remote-1",
+                &active,
+                Err("Cancelled.".to_owned()),
+            )
+            .is_none()
+        );
+        let d = dialog.as_ref().expect("dialog stays open");
+        assert!(!d.submitting);
+        assert!(d.error.is_none());
+        assert!(diagnostic.is_none());
+
+        // Dismissed dialog completing Ok must NOT trigger browser open.
+        let mut dismissed = None;
+        assert!(
+            apply_create_completed(
+                &mut dismissed,
+                &mut diagnostic,
+                7,
+                "remote-1",
+                &active,
+                Ok(sample_thread(true, false)),
+            )
+            .is_none()
+        );
+
+        // Stale error for an older request must not clobber a newer dialog.
+        let mut newer = Some(T3NewThreadState {
+            request_id: 8,
+            submitting: true,
+            ..T3NewThreadState::new("remote-1".to_owned(), Some("proj-1".to_owned()))
+        });
+        assert!(
+            apply_create_completed(
+                &mut newer,
+                &mut diagnostic,
+                7,
+                "remote-1",
+                &active,
+                Err("boom".to_owned()),
+            )
+            .is_none()
+        );
+        assert!(newer.as_ref().unwrap().submitting);
+        assert!(newer.as_ref().unwrap().error.is_none());
+        assert!(diagnostic.is_none());
     }
 
     #[test]
