@@ -1661,33 +1661,112 @@ fn websocket_rpc_aborts_during_stalled_handshake_and_preserves_post_send_complet
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn loopback_proxy_keeps_port_bound_under_connection_cap_saturation_and_recovers() {
-    let server = MockT3Server::start(Some(2), "env-cap");
-    let listener = T3LocalForwardListener::start(T3ProxyUpstream::LoopbackIpv4(server.port), None)
-        .expect("start listener");
+    use std::sync::Condvar;
+
+    let upstream =
+        TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0)).expect("bind");
+    let upstream_port = upstream.local_addr().expect("addr").port();
+    let accepted_count = Arc::new(AtomicUsize::new(0));
+    let (accepted_tx, accepted_rx) = std::sync::mpsc::channel::<usize>();
+    let release_gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let stop_upstream = Arc::new(AtomicBool::new(false));
+
+    let up_count = Arc::clone(&accepted_count);
+    let up_gate = Arc::clone(&release_gate);
+    let up_stop = Arc::clone(&stop_upstream);
+    let upstream_handle = thread::spawn(move || {
+        let mut workers = Vec::new();
+        while !up_stop.load(Ordering::Acquire) {
+            let Ok((mut conn, _)) = upstream.accept() else {
+                break;
+            };
+            if up_stop.load(Ordering::Acquire) {
+                break;
+            }
+            let seq = up_count.fetch_add(1, Ordering::AcqRel) + 1;
+            let _ = accepted_tx.send(seq);
+            let gate = Arc::clone(&up_gate);
+            workers.push(thread::spawn(move || {
+                let (lock, cvar) = &*gate;
+                let mut released = lock.lock().unwrap();
+                while !*released {
+                    released = cvar.wait(released).unwrap();
+                }
+                drop(released);
+                let _ = conn.write_all(b"ok");
+            }));
+        }
+        for w in workers {
+            let _ = w.join();
+        }
+    });
+
+    let listener =
+        T3LocalForwardListener::start(T3ProxyUpstream::LoopbackIpv4(upstream_port), None)
+            .expect("start listener");
     let port = listener.local_port();
     let lease = listener.retain_view_lease().expect("acquire view lease");
-
-    // Hold more than MAX_CONCURRENT_CONNECTIONS (128) simultaneous connections open.
-    // Excess connections must be dropped without exiting the accept loop or freeing the port.
     let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
-    let mut held: Vec<TcpStream> = Vec::with_capacity(140);
-    for _ in 0..140 {
-        if let Ok(stream) = TcpStream::connect(addr) {
-            held.push(stream);
-        }
+
+    // Establish 128 confirmed upstream-connected sessions through the proxy.
+    let mut held: Vec<TcpStream> = Vec::with_capacity(128);
+    for _ in 0..128 {
+        held.push(TcpStream::connect(addr).expect("connect within cap"));
     }
+    for _ in 0..128 {
+        accepted_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("upstream must accept all 128 in-cap connections");
+    }
+    assert_eq!(accepted_count.load(Ordering::Acquire), 128);
+
+    // The 129th connection must be closed by the proxy without ever reaching upstream.
+    let mut overflow = TcpStream::connect(addr).expect("connect 129th");
+    overflow
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .expect("read timeout");
+    let _ = overflow.write_all(b"x");
+    let mut buf = [0_u8; 8];
+    match overflow.read(&mut buf) {
+        Ok(0) => {}
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::BrokenPipe
+            ) => {}
+        other => panic!("expected 129th connection to close at cap, got {other:?}"),
+    }
+    assert_eq!(
+        accepted_count.load(Ordering::Acquire),
+        128,
+        "overflow connection must not reach upstream while 128 slots are occupied"
+    );
+
+    // Listener must stay bound and un-hijackable while leased.
     assert!(listener.is_listener_bound());
     assert!(
         TcpListener::bind(addr).is_err(),
-        "port must stay bound while leased even under connection flood"
+        "port must stay bound while leased even at connection cap"
     );
 
-    // Once held connections close, the listener immediately serves normal traffic again.
+    // Release the 128 held connections and verify a fresh 129th connection reaches upstream.
+    {
+        let (lock, cvar) = &*release_gate;
+        *lock.lock().unwrap() = true;
+        cvar.notify_all();
+    }
     drop(held);
+
     let mut recovered = false;
     for _ in 0..40 {
-        if host::t3::client::probe_endpoint(listener.local_origin(), Duration::from_secs(1)) {
+        let mut probe = TcpStream::connect(addr).expect("connect recovery probe");
+        probe
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .expect("probe timeout");
+        let mut reply = [0_u8; 2];
+        if probe.read_exact(&mut reply).is_ok() && &reply == b"ok" {
             recovered = true;
             break;
         }
@@ -1695,11 +1774,18 @@ fn loopback_proxy_keeps_port_bound_under_connection_cap_saturation_and_recovers(
     }
     assert!(
         recovered,
-        "proxy must keep accepting and recover after connection flood clears"
+        "proxy must keep accepting and relay normally once slots free up"
     );
+    assert!(accepted_count.load(Ordering::Acquire) >= 129);
 
     listener.detach_upstream();
     lease.release();
+    stop_upstream.store(true, Ordering::Release);
+    let _ = TcpStream::connect(SocketAddr::new(
+        IpAddr::V4(Ipv4Addr::LOCALHOST),
+        upstream_port,
+    ));
+    upstream_handle.join().expect("join upstream");
 }
 
 #[test]
@@ -1781,4 +1867,270 @@ fn prepare_endpoint_load_aborts_and_shuts_down_when_retired_mid_flight() {
     let result = handle.join().expect("join prepare");
     assert_eq!(result.unwrap_err(), T3EndpointError::Cancelled);
     assert!(cookie_store.stored_ownership("local").is_none());
+}
+
+#[test]
+fn workspace_path_normalization_preserves_posix_backslashes_and_windows_roots() {
+    use host::t3::normalize_workspace_path;
+
+    // POSIX hosts preserve literal trailing backslashes while stripping trailing slashes.
+    assert_eq!(
+        normalize_workspace_path("/srv/work/demo\\", false),
+        "/srv/work/demo\\"
+    );
+    assert_eq!(
+        normalize_workspace_path("/srv/work/demo/", false),
+        "/srv/work/demo"
+    );
+    assert_ne!(
+        normalize_workspace_path("/srv/work/demo\\", false),
+        normalize_workspace_path("/srv/work/demo", false)
+    );
+    assert_eq!(normalize_workspace_path("///", false), "/");
+
+    // Native Windows normalizes both separators and preserves drive/root semantics.
+    assert_eq!(
+        normalize_workspace_path("C:\\work\\demo\\", true),
+        "C:\\work\\demo"
+    );
+    assert_eq!(
+        normalize_workspace_path("C:/work/demo/", true),
+        "C:\\work\\demo"
+    );
+    assert_eq!(normalize_workspace_path("C:\\", true), "C:\\");
+    assert_eq!(normalize_workspace_path("C:/", true), "C:\\");
+    assert_eq!(normalize_workspace_path("C:", true), "C:");
+    assert_eq!(normalize_workspace_path("/", true), "\\");
+}
+
+#[test]
+fn stale_lifecycle_version_rejects_discovery_and_prepare_without_creating_endpoint_or_cookie() {
+    let server = MockT3Server::start(Some(2), "env-live");
+    let temp = tempfile::tempdir().expect("tempdir");
+    let cookie_store = Arc::new(T3SessionCookieStore::in_state_root(temp.path()));
+    let pair_calls = Arc::new(AtomicUsize::new(0));
+    let endpoint_creations = Arc::new(AtomicUsize::new(0));
+
+    let port = server.port;
+    let origin = server.origin.clone();
+    let factory_store = Arc::clone(&cookie_store);
+    let factory_pairs = Arc::clone(&pair_calls);
+    let factory_creations = Arc::clone(&endpoint_creations);
+    let manager = T3HostEndpointManager::with_factory(
+        Arc::clone(&cookie_store),
+        Arc::new(move |host_key| {
+            factory_creations.fetch_add(1, Ordering::AcqRel);
+            let origin = origin.clone();
+            let pair_counter = Arc::clone(&factory_pairs);
+            Arc::new(T3HostEndpoint::new(
+                host_key,
+                T3EndpointConfig {
+                    cookie_store: Arc::clone(&factory_store),
+                    local_process_verifier: Arc::new(FakeLocalVerifier {
+                        identity: T3LocalProcessIdentity {
+                            pid: 7777,
+                            owner_id: 1000,
+                            start_time: 200,
+                        },
+                        allowed: Arc::new(AtomicBool::new(true)),
+                    }),
+                    local_runtime_probe: Arc::new(move || {
+                        T3RuntimeParseOutcome::Running(T3RuntimeState {
+                            version: 1,
+                            pid: 7777,
+                            host: Some("127.0.0.1".to_owned()),
+                            port,
+                            origin: origin.clone(),
+                            server_version: Some("2.0.0".to_owned()),
+                        })
+                    }),
+                    local_pair_runner: Arc::new(move |_, _| {
+                        pair_counter.fetch_add(1, Ordering::AcqRel);
+                        Ok(CommandOutput {
+                            status: 0,
+                            stdout: b"Token: pair-token-42\n".to_vec(),
+                            stderr: Vec::new(),
+                        })
+                    }),
+                    tunnel_opener: Arc::new(|_, _, _, _, _| Err("unused".to_owned())),
+                    now: Arc::new(SystemTime::now),
+                    unavailable_probe_cooldown: Duration::from_mins(5),
+                },
+            ))
+        }),
+    );
+
+    let stale_lifecycle = manager.host_lifecycle_version("local");
+    manager.begin_retire_host("local").finish(true);
+
+    // Stale lifecycle requests must abort before creating any endpoint or cookie.
+    assert_eq!(
+        manager.discover_threads_in_lifecycle(
+            "local",
+            &T3CommandHost::Local,
+            true,
+            Some(stale_lifecycle),
+            &CancellationToken::new(),
+        ),
+        T3DiscoveryResult::Failure("Cancelled.".to_owned())
+    );
+    assert_eq!(
+        manager
+            .prepare_endpoint_load_in_lifecycle(
+                "local",
+                &T3CommandHost::Local,
+                false,
+                false,
+                Some(stale_lifecycle),
+                &CancellationToken::new(),
+            )
+            .unwrap_err(),
+        T3EndpointError::Cancelled
+    );
+    assert_eq!(endpoint_creations.load(Ordering::Acquire), 0);
+    assert_eq!(pair_calls.load(Ordering::Acquire), 0);
+    assert!(cookie_store.stored_ownership("local").is_none());
+
+    // A request from the new lifecycle proceeds normally.
+    let new_lifecycle = manager.host_lifecycle_version("local");
+    assert_ne!(new_lifecycle, stale_lifecycle);
+    assert!(matches!(
+        manager.discover_threads_in_lifecycle(
+            "local",
+            &T3CommandHost::Local,
+            true,
+            Some(new_lifecycle),
+            &CancellationToken::new(),
+        ),
+        T3DiscoveryResult::Available { .. }
+    ));
+    assert_eq!(endpoint_creations.load(Ordering::Acquire), 1);
+    assert_eq!(pair_calls.load(Ordering::Acquire), 1);
+    manager.shutdown_all();
+}
+
+struct TrackingTunnel {
+    origin: Url,
+    stopped: Arc<AtomicBool>,
+}
+
+impl T3Tunnel for TrackingTunnel {
+    fn local_port(&self) -> u16 {
+        self.origin.port().unwrap_or(0)
+    }
+    fn remote_host(&self) -> T3LoopbackHost {
+        T3LoopbackHost::Ipv4
+    }
+    fn remote_port(&self) -> u16 {
+        4100
+    }
+    fn route_identity(&self) -> &'static str {
+        "route-1"
+    }
+    fn destination_key(&self) -> &'static str {
+        "ssh:@dev.example:"
+    }
+    fn local_origin(&self) -> &Url {
+        &self.origin
+    }
+    fn is_control_socket_alive(&self) -> bool {
+        !self.stopped.load(Ordering::Acquire)
+    }
+    fn retain_view_lease(&self) -> T3TunnelViewLeaseResult {
+        T3TunnelViewLeaseResult::NotApplicable
+    }
+    fn is_reachable(&self) -> bool {
+        !self.stopped.load(Ordering::Acquire)
+    }
+    fn stop(&self) {
+        self.stopped.store(true, Ordering::Release);
+    }
+}
+
+struct RunningRemoteRuntimeRunner;
+
+impl CommandRunner for RunningRemoteRuntimeRunner {
+    fn run(
+        &self,
+        _program: &std::ffi::OsStr,
+        _args: &[std::ffi::OsString],
+        _cancellation: &CancellationToken,
+        _timeout: Duration,
+    ) -> std::io::Result<CommandOutput> {
+        let payload = format!(
+            "{}\n{{\"version\":1,\"pid\":4242,\"host\":\"127.0.0.1\",\"port\":4100,\"origin\":\"http://127.0.0.1:4100\",\"serverVersion\":\"2.0.0\"}}\n{}\n",
+            host::t3::RUNTIME_BEGIN_MARKER,
+            host::t3::RUNTIME_END_MARKER
+        );
+        Ok(CommandOutput {
+            status: 0,
+            stdout: payload.into_bytes(),
+            stderr: Vec::new(),
+        })
+    }
+}
+
+#[test]
+fn release_tunnel_invalidates_in_flight_tunnel_open_and_stops_late_tunnel() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let entered_tx = Arc::new(Mutex::new(Some(entered_tx)));
+    let release_rx = Arc::new(Mutex::new(release_rx));
+    let late_tunnel_stopped = Arc::new(AtomicBool::new(false));
+    let stopped_flag = Arc::clone(&late_tunnel_stopped);
+
+    let endpoint = Arc::new(T3HostEndpoint::new(
+        "ssh:dev.example",
+        T3EndpointConfig {
+            cookie_store: Arc::new(T3SessionCookieStore::in_state_root(temp.path())),
+            local_process_verifier: Arc::new(FakeLocalVerifier {
+                identity: T3LocalProcessIdentity {
+                    pid: 1,
+                    owner_id: 1,
+                    start_time: 1,
+                },
+                allowed: Arc::new(AtomicBool::new(false)),
+            }),
+            local_runtime_probe: Arc::new(|| T3RuntimeParseOutcome::Unavailable),
+            local_pair_runner: Arc::new(|_, _| Err("unused".to_owned())),
+            tunnel_opener: Arc::new(move |_, _, _, _, _| {
+                if let Some(tx) = entered_tx.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
+                let _ = release_rx.lock().unwrap().recv();
+                Ok(Arc::new(TrackingTunnel {
+                    origin: Url::parse("http://127.0.0.1:4100").unwrap(),
+                    stopped: Arc::clone(&stopped_flag),
+                }))
+            }),
+            now: Arc::new(SystemTime::now),
+            unavailable_probe_cooldown: Duration::from_mins(5),
+        },
+    ));
+
+    let ssh_bin = temp.path().join("fake-ssh");
+    fs::write(&ssh_bin, b"").expect("create fake ssh path");
+    let ssh_host = T3CommandHost::Ssh(T3SshHostContext {
+        target: SshTarget::new("dev.example", None, None).unwrap(),
+        ssh_executable: SshExecutable::from_absolute(&ssh_bin).unwrap(),
+        lease: SshLease::test_live_fixture("route-1", 1),
+        runner: Arc::new(RunningRemoteRuntimeRunner),
+    });
+
+    let ep_for_thread = Arc::clone(&endpoint);
+    let handle = thread::spawn(move || {
+        ep_for_thread.discover_threads(&ssh_host, true, &CancellationToken::new())
+    });
+
+    entered_rx.recv().expect("tunnel_opener entered");
+    endpoint.release_tunnel();
+    release_tx.send(()).expect("release tunnel_opener");
+
+    let outcome = handle.join().expect("join discovery");
+    assert_eq!(outcome, T3DiscoveryResult::Failure("Cancelled.".to_owned()));
+    assert!(
+        late_tunnel_stopped.load(Ordering::Acquire),
+        "tunnel finishing after release_tunnel must be stopped immediately instead of installed"
+    );
 }

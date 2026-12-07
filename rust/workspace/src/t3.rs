@@ -11,8 +11,8 @@ use config::{
     T3ResolvedAppearancePayload,
 };
 use host::t3::{
-    T3CommandHost, T3DiscoveryResult, T3HostEndpointManager, T3PreparedEndpoint, T3SearchTarget,
-    T3SshHostContext, T3WatchlistStore, format_utc_rfc3339,
+    RetiredT3Host, T3CommandHost, T3DiscoveryResult, T3HostEndpointManager, T3PreparedEndpoint,
+    T3SearchTarget, T3SshHostContext, T3WatchlistStore, format_utc_rfc3339,
 };
 use model::DiagnosticKind;
 use model::t3::{
@@ -151,27 +151,42 @@ impl State {
 
     /// Records a published remote SSH route identity for `host_id`. When the
     /// route changed from a previously published identity, clears cached T3
-    /// inventory and bumps the host's lifecycle version so stale in-flight
-    /// refreshes cannot repopulate old server state; returns `true` when the
-    /// caller should retire the endpoint and its persisted cookie.
-    pub(crate) fn note_remote_route(&self, host_id: &str, route_identity: &str) -> bool {
-        let mut inner = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let changed = inner
-            .published_routes
-            .get(host_id)
-            .is_some_and(|prev| prev != route_identity);
-        inner
-            .published_routes
-            .insert(host_id.to_owned(), route_identity.to_owned());
+    /// inventory, bumps the host's lifecycle version, and atomically invalidates
+    /// the host's endpoint lifecycle in memory; returns a deferred teardown
+    /// handle so the caller can stop the old tunnel and clear cookies outside
+    /// hot locks.
+    pub(crate) fn note_remote_route(
+        &self,
+        host_id: &str,
+        route_identity: &str,
+    ) -> Option<RetiredT3Host> {
+        let changed = {
+            let mut inner = self
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let changed = inner
+                .published_routes
+                .get(host_id)
+                .is_some_and(|prev| prev != route_identity);
+            inner
+                .published_routes
+                .insert(host_id.to_owned(), route_identity.to_owned());
+            if changed {
+                inner.hosts.remove(host_id);
+                let version = inner.versions.entry(host_id.to_owned()).or_insert(0);
+                *version = version.wrapping_add(1);
+            }
+            changed
+        };
         if changed {
-            inner.hosts.remove(host_id);
-            let version = inner.versions.entry(host_id.to_owned()).or_insert(0);
-            *version = version.wrapping_add(1);
+            let host_key = host_key_for_host(host_id == "local", host_id);
+            self.endpoints
+                .as_ref()
+                .map(|endpoints| endpoints.begin_retire_host(&host_key))
+        } else {
+            None
         }
-        changed
     }
 
     fn register_scene_operation(
@@ -181,11 +196,21 @@ impl State {
         let _nav = lock_live_navigation(scene)?;
         let op_id = next_operation_id(&scene.runtime);
         let cancellation = CancellationToken::new();
-        self.inner
+        let mut inner = self
+            .inner
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Re-check `scene.closed` under `self.inner` so registration cannot
+        // race past `cancel_scene` after `release_scene` sets `scene.closed`.
+        if scene.closed.load(Ordering::Acquire) {
+            return Err(WorkspaceError::new(
+                "the scene closed before this operation could start",
+            ));
+        }
+        inner
             .active_ops
             .insert(op_id, (scene.id, cancellation.clone()));
+        drop(inner);
         Ok(SceneT3OpGuard {
             state: self,
             op_id,
@@ -317,10 +342,12 @@ impl State {
         *version = version.wrapping_add(1);
     }
 
-    pub(crate) fn retire_endpoint_for_host_key(&self, host_key: &str) {
-        if let Some(endpoints) = &self.endpoints {
-            endpoints.retire_host(host_key, true);
-        }
+    pub(crate) fn clear_host_and_begin_retire(&self, host_id: &str) -> Option<RetiredT3Host> {
+        self.clear_host(host_id);
+        let host_key = host_key_for_host(host_id == "local", host_id);
+        self.endpoints
+            .as_ref()
+            .map(|endpoints| endpoints.begin_retire_host(&host_key))
     }
 
     pub(crate) fn release_tunnel_for_host(&self, host_id: &str) {
@@ -331,10 +358,8 @@ impl State {
     }
 
     pub(crate) fn retire_host(&self, host_id: &str, remove_persisted_cookie: bool) {
-        let host_key = host_key_for_host(host_id == "local", host_id);
-        self.clear_host(host_id);
-        if let Some(endpoints) = &self.endpoints {
-            endpoints.retire_host(&host_key, remove_persisted_cookie);
+        if let Some(retired) = self.clear_host_and_begin_retire(host_id) {
+            retired.finish(remove_persisted_cookie);
         }
     }
 }
@@ -672,10 +697,12 @@ impl Workspace {
             .endpoints()
             .cloned()
             .ok_or_else(|| WorkspaceError::new("T3 Code backend is unavailable"))?;
-        // Capture the host lifecycle/mutation version BEFORE resolving the host
-        // so an SSH reconnect publishing a new route between resolution and
-        // discovery cannot pair an old `command_host` with the new version.
+        // Capture both workspace and endpoint lifecycle versions BEFORE
+        // resolving the host so a concurrent removal or route change cannot
+        // let a stale `command_host` reopen a retired tunnel or cookie.
         let expected_version = self.scene.runtime.t3.host_version(host_id);
+        let expected_host_key = host_key_for_host(host_id == "local", host_id);
+        let expected_lifecycle = endpoints.host_lifecycle_version(&expected_host_key);
         let (host_key, command_host) = resolve_command_host(&self.scene.runtime, host_id)?;
         let expected_remote_route = matches!(command_host, T3CommandHost::Ssh(_))
             .then(|| command_host.route_identity().to_owned());
@@ -684,8 +711,13 @@ impl Workspace {
         {
             return Ok(T3DiscoveryResult::Failure("Cancelled.".to_owned()));
         }
-        let result =
-            endpoints.discover_threads(&host_key, &command_host, force_probe, &op.cancellation);
+        let result = endpoints.discover_threads_in_lifecycle(
+            &host_key,
+            &command_host,
+            force_probe,
+            Some(expected_lifecycle),
+            &op.cancellation,
+        );
         if op.cancellation.is_cancelled() {
             return Ok(T3DiscoveryResult::Failure("Cancelled.".to_owned()));
         }
@@ -851,6 +883,8 @@ impl Workspace {
             .cloned()
             .ok_or_else(|| WorkspaceError::new("T3 Code backend is unavailable"))?;
         let expected_version = self.scene.runtime.t3.host_version(host_id);
+        let expected_host_key = host_key_for_host(host_id == "local", host_id);
+        let expected_lifecycle = endpoints.host_lifecycle_version(&expected_host_key);
         let (host_key, command_host) = resolve_command_host(&self.scene.runtime, host_id)?;
         if self.scene.runtime.t3.host_version(host_id) != expected_version
             || op.cancellation.is_cancelled()
@@ -858,11 +892,12 @@ impl Workspace {
             return Err(WorkspaceError::new("Cancelled."));
         }
         let prepared = endpoints
-            .prepare_endpoint_load(
+            .prepare_endpoint_load_in_lifecycle(
                 &host_key,
                 &command_host,
                 force_repair,
                 force_reauth,
+                Some(expected_lifecycle),
                 &op.cancellation,
             )
             .map_err(|error| WorkspaceError::new(error.to_string()))?;
