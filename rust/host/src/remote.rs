@@ -1889,14 +1889,14 @@ fn account_shell_command_argument(value: &str) -> String {
         .join("'`'")
 }
 
-fn account_shell_command(command: &str) -> String {
+pub(crate) fn account_shell_command(command: &str) -> String {
     format!(
         "exec /bin/sh -c {}",
         account_shell_command_argument(command)
     )
 }
 
-fn account_login_shell_command(command: &str) -> String {
+pub(crate) fn account_login_shell_command(command: &str) -> String {
     let command = format!(
         "exec \"${{SHELL:-/bin/sh}}\" -lc {}",
         shell_quoted_argument(&account_shell_command(command))

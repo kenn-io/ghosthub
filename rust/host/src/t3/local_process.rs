@@ -297,9 +297,6 @@ mod linux {
 
 #[cfg(windows)]
 mod windows {
-    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
-    use std::time::Duration;
-
     use super::{T3LocalProcessIdentity, T3LoopbackAddressFamily, T3VerifiedLocalEndpoint};
 
     pub(super) fn verify_listening_process(
@@ -308,21 +305,20 @@ mod windows {
         allowed_families: &[T3LoopbackAddressFamily],
     ) -> Option<T3VerifiedLocalEndpoint> {
         let start_time = crate::windows_system::process_start_time(pid)?;
-        // Confirm the requested loopback family is actively accepting TCP
-        // connections while the verified process identity is alive.
+        if !crate::windows_system::process_belongs_to_current_user(pid) {
+            return None;
+        }
+        // Verify via the kernel TCP owner-PID listener table that `pid` itself
+        // owns a LISTEN socket bound specifically to `127.0.0.1` or `::1` on `port`.
         let matched_family = allowed_families.iter().copied().find(|family| {
-            let addr = match family {
-                T3LoopbackAddressFamily::Ipv4 => {
-                    SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port)
-                }
-                T3LoopbackAddressFamily::Ipv6 => {
-                    SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), port)
-                }
-            };
-            TcpStream::connect_timeout(&addr, Duration::from_millis(500)).is_ok()
+            let ipv6 = matches!(family, T3LoopbackAddressFamily::Ipv6);
+            crate::windows_system::process_owns_tcp_listener(pid, port, ipv6)
         })?;
-        // Re-check exact process start time after probe so a replaced PID cannot slip through.
-        if crate::windows_system::process_start_time(pid) != Some(start_time) {
+        // Re-check process start time and user SID after table inspection so PID
+        // reuse cannot slip through between checks.
+        if crate::windows_system::process_start_time(pid) != Some(start_time)
+            || !crate::windows_system::process_belongs_to_current_user(pid)
+        {
             return None;
         }
         Some(T3VerifiedLocalEndpoint {

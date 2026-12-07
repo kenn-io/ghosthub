@@ -80,11 +80,12 @@ fn open_private_temp_file(path: &Path) -> io::Result<fs::File> {
 fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
     #[cfg(windows)]
     {
-        if to.exists() {
-            let _ = fs::remove_file(to);
-        }
+        crate::windows_system::replace_file_atomically(from, to)
     }
-    fs::rename(from, to)
+    #[cfg(not(windows))]
+    {
+        fs::rename(from, to)
+    }
 }
 
 /// Persisted T3 Code browser-session cookie scoped to one `(hostKey, routeIdentity, environmentID)`.

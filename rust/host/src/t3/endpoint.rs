@@ -984,6 +984,7 @@ impl T3HostEndpoint {
     /// Returns `T3SettleError` if disconnected, environment mismatches, timed out, or rejected.
     pub fn settle_thread(
         &self,
+        command_host: &T3CommandHost,
         thread_id: &str,
         expected_environment_id: &str,
         cancellation: &CancellationToken,
@@ -994,6 +995,36 @@ impl T3HostEndpoint {
         }
         if cancellation.is_cancelled() {
             return Err(T3SettleError::Cancelled);
+        }
+
+        let destination_key = command_host.destination_key();
+        let verified_route = command_host.route_identity().to_owned();
+        if let T3CommandHost::Ssh(ssh) = command_host
+            && ssh.lease.ensure_live().is_err()
+        {
+            return Err(T3SettleError::Disconnected);
+        }
+        let previous_route = {
+            let state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            (
+                state.active_destination_key.clone(),
+                state.active_route_identity.clone(),
+            )
+        };
+        let _ = self.retire_if_route_changed(&destination_key, &verified_route);
+        if previous_route
+            .0
+            .as_deref()
+            .is_some_and(|prev| prev != destination_key)
+            || previous_route
+                .1
+                .as_deref()
+                .is_some_and(|prev| prev != verified_route)
+        {
+            return Err(T3SettleError::Disconnected);
         }
 
         let (origin, cookie, _op_lease) = {
@@ -1009,8 +1040,10 @@ impl T3HostEndpoint {
             else {
                 return Err(T3SettleError::Disconnected);
             };
-            if state.active_destination_key.as_deref() != Some(session.destination_key.as_str())
-                || state.active_route_identity.as_deref() != Some(session.route_identity.as_str())
+            if state.active_destination_key.as_deref() != Some(destination_key.as_str())
+                || state.active_route_identity.as_deref() != Some(verified_route.as_str())
+                || session.destination_key != destination_key
+                || session.route_identity != verified_route
                 || tunnel.local_origin() != &session.local_origin
                 || tunnel.route_identity() != session.route_identity
             {
@@ -1030,6 +1063,10 @@ impl T3HostEndpoint {
                 op_lease,
             )
         };
+
+        if cancellation.is_cancelled() {
+            return Err(T3SettleError::Cancelled);
+        }
 
         let request_id = random_uuid_v4();
         let command_id = random_uuid_v4();
@@ -1168,7 +1205,11 @@ impl T3HostEndpoint {
                     });
                 (pid.to_owned(), name, model)
             } else if let Some(root) = trimmed_root {
-                let (project, default_model) = self.resolve_or_register_project(root, &session)?;
+                let (project, default_model) =
+                    self.resolve_or_register_project(root, &session, cancellation)?;
+                if cancellation.is_cancelled() {
+                    return Err(T3CreateThreadError::Cancelled);
+                }
                 if !self.is_session_and_route_unchanged(
                     &destination_key,
                     &verified_route,
@@ -1189,7 +1230,11 @@ impl T3HostEndpoint {
         let mut runtime_mode = session.fallback_runtime_mode.clone();
 
         if model_selection.is_none() || runtime_mode.is_none() {
-            let defaults = fetch_server_config_defaults(&session.local_origin, &session.cookie)?;
+            let defaults =
+                fetch_server_config_defaults(&session.local_origin, &session.cookie, cancellation)?;
+            if cancellation.is_cancelled() {
+                return Err(T3CreateThreadError::Cancelled);
+            }
             if !self.is_session_and_route_unchanged(
                 &destination_key,
                 &verified_route,
@@ -1229,7 +1274,19 @@ impl T3HostEndpoint {
             &resolved_runtime_mode,
         );
 
-        send_ws_command(&session.local_origin, &session.cookie, &frame, &request_id)?;
+        if cancellation.is_cancelled() {
+            return Err(T3CreateThreadError::Cancelled);
+        }
+        send_ws_command(
+            &session.local_origin,
+            &session.cookie,
+            &frame,
+            &request_id,
+            cancellation,
+        )?;
+        if cancellation.is_cancelled() {
+            return Err(T3CreateThreadError::Cancelled);
+        }
         if !self.is_session_and_route_unchanged(
             &destination_key,
             &verified_route,
@@ -1395,56 +1452,49 @@ impl T3HostEndpoint {
     }
 
     fn retire_if_route_changed(&self, destination_key: &str, route_identity: &str) -> u64 {
-        let existing_route = {
-            let state = self
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            (
-                state.active_route_identity.clone(),
-                state.active_destination_key.clone(),
-                state.route_epoch,
-            )
-        };
-
-        if let Some(current_route) = existing_route.0 {
-            if current_route != route_identity {
-                self.retire(true);
-                let mut state = self
-                    .state
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                state.active_destination_key = Some(destination_key.to_owned());
-                state.active_route_identity = Some(route_identity.to_owned());
-                state.route_epoch = state.route_epoch.wrapping_add(1);
-                return state.route_epoch;
-            }
-            if existing_route.1.as_deref() != Some(destination_key) {
-                self.retire(false);
-                let mut state = self
-                    .state
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                state.active_destination_key = Some(destination_key.to_owned());
-                state.active_route_identity = Some(route_identity.to_owned());
-                state.route_epoch = state.route_epoch.wrapping_add(1);
-                return state.route_epoch;
-            }
-            return existing_route.2;
-        }
-
-        let assigned_epoch = {
+        let (assigned_epoch, tunnel_to_stop, remove_cookie, check_persisted_cookie) = {
             let mut state = self
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            state.active_destination_key = Some(destination_key.to_owned());
-            state.active_route_identity = Some(route_identity.to_owned());
-            state.route_epoch = state.route_epoch.wrapping_add(1);
-            state.route_epoch
+            match (
+                state.active_route_identity.as_deref(),
+                state.active_destination_key.as_deref(),
+            ) {
+                (Some(current_route), Some(current_dest))
+                    if current_route == route_identity && current_dest == destination_key =>
+                {
+                    return state.route_epoch;
+                }
+                (Some(current_route), _) => {
+                    let route_changed = current_route != route_identity;
+                    state.cached_session = None;
+                    state.registered_projects_by_key.clear();
+                    state.has_observed_running_server = false;
+                    state.unavailable_probe_cooldown_until = None;
+                    state.active_tunnel_generation = state.active_tunnel_generation.wrapping_add(1);
+                    let old_tunnel = state.active_tunnel.take();
+                    state.active_destination_key = Some(destination_key.to_owned());
+                    state.active_route_identity = Some(route_identity.to_owned());
+                    state.route_epoch = state.route_epoch.wrapping_add(1);
+                    (state.route_epoch, old_tunnel, route_changed, false)
+                }
+                (None, _) => {
+                    state.active_destination_key = Some(destination_key.to_owned());
+                    state.active_route_identity = Some(route_identity.to_owned());
+                    state.route_epoch = state.route_epoch.wrapping_add(1);
+                    (state.route_epoch, None, false, true)
+                }
+            }
         };
 
-        if let Some(persisted) = self.config.cookie_store.stored_ownership(&self.host_key)
+        if let Some(tunnel) = tunnel_to_stop {
+            tunnel.stop();
+        }
+        if remove_cookie {
+            self.config.cookie_store.remove_cookie(&self.host_key);
+        } else if check_persisted_cookie
+            && let Some(persisted) = self.config.cookie_store.stored_ownership(&self.host_key)
             && persisted.route_identity.as_deref() != Some(route_identity)
         {
             let still_current = self
@@ -1587,14 +1637,21 @@ impl T3HostEndpoint {
     }
 
     fn release_tunnel_if_generation_matches(&self, generation: u64) {
-        let should_release = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .active_tunnel_generation
-            == generation;
-        if should_release {
-            self.release_tunnel();
+        let tunnel_to_stop = {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if state.active_tunnel_generation != generation {
+                return;
+            }
+            state.cached_session = None;
+            state.registered_projects_by_key.clear();
+            state.active_tunnel_generation = state.active_tunnel_generation.wrapping_add(1);
+            state.active_tunnel.take()
+        };
+        if let Some(tunnel) = tunnel_to_stop {
+            tunnel.stop();
         }
     }
 
@@ -1606,8 +1663,8 @@ impl T3HostEndpoint {
         route_identity: &str,
         origin: &Url,
     ) {
-        let matches = {
-            let state = self
+        let tunnel_to_stop = {
+            let mut state = self
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1619,17 +1676,24 @@ impl T3HostEndpoint {
             ) {
                 return;
             }
-            if let Some(tunnel) = state.active_tunnel.as_ref() {
+            let matches = if let Some(tunnel) = state.active_tunnel.as_ref() {
                 tunnel.local_origin() == origin
             } else {
                 state
                     .cached_session
                     .as_ref()
                     .is_none_or(|session| &session.local_origin == origin)
+            };
+            if !matches {
+                return;
             }
+            state.cached_session = None;
+            state.registered_projects_by_key.clear();
+            state.active_tunnel_generation = state.active_tunnel_generation.wrapping_add(1);
+            state.active_tunnel.take()
         };
-        if matches {
-            self.release_tunnel();
+        if let Some(tunnel) = tunnel_to_stop {
+            tunnel.stop();
         }
     }
 
@@ -2190,11 +2254,16 @@ impl T3HostEndpoint {
         T3RuntimeProbe::parse_pair_token(&stdout).ok_or(T3EndpointError::TokenMissing)
     }
 
+    #[allow(clippy::too_many_lines)]
     fn resolve_or_register_project(
         &self,
         workspace_root: &str,
         session: &CachedEndpointSession,
+        cancellation: &CancellationToken,
     ) -> Result<(T3ProjectSummary, Option<T3ModelSelection>), T3CreateThreadError> {
+        if cancellation.is_cancelled() {
+            return Err(T3CreateThreadError::Cancelled);
+        }
         let normalized_root = normalize_workspace_path(workspace_root);
         if let Some(existing) = session
             .projects
@@ -2223,19 +2292,54 @@ impl T3HostEndpoint {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
+        if cancellation.is_cancelled() {
+            return Err(T3CreateThreadError::Cancelled);
+        }
+
         {
             let state = self
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if state.is_shut_down {
+                return Err(T3CreateThreadError::Cancelled);
+            }
             if let Some(cached) = state.registered_projects_by_key.get(&key) {
                 let model = cached.summary.default_model_selection.clone().or_else(|| {
-                    session
-                        .default_model_selection_by_project_id
-                        .get(&cached.summary.id)
-                        .cloned()
+                    state
+                        .cached_session
+                        .as_ref()
+                        .and_then(|current| {
+                            current
+                                .default_model_selection_by_project_id
+                                .get(&cached.summary.id)
+                                .cloned()
+                        })
+                        .or_else(|| {
+                            session
+                                .default_model_selection_by_project_id
+                                .get(&cached.summary.id)
+                                .cloned()
+                        })
                 });
                 return Ok((cached.summary.clone(), model));
+            }
+            // If a catalog refresh reconciled and cleared `registered_projects_by_key`
+            // while this caller waited for the registration lock, re-check the live
+            // matching session's projects before creating a duplicate project.
+            if let Some(current) = state.cached_session.as_ref().filter(|current| {
+                current.route_identity == key.route_identity
+                    && current.environment_id == key.environment_id
+            }) && let Some(existing) = current.projects.iter().find(|project| {
+                normalize_workspace_path(&project.workspace_root) == key.normalized_path
+            }) {
+                let model = existing.default_model_selection.clone().or_else(|| {
+                    current
+                        .default_model_selection_by_project_id
+                        .get(&existing.id)
+                        .cloned()
+                });
+                return Ok((existing.clone(), model));
             }
         }
 
@@ -2256,7 +2360,13 @@ impl T3HostEndpoint {
             workspace_root,
         );
 
-        send_ws_command(&session.local_origin, &session.cookie, &frame, &request_id)?;
+        send_ws_command(
+            &session.local_origin,
+            &session.cookie,
+            &frame,
+            &request_id,
+            cancellation,
+        )?;
 
         let summary = T3ProjectSummary::new(
             new_project_id,
@@ -2370,7 +2480,11 @@ fn send_ws_command(
     cookie: &T3SessionCookie,
     frame_text: &str,
     expected_request_id: &str,
+    cancellation: &CancellationToken,
 ) -> Result<(), T3CreateThreadError> {
+    if cancellation.is_cancelled() {
+        return Err(T3CreateThreadError::Cancelled);
+    }
     match send_websocket_rpc(
         origin,
         cookie,
@@ -2378,7 +2492,13 @@ fn send_ws_command(
         Duration::from_secs(8),
         |bytes| T3CommandRpc::decode_command_response(bytes, expected_request_id),
     ) {
-        Ok(DecodedCommandResponse::Success) => Ok(()),
+        Ok(DecodedCommandResponse::Success) => {
+            if cancellation.is_cancelled() {
+                Err(T3CreateThreadError::Cancelled)
+            } else {
+                Ok(())
+            }
+        }
         Ok(DecodedCommandResponse::Failure(reason)) => {
             Err(T3CreateThreadError::ServerRejected(reason))
         }
@@ -2390,13 +2510,23 @@ fn send_ws_command(
 fn fetch_server_config_defaults(
     origin: &Url,
     cookie: &T3SessionCookie,
+    cancellation: &CancellationToken,
 ) -> Result<crate::t3::protocol::T3ServerConfigDefaults, T3CreateThreadError> {
+    if cancellation.is_cancelled() {
+        return Err(T3CreateThreadError::Cancelled);
+    }
     let request_id = random_uuid_v4();
     let frame = T3CommandRpc::encode_get_server_config_request(&request_id);
     match send_websocket_rpc(origin, cookie, &frame, Duration::from_secs(6), |bytes| {
         T3CommandRpc::decode_server_config_defaults(bytes, &request_id)
     }) {
-        Ok(Ok(defaults)) => Ok(defaults),
+        Ok(Ok(defaults)) => {
+            if cancellation.is_cancelled() {
+                Err(T3CreateThreadError::Cancelled)
+            } else {
+                Ok(defaults)
+            }
+        }
         Ok(Err(reason)) => Err(T3CreateThreadError::ServerRejected(reason)),
         Err(WsRpcError::TimedOut) => Err(T3CreateThreadError::TimedOut),
         Err(WsRpcError::Transport(message)) => Err(T3CreateThreadError::RequestFailed(message)),
@@ -2431,7 +2561,10 @@ fn default_local_pair_runner(
     {
         let script = T3RuntimeProbe::pair_command(runtime);
         let shell = std::env::var_os("SHELL").unwrap_or_else(|| OsString::from("/bin/sh"));
-        let args = vec![OsString::from("-lc"), OsString::from(script)];
+        // Wrap POSIX syntax through `/bin/sh -c` so non-POSIX login shells (such
+        // as fish or csh/tcsh) still supply login PATH/environment before running it.
+        let wrapped = crate::remote::account_shell_command(&script);
+        let args = vec![OsString::from("-lc"), OsString::from(wrapped)];
         runner
             .run(&shell, &args, cancellation, Duration::from_secs(15))
             .map_err(|error| error.to_string())
@@ -2497,22 +2630,14 @@ fn run_remote_shell(
     );
     args.push(OsString::from(destination));
     let remote_cmd = if login_shell {
-        let inner = format!("exec /bin/sh -c {}", posix_single_quote(command));
-        format!(
-            "exec \"${{SHELL:-/bin/sh}}\" -lc {}",
-            posix_single_quote(&inner)
-        )
+        crate::remote::account_login_shell_command(command)
     } else {
-        format!("exec /bin/sh -c {}", posix_single_quote(command))
+        crate::remote::account_shell_command(command)
     };
     args.push(OsString::from(remote_cmd));
     ssh.runner
         .run(ssh.ssh_executable.as_os_str(), &args, cancellation, timeout)
         .map_err(|error| error.to_string())
-}
-
-fn posix_single_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\\''"))
 }
 
 /// Target descriptor for parallel cross-host `search_threads`.
@@ -2790,6 +2915,7 @@ impl T3HostEndpointManager {
     pub fn settle_thread(
         &self,
         host_key: &str,
+        command_host: &T3CommandHost,
         thread_id: &str,
         expected_environment_id: &str,
         cancellation: &CancellationToken,
@@ -2809,7 +2935,12 @@ impl T3HostEndpointManager {
                 .cloned()
                 .ok_or(T3SettleError::Disconnected)?
         };
-        let result = endpoint.settle_thread(thread_id, expected_environment_id, cancellation);
+        let result = endpoint.settle_thread(
+            command_host,
+            thread_id,
+            expected_environment_id,
+            cancellation,
+        );
         if result.is_ok() {
             let mut state = self
                 .state
