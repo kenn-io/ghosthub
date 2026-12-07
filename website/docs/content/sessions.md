@@ -387,6 +387,9 @@ an image or PDF on a remote host without a browser or `scp`.
   missing, unreadable, a folder, or too large.
 - Ghosthub keeps a private copy in `~/.ghosthub/previews/` and deletes it when
   you close the window.
+- In an image preview window, press **Command-C** or click **Copy Image** in the
+  title bar to copy the image to your clipboard; the copied image stays on the
+  clipboard after you close the window.
 - Remote sessions can open only `http`, `https`, and `mailto` links on your Mac.
   Native Windows hosts do not preview files.
 
