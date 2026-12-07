@@ -377,6 +377,26 @@ impl Drop for State {
     }
 }
 
+/// Hydrates `t3-watchlist.json` on a background thread and bumps the runtime
+/// revision when persisted entries become available, so `workspace.snapshot()`
+/// never performs disk I/O or stalls startup rendering.
+pub(crate) fn start_watchlist_loader(runtime: &Arc<Runtime>) {
+    let Some(watchlist) = runtime.t3.watchlist().cloned() else {
+        return;
+    };
+    let weak_runtime = Arc::downgrade(runtime);
+    let _ = std::thread::Builder::new()
+        .name("ghosthub-t3-watchlist-load".to_owned())
+        .spawn(move || {
+            let loaded = watchlist.load_from_disk_if_needed();
+            if !loaded.is_empty()
+                && let Some(runtime) = weak_runtime.upgrade()
+            {
+                runtime.revision.fetch_add(1, Ordering::Release);
+            }
+        });
+}
+
 /// Projects cached T3 Code discovery results onto `hosts` and computes the
 /// current watched thread list and unwatched attention count.
 pub(crate) fn project_inventory(
@@ -386,7 +406,7 @@ pub(crate) fn project_inventory(
     let watched = runtime
         .t3
         .watchlist()
-        .map(|store| store.all_watched())
+        .map(|store| store.snapshot())
         .unwrap_or_default();
     let visibility = runtime
         .settings
@@ -601,14 +621,15 @@ impl Workspace {
         )
     }
 
-    /// Returns all durably watched T3 Code threads from `t3-watchlist.json`.
+    /// Returns the latest published in-memory watched T3 Code threads without
+    /// blocking on disk I/O.
     #[must_use]
     pub fn watched_t3_threads(&self) -> Vec<WatchedT3Thread> {
         self.scene
             .runtime
             .t3
             .watchlist()
-            .map(|store| store.all_watched())
+            .map(|store| store.snapshot())
             .unwrap_or_default()
     }
 
@@ -620,7 +641,7 @@ impl Workspace {
             return Vec::new();
         };
         let Ok(_navigation) = lock_live_navigation(&self.scene) else {
-            return store.all_watched();
+            return store.snapshot();
         };
         let (changed, updated) = store.watch(entry);
         if changed {
@@ -643,7 +664,7 @@ impl Workspace {
             return Vec::new();
         };
         let Ok(_navigation) = lock_live_navigation(&self.scene) else {
-            return store.all_watched();
+            return store.snapshot();
         };
         let (changed, updated) = store.remove(host_key, environment_id, thread_id);
         if changed {
@@ -786,13 +807,16 @@ impl Workspace {
             .endpoints()
             .cloned()
             .ok_or_else(|| WorkspaceError::new("T3 Code backend is unavailable"))?;
+        let expected_host_key = host_key_for_host(host_id == "local", host_id);
+        let expected_lifecycle = endpoints.host_lifecycle_version(&expected_host_key);
         let (host_key, command_host) = resolve_command_host(&self.scene.runtime, host_id)?;
         endpoints
-            .settle_thread(
+            .settle_thread_in_lifecycle(
                 &host_key,
                 &command_host,
                 thread_id,
                 environment_id,
+                Some(expected_lifecycle),
                 &op.cancellation,
             )
             .map_err(|error| WorkspaceError::new(error.message()))?;
@@ -831,14 +855,17 @@ impl Workspace {
             .endpoints()
             .cloned()
             .ok_or_else(|| WorkspaceError::new("T3 Code backend is unavailable"))?;
+        let expected_host_key = host_key_for_host(host_id == "local", host_id);
+        let expected_lifecycle = endpoints.host_lifecycle_version(&expected_host_key);
         let (host_key, command_host) = resolve_command_host(&self.scene.runtime, host_id)?;
         let created = endpoints
-            .create_thread(
+            .create_thread_in_lifecycle(
                 &host_key,
                 &command_host,
                 project_id,
                 workspace_root,
                 title,
+                Some(expected_lifecycle),
                 &op.cancellation,
             )
             .map_err(|error| WorkspaceError::new(error.message()))?;
@@ -982,9 +1009,11 @@ impl Workspace {
             config: settings,
             roots,
         });
+        let runtime = Arc::new(runtime);
+        start_watchlist_loader(&runtime);
         Self {
             scene: crate::attach_scene(
-                Arc::new(runtime),
+                runtime,
                 crate::WorkspaceContent::Shell,
                 selected_host,
                 None,

@@ -2143,20 +2143,74 @@ fn release_tunnel_invalidates_in_flight_tunnel_open_and_stops_late_tunnel() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn begin_disconnect_host_invalidates_stale_lifecycle_stops_tunnel_and_preserves_cookie() {
     let server = MockT3Server::start(Some(2), "env-live");
     let temp = tempfile::tempdir().expect("tempdir");
     let cookie_store = Arc::new(T3SessionCookieStore::in_state_root(temp.path()));
     let pair_calls = Arc::new(AtomicUsize::new(0));
-    let endpoint = make_local_test_endpoint(&server, &cookie_store, &pair_calls);
+    let pause_next_probe = Arc::new(AtomicBool::new(false));
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let entered_tx = Arc::new(Mutex::new(Some(entered_tx)));
+    let release_rx = Arc::new(Mutex::new(release_rx));
 
-    let manager = T3HostEndpointManager::with_factory(
+    let port = server.port;
+    let origin = server.origin.clone();
+    let factory_store = Arc::clone(&cookie_store);
+    let factory_pairs = Arc::clone(&pair_calls);
+    let factory_pause = Arc::clone(&pause_next_probe);
+    let manager = Arc::new(T3HostEndpointManager::with_factory(
         Arc::clone(&cookie_store),
-        Arc::new({
-            let endpoint = Arc::clone(&endpoint);
-            move |_| Arc::clone(&endpoint)
+        Arc::new(move |host_key| {
+            let origin = origin.clone();
+            let pair_counter = Arc::clone(&factory_pairs);
+            let pause_flag = Arc::clone(&factory_pause);
+            let entered_tx = Arc::clone(&entered_tx);
+            let release_rx = Arc::clone(&release_rx);
+            Arc::new(T3HostEndpoint::new(
+                host_key,
+                T3EndpointConfig {
+                    cookie_store: Arc::clone(&factory_store),
+                    local_process_verifier: Arc::new(FakeLocalVerifier {
+                        identity: T3LocalProcessIdentity {
+                            pid: 7777,
+                            owner_id: 1000,
+                            start_time: 200,
+                        },
+                        allowed: Arc::new(AtomicBool::new(true)),
+                    }),
+                    local_runtime_probe: Arc::new(move || {
+                        if pause_flag.swap(false, Ordering::AcqRel) {
+                            if let Some(tx) = entered_tx.lock().unwrap().take() {
+                                let _ = tx.send(());
+                            }
+                            let _ = release_rx.lock().unwrap().recv();
+                        }
+                        T3RuntimeParseOutcome::Running(T3RuntimeState {
+                            version: 1,
+                            pid: 7777,
+                            host: Some("127.0.0.1".to_owned()),
+                            port,
+                            origin: origin.clone(),
+                            server_version: Some("2.0.0".to_owned()),
+                        })
+                    }),
+                    local_pair_runner: Arc::new(move |_, _| {
+                        pair_counter.fetch_add(1, Ordering::AcqRel);
+                        Ok(CommandOutput {
+                            status: 0,
+                            stdout: b"Token: pair-token-42\n".to_vec(),
+                            stderr: Vec::new(),
+                        })
+                    }),
+                    tunnel_opener: Arc::new(|_, _, _, _, _| Err("unused".to_owned())),
+                    now: Arc::new(SystemTime::now),
+                    unavailable_probe_cooldown: Duration::from_mins(5),
+                },
+            ))
         }),
-    );
+    ));
 
     // Initial connection discovers threads and persists the session cookie.
     let initial_lifecycle = manager.host_lifecycle_version("local");
@@ -2173,12 +2227,34 @@ fn begin_disconnect_host_invalidates_stale_lifecycle_stops_tunnel_and_preserves_
     assert_eq!(pair_calls.load(Ordering::Acquire), 1);
     assert!(cookie_store.stored_ownership("local").is_some());
 
-    // Disconnecting advances the lifecycle version, detaches and stops the active
-    // tunnel, rejects stale-lifecycle operations, and preserves the saved cookie.
+    // Start an overlapping forced `prepare_endpoint_load_in_lifecycle`, disconnect
+    // mid-flight, then verify stale prepare aborts without poisoning reconnect.
+    pause_next_probe.store(true, Ordering::Release);
+    let mgr_for_prepare = Arc::clone(&manager);
+    let prepare_handle = thread::spawn(move || {
+        mgr_for_prepare.prepare_endpoint_load_in_lifecycle(
+            "local",
+            &T3CommandHost::Local,
+            true,
+            false,
+            Some(initial_lifecycle),
+            &CancellationToken::new(),
+        )
+    });
+    entered_rx.recv().expect("prepare entered probe");
+
     let released = manager.begin_disconnect_host("local");
     assert!(released.has_tunnel());
     released.finish();
+    release_tx.send(()).expect("release stale prepare probe");
 
+    assert_eq!(
+        prepare_handle
+            .join()
+            .expect("join stale prepare")
+            .unwrap_err(),
+        T3EndpointError::Cancelled
+    );
     assert_eq!(
         manager.discover_threads_in_lifecycle(
             "local",
@@ -2189,25 +2265,13 @@ fn begin_disconnect_host_invalidates_stale_lifecycle_stops_tunnel_and_preserves_
         ),
         T3DiscoveryResult::Failure("Cancelled.".to_owned())
     );
-    assert_eq!(
-        manager
-            .prepare_endpoint_load_in_lifecycle(
-                "local",
-                &T3CommandHost::Local,
-                false,
-                false,
-                Some(initial_lifecycle),
-                &CancellationToken::new(),
-            )
-            .unwrap_err(),
-        T3EndpointError::Cancelled
-    );
     assert!(
         cookie_store.stored_ownership("local").is_some(),
         "disconnecting a host must preserve saved credentials"
     );
 
-    // Reconnecting in the new lifecycle reuses the preserved cookie without re-pairing.
+    // Reconnecting in the new lifecycle through the same route succeeds (not Cancelled)
+    // and reuses the preserved cookie without re-pairing.
     let next_lifecycle = manager.host_lifecycle_version("local");
     assert_ne!(next_lifecycle, initial_lifecycle);
     assert!(matches!(
@@ -2220,10 +2284,434 @@ fn begin_disconnect_host_invalidates_stale_lifecycle_stops_tunnel_and_preserves_
         ),
         T3DiscoveryResult::Available { .. }
     ));
+    assert!(
+        manager
+            .prepare_endpoint_load_in_lifecycle(
+                "local",
+                &T3CommandHost::Local,
+                false,
+                false,
+                Some(next_lifecycle),
+                &CancellationToken::new(),
+            )
+            .is_ok(),
+        "reconnect after mid-prepare disconnect must succeed cleanly"
+    );
     assert_eq!(
         pair_calls.load(Ordering::Acquire),
         1,
         "reconnect after disconnect must reuse preserved cookie without re-pairing"
     );
     manager.shutdown_all();
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn sole_caller_cancellation_aborts_discovery_while_shared_flight_continues_for_remaining_caller() {
+    let server = MockT3Server::start(Some(2), "env-live");
+    let temp = tempfile::tempdir().expect("tempdir");
+
+    // Part A: when the sole caller cancels mid-probe, discovery aborts before
+    // pairing or writing any cookie.
+    let cookie_store_a = Arc::new(T3SessionCookieStore::in_state_root(temp.path()));
+    let pair_calls_a = Arc::new(AtomicUsize::new(0));
+    let (entered_a_tx, entered_a_rx) = std::sync::mpsc::channel();
+    let (release_a_tx, release_a_rx) = std::sync::mpsc::channel::<()>();
+    let entered_a_tx = Arc::new(Mutex::new(Some(entered_a_tx)));
+    let release_a_rx = Arc::new(Mutex::new(release_a_rx));
+
+    let port = server.port;
+    let origin = server.origin.clone();
+    let store_a = Arc::clone(&cookie_store_a);
+    let pairs_a = Arc::clone(&pair_calls_a);
+    let manager_a = Arc::new(T3HostEndpointManager::with_factory(
+        Arc::clone(&cookie_store_a),
+        Arc::new(move |host_key| {
+            let origin = origin.clone();
+            let pairs = Arc::clone(&pairs_a);
+            let entered = Arc::clone(&entered_a_tx);
+            let release = Arc::clone(&release_a_rx);
+            Arc::new(T3HostEndpoint::new(
+                host_key,
+                T3EndpointConfig {
+                    cookie_store: Arc::clone(&store_a),
+                    local_process_verifier: Arc::new(FakeLocalVerifier {
+                        identity: T3LocalProcessIdentity {
+                            pid: 7777,
+                            owner_id: 1000,
+                            start_time: 200,
+                        },
+                        allowed: Arc::new(AtomicBool::new(true)),
+                    }),
+                    local_runtime_probe: Arc::new(move || {
+                        if let Some(tx) = entered.lock().unwrap().take() {
+                            let _ = tx.send(());
+                        }
+                        let _ = release.lock().unwrap().recv();
+                        T3RuntimeParseOutcome::Running(T3RuntimeState {
+                            version: 1,
+                            pid: 7777,
+                            host: Some("127.0.0.1".to_owned()),
+                            port,
+                            origin: origin.clone(),
+                            server_version: Some("2.0.0".to_owned()),
+                        })
+                    }),
+                    local_pair_runner: Arc::new(move |_, _| {
+                        pairs.fetch_add(1, Ordering::AcqRel);
+                        Ok(CommandOutput {
+                            status: 0,
+                            stdout: b"Token: pair-token-42\n".to_vec(),
+                            stderr: Vec::new(),
+                        })
+                    }),
+                    tunnel_opener: Arc::new(|_, _, _, _, _| Err("unused".to_owned())),
+                    now: Arc::new(SystemTime::now),
+                    unavailable_probe_cooldown: Duration::from_mins(5),
+                },
+            ))
+        }),
+    ));
+
+    let solo_cancel = CancellationToken::new();
+    let solo_cancel_bg = solo_cancel.clone();
+    let mgr_a = Arc::clone(&manager_a);
+    let solo_handle = thread::spawn(move || {
+        mgr_a.discover_threads("local", &T3CommandHost::Local, false, &solo_cancel_bg)
+    });
+    entered_a_rx.recv().expect("solo probe entered");
+    solo_cancel.cancel();
+    release_a_tx.send(()).expect("release solo probe");
+    assert_eq!(
+        solo_handle.join().expect("join solo"),
+        T3DiscoveryResult::Failure("Cancelled.".to_owned())
+    );
+    assert_eq!(
+        pair_calls_a.load(Ordering::Acquire),
+        0,
+        "cancelling the sole discovery caller must abort before pairing"
+    );
+    assert!(cookie_store_a.stored_ownership("local").is_none());
+    manager_a.shutdown_all();
+
+    // Part B: when two callers share a flight and the initiator cancels, the
+    // remaining caller still receives the completed discovery result.
+    let temp_b = tempfile::tempdir().expect("tempdir");
+    let cookie_store_b = Arc::new(T3SessionCookieStore::in_state_root(temp_b.path()));
+    let probe_calls_b = Arc::new(AtomicUsize::new(0));
+    let (entered_b_tx, entered_b_rx) = std::sync::mpsc::channel();
+    let (release_b_tx, release_b_rx) = std::sync::mpsc::channel::<()>();
+    let entered_b_tx = Arc::new(Mutex::new(Some(entered_b_tx)));
+    let release_b_rx = Arc::new(Mutex::new(release_b_rx));
+
+    let origin_b = server.origin.clone();
+    let store_b = Arc::clone(&cookie_store_b);
+    let probes_b = Arc::clone(&probe_calls_b);
+    let manager_b = Arc::new(T3HostEndpointManager::with_factory(
+        Arc::clone(&cookie_store_b),
+        Arc::new(move |host_key| {
+            let origin = origin_b.clone();
+            let probes = Arc::clone(&probes_b);
+            let entered = Arc::clone(&entered_b_tx);
+            let release = Arc::clone(&release_b_rx);
+            Arc::new(T3HostEndpoint::new(
+                host_key,
+                T3EndpointConfig {
+                    cookie_store: Arc::clone(&store_b),
+                    local_process_verifier: Arc::new(FakeLocalVerifier {
+                        identity: T3LocalProcessIdentity {
+                            pid: 7777,
+                            owner_id: 1000,
+                            start_time: 200,
+                        },
+                        allowed: Arc::new(AtomicBool::new(true)),
+                    }),
+                    local_runtime_probe: Arc::new(move || {
+                        probes.fetch_add(1, Ordering::AcqRel);
+                        if let Some(tx) = entered.lock().unwrap().take() {
+                            let _ = tx.send(());
+                        }
+                        let _ = release.lock().unwrap().recv();
+                        T3RuntimeParseOutcome::Running(T3RuntimeState {
+                            version: 1,
+                            pid: 7777,
+                            host: Some("127.0.0.1".to_owned()),
+                            port,
+                            origin: origin.clone(),
+                            server_version: Some("2.0.0".to_owned()),
+                        })
+                    }),
+                    local_pair_runner: Arc::new(|_, _| {
+                        Ok(CommandOutput {
+                            status: 0,
+                            stdout: b"Token: pair-token-42\n".to_vec(),
+                            stderr: Vec::new(),
+                        })
+                    }),
+                    tunnel_opener: Arc::new(|_, _, _, _, _| Err("unused".to_owned())),
+                    now: Arc::new(SystemTime::now),
+                    unavailable_probe_cooldown: Duration::from_mins(5),
+                },
+            ))
+        }),
+    ));
+
+    let leader_cancel = CancellationToken::new();
+    let leader_cancel_bg = leader_cancel.clone();
+    let mgr_b1 = Arc::clone(&manager_b);
+    let leader_handle = thread::spawn(move || {
+        mgr_b1.discover_threads("local", &T3CommandHost::Local, true, &leader_cancel_bg)
+    });
+    entered_b_rx.recv().expect("shared probe entered");
+
+    // Second caller joins the same forced flight (also verifying Finding #4 coalescing).
+    let joiner_cancel = CancellationToken::new();
+    let mgr_b2 = Arc::clone(&manager_b);
+    let joiner_handle = thread::spawn(move || {
+        mgr_b2.discover_threads("local", &T3CommandHost::Local, true, &joiner_cancel)
+    });
+    manager_b.wait_for_discovery_callers("local", 2);
+    leader_cancel.cancel();
+    release_b_tx.send(()).expect("release shared probe");
+
+    assert_eq!(
+        leader_handle.join().expect("join leader"),
+        T3DiscoveryResult::Failure("Cancelled.".to_owned())
+    );
+    assert!(
+        matches!(
+            joiner_handle.join().expect("join joiner"),
+            T3DiscoveryResult::Available { .. }
+        ),
+        "remaining shared caller must still receive live discovery result"
+    );
+    assert_eq!(
+        probe_calls_b.load(Ordering::Acquire),
+        1,
+        "overlapping forced refreshes must coalesce into one discovery flight"
+    );
+    manager_b.shutdown_all();
+}
+
+struct RouteTrackingTunnel {
+    origin: Url,
+    route: String,
+    dest: String,
+    stopped: Arc<AtomicBool>,
+}
+
+impl T3Tunnel for RouteTrackingTunnel {
+    fn local_port(&self) -> u16 {
+        self.origin.port().unwrap_or(0)
+    }
+    fn remote_host(&self) -> T3LoopbackHost {
+        T3LoopbackHost::Ipv4
+    }
+    fn remote_port(&self) -> u16 {
+        self.origin.port().unwrap_or(0)
+    }
+    fn route_identity(&self) -> &str {
+        &self.route
+    }
+    fn destination_key(&self) -> &str {
+        &self.dest
+    }
+    fn local_origin(&self) -> &Url {
+        &self.origin
+    }
+    fn is_control_socket_alive(&self) -> bool {
+        !self.stopped.load(Ordering::Acquire)
+    }
+    fn retain_view_lease(&self) -> T3TunnelViewLeaseResult {
+        T3TunnelViewLeaseResult::NotApplicable
+    }
+    fn is_reachable(&self) -> bool {
+        !self.stopped.load(Ordering::Acquire)
+    }
+    fn stop(&self) {
+        self.stopped.store(true, Ordering::Release);
+    }
+}
+
+struct PairAndProbeSshRunner {
+    port: u16,
+    origin: String,
+}
+
+impl CommandRunner for PairAndProbeSshRunner {
+    fn run(
+        &self,
+        _program: &std::ffi::OsStr,
+        args: &[std::ffi::OsString],
+        _cancellation: &CancellationToken,
+        _timeout: Duration,
+    ) -> std::io::Result<CommandOutput> {
+        let joined = args
+            .iter()
+            .map(|a| a.to_string_lossy())
+            .collect::<Vec<_>>()
+            .join(" ");
+        if joined.contains("pair") {
+            Ok(CommandOutput {
+                status: 0,
+                stdout: b"Token: pair-token-42\n".to_vec(),
+                stderr: Vec::new(),
+            })
+        } else {
+            let payload = format!(
+                "{}\n{{\"version\":1,\"pid\":4242,\"host\":\"127.0.0.1\",\"port\":{},\"origin\":\"{}\",\"serverVersion\":\"2.0.0\"}}\n{}\n",
+                host::t3::RUNTIME_BEGIN_MARKER,
+                self.port,
+                self.origin,
+                host::t3::RUNTIME_END_MARKER
+            );
+            Ok(CommandOutput {
+                status: 0,
+                stdout: payload.into_bytes(),
+                stderr: Vec::new(),
+            })
+        }
+    }
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn stale_settle_and_create_thread_reject_without_disrupting_active_route_or_cookie() {
+    let server = MockT3Server::start(Some(2), "env-live");
+    let temp = tempfile::tempdir().expect("tempdir");
+    let cookie_store = Arc::new(T3SessionCookieStore::in_state_root(temp.path()));
+    let active_tunnel_stopped = Arc::new(AtomicBool::new(false));
+    let stopped_flag = Arc::clone(&active_tunnel_stopped);
+    let server_origin = Url::parse(&server.origin).expect("origin");
+
+    let endpoint = T3HostEndpoint::new(
+        "ssh:dev.example",
+        T3EndpointConfig {
+            cookie_store: Arc::clone(&cookie_store),
+            local_process_verifier: Arc::new(FakeLocalVerifier {
+                identity: T3LocalProcessIdentity {
+                    pid: 1,
+                    owner_id: 1,
+                    start_time: 1,
+                },
+                allowed: Arc::new(AtomicBool::new(false)),
+            }),
+            local_runtime_probe: Arc::new(|| T3RuntimeParseOutcome::Unavailable),
+            local_pair_runner: Arc::new(|_, _| Err("unused".to_owned())),
+            tunnel_opener: Arc::new(move |ssh, _, _, expected_route, _| {
+                Ok(Arc::new(RouteTrackingTunnel {
+                    origin: server_origin.clone(),
+                    route: expected_route.to_owned(),
+                    dest: T3SshTunnelCommand::destination_key(&ssh.target),
+                    stopped: Arc::clone(&stopped_flag),
+                }))
+            }),
+            now: Arc::new(SystemTime::now),
+            unavailable_probe_cooldown: Duration::from_mins(5),
+        },
+    );
+
+    let ssh_bin = temp.path().join("fake-ssh");
+    fs::write(&ssh_bin, b"").expect("create fake ssh path");
+    let runner: Arc<dyn CommandRunner> = Arc::new(PairAndProbeSshRunner {
+        port: server.port,
+        origin: server.origin.clone(),
+    });
+    let new_route_host = T3CommandHost::Ssh(T3SshHostContext {
+        target: SshTarget::new("dev.example", None, None).unwrap(),
+        ssh_executable: SshExecutable::from_absolute(&ssh_bin).unwrap(),
+        lease: SshLease::test_live_fixture("route-new", 2),
+        runner: Arc::clone(&runner),
+    });
+    let stale_route_host = T3CommandHost::Ssh(T3SshHostContext {
+        target: SshTarget::new("dev.example", None, None).unwrap(),
+        ssh_executable: SshExecutable::from_absolute(&ssh_bin).unwrap(),
+        lease: SshLease::test_live_fixture("route-old", 1),
+        runner,
+    });
+
+    // Establish active connection on `route-new`.
+    assert!(matches!(
+        endpoint.discover_threads(&new_route_host, true, &CancellationToken::new()),
+        T3DiscoveryResult::Available { .. }
+    ));
+    assert_eq!(
+        cookie_store
+            .stored_ownership("ssh:dev.example")
+            .and_then(|o| o.route_identity),
+        Some("route-new".to_owned())
+    );
+
+    // Stale `settle_thread` and `create_thread` targeting `route-old` must reject
+    // WITHOUT stopping `route-new`'s tunnel or deleting `route-new`'s cookie.
+    assert_eq!(
+        endpoint.settle_thread(
+            &stale_route_host,
+            "thr-active",
+            "env-live",
+            &CancellationToken::new(),
+        ),
+        Err(T3SettleError::Disconnected)
+    );
+    assert_eq!(
+        endpoint.create_thread(
+            &stale_route_host,
+            Some("proj-1"),
+            None,
+            Some("Stale"),
+            &CancellationToken::new(),
+        ),
+        Err(T3CreateThreadError::HostRouteChanged)
+    );
+    assert!(
+        !active_tunnel_stopped.load(Ordering::Acquire),
+        "stale settle/create must never tear down the active route's tunnel"
+    );
+    assert_eq!(
+        cookie_store
+            .stored_ownership("ssh:dev.example")
+            .and_then(|o| o.route_identity),
+        Some("route-new".to_owned()),
+        "stale settle/create must never delete the active route's cookie"
+    );
+
+    // Active `route-new` remains fully operational.
+    endpoint
+        .settle_thread(
+            &new_route_host,
+            "thr-active",
+            "env-live",
+            &CancellationToken::new(),
+        )
+        .expect("active route must remain usable after stale rejection");
+    endpoint.shutdown();
+}
+
+#[test]
+fn watchlist_snapshot_is_non_blocking_until_background_load_publishes() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let writer = T3WatchlistStore::in_state_root(temp.path());
+    let (changed, _) = writer.watch(WatchedT3Thread::new(
+        "local",
+        "env-1",
+        "thr-1",
+        "Persisted thread",
+        Some("demo"),
+        Some("main"),
+        "2026-12-07T00:00:00Z",
+    ));
+    assert!(changed);
+
+    // A fresh store's `snapshot()` must return the in-memory published snapshot
+    // immediately without reading disk, then expose persisted entries once
+    // `load_from_disk_if_needed()` hydrates it.
+    let reader = T3WatchlistStore::in_state_root(temp.path());
+    assert!(
+        reader.snapshot().is_empty(),
+        "snapshot() must not perform synchronous disk I/O before hydration"
+    );
+    let loaded = reader.load_from_disk_if_needed();
+    assert_eq!(loaded.len(), 1);
+    assert_eq!(reader.snapshot().len(), 1);
+    assert_eq!(reader.snapshot()[0].thread_id, "thr-1");
 }

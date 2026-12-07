@@ -4607,13 +4607,10 @@ impl Workspace {
                 selected_host = hosts.first().map(|host| host.id().to_owned());
             }
         }
+        let runtime = Arc::new(runtime);
+        t3::start_watchlist_loader(&runtime);
         Self {
-            scene: attach_scene(
-                Arc::new(runtime),
-                WorkspaceContent::Shell,
-                selected_host,
-                None,
-            ),
+            scene: attach_scene(runtime, WorkspaceContent::Shell, selected_host, None),
         }
     }
 
@@ -4625,13 +4622,10 @@ impl Workspace {
     ) -> Self {
         let (runtime, selected_host) =
             Self::application_runtime(appearance, wsl, discovery, refresh_runtime);
+        let runtime = Arc::new(runtime);
+        t3::start_watchlist_loader(&runtime);
         Self {
-            scene: attach_scene(
-                Arc::new(runtime),
-                WorkspaceContent::Shell,
-                selected_host,
-                None,
-            ),
+            scene: attach_scene(runtime, WorkspaceContent::Shell, selected_host, None),
         }
     }
 
