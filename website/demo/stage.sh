@@ -273,6 +273,11 @@ cp -RX "$app_src" "$app_copy"
 # the faux inventory has to be installed inside the bundle. Helpers/ is
 # absent when the bundle was built without a packaged kwt.
 mkdir -p "$app_copy/Contents/Helpers"
+# Keep the packaged kwt beside the faux one: the faux kwt hands `kwt rex`
+# commands to it when the demo's private Rex server is running (see rex.sh).
+if [[ -x "$app_copy/Contents/Helpers/kwt" ]]; then
+  mv -f "$app_copy/Contents/Helpers/kwt" "$app_copy/Contents/Helpers/kwt-packaged"
+fi
 cp -f "$demo_root/bin/kwt" "$app_copy/Contents/Helpers/kwt"
 chmod +x "$app_copy/Contents/Helpers/kwt"
 # Preferences flow through cfprefsd keyed by bundle identifier, so HOME

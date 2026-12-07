@@ -75,6 +75,8 @@ GHOSTHUB_DEMO_EXE_ACCOUNTS=1 ./run.sh
 GHOSTHUB_DEMO_EXE_ONLY=1 ./shoot.sh /tmp/ghosthub-website-assets
 GHOSTHUB_DEMO_HERDR_CORE=1 ./run.sh
 GHOSTHUB_DEMO_HERDR_CORE_ONLY=1 ./shoot.sh /tmp/ghosthub-website-assets
+GHOSTHUB_DEMO_REX=1 GHOSTHUB_DEMO_REX_BINARY=/path/to/rex ./run.sh
+GHOSTHUB_DEMO_REX_ONLY=1 ./shoot.sh /tmp/ghosthub-website-assets
 ./teardown.sh   # always run to stop demo processes and clean up scratch state
 ```
 
@@ -103,6 +105,10 @@ website/demo/render-launch-profile.sh /tmp/ghosthub-website-assets/docs-launch-p
 - The directory browser renderer exercises nested registrations and cached
   reopening in the real sidebar with synthetic data. It exports
   `guide-directory-browser.png` and `guide-directory-browser-light.png`.
+- `GHOSTHUB_DEMO_REX=1` starts a private Rex server with synthetic sessions on
+  a socket in the demo scratch directory, so your own Rex sessions never
+  appear. Point `GHOSTHUB_DEMO_REX_BINARY` at the `rex` command inside a Rex
+  1.0+ `Rex Server.rex` bundle (CI's GA Rex job stages the same one).
 - The staged demo app uses its own OpenSSH config, known-hosts file, and tmux
   socket directory (its tmux wrapper restores that directory for kwt commands
   that clear `TMUX_TMPDIR`). Because the controller captures its own process,

@@ -252,6 +252,14 @@ if [[ "${GHOSTHUB_DEMO_HERDR_CORE_ONLY:-}" == "1" ]]; then
   exit 0
 fi
 
+if [[ "${GHOSTHUB_DEMO_REX_ONLY:-}" == "1" ]]; then
+  echo "==> guide: Rex session with window tabs and an agent badge"
+  palette "api-dev"
+  sleep 5
+  capture_state guide-rex.png exact
+  exit 0
+fi
+
 if [[ "${GHOSTHUB_DEMO_SESSION_RENAME_ONLY:-}" == "1" ]]; then
   echo "==> guide: rename a standalone session"
   capture_session_rename

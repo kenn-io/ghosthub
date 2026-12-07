@@ -27,6 +27,7 @@ WEBSITE_ASSET_NAMES = (
     "hero-t3.png",
     "guide-sessions.png",
     "guide-herdr-core.png",
+    "guide-rex.png",
     "guide-rust-remote-zellij-kill.png",
     "guide-rust-remote-project.png",
     "guide-rust-remove-project.png",
@@ -629,6 +630,93 @@ def test_demo_kwt_projects_include_registration_fingerprints(tmp_path: Path) -> 
     projects = json.loads(result.stdout)
     assert projects
     assert all(project.get("registration_fingerprint") for project in projects)
+
+
+def test_demo_kwt_sends_rex_commands_to_the_private_rex_server(tmp_path: Path) -> None:
+    helpers = tmp_path / "Helpers"
+    helpers.mkdir()
+    shutil.copy(DEMO / "bin" / "kwt", helpers / "kwt")
+    packaged = helpers / "kwt-packaged"
+    packaged.write_text('#!/bin/sh\nprintf "%s\\n" "$REX_SERVER" "$@"\n')
+    packaged.chmod(0o700)
+    scratch = tmp_path / "scratch"
+    (scratch / "rex").mkdir(parents=True)
+    env = {**os.environ, "GHOSTHUB_DEMO_SCRATCH": str(scratch)}
+
+    def kwt(*arguments: str) -> str:
+        return subprocess.run(
+            [str(helpers / "kwt"), *arguments],
+            env=env,
+            text=True,
+            capture_output=True,
+            check=True,
+        ).stdout
+
+    assert json.loads(kwt("rex", "ls", "--json"))["status"] == "not_installed"
+
+    socket_path = scratch / "rex" / "rex.sock"
+    with contextlib.closing(socket.socket(socket.AF_UNIX)) as server:
+        server.bind(str(socket_path))
+        assert kwt("rex", "control", "session:demo").splitlines() == [
+            f"unix://{socket_path}", "rex", "control", "session:demo",
+        ]
+
+
+def test_stopping_the_demo_rex_server_leaves_other_rex_servers_running(tmp_path: Path) -> None:
+    root = tmp_path / "rex"
+    root.mkdir()
+
+    def start_detached(state_dir: Path) -> int:
+        # Detach so launchd reaps the process once it stops, as it does for the
+        # server run.sh leaves behind.
+        launcher = subprocess.run(
+            [
+                "bash", "-c",
+                'nohup "$0" -c "import time; time.sleep(60)" --state-dir "$1" '
+                '>/dev/null 2>&1 & echo $!',
+                sys.executable, str(state_dir),
+            ],
+            text=True,
+            capture_output=True,
+            check=True,
+        )
+        return int(launcher.stdout)
+
+    def running(pid: int) -> bool:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        return True
+
+    def stop() -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["bash", "-c", 'source website/demo/rex.sh && demo_stop_rex "$1"', "stop", str(tmp_path)],
+            cwd=ROOT,
+            env={**os.environ, "GHOSTHUB_DEMO_REX_BINARY": ""},
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+
+    demo = start_detached(root / "state")
+    other = start_detached(tmp_path / "elsewhere" / "state")
+    try:
+        # A stale record that names a process the demo did not start.
+        (root / "server.pid").write_text(f"{other}\n")
+        result = stop()
+        assert result.returncode == 0, result.stderr
+        assert running(other)
+
+        (root / "server.pid").write_text(f"{demo}\n")
+        result = stop()
+        assert result.returncode == 0, result.stderr
+        assert not running(demo)
+        assert not (root / "server.pid").exists()
+    finally:
+        for pid in (demo, other):
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
 
 
 def test_demo_kwt_reports_empty_directory_workspace_inventory(tmp_path: Path) -> None:

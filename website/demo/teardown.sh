@@ -27,6 +27,9 @@ demo_stop_recorded_process \
 # DEFAULT /tmp socket when TMUX_TMPDIR does not exist, and a fallback
 # kill-server destroys every real session on the machine.
 demo_socket="$scratch/tmux/tmux-$(id -u)/default"
+# shellcheck source=SCRIPTDIR/rex.sh
+source "$demo_root/rex.sh"
+demo_stop_rex "$scratch"
 # shellcheck source=SCRIPTDIR/tmux.sh
 source "$demo_root/tmux.sh"
 demo_stop_tmux_server "$demo_socket"

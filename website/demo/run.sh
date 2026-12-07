@@ -17,6 +17,14 @@ demo_scratch_guard "$scratch"
 [[ -x "$bin" ]] || { echo "error: staged app copy not found; run stage.sh" >&2; exit 1; }
 [[ -d "$scratch/home" ]] || { echo "error: run stage.sh first" >&2; exit 1; }
 
+# shellcheck source=SCRIPTDIR/rex.sh
+source "$demo_root/rex.sh"
+if [[ "${GHOSTHUB_DEMO_REX:-}" == "1" ]]; then
+  demo_start_rex "$scratch"
+else
+  demo_stop_rex "$scratch"
+fi
+
 if [[ "${GHOSTHUB_DEMO_HERDR_CORE:-}" == "1" ]]; then
   touch "$scratch/herdr-core-enabled"
 else
