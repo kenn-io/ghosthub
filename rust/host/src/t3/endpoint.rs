@@ -1196,41 +1196,43 @@ impl T3HostEndpoint {
             .map(str::trim)
             .filter(|value| !value.is_empty());
 
-        let (resolved_project_id, resolved_project_name, project_default_model) =
-            if let Some(pid) = trimmed_project_id {
-                let matched = session.projects.iter().find(|project| project.id == pid);
-                let name = matched
-                    .map(|project| project.title.clone())
-                    .or_else(|| session.project_names_by_id.get(pid).cloned());
-                let model = matched
-                    .and_then(|project| project.default_model_selection.clone())
-                    .or_else(|| {
-                        session
-                            .default_model_selection_by_project_id
-                            .get(pid)
-                            .cloned()
-                    });
-                (pid.to_owned(), name, model)
-            } else if let Some(root) = trimmed_root {
-                let (project, default_model) =
-                    self.resolve_or_register_project(root, &session, cancellation)?;
-                if cancellation.is_cancelled() {
-                    return Err(T3CreateThreadError::Cancelled);
-                }
-                if !self.is_session_and_route_unchanged(
-                    &destination_key,
-                    &verified_route,
-                    expected_route_epoch,
-                    &tunnel,
-                    expected_tunnel_generation,
-                    &session,
-                ) {
-                    return Err(self.route_changed_or_cancelled());
-                }
-                (project.id, Some(project.title), default_model)
-            } else {
-                return Err(T3CreateThreadError::InvalidProject);
-            };
+        let (resolved_project_id, resolved_project_name, project_default_model) = if let Some(pid) =
+            trimmed_project_id
+        {
+            let matched = session.projects.iter().find(|project| project.id == pid);
+            let name = matched
+                .map(|project| project.title.clone())
+                .or_else(|| session.project_names_by_id.get(pid).cloned());
+            let model = matched
+                .and_then(|project| project.default_model_selection.clone())
+                .or_else(|| {
+                    session
+                        .default_model_selection_by_project_id
+                        .get(pid)
+                        .cloned()
+                });
+            (pid.to_owned(), name, model)
+        } else if let Some(root) = trimmed_root {
+            let is_windows_paths = cfg!(windows) && !command_host.is_ssh();
+            let (project, default_model) =
+                self.resolve_or_register_project(root, &session, is_windows_paths, cancellation)?;
+            if cancellation.is_cancelled() {
+                return Err(T3CreateThreadError::Cancelled);
+            }
+            if !self.is_session_and_route_unchanged(
+                &destination_key,
+                &verified_route,
+                expected_route_epoch,
+                &tunnel,
+                expected_tunnel_generation,
+                &session,
+            ) {
+                return Err(self.route_changed_or_cancelled());
+            }
+            (project.id, Some(project.title), default_model)
+        } else {
+            return Err(T3CreateThreadError::InvalidProject);
+        };
 
         let mut model_selection =
             project_default_model.or_else(|| session.fallback_model_selection.clone());
@@ -1355,6 +1357,25 @@ impl T3HostEndpoint {
 
     pub fn shutdown(&self) {
         self.shutdown_and_retire(false);
+    }
+
+    /// Marks this endpoint permanently shut down in memory without performing
+    /// any blocking tunnel or cookie I/O. Pair with [`Self::shutdown_and_retire`]
+    /// once hot caller locks have been released.
+    pub(crate) fn mark_shut_down(&self) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.is_shut_down = true;
+        state.route_epoch = state.route_epoch.wrapping_add(1);
+        state.cached_session = None;
+        state.registered_projects_by_key.clear();
+        state.active_destination_key = None;
+        state.active_route_identity = None;
+        state.has_observed_running_server = false;
+        state.unavailable_probe_cooldown_until = None;
+        state.active_tunnel_generation = state.active_tunnel_generation.wrapping_add(1);
     }
 
     /// Permanently shuts down this endpoint instance so any already-captured
@@ -1775,7 +1796,7 @@ impl T3HostEndpoint {
             return Ok(reused);
         }
 
-        let previous_tunnel = {
+        let (expected_tunnel_generation, previous_tunnel) = {
             let mut state = self
                 .state
                 .lock()
@@ -1788,7 +1809,7 @@ impl T3HostEndpoint {
                 return Err(T3EndpointError::Cancelled);
             }
             state.cached_session = None;
-            state.active_tunnel.take()
+            (state.active_tunnel_generation, state.active_tunnel.take())
         };
         if let Some(previous) = previous_tunnel {
             previous.stop();
@@ -1838,7 +1859,8 @@ impl T3HostEndpoint {
                 expected_epoch,
                 expected_destination_key,
                 expected_route_identity,
-            ) || new_tunnel.route_identity() != expected_route_identity
+            ) || state.active_tunnel_generation != expected_tunnel_generation
+                || new_tunnel.route_identity() != expected_route_identity
             {
                 drop(state);
                 new_tunnel.stop();
@@ -2292,17 +2314,16 @@ impl T3HostEndpoint {
         &self,
         workspace_root: &str,
         session: &CachedEndpointSession,
+        is_windows_paths: bool,
         cancellation: &CancellationToken,
     ) -> Result<(T3ProjectSummary, Option<T3ModelSelection>), T3CreateThreadError> {
         if cancellation.is_cancelled() {
             return Err(T3CreateThreadError::Cancelled);
         }
-        let normalized_root = normalize_workspace_path(workspace_root);
-        if let Some(existing) = session
-            .projects
-            .iter()
-            .find(|project| normalize_workspace_path(&project.workspace_root) == normalized_root)
-        {
+        let normalized_root = normalize_workspace_path(workspace_root, is_windows_paths);
+        if let Some(existing) = session.projects.iter().find(|project| {
+            normalize_workspace_path(&project.workspace_root, is_windows_paths) == normalized_root
+        }) {
             let model = existing.default_model_selection.clone().or_else(|| {
                 session
                     .default_model_selection_by_project_id
@@ -2364,7 +2385,8 @@ impl T3HostEndpoint {
                 current.route_identity == key.route_identity
                     && current.environment_id == key.environment_id
             }) && let Some(existing) = current.projects.iter().find(|project| {
-                normalize_workspace_path(&project.workspace_root) == key.normalized_path
+                normalize_workspace_path(&project.workspace_root, is_windows_paths)
+                    == key.normalized_path
             }) {
                 let model = existing.default_model_selection.clone().or_else(|| {
                     current
@@ -2556,12 +2578,42 @@ fn fetch_server_config_defaults(
     }
 }
 
-fn normalize_workspace_path(path: &str) -> String {
+/// Normalizes a workspace path for project matching while preserving literal
+/// backslashes on POSIX hosts and drive/root semantics on native Windows hosts.
+#[must_use]
+pub fn normalize_workspace_path(path: &str, is_windows: bool) -> String {
     let trimmed = path.trim();
-    if trimmed == "/" {
-        return "/".to_owned();
+    if trimmed.is_empty() {
+        return String::new();
     }
-    trimmed.trim_end_matches(['/', '\\']).to_owned()
+    if !is_windows {
+        let stripped = trimmed.trim_end_matches('/');
+        return if stripped.is_empty() {
+            "/".to_owned()
+        } else {
+            stripped.to_owned()
+        };
+    }
+
+    let unified = trimmed.replace('/', "\\");
+    let bytes = unified.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        let rest = unified[2..].trim_end_matches('\\');
+        if rest.is_empty() {
+            return if unified.len() > 2 {
+                format!("{}\\", &unified[..2])
+            } else {
+                unified[..2].to_owned()
+            };
+        }
+        return format!("{}{rest}", &unified[..2]);
+    }
+    let stripped = unified.trim_end_matches('\\');
+    if stripped.is_empty() {
+        "\\".to_owned()
+    } else {
+        stripped.to_owned()
+    }
 }
 
 fn default_local_runtime_probe() -> T3RuntimeParseOutcome {
@@ -2742,6 +2794,26 @@ struct ManagerState {
     is_shut_down: bool,
 }
 
+/// Deferred teardown returned by [`T3HostEndpointManager::begin_retire_host`]
+/// after atomically advancing the host's lifecycle version and cancelling
+/// in-flight work in memory. Call [`Self::finish`] outside hot locks to stop
+/// any active tunnel and remove persisted cookies.
+pub struct RetiredT3Host {
+    host_key: String,
+    endpoint: Option<Arc<T3HostEndpoint>>,
+    cookie_store: Arc<T3SessionCookieStore>,
+}
+
+impl RetiredT3Host {
+    pub fn finish(self, remove_persisted_cookie: bool) {
+        if let Some(endpoint) = self.endpoint {
+            endpoint.shutdown_and_retire(remove_persisted_cookie);
+        } else if remove_persisted_cookie {
+            self.cookie_store.remove_cookie(&self.host_key);
+        }
+    }
+}
+
 /// Process-wide registry of per-host T3 Code endpoints with shared discovery
 /// deduplication and parallel cross-host search.
 pub struct T3HostEndpointManager {
@@ -2801,16 +2873,44 @@ impl T3HostEndpointManager {
         created
     }
 
+    /// Returns the host's current lifecycle (retirement) version so callers can
+    /// capture it before resolving credentials/routes and fence stale requests.
+    #[must_use]
+    pub fn host_lifecycle_version(&self, host_key: &str) -> u64 {
+        let key = normalize_host_key(host_key);
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retirement_version_by_host_key
+            .get(&key)
+            .copied()
+            .unwrap_or(0)
+    }
+
     /// Discovers a host's threads once for all concurrent callers targeting the
     /// same `(host_key, destination_key, route_identity)`. Re-runs if a thread
     /// mutation (`settle_thread` or `create_thread`) landed mid-discovery.
     #[must_use]
-    #[allow(clippy::too_many_lines)]
     pub fn discover_threads(
         &self,
         host_key: &str,
         command_host: &T3CommandHost,
         force_probe: bool,
+        cancellation: &CancellationToken,
+    ) -> T3DiscoveryResult {
+        self.discover_threads_in_lifecycle(host_key, command_host, force_probe, None, cancellation)
+    }
+
+    /// Discovers a host's threads fenced to an optional `expected_lifecycle`
+    /// captured via [`Self::host_lifecycle_version`] before resolving the host.
+    #[must_use]
+    #[allow(clippy::too_many_lines)]
+    pub fn discover_threads_in_lifecycle(
+        &self,
+        host_key: &str,
+        command_host: &T3CommandHost,
+        force_probe: bool,
+        expected_lifecycle: Option<u64>,
         cancellation: &CancellationToken,
     ) -> T3DiscoveryResult {
         enum FlightAction {
@@ -2845,6 +2945,9 @@ impl T3HostEndpointManager {
                     .get(&key)
                     .copied()
                     .unwrap_or(0);
+                if expected_lifecycle.is_some_and(|expected| start_retirement_version != expected) {
+                    return T3DiscoveryResult::Failure("Cancelled.".to_owned());
+                }
                 if !should_force
                     && let Some(flight) = state.discovery_flights.get(&key)
                     && flight.destination_key == dest_key
@@ -2957,6 +3060,30 @@ impl T3HostEndpointManager {
         force_reauth: bool,
         cancellation: &CancellationToken,
     ) -> Result<T3PreparedEndpoint, T3EndpointError> {
+        self.prepare_endpoint_load_in_lifecycle(
+            host_key,
+            command_host,
+            force_repair,
+            force_reauth,
+            None,
+            cancellation,
+        )
+    }
+
+    /// Prepares a host endpoint fenced to an optional `expected_lifecycle`
+    /// captured via [`Self::host_lifecycle_version`] before resolving the host.
+    ///
+    /// # Errors
+    /// Returns `T3EndpointError` if shut down, retired, or endpoint preparation fails.
+    pub fn prepare_endpoint_load_in_lifecycle(
+        &self,
+        host_key: &str,
+        command_host: &T3CommandHost,
+        force_repair: bool,
+        force_reauth: bool,
+        expected_lifecycle: Option<u64>,
+        cancellation: &CancellationToken,
+    ) -> Result<T3PreparedEndpoint, T3EndpointError> {
         let key = normalize_host_key(host_key);
         let (start_retirement_version, endpoint) = {
             let mut state = self
@@ -2971,6 +3098,9 @@ impl T3HostEndpointManager {
                 .get(&key)
                 .copied()
                 .unwrap_or(0);
+            if expected_lifecycle.is_some_and(|expected| retirement_version != expected) {
+                return Err(T3EndpointError::Cancelled);
+            }
             let endpoint = state
                 .endpoints_by_host_key
                 .entry(key.clone())
@@ -3200,7 +3330,12 @@ impl T3HostEndpointManager {
         }
     }
 
-    pub fn retire_host(&self, host_key: &str, remove_persisted_cookie: bool) {
+    /// Atomically invalidates a host's lifecycle in memory (advancing its
+    /// retirement version, cancelling any active discovery flight, and marking
+    /// any existing endpoint shut down) without performing blocking tunnel or
+    /// cookie I/O. Call [`RetiredT3Host::finish`] after releasing hot locks.
+    #[must_use]
+    pub fn begin_retire_host(&self, host_key: &str) -> RetiredT3Host {
         let key = normalize_host_key(host_key);
         let (cancelled_flight, removed) = {
             let mut state = self
@@ -3219,11 +3354,19 @@ impl T3HostEndpointManager {
         if let Some(flight) = cancelled_flight {
             flight.cancel();
         }
-        if let Some(endpoint) = removed {
-            endpoint.shutdown_and_retire(remove_persisted_cookie);
-        } else if remove_persisted_cookie {
-            self.cookie_store.remove_cookie(&key);
+        if let Some(endpoint) = &removed {
+            endpoint.mark_shut_down();
         }
+        RetiredT3Host {
+            host_key: key,
+            endpoint: removed,
+            cookie_store: Arc::clone(&self.cookie_store),
+        }
+    }
+
+    pub fn retire_host(&self, host_key: &str, remove_persisted_cookie: bool) {
+        self.begin_retire_host(host_key)
+            .finish(remove_persisted_cookie);
     }
 
     pub fn shutdown_all(&self) {

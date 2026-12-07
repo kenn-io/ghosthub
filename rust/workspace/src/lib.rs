@@ -5092,16 +5092,12 @@ impl Workspace {
                 .map_err(|error| WorkspaceError::new(error.to_string()))?;
             Path::new(&roots.state).join("ssh/kwt")
         };
-        let retired_t3_host_id =
+        let retired_t3_host =
             self.publish_saved_ssh_host(&navigation, original_id, &host, &ssh_kwt_home)?;
         drop(navigation);
         drop(mutation);
-        if let Some(retired_id) = retired_t3_host_id {
-            let host_key = model::t3::host_key_for_host(false, &retired_id);
-            self.scene
-                .runtime
-                .t3
-                .retire_endpoint_for_host_key(&host_key);
+        if let Some(retired) = retired_t3_host {
+            retired.finish(true);
         }
         Ok(id)
     }
@@ -5145,14 +5141,12 @@ impl Workspace {
                 .replace_ssh_hosts(&roots, hosts)
                 .map_err(|error| WorkspaceError::new(error.to_string()))?;
         }
-        self.remove_ssh_host_runtime(&navigation, id, None);
+        let retired_t3_host = self.remove_ssh_host_runtime(&navigation, id, None);
         drop(navigation);
         drop(mutation);
-        let host_key = model::t3::host_key_for_host(false, id);
-        self.scene
-            .runtime
-            .t3
-            .retire_endpoint_for_host_key(&host_key);
+        if let Some(retired) = retired_t3_host {
+            retired.finish(true);
+        }
         Ok(())
     }
 
@@ -5517,7 +5511,7 @@ impl Workspace {
         original_id: Option<&str>,
         settings: &SshHostSettings,
         kwt_home: &Path,
-    ) -> Result<Option<String>, WorkspaceError> {
+    ) -> Result<Option<host::t3::RetiredT3Host>, WorkspaceError> {
         debug_assert!(
             navigation.fences(&self.scene),
             "the fence must belong to the initiating scene"
@@ -5533,9 +5527,8 @@ impl Workspace {
         // publish to snapshot readers as a single transition, never a
         // dangling selection.
         let _snapshot_write = begin_snapshot_write(&self.scene.runtime);
-        if let Some(original_id) = original_id {
-            self.remove_ssh_host_runtime(navigation, original_id, Some(&new_id));
-        }
+        let retired_t3_host =
+            original_id.and_then(|id| self.remove_ssh_host_runtime(navigation, id, Some(&new_id)));
         let missing_dependency_message = if self.scene.runtime.remote_controller.is_none() {
             Some("This build does not contain the pinned KWT SSH controller")
         } else if self.scene.runtime.ssh_executable.is_none() {
@@ -5610,7 +5603,7 @@ impl Workspace {
         // the original id selected at the renamed id; re-asserting it here
         // from a pre-captured flag could overwrite a selection made since.
         self.scene.runtime.revision.fetch_add(1, Ordering::Release);
-        Ok(original_id.map(str::to_owned))
+        Ok(retired_t3_host)
     }
 
     /// Tear down runtime and per-scene state for one host id. On a host
@@ -5632,7 +5625,7 @@ impl Workspace {
         navigation: &NavigationFence<'_>,
         id: &str,
         successor: Option<&str>,
-    ) {
+    ) -> Option<host::t3::RetiredT3Host> {
         debug_assert!(
             navigation.fences(&self.scene),
             "the fence must belong to the initiating scene"
@@ -5660,7 +5653,7 @@ impl Workspace {
             cancel_remote_constructive(&mut entry);
             cancel_remote_attachment(&mut entry);
         }
-        self.scene.runtime.t3.clear_host(id);
+        let retired_t3_host = self.scene.runtime.t3.clear_host_and_begin_retire(id);
         self.scene
             .runtime
             .hosts
@@ -5731,6 +5724,7 @@ impl Workspace {
             bump_scene_revision(&scene);
         }
         self.scene.runtime.revision.fetch_add(1, Ordering::Release);
+        retired_t3_host
     }
 
     /// Refresh the current local inventory without requiring an app restart.
