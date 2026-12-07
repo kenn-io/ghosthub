@@ -1315,18 +1315,21 @@ impl T3HostEndpoint {
         Ok(summary)
     }
 
+    /// Detaches any active tunnel and invalidates pending tunnel opens in
+    /// memory without performing blocking subprocess I/O.
+    pub(crate) fn begin_release_tunnel(&self) -> Option<Arc<dyn T3Tunnel>> {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.cached_session = None;
+        state.registered_projects_by_key.clear();
+        state.active_tunnel_generation = state.active_tunnel_generation.wrapping_add(1);
+        state.active_tunnel.take()
+    }
+
     pub fn release_tunnel(&self) {
-        let tunnel_to_stop = {
-            let mut state = self
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            state.cached_session = None;
-            state.registered_projects_by_key.clear();
-            state.active_tunnel_generation = state.active_tunnel_generation.wrapping_add(1);
-            state.active_tunnel.take()
-        };
-        if let Some(tunnel) = tunnel_to_stop {
+        if let Some(tunnel) = self.begin_release_tunnel() {
             tunnel.stop();
         }
     }
@@ -2794,6 +2797,27 @@ struct ManagerState {
     is_shut_down: bool,
 }
 
+/// Deferred tunnel stop returned by [`T3HostEndpointManager::begin_disconnect_host`]
+/// after atomically advancing the host's lifecycle version, cancelling active
+/// discovery, and detaching any live tunnel in memory while preserving persisted
+/// credentials. Call [`Self::finish`] outside hot locks (or on a worker thread).
+pub struct ReleasedT3Tunnel {
+    tunnel: Option<Arc<dyn T3Tunnel>>,
+}
+
+impl ReleasedT3Tunnel {
+    #[must_use]
+    pub const fn has_tunnel(&self) -> bool {
+        self.tunnel.is_some()
+    }
+
+    pub fn finish(self) {
+        if let Some(tunnel) = self.tunnel {
+            tunnel.stop();
+        }
+    }
+}
+
 /// Deferred teardown returned by [`T3HostEndpointManager::begin_retire_host`]
 /// after atomically advancing the host's lifecycle version and cancelling
 /// in-flight work in memory. Call [`Self::finish`] outside hot locks to stop
@@ -3312,6 +3336,35 @@ impl T3HostEndpointManager {
             hits: combined_hits,
             failed_host_names,
         }
+    }
+
+    /// Atomically invalidates a disconnected host's in-flight T3 operations in
+    /// memory (advancing its lifecycle version, cancelling any active discovery
+    /// flight, and detaching any live tunnel) without performing blocking
+    /// subprocess I/O and while preserving persisted cookies. Call
+    /// [`ReleasedT3Tunnel::finish`] outside hot locks or on a worker thread.
+    #[must_use]
+    pub fn begin_disconnect_host(&self, host_key: &str) -> ReleasedT3Tunnel {
+        let key = normalize_host_key(host_key);
+        let (cancelled_flight, endpoint) = {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let lifecycle = state
+                .retirement_version_by_host_key
+                .entry(key.clone())
+                .or_insert(0);
+            *lifecycle = lifecycle.wrapping_add(1);
+            let flight = state.discovery_flights.remove(&key);
+            let endpoint = state.endpoints_by_host_key.get(&key).cloned();
+            (flight, endpoint)
+        };
+        if let Some(flight) = cancelled_flight {
+            flight.cancel();
+        }
+        let tunnel = endpoint.and_then(|ep| ep.begin_release_tunnel());
+        ReleasedT3Tunnel { tunnel }
     }
 
     pub fn release_tunnel(&self, host_key: &str) {

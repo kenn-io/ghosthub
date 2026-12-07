@@ -687,11 +687,14 @@ pub(crate) fn publish_remote_connection(
                 None,
                 Some(diagnostic),
             );
+            let released_t3_tunnel = scene.runtime.t3.begin_disconnect_host(host_id);
             drop(snapshot_write);
             drop(stale_context);
             drop(stale_presentations);
             drop(publication);
-            scene.runtime.t3.release_tunnel_for_host(host_id);
+            if let Some(released) = released_t3_tunnel {
+                released.finish();
+            }
             return;
         }
     }

@@ -11,8 +11,8 @@ use config::{
     T3ResolvedAppearancePayload,
 };
 use host::t3::{
-    RetiredT3Host, T3CommandHost, T3DiscoveryResult, T3HostEndpointManager, T3PreparedEndpoint,
-    T3SearchTarget, T3SshHostContext, T3WatchlistStore, format_utc_rfc3339,
+    ReleasedT3Tunnel, RetiredT3Host, T3CommandHost, T3DiscoveryResult, T3HostEndpointManager,
+    T3PreparedEndpoint, T3SearchTarget, T3SshHostContext, T3WatchlistStore, format_utc_rfc3339,
 };
 use model::DiagnosticKind;
 use model::t3::{
@@ -350,17 +350,22 @@ impl State {
             .map(|endpoints| endpoints.begin_retire_host(&host_key))
     }
 
-    pub(crate) fn release_tunnel_for_host(&self, host_id: &str) {
+    /// Atomically invalidates in-flight T3 discovery and endpoint preparation
+    /// for a disconnected host in memory while preserving persisted cookies.
+    /// Call [`ReleasedT3Tunnel::finish`] outside hot locks or on a worker thread.
+    pub(crate) fn begin_disconnect_host(&self, host_id: &str) -> Option<ReleasedT3Tunnel> {
+        {
+            let mut inner = self
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let version = inner.versions.entry(host_id.to_owned()).or_insert(0);
+            *version = version.wrapping_add(1);
+        }
         let host_key = host_key_for_host(host_id == "local", host_id);
-        if let Some(endpoints) = &self.endpoints {
-            endpoints.release_tunnel(&host_key);
-        }
-    }
-
-    pub(crate) fn retire_host(&self, host_id: &str, remove_persisted_cookie: bool) {
-        if let Some(retired) = self.clear_host_and_begin_retire(host_id) {
-            retired.finish(remove_persisted_cookie);
-        }
+        self.endpoints
+            .as_ref()
+            .map(|endpoints| endpoints.begin_disconnect_host(&host_key))
     }
 }
 
@@ -614,9 +619,9 @@ impl Workspace {
         let Some(store) = self.scene.runtime.t3.watchlist() else {
             return Vec::new();
         };
-        if lock_live_navigation(&self.scene).is_err() {
+        let Ok(_navigation) = lock_live_navigation(&self.scene) else {
             return store.all_watched();
-        }
+        };
         let (changed, updated) = store.watch(entry);
         if changed {
             self.scene.runtime.revision.fetch_add(1, Ordering::Release);
@@ -637,9 +642,9 @@ impl Workspace {
         let Some(store) = self.scene.runtime.t3.watchlist() else {
             return Vec::new();
         };
-        if lock_live_navigation(&self.scene).is_err() {
+        let Ok(_navigation) = lock_live_navigation(&self.scene) else {
             return store.all_watched();
-        }
+        };
         let (changed, updated) = store.remove(host_key, environment_id, thread_id);
         if changed {
             self.scene.runtime.revision.fetch_add(1, Ordering::Release);
@@ -911,14 +916,15 @@ impl Workspace {
 
     /// Retires a host's T3 Code tunnel, cached catalog, and optionally persisted cookie.
     pub fn retire_t3_host(&self, host_id: &str, remove_persisted_cookie: bool) {
-        if lock_live_navigation(&self.scene).is_err() {
+        let Ok(navigation) = lock_live_navigation(&self.scene) else {
             return;
-        }
-        self.scene
-            .runtime
-            .t3
-            .retire_host(host_id, remove_persisted_cookie);
+        };
+        let retired = self.scene.runtime.t3.clear_host_and_begin_retire(host_id);
         self.scene.runtime.revision.fetch_add(1, Ordering::Release);
+        drop(navigation);
+        if let Some(retired) = retired {
+            retired.finish(remove_persisted_cookie);
+        }
     }
 
     #[doc(hidden)]

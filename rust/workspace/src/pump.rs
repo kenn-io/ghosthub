@@ -96,11 +96,11 @@ pub(crate) fn pump_once(runtime: &Runtime) -> bool {
 /// under the remote publication lock so lease death and inventory
 /// publication cannot interleave.
 pub(crate) fn monitor_remote_lease_liveness(runtime: &Runtime) {
-    let _publication = runtime
+    let publication = runtime
         .remote_publication
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let _snapshot_write = begin_snapshot_write(runtime);
+    let snapshot_write = begin_snapshot_write(runtime);
     let failed = {
         let mut entries = runtime
             .remote_hosts
@@ -125,6 +125,7 @@ pub(crate) fn monitor_remote_lease_liveness(runtime: &Runtime) {
             })
             .collect::<Vec<_>>()
     };
+    let mut released_tunnels = Vec::new();
     for (host_id, error, context) in failed {
         let stale_presentations = reconcile_remote_presentations(
             runtime,
@@ -141,9 +142,24 @@ pub(crate) fn monitor_remote_lease_liveness(runtime: &Runtime) {
             None,
             Some(HostDiagnostic::new(error.kind(), error.to_string())),
         );
+        if let Some(released) = runtime.t3.begin_disconnect_host(&host_id)
+            && released.has_tunnel()
+        {
+            released_tunnels.push(released);
+        }
         drop(stale_presentations);
         drop(context);
-        runtime.t3.release_tunnel_for_host(&host_id);
+    }
+    drop(snapshot_write);
+    drop(publication);
+    if !released_tunnels.is_empty() {
+        let _ = std::thread::Builder::new()
+            .name("ghosthub-t3-tunnel-stop".to_owned())
+            .spawn(move || {
+                for released in released_tunnels {
+                    released.finish();
+                }
+            });
     }
 }
 

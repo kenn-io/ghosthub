@@ -1591,20 +1591,27 @@ fn websocket_rpc_aborts_during_stalled_handshake_and_preserves_post_send_complet
     .expect("parse cookie");
     let cancel = CancellationToken::new();
     let cancel_for_rpc = cancel.clone();
+    let (res_tx, res_rx) = std::sync::mpsc::channel();
     let rpc_handle = thread::spawn(move || {
-        send_websocket_rpc(
+        // Use an hour-long RPC timeout so a broken cancellation path can never
+        // pass by waiting for the socket timeout to expire.
+        let result = send_websocket_rpc(
             &origin,
             &cookie,
             r#"{"id":"req-1","tag":"orchestration.dispatchCommand"}"#,
-            Duration::from_secs(10),
+            Duration::from_hours(1),
             &cancel_for_rpc,
             |_| Some(()),
-        )
+        );
+        let _ = res_tx.send(result);
     });
 
     accepted_rx.recv().expect("server accepted tcp connection");
     cancel.cancel();
-    let stalled_result = rpc_handle.join().expect("join stalled rpc");
+    let stalled_result = res_rx.recv_timeout(Duration::from_secs(3)).expect(
+        "stalled handshake must abort promptly on cancellation instead of waiting for RPC timeout",
+    );
+    rpc_handle.join().expect("join stalled rpc");
     assert_eq!(stalled_result, Err(WsRpcError::Cancelled));
     let _ = done_tx.send(());
     stalled_server.join().expect("join stalled server");
@@ -2133,4 +2140,90 @@ fn release_tunnel_invalidates_in_flight_tunnel_open_and_stops_late_tunnel() {
         late_tunnel_stopped.load(Ordering::Acquire),
         "tunnel finishing after release_tunnel must be stopped immediately instead of installed"
     );
+}
+
+#[test]
+fn begin_disconnect_host_invalidates_stale_lifecycle_stops_tunnel_and_preserves_cookie() {
+    let server = MockT3Server::start(Some(2), "env-live");
+    let temp = tempfile::tempdir().expect("tempdir");
+    let cookie_store = Arc::new(T3SessionCookieStore::in_state_root(temp.path()));
+    let pair_calls = Arc::new(AtomicUsize::new(0));
+    let endpoint = make_local_test_endpoint(&server, &cookie_store, &pair_calls);
+
+    let manager = T3HostEndpointManager::with_factory(
+        Arc::clone(&cookie_store),
+        Arc::new({
+            let endpoint = Arc::clone(&endpoint);
+            move |_| Arc::clone(&endpoint)
+        }),
+    );
+
+    // Initial connection discovers threads and persists the session cookie.
+    let initial_lifecycle = manager.host_lifecycle_version("local");
+    assert!(matches!(
+        manager.discover_threads_in_lifecycle(
+            "local",
+            &T3CommandHost::Local,
+            true,
+            Some(initial_lifecycle),
+            &CancellationToken::new(),
+        ),
+        T3DiscoveryResult::Available { .. }
+    ));
+    assert_eq!(pair_calls.load(Ordering::Acquire), 1);
+    assert!(cookie_store.stored_ownership("local").is_some());
+
+    // Disconnecting advances the lifecycle version, detaches and stops the active
+    // tunnel, rejects stale-lifecycle operations, and preserves the saved cookie.
+    let released = manager.begin_disconnect_host("local");
+    assert!(released.has_tunnel());
+    released.finish();
+
+    assert_eq!(
+        manager.discover_threads_in_lifecycle(
+            "local",
+            &T3CommandHost::Local,
+            true,
+            Some(initial_lifecycle),
+            &CancellationToken::new(),
+        ),
+        T3DiscoveryResult::Failure("Cancelled.".to_owned())
+    );
+    assert_eq!(
+        manager
+            .prepare_endpoint_load_in_lifecycle(
+                "local",
+                &T3CommandHost::Local,
+                false,
+                false,
+                Some(initial_lifecycle),
+                &CancellationToken::new(),
+            )
+            .unwrap_err(),
+        T3EndpointError::Cancelled
+    );
+    assert!(
+        cookie_store.stored_ownership("local").is_some(),
+        "disconnecting a host must preserve saved credentials"
+    );
+
+    // Reconnecting in the new lifecycle reuses the preserved cookie without re-pairing.
+    let next_lifecycle = manager.host_lifecycle_version("local");
+    assert_ne!(next_lifecycle, initial_lifecycle);
+    assert!(matches!(
+        manager.discover_threads_in_lifecycle(
+            "local",
+            &T3CommandHost::Local,
+            true,
+            Some(next_lifecycle),
+            &CancellationToken::new(),
+        ),
+        T3DiscoveryResult::Available { .. }
+    ));
+    assert_eq!(
+        pair_calls.load(Ordering::Acquire),
+        1,
+        "reconnect after disconnect must reuse preserved cookie without re-pairing"
+    );
+    manager.shutdown_all();
 }
