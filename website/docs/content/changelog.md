@@ -783,6 +783,14 @@ from source; not yet packaged as public releases).
 
 ### Added
 
+- Watch and manage local and SSH T3 Code threads in the Rust app: open the
+  cross-host **T3 Thread Finder** (`Ctrl+Shift+T`, customizable in
+  **Settings → Keyboard**) from the sidebar **T3** button (with unwatched
+  attention badges) or the Command Palette to search threads by title or
+  message text, open threads in your browser over Ghosthub's loopback proxy,
+  create new threads from a host's **+** menu or Finder, settle or remove rows
+  from each thread's `⋯` / context menu, and configure sidebar thread
+  visibility and T3 appearance in **Settings → T3 Code**.
 - Restore tmux sessions kwt saved before a host restarted, on this machine and
   over SSH. Saved sessions appear as dimmed **saved** or **interrupted** rows
   in the sidebar. Click one to restore and open it, or restore every saved

@@ -11,6 +11,8 @@ mod keyboard_settings;
 mod rex_window;
 mod session_rename;
 mod sidebar;
+mod t3_settings;
+mod t3_ui;
 mod terminal_links;
 mod window_frame;
 mod worktrees_settings;
@@ -425,6 +427,10 @@ pub struct RootView {
     ssh_prompts: VecDeque<SshPromptDialog>,
     pending_worktree_navigation: Option<u64>,
     session_action_menu: Option<SessionActionMenu>,
+    t3: t3_ui::T3UiState,
+    t3_finder_focus: FocusHandle,
+    t3_new_thread_focus: FocusHandle,
+    t3_menu_focus: FocusHandle,
     restore_focus: bool,
 }
 
@@ -537,6 +543,7 @@ enum SettingsPane {
     Appearance,
     Sidebar,
     Terminal,
+    T3Code,
     Keyboard,
     Worktrees,
     Agents,
@@ -545,10 +552,11 @@ enum SettingsPane {
 }
 
 impl SettingsPane {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::Appearance,
         Self::Sidebar,
         Self::Terminal,
+        Self::T3Code,
         Self::Keyboard,
         Self::Worktrees,
         Self::Agents,
@@ -561,6 +569,7 @@ impl SettingsPane {
             Self::Appearance => "Appearance",
             Self::Sidebar => "Sidebar",
             Self::Terminal => "Terminal",
+            Self::T3Code => "T3 Code",
             Self::Keyboard => "Keyboard",
             Self::Worktrees => "Worktrees",
             Self::Agents => "Agents",
@@ -572,7 +581,12 @@ impl SettingsPane {
     const fn subtitle(self) -> &'static str {
         match self {
             Self::Appearance => "Choose a terminal theme and installed monospace font.",
-            Self::Sidebar | Self::Keyboard | Self::Worktrees | Self::Hosts | Self::About => "",
+            Self::Sidebar
+            | Self::T3Code
+            | Self::Keyboard
+            | Self::Worktrees
+            | Self::Hosts
+            | Self::About => "",
             Self::Agents => "Choose how Ghosthub resumes interrupted agents after a restart.",
             Self::Terminal => "Control cursor, pointer, and remote clipboard behavior.",
         }
@@ -580,10 +594,11 @@ impl SettingsPane {
 
     const fn adjacent(self, reverse: bool) -> Option<Self> {
         match (self, reverse) {
-            (Self::Sidebar, false) | (Self::Keyboard, true) => Some(Self::Terminal),
+            (Self::Sidebar, false) | (Self::T3Code, true) => Some(Self::Terminal),
             (Self::Appearance, false) | (Self::Terminal, true) => Some(Self::Sidebar),
+            (Self::Terminal, false) | (Self::Keyboard, true) => Some(Self::T3Code),
+            (Self::T3Code, false) | (Self::Worktrees, true) => Some(Self::Keyboard),
             (Self::Keyboard, false) | (Self::Agents, true) => Some(Self::Worktrees),
-            (Self::Terminal, false) | (Self::Worktrees, true) => Some(Self::Keyboard),
             (Self::Worktrees, false) | (Self::Hosts, true) => Some(Self::Agents),
             (Self::Agents, false) | (Self::About, true) => Some(Self::Hosts),
             (Self::Hosts, false) => Some(Self::About),
@@ -744,6 +759,7 @@ struct SettingsDialog {
     about_focus: usize,
     appearance_editor: AppearanceEditor,
     terminal_editor: TerminalEditor,
+    t3_editor: t3_settings::Editor,
     worktrees_editor: worktrees_settings::Editor,
     keyboard_editor: keyboard_settings::Editor,
     hook_panels: HashMap<String, agent_hooks_settings::Panel>,
@@ -768,6 +784,7 @@ impl SettingsDialog {
             about_focus: 0,
             appearance_editor: AppearanceEditor::new(appearance, font_families),
             terminal_editor: TerminalEditor::new(terminal),
+            t3_editor: t3_settings::Editor::default(),
             worktrees_editor: worktrees_settings::Editor::default(),
             keyboard_editor: keyboard_settings::Editor::default(),
             hook_panels: HashMap::new(),
@@ -819,6 +836,10 @@ fn focus_settings_detail(dialog: &mut SettingsDialog, reverse: bool, about_actio
             } else {
                 TerminalField::CursorStyle
             };
+            true
+        }
+        SettingsPane::T3Code => {
+            dialog.t3_editor.focus_edge(reverse);
             true
         }
         SettingsPane::Hosts => {
@@ -927,6 +948,11 @@ fn advance_settings_focus(dialog: &mut SettingsDialog, reverse: bool, about_acti
                 dialog.terminal_editor.field = dialog.terminal_editor.field.adjacent(reverse);
             }
             dialog.terminal_editor.error = None;
+        }
+        SettingsPane::T3Code => {
+            if dialog.t3_editor.advance_focus(reverse) {
+                dialog.sidebar_focus = edge;
+            }
         }
         SettingsPane::Hosts => {
             let Some(editor) = &mut dialog.host_editor else {
@@ -2035,6 +2061,10 @@ impl RootView {
             ssh_prompts: VecDeque::new(),
             pending_worktree_navigation: None,
             session_action_menu: None,
+            t3: t3_ui::T3UiState::default(),
+            t3_finder_focus: cx.focus_handle(),
+            t3_new_thread_focus: cx.focus_handle(),
+            t3_menu_focus: cx.focus_handle(),
             restore_focus: false,
         };
         Self::observe_shortcut_recording(window, cx);
@@ -2055,12 +2085,14 @@ impl RootView {
                         let handled = view.handle_events(cx);
                         let reopened = view.step_session_restore();
                         let hooks = view.poll_agent_hooks();
+                        let t3 = view.poll_t3_events(cx);
                         let flushed = view.flush_pending_input();
                         let notice_expired = view.terminal_notice.expire(Instant::now());
                         if scope_changed
                             || handled
                             || reopened
                             || hooks
+                            || t3
                             || flushed
                             || notice_expired
                             || view.poll_changed()
@@ -2250,6 +2282,7 @@ impl RootView {
             self.diagnostic = Some(error.to_string());
         } else {
             self.diagnostic = None;
+            self.trigger_host_t3_refresh(host_id);
         }
         cx.notify();
     }
@@ -2314,9 +2347,18 @@ impl RootView {
             dialog.worktrees_editor = worktrees_settings::Editor::new(
                 &self.workspace.configured_sidebar().hidden_session_patterns,
             );
+            dialog.t3_editor = t3_settings::Editor::new(
+                self.workspace
+                    .t3_code_preferences()
+                    .appearance
+                    .uses_custom_layout_and_typography,
+            );
         }
         self.session_action_menu = None;
         self.sidebar_menu = None;
+        self.t3.finder = None;
+        self.t3.new_thread = None;
+        self.t3.action_menu = None;
         window.focus(&self.settings_focus);
         cx.notify();
     }
@@ -2721,6 +2763,10 @@ impl RootView {
         }
         if detail_pane == Some(SettingsPane::Keyboard) && key != "tab" {
             self.edit_keyboard_setting(event, cx);
+            return;
+        }
+        if detail_pane == Some(SettingsPane::T3Code) && key != "tab" {
+            self.edit_t3_code_setting(event, cx);
             return;
         }
         if detail_pane == Some(SettingsPane::Worktrees) && key != "tab" {
@@ -4132,6 +4178,7 @@ impl RootView {
         match action {
             ShortcutAction::ToggleSidebar
             | ShortcutAction::CommandPalette
+            | ShortcutAction::T3ThreadFinder
             | ShortcutAction::NewWindow
             | ShortcutAction::Quit
             | ShortcutAction::IncreaseFontSize
@@ -7398,6 +7445,7 @@ impl RootView {
         let detail = match pane {
             SettingsPane::Appearance => self.settings_appearance_editor(cx),
             SettingsPane::Terminal => self.settings_terminal_editor(cx),
+            SettingsPane::T3Code => self.settings_t3_code_editor(cx),
             SettingsPane::Sidebar => self.settings_sidebar_editor(cx),
             SettingsPane::Keyboard => self.settings_keyboard_editor(window, cx),
             SettingsPane::Worktrees => self.settings_worktrees_editor(cx),
@@ -8401,14 +8449,7 @@ impl RootView {
             .overflow_y_scroll()
             .overflow_x_hidden();
         for (host_index, host) in snapshot.hosts().iter().enumerate() {
-            body = body.child(self.host_tree(
-                host_index,
-                host,
-                snapshot.selected_host() == Some(host.id()),
-                active.as_ref(),
-                snapshot.retained_selections(),
-                cx,
-            ));
+            body = body.child(self.host_tree(host_index, host, snapshot, active.as_ref(), cx));
         }
 
         div()
@@ -8433,6 +8474,7 @@ impl RootView {
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(0xa5_ac_b8))
                     .child(div().flex_1().child("Workspaces"))
+                    .children(self.sidebar_t3_button(snapshot, cx))
                     .child(self.sidebar_options_button(cx)),
             )
             .child(body)
@@ -8443,11 +8485,12 @@ impl RootView {
         &self,
         host_index: usize,
         host: &HostItem,
-        is_selected: bool,
+        snapshot: &workspace::WorkspaceSnapshot,
         active: Option<&SessionSelection>,
-        retained: &[SessionSelection],
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
+        let is_selected = snapshot.selected_host() == Some(host.id());
+        let retained = snapshot.retained_selections();
         let mut tree = div().flex().flex_col().mb_2().child(self.host_header(
             host_index,
             host,
@@ -8472,7 +8515,10 @@ impl RootView {
                 cx,
             ));
         }
-        if rows.is_empty() && host.connection() == HostConnectionState::Ready {
+        let t3_rows = self.host_t3_thread_rows(host, snapshot, &preferences, cx);
+        let has_t3_rows = !t3_rows.is_empty();
+        tree = tree.children(t3_rows);
+        if rows.is_empty() && !has_t3_rows && host.connection() == HostConnectionState::Ready {
             tree = tree.child(
                 div()
                     .px_4()
@@ -9884,6 +9930,9 @@ impl Render for RootView {
         let ssh_prompt_overlay = self.ssh_prompt_overlay(window, cx);
         let session_action_menu = self.session_action_menu_overlay(window, cx);
         let sidebar_menu = self.sidebar_menu_overlay(window, cx);
+        let t3_finder_overlay = self.t3_finder_overlay(window, cx);
+        let t3_new_thread_overlay = self.t3_new_thread_overlay(window, cx);
+        let t3_action_menu_overlay = self.t3_thread_action_menu_overlay(window, cx);
         let kill_overlay = self.pending_session_kill_overlay(window, cx);
         let saved_tmux_dismiss_overlay = self.pending_saved_tmux_dismiss_overlay(window, cx);
         let herdr_lifecycle_overlay = self.pending_herdr_lifecycle_overlay(window, cx);
@@ -9920,6 +9969,9 @@ impl Render for RootView {
             .children(settings_overlay)
             .children(session_action_menu)
             .children(sidebar_menu)
+            .children(t3_finder_overlay)
+            .children(t3_new_thread_overlay)
+            .children(t3_action_menu_overlay)
             .children(kill_overlay)
             .children(saved_tmux_dismiss_overlay)
             .children(herdr_lifecycle_overlay);
@@ -10922,6 +10974,7 @@ mod tests {
                 SettingsPane::Appearance,
                 SettingsPane::Sidebar,
                 SettingsPane::Terminal,
+                SettingsPane::T3Code,
                 SettingsPane::Keyboard,
                 SettingsPane::Worktrees,
                 SettingsPane::Agents,
@@ -10964,6 +11017,8 @@ mod tests {
         assert_eq!(dialog.pane, SettingsPane::Terminal);
         assert_eq!(focused_settings_detail(&dialog), None);
 
+        advance_settings_focus(&mut dialog, false, 1);
+        assert_eq!(dialog.sidebar_focus, Some(SettingsPane::T3Code));
         advance_settings_focus(&mut dialog, false, 1);
         assert_eq!(dialog.sidebar_focus, Some(SettingsPane::Keyboard));
         advance_settings_focus(&mut dialog, false, 1);

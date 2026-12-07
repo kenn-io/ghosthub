@@ -944,6 +944,37 @@ impl Workspace {
         Ok(created)
     }
 
+    /// Spawns a non-blocking background refresh of T3 Code inventory across the
+    /// local host (when present) and all connected SSH hosts.
+    pub fn refresh_all_t3_hosts_async(&self, force: bool) {
+        if self.scene.runtime.t3.endpoints().is_none() {
+            return;
+        }
+        let host_ids: Vec<String> = self
+            .snapshot()
+            .hosts()
+            .iter()
+            .filter(|host| !host.is_ssh() || host.accepts_session_actions())
+            .map(|host| host.id().to_owned())
+            .collect();
+        for host_id in host_ids {
+            let workspace = self.clone();
+            let _ = self.scene.runtime.refresh_runtime.spawn(
+                "ghosthub-t3-refresh",
+                Box::new(move || {
+                    let _ = workspace.refresh_t3_host(&host_id, force);
+                }),
+            );
+        }
+    }
+
+    /// Builds the direct loopback URL for opening a T3 Code thread on a
+    /// verified server origin (`http://127.0.0.1:<port>/<env>/<thread>`).
+    #[must_use]
+    pub fn t3_thread_url(origin: &str, environment_id: &str, thread_id: &str) -> Option<String> {
+        T3ThreadSummary::thread_url_for_origin(origin, environment_id, thread_id)
+    }
+
     /// Prepares a host's verified T3 Code loopback endpoint and view lease for
     /// opening a thread in an embedded `WebView` or external browser.
     ///

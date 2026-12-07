@@ -8,6 +8,7 @@ use crate::ConfigError;
 #[serde(rename_all = "kebab-case")]
 pub enum ShortcutAction {
     CommandPalette,
+    T3ThreadFinder,
     ToggleSidebar,
     NextSession,
     PreviousSession,
@@ -21,8 +22,9 @@ pub enum ShortcutAction {
 }
 
 impl ShortcutAction {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::CommandPalette,
+        Self::T3ThreadFinder,
         Self::ToggleSidebar,
         Self::NextSession,
         Self::PreviousSession,
@@ -39,6 +41,7 @@ impl ShortcutAction {
     pub const fn title(self) -> &'static str {
         match self {
             Self::CommandPalette => "Command Palette",
+            Self::T3ThreadFinder => "T3 Thread Finder",
             Self::ToggleSidebar => "Toggle Sidebar",
             Self::NextSession => "Next Session",
             Self::PreviousSession => "Previous Session",
@@ -55,6 +58,7 @@ impl ShortcutAction {
     fn default_binding(self) -> KeyChord {
         let (shift, key) = match self {
             Self::CommandPalette => (true, "p"),
+            Self::T3ThreadFinder => (true, "t"),
             Self::ToggleSidebar => (true, "b"),
             Self::NextSession => (false, "tab"),
             Self::PreviousSession => (true, "tab"),
@@ -251,6 +255,7 @@ impl KeyboardPreferences {
                 let occupied = matches!(
                     action,
                     ShortcutAction::CommandPalette
+                        | ShortcutAction::T3ThreadFinder
                         | ShortcutAction::SplitRight
                         | ShortcutAction::SplitDown
                         | ShortcutAction::NewWindow
