@@ -15,6 +15,7 @@ use tungstenite::Message;
 use tungstenite::client::IntoClientRequest;
 use url::Url;
 
+use crate::CancellationToken;
 use crate::t3::protocol::{SUPPORTED_PROTOCOL_VERSION, T3EnvironmentDescriptor, T3SearchRpc};
 use crate::t3::proxy::t3_tokio_runtime;
 use crate::t3::storage::T3SessionCookie;
@@ -44,6 +45,7 @@ pub enum ExchangeCookieError {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum WsRpcError {
+    Cancelled,
     TimedOut,
     Transport(String),
 }
@@ -308,16 +310,21 @@ pub fn fetch_shell_snapshot(
 /// # Errors
 /// Returns `WsRpcError::TimedOut` if the deadline elapses before a matching
 /// response arrives, or `WsRpcError::Transport` on connect/handshake/socket errors.
+#[allow(clippy::too_many_lines)]
 pub fn send_websocket_rpc<T, F>(
     origin: &Url,
     cookie: &T3SessionCookie,
     frame_text: &str,
     timeout: Duration,
+    cancellation: &CancellationToken,
     mut match_response: F,
 ) -> Result<T, WsRpcError>
 where
     F: FnMut(&[u8]) -> Option<T>,
 {
+    if cancellation.is_cancelled() {
+        return Err(WsRpcError::Cancelled);
+    }
     let ws_url = T3SearchRpc::websocket_url(origin)
         .ok_or_else(|| WsRpcError::Transport("invalid T3 Code origin for WebSocket".to_owned()))?;
     let host = origin
@@ -327,18 +334,35 @@ where
         .port_or_known_default()
         .ok_or_else(|| WsRpcError::Transport("missing port in T3 Code origin".to_owned()))?;
     let deadline = Instant::now() + timeout;
+    let poll_slice = Duration::from_millis(150);
 
     let addr = resolve_loopback_addr(host, port)?;
-    let stream = TcpStream::connect_timeout(&addr, timeout).map_err(|error| {
-        if error.kind() == std::io::ErrorKind::TimedOut {
-            WsRpcError::TimedOut
-        } else {
-            WsRpcError::Transport(error.to_string())
+    let stream = loop {
+        if cancellation.is_cancelled() {
+            return Err(WsRpcError::Cancelled);
         }
-    })?;
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            return Err(WsRpcError::TimedOut);
+        };
+        let step = remaining.min(poll_slice);
+        match TcpStream::connect_timeout(&addr, step) {
+            Ok(stream) => break stream,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                ) =>
+            {
+                if Instant::now() >= deadline {
+                    return Err(WsRpcError::TimedOut);
+                }
+            }
+            Err(error) => return Err(WsRpcError::Transport(error.to_string())),
+        }
+    };
     let _ = stream.set_nodelay(true);
-    let _ = stream.set_write_timeout(Some(timeout));
-    let _ = stream.set_read_timeout(Some(timeout));
+    let _ = stream.set_write_timeout(Some(poll_slice));
+    let _ = stream.set_read_timeout(Some(poll_slice));
 
     let mut request = ws_url
         .as_str()
@@ -348,9 +372,52 @@ where
         .map_err(|error| WsRpcError::Transport(error.to_string()))?;
     request.headers_mut().insert(COOKIE, cookie_value);
 
-    let (mut socket, _) = tungstenite::client(request, stream)
-        .map_err(|error| WsRpcError::Transport(format!("WebSocket handshake failed: {error}")))?;
+    let mut handshake = tungstenite::client(request, HandshakeTimeoutStream(stream));
+    let mut socket = loop {
+        match handshake {
+            Ok((socket, _)) => break socket,
+            Err(tungstenite::HandshakeError::Interrupted(mid)) => {
+                if cancellation.is_cancelled() {
+                    return Err(WsRpcError::Cancelled);
+                }
+                let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                    return Err(WsRpcError::TimedOut);
+                };
+                let step = remaining.min(poll_slice);
+                let _ = mid.get_ref().get_ref().0.set_read_timeout(Some(step));
+                let _ = mid.get_ref().get_ref().0.set_write_timeout(Some(step));
+                handshake = mid.handshake();
+            }
+            Err(tungstenite::HandshakeError::Failure(error)) => {
+                if cancellation.is_cancelled() {
+                    return Err(WsRpcError::Cancelled);
+                }
+                if let tungstenite::Error::Io(ref io_err) = error
+                    && matches!(
+                        io_err.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    )
+                {
+                    return Err(WsRpcError::TimedOut);
+                }
+                return Err(WsRpcError::Transport(format!(
+                    "WebSocket handshake failed: {error}"
+                )));
+            }
+        }
+    };
 
+    // Final cancellation fence immediately before transmitting the RPC frame:
+    // once `send` dispatches the request, preserve the server's completion result.
+    if cancellation.is_cancelled() {
+        let _ = socket.close(None);
+        return Err(WsRpcError::Cancelled);
+    }
+    let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+        let _ = socket.close(None);
+        return Err(WsRpcError::TimedOut);
+    };
+    let _ = socket.get_ref().0.set_write_timeout(Some(remaining));
     socket
         .send(Message::Text(frame_text.into()))
         .map_err(|error| WsRpcError::Transport(format!("WebSocket send failed: {error}")))?;
@@ -360,7 +427,7 @@ where
             let _ = socket.close(None);
             return Err(WsRpcError::TimedOut);
         };
-        let _ = socket.get_ref().set_read_timeout(Some(remaining));
+        let _ = socket.get_ref().0.set_read_timeout(Some(remaining));
         match socket.read() {
             Ok(Message::Text(text)) => {
                 if let Some(matched) = match_response(text.as_bytes()) {
@@ -396,6 +463,46 @@ where
                 return Err(WsRpcError::Transport(error.to_string()));
             }
         }
+    }
+}
+
+/// Normalizes `TimedOut` socket-timeout errors to `WouldBlock` so
+/// `tungstenite`'s handshake state machine consistently returns
+/// `HandshakeError::Interrupted` across Linux (`EAGAIN`) and Windows
+/// (`WSAETIMEDOUT`) on each cancellation poll slice.
+struct HandshakeTimeoutStream(TcpStream);
+
+impl std::io::Read for HandshakeTimeoutStream {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.0.read(buf).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::TimedOut {
+                std::io::Error::new(std::io::ErrorKind::WouldBlock, error)
+            } else {
+                error
+            }
+        })
+    }
+}
+
+impl std::io::Write for HandshakeTimeoutStream {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.write(buf).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::TimedOut {
+                std::io::Error::new(std::io::ErrorKind::WouldBlock, error)
+            } else {
+                error
+            }
+        })
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.flush().map_err(|error| {
+            if error.kind() == std::io::ErrorKind::TimedOut {
+                std::io::Error::new(std::io::ErrorKind::WouldBlock, error)
+            } else {
+                error
+            }
+        })
     }
 }
 

@@ -412,6 +412,7 @@ pub(crate) fn release_scene(scene: &Scene) {
     crate::remote_kwt::cancel_scene(scene);
     crate::rex::cancel_scene(scene);
     crate::agent_hooks::cancel_scene(scene);
+    crate::t3::cancel_scene(scene);
     {
         // The detach denies the withheld paste at the worker before killing
         // it. Constructive entry points parked on this mutex observe the

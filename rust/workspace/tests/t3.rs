@@ -429,3 +429,172 @@ fn workspace_t3_rejects_wsl_host_instead_of_targeting_native_local() {
         .expect_err("WSL must not silently target native local T3");
     assert!(err.to_string().contains("WSL"));
 }
+
+#[test]
+fn workspace_t3_refresh_discards_stale_result_when_host_retired_mid_flight() {
+    let server = LoopbackT3Server::start();
+    let temp = tempfile::tempdir().expect("tempdir");
+    let roots = Roots {
+        ghosthub_home: temp.path().join("home").to_string_lossy().into_owned(),
+        config: temp.path().join("config").to_string_lossy().into_owned(),
+        state: temp.path().join("state").to_string_lossy().into_owned(),
+        helpers: temp.path().join("helpers").to_string_lossy().into_owned(),
+    };
+    let cookie_store = Arc::new(T3SessionCookieStore::in_state_root(std::path::Path::new(
+        &roots.state,
+    )));
+    let watchlist = Arc::new(T3WatchlistStore::in_state_root(std::path::Path::new(
+        &roots.state,
+    )));
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let entered_tx = Arc::new(Mutex::new(Some(entered_tx)));
+    let release_rx = Arc::new(Mutex::new(release_rx));
+    let port = server.port;
+    let origin = server.origin.clone();
+
+    let endpoints = Arc::new(T3HostEndpointManager::with_factory(
+        Arc::clone(&cookie_store),
+        Arc::new(move |host_key| {
+            let entered_tx = Arc::clone(&entered_tx);
+            let release_rx = Arc::clone(&release_rx);
+            let origin = origin.clone();
+            Arc::new(T3HostEndpoint::new(
+                host_key,
+                T3EndpointConfig {
+                    cookie_store: Arc::clone(&cookie_store),
+                    local_process_verifier: Arc::new(FakeVerifier(T3LocalProcessIdentity {
+                        pid: 8888,
+                        owner_id: 1000,
+                        start_time: 10,
+                    })),
+                    local_runtime_probe: Arc::new(move || {
+                        if let Some(tx) = entered_tx.lock().unwrap().take() {
+                            let _ = tx.send(());
+                        }
+                        let _ = release_rx.lock().unwrap().recv();
+                        T3RuntimeParseOutcome::Running(T3RuntimeState {
+                            version: 1,
+                            pid: 8888,
+                            host: Some("127.0.0.1".to_owned()),
+                            port,
+                            origin: origin.clone(),
+                            server_version: Some("2.0.0".to_owned()),
+                        })
+                    }),
+                    local_pair_runner: Arc::new(|_, _| {
+                        Ok(CommandOutput {
+                            status: 0,
+                            stdout: b"Token: ws-pair\n".to_vec(),
+                            stderr: Vec::new(),
+                        })
+                    }),
+                    tunnel_opener: Arc::new(|_, _, _, _, _| Err("unused".to_owned())),
+                    now: Arc::new(SystemTime::now),
+                    unavailable_probe_cooldown: Duration::from_mins(5),
+                },
+            ))
+        }),
+    ));
+
+    let local_spec =
+        LocalHostSpec::native(LocalConfig::native("/usr/bin/tmux", None).expect("local config"));
+    let workspace = Workspace::with_t3_components_for_tests(
+        TerminalAppearance::default(),
+        Some(local_spec),
+        ApplicationConfig::default(),
+        roots,
+        endpoints,
+        watchlist,
+    );
+
+    let ws_for_thread = workspace.clone();
+    let handle = thread::spawn(move || ws_for_thread.refresh_t3_host("local", true));
+
+    entered_rx.recv().expect("refresh entered probe");
+    workspace.retire_t3_host("local", true);
+    release_tx.send(()).expect("release probe");
+
+    let outcome = handle
+        .join()
+        .expect("join refresh")
+        .expect("refresh result");
+    assert_eq!(
+        outcome,
+        host::t3::T3DiscoveryResult::Failure("Cancelled.".to_owned())
+    );
+    let snap = workspace.snapshot();
+    assert!(!snap.hosts()[0].t3_available());
+    assert!(snap.hosts()[0].t3_threads().is_empty());
+}
+
+#[test]
+fn closed_workspace_window_cannot_mutate_shared_t3_state_or_start_operations() {
+    let server = LoopbackT3Server::start();
+    let (_temp, _roots, window_a) = build_test_workspace(&server);
+    window_a
+        .refresh_t3_host("local", true)
+        .expect("refresh local T3");
+    let _ = window_a.watch_t3_thread(WatchedT3Thread::new(
+        "local",
+        "env-ws",
+        "thr-1",
+        "Working thread",
+        Some("demo-repo"),
+        None,
+        "2026-12-06T12:00:00Z",
+    ));
+
+    let window_b = window_a.open_window(workspace::WindowFrame {
+        x: 0,
+        y: 0,
+        width: 1200,
+        height: 800,
+    });
+    window_a.close_window();
+
+    // Closed handle cannot mutate shared watchlist or retire a live host.
+    let _ = window_a.watch_t3_thread(WatchedT3Thread::new(
+        "local",
+        "env-ws",
+        "thr-ghost",
+        "Ghost thread",
+        Some("demo-repo"),
+        None,
+        "2026-12-06T12:00:00Z",
+    ));
+    let _ = window_a.unwatch_t3_thread("local", "env-ws", "thr-1");
+    window_a.retire_t3_host("local", true);
+
+    let watched: Vec<String> = window_b
+        .watched_t3_threads()
+        .into_iter()
+        .map(|entry| entry.thread_id)
+        .collect();
+    assert_eq!(watched, vec!["thr-1"]);
+    assert!(window_b.snapshot().hosts()[0].t3_available());
+
+    // Closed handle cannot start T3 operations.
+    assert!(window_a.refresh_t3_host("local", true).is_err());
+    assert!(
+        window_a
+            .settle_t3_thread("local", "env-ws", "thr-1")
+            .is_err()
+    );
+    assert!(
+        window_a
+            .create_t3_thread("local", Some("proj-1"), None, Some("Ghost"))
+            .is_err()
+    );
+    assert!(window_a.prepare_t3_endpoint("local", false, false).is_err());
+    assert!(window_a.search_t3_threads("workspace", 10).hits.is_empty());
+    assert!(server.settled.lock().unwrap().is_empty());
+
+    // Remaining open window continues operating normally.
+    assert_eq!(window_b.search_t3_threads("workspace", 10).hits.len(), 1);
+    assert!(window_b.prepare_t3_endpoint("local", false, false).is_ok());
+    window_b
+        .settle_t3_thread("local", "env-ws", "thr-1")
+        .expect("live window can still settle");
+    assert_eq!(*server.settled.lock().unwrap(), vec!["thr-1"]);
+}

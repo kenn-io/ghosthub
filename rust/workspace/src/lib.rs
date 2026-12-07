@@ -5638,7 +5638,7 @@ impl Workspace {
             cancel_remote_constructive(&mut entry);
             cancel_remote_attachment(&mut entry);
         }
-        self.retire_t3_host(id, true);
+        self.scene.runtime.t3.retire_host(id, true);
         self.scene
             .runtime
             .hosts
