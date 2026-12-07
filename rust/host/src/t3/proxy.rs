@@ -6,15 +6,18 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener as StdTcpList
 #[cfg(unix)]
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
 #[cfg(unix)]
 use tokio::net::UnixStream;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::runtime::{Builder as RuntimeBuilder, Runtime};
-use tokio::sync::watch;
+use tokio::sync::{Semaphore, watch};
 use url::Url;
 
 const RELAY_BUFFER_BYTES: usize = 65_536;
+const MAX_CONCURRENT_CONNECTIONS: usize = 128;
+const ACCEPT_ERROR_BACKOFF: Duration = Duration::from_millis(50);
 
 /// Shared multi-threaded Tokio runtime for T3 Code loopback proxies and HTTP requests.
 pub(crate) fn t3_tokio_runtime() -> &'static Runtime {
@@ -257,6 +260,7 @@ async fn run_accept_loop(
     detach_rx: watch::Receiver<bool>,
     mut close_rx: watch::Receiver<bool>,
 ) {
+    let connection_slots = Arc::new(Semaphore::new(MAX_CONCURRENT_CONNECTIONS));
     loop {
         if *close_rx.borrow() {
             break;
@@ -271,19 +275,51 @@ async fn run_accept_loop(
             accepted = listener.accept() => {
                 match accepted {
                     Ok((client_stream, _)) => {
+                        let Ok(permit) = Arc::clone(&connection_slots).try_acquire_owned() else {
+                            drop(client_stream);
+                            continue;
+                        };
                         let _ = client_stream.set_nodelay(true);
                         let conn_inner = Arc::clone(&inner);
                         let conn_detach = detach_rx.clone();
                         tokio::spawn(async move {
+                            let _permit = permit;
                             handle_connection(client_stream, conn_inner, conn_detach).await;
                         });
                     }
-                    Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                    Err(_) => break,
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            io::ErrorKind::Interrupted
+                                | io::ErrorKind::ConnectionAborted
+                                | io::ErrorKind::ConnectionReset
+                                | io::ErrorKind::BrokenPipe
+                                | io::ErrorKind::WouldBlock
+                        ) => {}
+                    // Never drop the bound listener on EMFILE/ENFILE/ENOBUFS/etc.
+                    // while views or leases may still own this loopback origin.
+                    Err(_) => {
+                        tokio::select! {
+                            biased;
+                            _ = close_rx.changed() => {}
+                            () = tokio::time::sleep(ACCEPT_ERROR_BACKOFF) => {}
+                        }
+                    }
                 }
             }
         }
     }
+    // Fail closed if the loop ever exits so callers never observe a live origin
+    // after the listener is dropped.
+    {
+        let mut state = inner
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.listener_closed = true;
+        state.upstream = None;
+    }
+    let _ = inner.detach_tx.send(true);
 }
 
 async fn handle_connection(

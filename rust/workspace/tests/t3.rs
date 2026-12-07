@@ -598,3 +598,94 @@ fn closed_workspace_window_cannot_mutate_shared_t3_state_or_start_operations() {
         .expect("live window can still settle");
     assert_eq!(*server.settled.lock().unwrap(), vec!["thr-1"]);
 }
+
+#[test]
+fn workspace_t3_internal_cancelled_discovery_preserves_cached_availability_without_diagnostic() {
+    let server = LoopbackT3Server::start();
+    let temp = tempfile::tempdir().expect("tempdir");
+    let roots = Roots {
+        ghosthub_home: temp.path().join("home").to_string_lossy().into_owned(),
+        config: temp.path().join("config").to_string_lossy().into_owned(),
+        state: temp.path().join("state").to_string_lossy().into_owned(),
+        helpers: temp.path().join("helpers").to_string_lossy().into_owned(),
+    };
+    let cookie_store = Arc::new(T3SessionCookieStore::in_state_root(std::path::Path::new(
+        &roots.state,
+    )));
+    let watchlist = Arc::new(T3WatchlistStore::in_state_root(std::path::Path::new(
+        &roots.state,
+    )));
+    let return_cancelled = Arc::new(AtomicBool::new(false));
+    let port = server.port;
+    let origin = server.origin.clone();
+
+    let endpoints = Arc::new(T3HostEndpointManager::with_factory(
+        Arc::clone(&cookie_store),
+        Arc::new(move |host_key| {
+            let return_cancelled = Arc::clone(&return_cancelled);
+            let origin = origin.clone();
+            Arc::new(T3HostEndpoint::new(
+                host_key,
+                T3EndpointConfig {
+                    cookie_store: Arc::clone(&cookie_store),
+                    local_process_verifier: Arc::new(FakeVerifier(T3LocalProcessIdentity {
+                        pid: 8888,
+                        owner_id: 1000,
+                        start_time: 10,
+                    })),
+                    local_runtime_probe: Arc::new(move || {
+                        if return_cancelled.swap(true, Ordering::AcqRel) {
+                            T3RuntimeParseOutcome::Failure("Cancelled.".to_owned())
+                        } else {
+                            T3RuntimeParseOutcome::Running(T3RuntimeState {
+                                version: 1,
+                                pid: 8888,
+                                host: Some("127.0.0.1".to_owned()),
+                                port,
+                                origin: origin.clone(),
+                                server_version: Some("2.0.0".to_owned()),
+                            })
+                        }
+                    }),
+                    local_pair_runner: Arc::new(|_, _| {
+                        Ok(CommandOutput {
+                            status: 0,
+                            stdout: b"Token: ws-pair\n".to_vec(),
+                            stderr: Vec::new(),
+                        })
+                    }),
+                    tunnel_opener: Arc::new(|_, _, _, _, _| Err("unused".to_owned())),
+                    now: Arc::new(SystemTime::now),
+                    unavailable_probe_cooldown: Duration::from_mins(5),
+                },
+            ))
+        }),
+    ));
+
+    let local_spec =
+        LocalHostSpec::native(LocalConfig::native("/usr/bin/tmux", None).expect("local config"));
+    let workspace = Workspace::with_t3_components_for_tests(
+        TerminalAppearance::default(),
+        Some(local_spec),
+        ApplicationConfig::default(),
+        roots,
+        endpoints,
+        watchlist,
+    );
+
+    // First refresh populates cached availability and threads.
+    assert!(matches!(
+        workspace.refresh_t3_host("local", true).expect("initial"),
+        host::t3::T3DiscoveryResult::Available { .. }
+    ));
+    // A subsequent internal "Cancelled." abort must NOT clear cached availability
+    // or surface a "Cancelled." transport diagnostic.
+    assert_eq!(
+        workspace.refresh_t3_host("local", true).expect("cancelled"),
+        host::t3::T3DiscoveryResult::Failure("Cancelled.".to_owned())
+    );
+    let snap = workspace.snapshot();
+    assert!(snap.hosts()[0].t3_available());
+    assert!(snap.hosts()[0].t3_diagnostic().is_none());
+    assert!(!snap.hosts()[0].t3_threads().is_empty());
+}

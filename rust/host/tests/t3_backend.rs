@@ -1659,3 +1659,126 @@ fn websocket_rpc_aborts_during_stalled_handshake_and_preserves_post_send_complet
     assert_eq!(completed, Ok("completed"));
     completion_server.join().expect("join completion server");
 }
+
+#[test]
+fn loopback_proxy_keeps_port_bound_under_connection_cap_saturation_and_recovers() {
+    let server = MockT3Server::start(Some(2), "env-cap");
+    let listener = T3LocalForwardListener::start(T3ProxyUpstream::LoopbackIpv4(server.port), None)
+        .expect("start listener");
+    let port = listener.local_port();
+    let lease = listener.retain_view_lease().expect("acquire view lease");
+
+    // Hold more than MAX_CONCURRENT_CONNECTIONS (128) simultaneous connections open.
+    // Excess connections must be dropped without exiting the accept loop or freeing the port.
+    let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
+    let mut held: Vec<TcpStream> = Vec::with_capacity(140);
+    for _ in 0..140 {
+        if let Ok(stream) = TcpStream::connect(addr) {
+            held.push(stream);
+        }
+    }
+    assert!(listener.is_listener_bound());
+    assert!(
+        TcpListener::bind(addr).is_err(),
+        "port must stay bound while leased even under connection flood"
+    );
+
+    // Once held connections close, the listener immediately serves normal traffic again.
+    drop(held);
+    let mut recovered = false;
+    for _ in 0..40 {
+        if host::t3::client::probe_endpoint(listener.local_origin(), Duration::from_secs(1)) {
+            recovered = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(15));
+    }
+    assert!(
+        recovered,
+        "proxy must keep accepting and recover after connection flood clears"
+    );
+
+    listener.detach_upstream();
+    lease.release();
+}
+
+#[test]
+fn prepare_endpoint_load_aborts_and_shuts_down_when_retired_mid_flight() {
+    let server = MockT3Server::start(Some(2), "env-live");
+    let temp = tempfile::tempdir().expect("tempdir");
+    let cookie_store = Arc::new(T3SessionCookieStore::in_state_root(temp.path()));
+
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let entered_tx = Arc::new(Mutex::new(Some(entered_tx)));
+    let release_rx = Arc::new(Mutex::new(release_rx));
+    let port = server.port;
+    let origin = server.origin.clone();
+    let factory_store = Arc::clone(&cookie_store);
+
+    let manager = Arc::new(T3HostEndpointManager::with_factory(
+        Arc::clone(&cookie_store),
+        Arc::new(move |host_key| {
+            let entered_tx = Arc::clone(&entered_tx);
+            let release_rx = Arc::clone(&release_rx);
+            let origin = origin.clone();
+            Arc::new(T3HostEndpoint::new(
+                host_key,
+                T3EndpointConfig {
+                    cookie_store: Arc::clone(&factory_store),
+                    local_process_verifier: Arc::new(FakeLocalVerifier {
+                        identity: T3LocalProcessIdentity {
+                            pid: 7777,
+                            owner_id: 1000,
+                            start_time: 200,
+                        },
+                        allowed: Arc::new(AtomicBool::new(true)),
+                    }),
+                    local_runtime_probe: Arc::new(move || {
+                        if let Some(tx) = entered_tx.lock().unwrap().take() {
+                            let _ = tx.send(());
+                        }
+                        let _ = release_rx.lock().unwrap().recv();
+                        T3RuntimeParseOutcome::Running(T3RuntimeState {
+                            version: 1,
+                            pid: 7777,
+                            host: Some("127.0.0.1".to_owned()),
+                            port,
+                            origin: origin.clone(),
+                            server_version: Some("2.0.0".to_owned()),
+                        })
+                    }),
+                    local_pair_runner: Arc::new(|_, _| {
+                        Ok(CommandOutput {
+                            status: 0,
+                            stdout: b"Token: pair-token-42\n".to_vec(),
+                            stderr: Vec::new(),
+                        })
+                    }),
+                    tunnel_opener: Arc::new(|_, _, _, _, _| Err("unused".to_owned())),
+                    now: Arc::new(SystemTime::now),
+                    unavailable_probe_cooldown: Duration::from_mins(5),
+                },
+            ))
+        }),
+    ));
+
+    let mgr_for_thread = Arc::clone(&manager);
+    let handle = thread::spawn(move || {
+        mgr_for_thread.prepare_endpoint_load(
+            "local",
+            &T3CommandHost::Local,
+            false,
+            false,
+            &CancellationToken::new(),
+        )
+    });
+
+    entered_rx.recv().expect("prepare entered probe");
+    manager.retire_host("local", true);
+    release_tx.send(()).expect("release probe");
+
+    let result = handle.join().expect("join prepare");
+    assert_eq!(result.unwrap_err(), T3EndpointError::Cancelled);
+    assert!(cookie_store.stored_ownership("local").is_none());
+}

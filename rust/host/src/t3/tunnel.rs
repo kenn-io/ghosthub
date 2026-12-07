@@ -311,10 +311,12 @@ impl T3PrivateSocketDirectory {
         let uid = current_uid()?;
         let suffix = random_uuid_v4().replace('-', "");
         let file_name = format!("{}.sock", &suffix[..12]);
-        let candidates = [
-            std::env::temp_dir().join(format!("gh-t3-{uid}")),
-            PathBuf::from(format!("/tmp/gh-t3-{uid}")),
-        ];
+        let mut candidates = Vec::with_capacity(3);
+        if let Some(runtime_dir) = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
+            candidates.push(PathBuf::from(runtime_dir).join(format!("gh-t3-{uid}")));
+        }
+        candidates.push(std::env::temp_dir().join(format!("gh-t3-{uid}")));
+        candidates.push(PathBuf::from(format!("/tmp/gh-t3-{uid}")));
 
         for directory in candidates {
             let Some(dir_str) = directory.to_str() else {
@@ -422,6 +424,7 @@ pub struct T3SshTunnel {
     listener: T3LocalForwardListener,
     backend: SshTunnelBackend,
     lease: Mutex<Option<SshLease>>,
+    stopped: std::sync::atomic::AtomicBool,
 }
 
 impl fmt::Debug for T3SshTunnel {
@@ -641,6 +644,7 @@ impl T3SshTunnel {
                         local_socket_path,
                     },
                     lease: Mutex::new(Some(lease)),
+                    stopped: std::sync::atomic::AtomicBool::new(false),
                 }));
             }
 
@@ -839,6 +843,7 @@ impl T3SshTunnel {
                         forward_port,
                     },
                     lease: Mutex::new(Some(lease)),
+                    stopped: std::sync::atomic::AtomicBool::new(false),
                 }));
             }
 
@@ -939,6 +944,9 @@ impl T3Tunnel for T3SshTunnel {
     }
 
     fn stop(&self) {
+        if self.stopped.swap(true, std::sync::atomic::Ordering::AcqRel) {
+            return;
+        }
         self.listener.detach_upstream();
         match &self.backend {
             #[cfg(unix)]

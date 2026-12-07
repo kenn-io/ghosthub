@@ -604,6 +604,7 @@ pub(crate) fn request_ssh_prompt(
     result
 }
 
+#[allow(clippy::too_many_lines)]
 pub(crate) fn publish_remote_connection(
     scene: &Arc<Scene>,
     host_id: &str,
@@ -692,6 +693,7 @@ pub(crate) fn publish_remote_connection(
             drop(stale_context);
             drop(stale_presentations);
             drop(publication);
+            scene.runtime.t3.release_tunnel_for_host(host_id);
             return;
         }
     }
