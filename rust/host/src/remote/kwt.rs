@@ -254,18 +254,21 @@ impl<R: CommandRunner + Clone> RemoteTmuxHost<R> {
         cancellation: &CancellationToken,
     ) -> Result<Vec<crate::AgentHookStatus>, RemoteTmuxError> {
         let helper = self.ensure_kwt(snapshot.lease(), cancellation)?;
-        let output = self.kwt_command(
+        let output = self.kwt_command_accepting(
             snapshot.lease(),
             &helper,
-            &["agent-hook", action.command(), "--json"],
-            if action == crate::AgentHookAction::Install {
+            None,
+            action.arguments(),
+            if action.mutates() {
                 CommandKind::Mutation
             } else {
                 CommandKind::Inventory
             },
             cancellation,
+            |output| crate::agent_hooks::read(action, output.status, &output.stdout).is_some(),
         )?;
-        crate::agent_hooks::parse(&output.stdout)
+        crate::agent_hooks::read(action, output.status, &output.stdout)
+            .unwrap_or_else(|| Err("Could not read agent hook status".to_owned()))
             .map_err(|error| RemoteTmuxError::new(DiagnosticKind::MalformedOutput, error))
     }
 
@@ -1223,6 +1226,24 @@ impl<R: CommandRunner + Clone> RemoteTmuxHost<R> {
         kind: CommandKind,
         cancellation: &CancellationToken,
     ) -> Result<CommandOutput, RemoteTmuxError> {
+        self.kwt_command_accepting(lease, helper, directory, args, kind, cancellation, |_| {
+            false
+        })
+    }
+
+    /// Runs a kwt command that may report a usable result with a non-zero
+    /// exit, which `accepted` recognizes. Other non-zero exits are failures.
+    #[allow(clippy::too_many_arguments)]
+    fn kwt_command_accepting(
+        &self,
+        lease: &SshLease,
+        helper: &str,
+        directory: Option<&str>,
+        args: &[&str],
+        kind: CommandKind,
+        cancellation: &CancellationToken,
+        accepted: impl Fn(&CommandOutput) -> bool,
+    ) -> Result<CommandOutput, RemoteTmuxError> {
         let command = posix_command(&tmux_command(
             &self.config,
             helper,
@@ -1247,7 +1268,7 @@ impl<R: CommandRunner + Clone> RemoteTmuxHost<R> {
                 cancellation,
                 timeout,
             )?;
-            if output.status == 0 {
+            if output.status == 0 || accepted(&output) {
                 return Ok(output);
             }
             let failure = parse_command_failure(&output.stdout)

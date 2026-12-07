@@ -125,3 +125,55 @@ fn hook_setup_uses_the_selected_account_and_keeps_errors_out_of_host_inventory()
     );
     fixture.tmux_shell("review", "hooks-after");
 }
+
+#[test]
+#[ignore = "requires pinned helpers and isolated OpenSSH; run make rust-test-ssh-live"]
+fn install_leaves_another_tools_hooks_alone_until_replace() {
+    let Some(fixture) = Fixture::isolated(
+        "native_ssh::agent_hooks::install_leaves_another_tools_hooks_alone_until_replace",
+    ) else {
+        return;
+    };
+    let local = PathBuf::from(std::env::var_os("HOME").unwrap()).join(".claude");
+    let remote_home = fixture.root.join("remote-agent-account");
+    let remote = remote_home.join(".claude");
+    // A hook another tool wrote with kwt's marker, labeled with its owner.
+    let foreign = br#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"kwt agent-hook run --agent claude --source kwt-tmux-agent-state","_managedBy":"skillshare:kwt"}]}]}}"#;
+    for path in [&local, &remote] {
+        std::fs::create_dir_all(path).unwrap();
+        std::fs::write(path.join("settings.json"), foreign).unwrap();
+    }
+    let profile = fixture.root.join("home/.profile");
+    let mut contents = std::fs::read_to_string(&profile).unwrap();
+    write!(contents, "\nexport HOME='{}'\n", remote_home.display()).unwrap();
+    std::fs::write(profile, contents).unwrap();
+    fixture.workspace.connect_host("local").unwrap();
+    fixture.connect();
+    fixture.wait(|snapshot| {
+        snapshot
+            .hosts()
+            .iter()
+            .any(|host| host.id() == "local" && host.connection() == HostConnectionState::Ready)
+    });
+    super::kwt::wait_kwt_ready(&fixture);
+
+    for (id, path) in [("local", &local), (fixture.host_id.as_str(), &remote)] {
+        let before = hooks(&fixture, id, AgentHookAction::Status);
+        let owners = &claude(&before).foreign;
+        assert_eq!(owners.len(), 1, "{id}: {owners:?}");
+        assert_eq!(owners[0].managed_by.as_deref(), Some("skillshare:kwt"));
+
+        // kwt exits 1 after skipping the hook; that is still a result.
+        let installed = hooks(&fixture, id, AgentHookAction::Install);
+        assert!(!claude(&installed).foreign.is_empty(), "{id}");
+        assert_eq!(
+            std::fs::read(path.join("settings.json")).unwrap(),
+            foreign,
+            "{id}: Install must not touch another tool's hook"
+        );
+
+        let replaced = hooks(&fixture, id, AgentHookAction::Replace);
+        assert!(claude(&replaced).current, "{id}");
+        assert!(claude(&replaced).foreign.is_empty(), "{id}");
+    }
+}

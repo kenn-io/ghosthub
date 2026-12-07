@@ -130,10 +130,11 @@ impl Workspace {
                 .agent_hooks
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if action == AgentHookAction::Install
-                && state.0.values().any(|operation| {
-                    operation.host_id == host_id && operation.action == AgentHookAction::Install
-                })
+            if action.mutates()
+                && state
+                    .0
+                    .values()
+                    .any(|operation| operation.host_id == host_id && operation.action.mutates())
             {
                 return Err(WorkspaceError::new(
                     "Agent hook setup is already running on this host",
@@ -219,7 +220,7 @@ pub(crate) fn install_active(runtime: &Runtime, host_id: &str) -> bool {
         .values()
         .any(|operation| {
             operation.host_id == host_id
-                && operation.action == AgentHookAction::Install
+                && operation.action.mutates()
                 && !operation.cancellation.is_cancelled()
         })
 }
@@ -424,6 +425,28 @@ mod tests {
                     .0
                     .is_empty()
             );
+        }
+    }
+
+    #[test]
+    fn replacing_hooks_excludes_installing_them_and_holds_off_reconnect() {
+        for (first, second) in [
+            (AgentHookAction::Replace, AgentHookAction::Install),
+            (AgentHookAction::Install, AgentHookAction::Replace),
+            (AgentHookAction::Replace, AgentHookAction::Replace),
+        ] {
+            let (workspace, refresh) = fixture();
+            workspace.agent_hooks("ssh:studio", first).unwrap();
+            assert!(
+                workspace.agent_hooks("ssh:studio", second).is_err(),
+                "{second:?} must wait for {first:?}"
+            );
+            assert!(install_active(&workspace.scene.runtime, "ssh:studio"));
+            workspace
+                .agent_hooks("ssh:studio", AgentHookAction::Status)
+                .unwrap();
+            let tasks = refresh.work.lock().unwrap().drain(..).collect::<Vec<_>>();
+            drop(tasks);
         }
     }
 
