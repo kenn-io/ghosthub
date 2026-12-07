@@ -10,10 +10,10 @@ pub mod storage;
 pub mod tunnel;
 
 pub use endpoint::{
-    ClockFn, EndpointFactory, LocalPairRunnerFn, LocalRuntimeProbeFn, RetiredT3Host, T3CommandHost,
-    T3CreateThreadError, T3DiscoveryResult, T3EndpointConfig, T3EndpointError, T3HostEndpoint,
-    T3HostEndpointManager, T3PreparedEndpoint, T3SearchTarget, T3SettleError, T3SshHostContext,
-    TunnelOpenerFn, normalize_workspace_path,
+    ClockFn, EndpointFactory, LocalPairRunnerFn, LocalRuntimeProbeFn, ReleasedT3Tunnel,
+    RetiredT3Host, T3CommandHost, T3CreateThreadError, T3DiscoveryResult, T3EndpointConfig,
+    T3EndpointError, T3HostEndpoint, T3HostEndpointManager, T3PreparedEndpoint, T3SearchTarget,
+    T3SettleError, T3SshHostContext, TunnelOpenerFn, normalize_workspace_path,
 };
 pub use local_process::{
     OsLocalProcessVerifier, T3LocalProcessIdentity, T3LocalProcessVerifier,

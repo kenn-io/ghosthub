@@ -5329,7 +5329,7 @@ impl Workspace {
                 publish_remote_connection(&scene, &host_id, generation, result);
             }),
         ) {
-            let stale_context = {
+            let (stale_context, released_t3_tunnel) = {
                 let _snapshot_write = begin_snapshot_write(&self.scene.runtime);
                 let stale_context = self
                     .scene
@@ -5345,7 +5345,7 @@ impl Workspace {
                         entry.session_recoveries.clear();
                         entry.context.take()
                     });
-                if stale_context.is_some() {
+                let released_t3_tunnel = if stale_context.is_some() {
                     set_remote_host_state(
                         &self.scene.runtime,
                         id,
@@ -5353,13 +5353,15 @@ impl Workspace {
                         None,
                         None,
                     );
-                }
-                stale_context.flatten()
+                    self.scene.runtime.t3.begin_disconnect_host(id)
+                } else {
+                    None
+                };
+                (stale_context.flatten(), released_t3_tunnel)
             };
-            let had_context = stale_context.is_some();
             drop(stale_context);
-            if had_context {
-                self.scene.runtime.t3.release_tunnel_for_host(id);
+            if let Some(released) = released_t3_tunnel {
+                released.finish();
             }
             return Err(WorkspaceError::new(format!(
                 "start SSH connection: {error}"
@@ -5422,7 +5424,7 @@ impl Workspace {
                     Some((cancellation, entry.context.take()))
                 })
             };
-            if cancelled.is_some() {
+            let released_t3_tunnel = if cancelled.is_some() {
                 set_remote_host_state(
                     &self.scene.runtime,
                     id,
@@ -5430,15 +5432,22 @@ impl Workspace {
                     None,
                     None,
                 );
-            }
-            cancelled
+                self.scene.runtime.t3.begin_disconnect_host(id)
+            } else {
+                None
+            };
+            cancelled.map(|(cancellation, stale_context)| {
+                (cancellation, stale_context, released_t3_tunnel)
+            })
         };
-        if let Some((cancellation, stale_context)) = cancelled {
+        if let Some((cancellation, stale_context, released_t3_tunnel)) = cancelled {
             if let Some(cancellation) = cancellation {
                 cancellation.cancel();
             }
             drop(stale_context);
-            self.scene.runtime.t3.release_tunnel_for_host(id);
+            if let Some(released) = released_t3_tunnel {
+                released.finish();
+            }
             true
         } else {
             false
