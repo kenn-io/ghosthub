@@ -40,8 +40,16 @@ pub(crate) struct HostT3State {
 struct T3HostsState {
     hosts: HashMap<String, HostT3State>,
     versions: HashMap<String, u64>,
+    last_published_discovery_sequence: HashMap<String, u64>,
     published_routes: HashMap<String, String>,
     active_ops: HashMap<u64, (SceneId, CancellationToken)>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum DiscoveryPublishOutcome {
+    Published,
+    AlreadyPublished,
+    Superseded,
 }
 
 struct SceneT3OpGuard<'a> {
@@ -87,6 +95,7 @@ pub(crate) fn cancel_scene(scene: &Scene) {
 pub(crate) struct State {
     endpoints: Option<Arc<T3HostEndpointManager>>,
     watchlist: Option<Arc<T3WatchlistStore>>,
+    watchlist_sync_lock: Mutex<()>,
     inner: Mutex<T3HostsState>,
 }
 
@@ -96,6 +105,7 @@ impl State {
         Self {
             endpoints: None,
             watchlist: None,
+            watchlist_sync_lock: Mutex::new(()),
             inner: Mutex::new(T3HostsState::default()),
         }
     }
@@ -106,6 +116,7 @@ impl State {
         Self {
             endpoints: Some(Arc::new(T3HostEndpointManager::in_state_root(root))),
             watchlist: Some(Arc::new(T3WatchlistStore::in_state_root(root))),
+            watchlist_sync_lock: Mutex::new(()),
             inner: Mutex::new(T3HostsState::default()),
         }
     }
@@ -118,6 +129,7 @@ impl State {
         Self {
             endpoints: Some(endpoints),
             watchlist: Some(watchlist),
+            watchlist_sync_lock: Mutex::new(()),
             inner: Mutex::new(T3HostsState::default()),
         }
     }
@@ -219,82 +231,118 @@ impl State {
     }
 
     /// Atomically publishes a discovery result if the host's mutation/lifecycle
-    /// version and published remote route have not advanced since discovery began.
+    /// version, published remote route, and monotonic flight sequence allow it.
     pub(crate) fn apply_discovery_result_if_current(
         &self,
         host_id: &str,
         host_key: &str,
         expected_version: u64,
         expected_remote_route: Option<&str>,
+        discovery_sequence: u64,
         result: &T3DiscoveryResult,
-    ) -> bool {
-        let mut inner = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let current_version = inner.versions.get(host_id).copied().unwrap_or(0);
-        if current_version != expected_version {
-            return false;
+    ) -> DiscoveryPublishOutcome {
+        if matches!(result, T3DiscoveryResult::Failure(message) if message == "Cancelled.") {
+            // Internal fencing/retirement aborts must never overwrite a
+            // host's cached availability or surface a "Cancelled." error.
+            return DiscoveryPublishOutcome::Superseded;
         }
-        if let Some(expected_route) = expected_remote_route
-            && inner
-                .published_routes
+        let should_sync_watchlist = {
+            let mut inner = self
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let current_version = inner.versions.get(host_id).copied().unwrap_or(0);
+            if current_version != expected_version {
+                return DiscoveryPublishOutcome::Superseded;
+            }
+            if let Some(expected_route) = expected_remote_route
+                && inner
+                    .published_routes
+                    .get(host_id)
+                    .is_some_and(|current| current != expected_route)
+            {
+                return DiscoveryPublishOutcome::Superseded;
+            }
+            let last_published = inner
+                .last_published_discovery_sequence
                 .get(host_id)
-                .is_some_and(|current| current != expected_route)
-        {
-            return false;
-        }
-        match result {
-            T3DiscoveryResult::Available {
-                threads,
-                server_origin,
-                environment_id,
-                projects,
-            } => {
-                inner.hosts.insert(
-                    host_id.to_owned(),
-                    HostT3State {
-                        available: true,
-                        environment_id: environment_id.clone(),
-                        server_origin: server_origin.clone(),
-                        threads: threads.clone(),
-                        projects: projects.clone(),
-                        diagnostic: None,
-                    },
-                );
-                drop(inner);
-                if let Some(watchlist) = &self.watchlist {
-                    let _ = watchlist.refresh_metadata(host_key, threads);
+                .copied()
+                .unwrap_or(0);
+            if discovery_sequence == 0 || discovery_sequence < last_published {
+                return DiscoveryPublishOutcome::Superseded;
+            }
+            if discovery_sequence == last_published {
+                return DiscoveryPublishOutcome::AlreadyPublished;
+            }
+            let mut sync_watchlist = false;
+            match result {
+                T3DiscoveryResult::Available {
+                    threads,
+                    server_origin,
+                    environment_id,
+                    projects,
+                } => {
+                    inner.hosts.insert(
+                        host_id.to_owned(),
+                        HostT3State {
+                            available: true,
+                            environment_id: environment_id.clone(),
+                            server_origin: server_origin.clone(),
+                            threads: threads.clone(),
+                            projects: projects.clone(),
+                            diagnostic: None,
+                        },
+                    );
+                    sync_watchlist = true;
+                }
+                T3DiscoveryResult::Unavailable => {
+                    inner.hosts.insert(
+                        host_id.to_owned(),
+                        HostT3State {
+                            available: false,
+                            environment_id: None,
+                            server_origin: None,
+                            threads: Vec::new(),
+                            projects: Vec::new(),
+                            diagnostic: None,
+                        },
+                    );
+                }
+                T3DiscoveryResult::Failure(message) => {
+                    let entry = inner.hosts.entry(host_id.to_owned()).or_default();
+                    entry.available = false;
+                    entry.diagnostic = Some(HostDiagnostic::new(
+                        DiagnosticKind::Transport,
+                        message.clone(),
+                    ));
                 }
             }
-            T3DiscoveryResult::Unavailable => {
-                inner.hosts.insert(
-                    host_id.to_owned(),
-                    HostT3State {
-                        available: false,
-                        environment_id: None,
-                        server_origin: None,
-                        threads: Vec::new(),
-                        projects: Vec::new(),
-                        diagnostic: None,
-                    },
-                );
-            }
-            T3DiscoveryResult::Failure(message) if message == "Cancelled." => {
-                // Internal fencing/retirement aborts must never overwrite a
-                // host's cached availability or surface a "Cancelled." error.
-                return false;
-            }
-            T3DiscoveryResult::Failure(message) => {
-                let entry = inner.hosts.entry(host_id.to_owned()).or_default();
-                entry.available = false;
-                entry.diagnostic = Some(HostDiagnostic::new(
-                    DiagnosticKind::Transport,
-                    message.clone(),
-                ));
+            inner
+                .last_published_discovery_sequence
+                .insert(host_id.to_owned(), discovery_sequence);
+            sync_watchlist
+        };
+        if should_sync_watchlist && let Some(watchlist) = &self.watchlist {
+            let _sync = self
+                .watchlist_sync_lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let latest_threads = {
+                let inner = self
+                    .inner
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                inner
+                    .hosts
+                    .get(host_id)
+                    .filter(|host| host.available)
+                    .map(|host| host.threads.clone())
+            };
+            if let Some(threads) = latest_threads {
+                let _ = watchlist.refresh_metadata(host_key, &threads);
             }
         }
-        true
+        DiscoveryPublishOutcome::Published
     }
 
     pub(crate) fn mark_thread_settled(&self, host_id: &str, environment_id: &str, thread_id: &str) {
@@ -737,7 +785,7 @@ impl Workspace {
         {
             return Ok(T3DiscoveryResult::Failure("Cancelled.".to_owned()));
         }
-        let result = endpoints.discover_threads_in_lifecycle(
+        let (discovery_sequence, result) = endpoints.discover_threads_in_lifecycle_sequenced(
             &host_key,
             &command_host,
             force_probe,
@@ -747,17 +795,22 @@ impl Workspace {
         if op.cancellation.is_cancelled() {
             return Ok(T3DiscoveryResult::Failure("Cancelled.".to_owned()));
         }
-        if self.scene.runtime.t3.apply_discovery_result_if_current(
+        match self.scene.runtime.t3.apply_discovery_result_if_current(
             host_id,
             &host_key,
             expected_version,
             expected_remote_route.as_deref(),
+            discovery_sequence,
             &result,
         ) {
-            self.scene.runtime.revision.fetch_add(1, Ordering::Release);
-            Ok(result)
-        } else {
-            Ok(T3DiscoveryResult::Failure("Cancelled.".to_owned()))
+            DiscoveryPublishOutcome::Published => {
+                self.scene.runtime.revision.fetch_add(1, Ordering::Release);
+                Ok(result)
+            }
+            DiscoveryPublishOutcome::AlreadyPublished => Ok(result),
+            DiscoveryPublishOutcome::Superseded => {
+                Ok(T3DiscoveryResult::Failure("Cancelled.".to_owned()))
+            }
         }
     }
 
@@ -988,5 +1041,84 @@ impl Workspace {
                 None,
             ),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use model::t3::T3ThreadSummary;
+
+    fn sample_thread(is_running: bool, title: &str) -> T3ThreadSummary {
+        T3ThreadSummary {
+            environment_id: "env-1".to_owned(),
+            thread_id: "thr-1".to_owned(),
+            title: title.to_owned(),
+            project_name: Some("demo".to_owned()),
+            server_origin: "http://127.0.0.1:41234".to_owned(),
+            branch: Some("main".to_owned()),
+            is_running,
+            is_pinned: false,
+            is_settled: false,
+            is_snoozed: false,
+            needs_approval: is_running,
+            pull_request_count: 0,
+            is_imported: false,
+            is_offline: false,
+            updated_at: Some("2026-12-07T00:00:00Z".to_owned()),
+        }
+    }
+
+    #[test]
+    fn older_discovery_sequence_cannot_overwrite_newer_published_snapshot() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let watchlist = Arc::new(T3WatchlistStore::in_state_root(temp.path()));
+        let _ = watchlist.watch(WatchedT3Thread::new(
+            "local",
+            "env-1",
+            "thr-1",
+            "Initial",
+            Some("demo"),
+            Some("main"),
+            "2026-12-07T00:00:00Z",
+        ));
+        let endpoints = Arc::new(T3HostEndpointManager::in_state_root(temp.path()));
+        let state = State::with_components(endpoints, Arc::clone(&watchlist));
+
+        let older_running = T3DiscoveryResult::Available {
+            threads: vec![sample_thread(true, "Still running")],
+            server_origin: Some("http://127.0.0.1:41234".to_owned()),
+            environment_id: Some("env-1".to_owned()),
+            projects: Vec::new(),
+        };
+        let newer_completed = T3DiscoveryResult::Available {
+            threads: vec![sample_thread(false, "Completed")],
+            server_origin: Some("http://127.0.0.1:41234".to_owned()),
+            environment_id: Some("env-1".to_owned()),
+            projects: Vec::new(),
+        };
+
+        // Newer flight (seq 2) publishes first.
+        assert_eq!(
+            state.apply_discovery_result_if_current("local", "local", 0, None, 2, &newer_completed),
+            DiscoveryPublishOutcome::Published
+        );
+        // Older flight (seq 1) arriving late must be rejected without reverting state or watchlist.
+        assert_eq!(
+            state.apply_discovery_result_if_current("local", "local", 0, None, 1, &older_running),
+            DiscoveryPublishOutcome::Superseded
+        );
+        // Coalesced sibling from seq 2 must be treated idempotently without returning Superseded.
+        assert_eq!(
+            state.apply_discovery_result_if_current("local", "local", 0, None, 2, &newer_completed),
+            DiscoveryPublishOutcome::AlreadyPublished
+        );
+
+        let snap = state.host_snapshot("local").expect("local snapshot");
+        assert_eq!(snap.threads.len(), 1);
+        assert!(!snap.threads[0].is_running);
+        assert!(!snap.threads[0].needs_approval);
+        assert_eq!(snap.threads[0].title, "Completed");
+        assert_eq!(watchlist.snapshot()[0].title, "Completed");
     }
 }

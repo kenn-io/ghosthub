@@ -2715,3 +2715,113 @@ fn watchlist_snapshot_is_non_blocking_until_background_load_publishes() {
     assert_eq!(reader.snapshot().len(), 1);
     assert_eq!(reader.snapshot()[0].thread_id, "thr-1");
 }
+
+#[test]
+fn retry_after_sole_caller_cancels_starts_new_flight_while_old_worker_still_stalled() {
+    let server = MockT3Server::start(Some(2), "env-retry");
+    let port = Url::parse(&server.origin).unwrap().port().unwrap();
+    let temp = tempfile::tempdir().expect("tempdir");
+    let cookie_store = Arc::new(T3SessionCookieStore::in_state_root(temp.path()));
+    let probe_calls = Arc::new(AtomicUsize::new(0));
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_first_tx, release_first_rx) = std::sync::mpsc::channel::<()>();
+    let entered_tx = Arc::new(Mutex::new(Some(entered_tx)));
+    let release_first_rx = Arc::new(Mutex::new(release_first_rx));
+
+    let origin = server.origin.clone();
+    let store = Arc::clone(&cookie_store);
+    let probes = Arc::clone(&probe_calls);
+    let manager = Arc::new(T3HostEndpointManager::with_factory(
+        Arc::clone(&cookie_store),
+        Arc::new(move |host_key| {
+            let origin = origin.clone();
+            let probes = Arc::clone(&probes);
+            let entered = Arc::clone(&entered_tx);
+            let release = Arc::clone(&release_first_rx);
+            Arc::new(T3HostEndpoint::new(
+                host_key,
+                T3EndpointConfig {
+                    cookie_store: Arc::clone(&store),
+                    local_process_verifier: Arc::new(FakeLocalVerifier {
+                        identity: T3LocalProcessIdentity {
+                            pid: 8888,
+                            owner_id: 1000,
+                            start_time: 300,
+                        },
+                        allowed: Arc::new(AtomicBool::new(true)),
+                    }),
+                    local_runtime_probe: Arc::new(move || {
+                        let call = probes.fetch_add(1, Ordering::AcqRel) + 1;
+                        if call == 1 {
+                            if let Some(tx) = entered.lock().unwrap().take() {
+                                let _ = tx.send(());
+                            }
+                            let _ = release.lock().unwrap().recv();
+                        }
+                        T3RuntimeParseOutcome::Running(T3RuntimeState {
+                            version: 1,
+                            pid: 8888,
+                            host: Some("127.0.0.1".to_owned()),
+                            port,
+                            origin: origin.clone(),
+                            server_version: Some("2.0.0".to_owned()),
+                        })
+                    }),
+                    local_pair_runner: Arc::new(|_, _| {
+                        Ok(CommandOutput {
+                            status: 0,
+                            stdout: b"Token: pair-token-42\n".to_vec(),
+                            stderr: Vec::new(),
+                        })
+                    }),
+                    tunnel_opener: Arc::new(|_, _, _, _, _| Err("unused".to_owned())),
+                    now: Arc::new(SystemTime::now),
+                    unavailable_probe_cooldown: Duration::from_mins(5),
+                },
+            ))
+        }),
+    ));
+
+    let first_cancel = CancellationToken::new();
+    let first_cancel_bg = first_cancel.clone();
+    let mgr_bg = Arc::clone(&manager);
+    let first_handle = thread::spawn(move || {
+        mgr_bg.discover_threads_in_lifecycle_sequenced(
+            "local",
+            &T3CommandHost::Local,
+            false,
+            None,
+            &first_cancel_bg,
+        )
+    });
+    entered_rx.recv().expect("first probe entered");
+
+    // Cancel the sole caller while its worker is still stalled inside the probe.
+    first_cancel.cancel();
+
+    // A retry (both forced and unforced) must not attach to the cancelled
+    // flight; it must immediately launch a fresh flight with a higher sequence.
+    let (retry_seq, retry_result) = manager.discover_threads_in_lifecycle_sequenced(
+        "local",
+        &T3CommandHost::Local,
+        true,
+        None,
+        &CancellationToken::new(),
+    );
+    assert!(
+        matches!(retry_result, T3DiscoveryResult::Available { .. }),
+        "retry after sole-caller cancellation must succeed while old worker is stalled, got: {retry_result:?}"
+    );
+    assert_eq!(retry_seq, 2);
+    assert_eq!(probe_calls.load(Ordering::Acquire), 2);
+
+    // Unblock the stalled worker; it must finish as Cancelled without harming the endpoint.
+    release_first_tx.send(()).expect("release stalled probe");
+    let (first_seq, first_result) = first_handle.join().expect("join stalled worker");
+    assert_eq!(first_seq, 0);
+    assert_eq!(
+        first_result,
+        T3DiscoveryResult::Failure("Cancelled.".to_owned())
+    );
+    manager.shutdown_all();
+}
