@@ -1,0 +1,686 @@
+//! Workspace-level T3 Code discovery, watchlist projection, cross-host Finder
+//! ranking, and thread lifecycle operations (`settle`, `create`, `prepare`).
+
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
+
+use config::{
+    SidebarT3ThreadVisibility, T3CodePreferences, T3DesktopClientSettingsReader,
+    T3ResolvedAppearancePayload,
+};
+use host::t3::{
+    T3CommandHost, T3DiscoveryResult, T3HostEndpointManager, T3PreparedEndpoint, T3SearchTarget,
+    T3SshHostContext, T3WatchlistStore, format_utc_rfc3339,
+};
+use model::DiagnosticKind;
+use model::t3::{
+    T3HostCatalog, T3ProjectSummary, T3ServerSearchHit, T3ServerSearchResult, T3ThreadFinderItem,
+    T3ThreadFinderModel, T3ThreadSummary, WatchedT3Thread, host_key_for_host, normalize_host_key,
+};
+
+use crate::{
+    CancellationToken, HostConnectionState, HostDiagnostic, HostItem, Ordering, Runtime, Workspace,
+    WorkspaceError, current_remote_context, is_local_host_id, lock_live_navigation,
+};
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct HostT3State {
+    pub(crate) available: bool,
+    pub(crate) environment_id: Option<String>,
+    pub(crate) server_origin: Option<String>,
+    pub(crate) threads: Vec<T3ThreadSummary>,
+    pub(crate) projects: Vec<T3ProjectSummary>,
+    pub(crate) diagnostic: Option<HostDiagnostic>,
+}
+
+/// Process-wide T3 Code state owned by `Runtime`.
+pub(crate) struct State {
+    endpoints: Option<Arc<T3HostEndpointManager>>,
+    watchlist: Option<Arc<T3WatchlistStore>>,
+    hosts: Mutex<HashMap<String, HostT3State>>,
+}
+
+impl State {
+    #[must_use]
+    pub(crate) fn disabled() -> Self {
+        Self {
+            endpoints: None,
+            watchlist: None,
+            hosts: Mutex::new(HashMap::new()),
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn under(state_root: &str) -> Self {
+        let root = Path::new(state_root);
+        Self {
+            endpoints: Some(Arc::new(T3HostEndpointManager::in_state_root(root))),
+            watchlist: Some(Arc::new(T3WatchlistStore::in_state_root(root))),
+            hosts: Mutex::new(HashMap::new()),
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn with_components(
+        endpoints: Arc<T3HostEndpointManager>,
+        watchlist: Arc<T3WatchlistStore>,
+    ) -> Self {
+        Self {
+            endpoints: Some(endpoints),
+            watchlist: Some(watchlist),
+            hosts: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub(crate) fn endpoints(&self) -> Option<&Arc<T3HostEndpointManager>> {
+        self.endpoints.as_ref()
+    }
+
+    pub(crate) fn watchlist(&self) -> Option<&Arc<T3WatchlistStore>> {
+        self.watchlist.as_ref()
+    }
+
+    pub(crate) fn host_snapshot(&self, host_id: &str) -> Option<HostT3State> {
+        self.hosts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(host_id)
+            .cloned()
+    }
+
+    pub(crate) fn apply_discovery_result(
+        &self,
+        host_id: &str,
+        host_key: &str,
+        result: &T3DiscoveryResult,
+    ) {
+        let mut hosts = self
+            .hosts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match result {
+            T3DiscoveryResult::Available {
+                threads,
+                server_origin,
+                environment_id,
+                projects,
+            } => {
+                hosts.insert(
+                    host_id.to_owned(),
+                    HostT3State {
+                        available: true,
+                        environment_id: environment_id.clone(),
+                        server_origin: server_origin.clone(),
+                        threads: threads.clone(),
+                        projects: projects.clone(),
+                        diagnostic: None,
+                    },
+                );
+                drop(hosts);
+                if let Some(watchlist) = &self.watchlist {
+                    let _ = watchlist.refresh_metadata(host_key, threads);
+                }
+            }
+            T3DiscoveryResult::Unavailable => {
+                hosts.insert(
+                    host_id.to_owned(),
+                    HostT3State {
+                        available: false,
+                        environment_id: None,
+                        server_origin: None,
+                        threads: Vec::new(),
+                        projects: Vec::new(),
+                        diagnostic: None,
+                    },
+                );
+            }
+            T3DiscoveryResult::Failure(message) => {
+                let entry = hosts.entry(host_id.to_owned()).or_default();
+                entry.available = false;
+                entry.diagnostic = Some(HostDiagnostic::new(
+                    DiagnosticKind::Transport,
+                    message.clone(),
+                ));
+            }
+        }
+    }
+
+    pub(crate) fn mark_thread_settled(&self, host_id: &str, environment_id: &str, thread_id: &str) {
+        let mut hosts = self
+            .hosts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(entry) = hosts.get_mut(host_id) {
+            for thread in &mut entry.threads {
+                if thread.environment_id == environment_id && thread.thread_id == thread_id {
+                    thread.is_settled = true;
+                    thread.is_running = false;
+                    thread.needs_approval = false;
+                }
+            }
+        }
+    }
+
+    pub(crate) fn insert_created_thread(&self, host_id: &str, thread: T3ThreadSummary) {
+        let mut hosts = self
+            .hosts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let entry = hosts.entry(host_id.to_owned()).or_default();
+        if !entry.threads.iter().any(|existing| {
+            existing.environment_id == thread.environment_id
+                && existing.thread_id == thread.thread_id
+        }) {
+            entry.threads.insert(0, thread);
+        }
+    }
+
+    pub(crate) fn clear_host(&self, host_id: &str) {
+        self.hosts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(host_id);
+    }
+}
+
+impl Drop for State {
+    fn drop(&mut self) {
+        if let Some(endpoints) = &self.endpoints {
+            endpoints.shutdown_all();
+        }
+    }
+}
+
+/// Projects cached T3 Code discovery results onto `hosts` and computes the
+/// current watched thread list and unwatched attention count.
+pub(crate) fn project_inventory(
+    runtime: &Runtime,
+    hosts: &mut [HostItem],
+) -> (Vec<WatchedT3Thread>, usize) {
+    let watched = runtime
+        .t3
+        .watchlist()
+        .map(|store| store.all_watched())
+        .unwrap_or_default();
+    let visibility = runtime
+        .settings
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        .map_or(SidebarT3ThreadVisibility::WatchedOnly, |settings| {
+            settings.config.t3_code().sidebar_visibility
+        });
+
+    let mut catalogs = Vec::with_capacity(hosts.len());
+    for host in hosts.iter_mut() {
+        let host_is_connected = !host.is_ssh() || host.connection() == HostConnectionState::Ready;
+        if let Some(t3_state) = runtime.t3.host_snapshot(host.id()) {
+            let online = host_is_connected && t3_state.available;
+            host.set_t3_inventory(
+                online,
+                t3_state.environment_id,
+                t3_state.server_origin,
+                t3_state.threads.clone(),
+                t3_state.projects,
+                t3_state.diagnostic,
+            );
+            catalogs.push(T3HostCatalog {
+                host_id: host.id().to_owned(),
+                host_key: host_key_for_host(!host.is_ssh(), host.id()),
+                host_name: host.name().to_owned(),
+                threads: t3_state.threads,
+                is_online: online,
+            });
+        } else {
+            catalogs.push(T3HostCatalog {
+                host_id: host.id().to_owned(),
+                host_key: host_key_for_host(!host.is_ssh(), host.id()),
+                host_name: host.name().to_owned(),
+                threads: Vec::new(),
+                is_online: false,
+            });
+        }
+    }
+
+    let unwatched_attention_count = match visibility {
+        SidebarT3ThreadVisibility::WatchedOnly => {
+            T3ThreadFinderModel::unwatched_attention_count(&catalogs, &watched)
+        }
+        SidebarT3ThreadVisibility::ActiveAndWatched => 0,
+    };
+
+    (watched, unwatched_attention_count)
+}
+
+/// Projects visible sidebar T3 thread rows for one host according to the
+/// user's `SidebarT3ThreadVisibility` preference.
+#[must_use]
+pub fn project_sidebar_t3_threads(
+    host: &HostItem,
+    watched: &[WatchedT3Thread],
+    visibility: SidebarT3ThreadVisibility,
+) -> Vec<T3ThreadSummary> {
+    let host_key = host_key_for_host(!host.is_ssh(), host.id());
+    let live_by_id: HashMap<(&str, &str), &T3ThreadSummary> = host
+        .t3_threads()
+        .iter()
+        .map(|thread| {
+            (
+                (thread.environment_id.as_str(), thread.thread_id.as_str()),
+                thread,
+            )
+        })
+        .collect();
+
+    let mut rows = Vec::new();
+    let mut seen: HashSet<(&str, &str)> = HashSet::new();
+
+    for entry in watched
+        .iter()
+        .filter(|entry| normalize_host_key(&entry.host_key) == host_key)
+    {
+        let key = (entry.environment_id.as_str(), entry.thread_id.as_str());
+        if !seen.insert(key) {
+            continue;
+        }
+        let live_match = live_by_id.get(&key).copied();
+        rows.push(entry.sidebar_summary(live_match, host.t3_available()));
+    }
+
+    if visibility == SidebarT3ThreadVisibility::ActiveAndWatched && host.t3_available() {
+        for thread in host.t3_threads() {
+            let key = (thread.environment_id.as_str(), thread.thread_id.as_str());
+            if !seen.contains(&key) && thread.is_sidebar_active() {
+                seen.insert(key);
+                rows.push(thread.clone());
+            }
+        }
+    }
+
+    rows
+}
+
+fn resolve_command_host(
+    runtime: &Runtime,
+    host_id: &str,
+) -> Result<(String, T3CommandHost), WorkspaceError> {
+    if is_local_host_id(host_id) {
+        return Ok(("local".to_owned(), T3CommandHost::Local));
+    }
+    let entries = runtime
+        .remote_hosts
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let entry = entries
+        .get(host_id)
+        .ok_or_else(|| WorkspaceError::new("SSH host is no longer configured"))?;
+    let context = current_remote_context(entry)
+        .ok_or_else(|| WorkspaceError::new("Connect this SSH host before using T3 Code"))?;
+    let ssh_executable = runtime
+        .ssh_executable
+        .clone()
+        .ok_or_else(|| WorkspaceError::new("OpenSSH executable is unavailable"))?;
+    let host_key = host_key_for_host(false, host_id);
+    let command_host = T3CommandHost::Ssh(T3SshHostContext {
+        target: entry.config.target().clone(),
+        ssh_executable,
+        lease: context.snapshot.lease().clone(),
+        runner: Arc::clone(&runtime.remote_runner),
+    });
+    Ok((host_key, command_host))
+}
+
+impl Workspace {
+    /// Returns the current persisted T3 Code preferences (or defaults).
+    #[must_use]
+    pub fn t3_code_preferences(&self) -> T3CodePreferences {
+        self.scene
+            .runtime
+            .settings
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .map_or_else(T3CodePreferences::default, |settings| {
+                settings.config.t3_code()
+            })
+    }
+
+    /// Persists T3 Code preferences (`[t3-code]` in `config.toml`) across scenes.
+    ///
+    /// # Errors
+    /// Returns an error if the scene is closed or settings storage is unavailable.
+    pub fn update_t3_code_preferences(
+        &self,
+        update: impl FnOnce(&mut T3CodePreferences),
+    ) -> Result<(), WorkspaceError> {
+        let _mutation = self
+            .scene
+            .runtime
+            .settings_mutation
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _navigation = lock_live_navigation(&self.scene)?;
+        let mut settings = self
+            .scene
+            .runtime
+            .settings
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let settings = settings
+            .as_mut()
+            .ok_or_else(|| WorkspaceError::new("T3 Code settings storage is unavailable"))?;
+        let mut preferences = settings.config.t3_code();
+        update(&mut preferences);
+        settings
+            .config
+            .replace_t3_code(&settings.roots, preferences)
+            .map_err(|error| WorkspaceError::new(error.to_string()))?;
+        self.scene.runtime.revision.fetch_add(1, Ordering::Release);
+        Ok(())
+    }
+
+    /// Resolves the T3 Code web appearance payload combining local T3 Desktop
+    /// `client-settings.json` with Ghosthub's saved overrides.
+    #[must_use]
+    pub fn resolved_t3_appearance_payload(
+        &self,
+        ghosthub_appearance_mode: &str,
+    ) -> T3ResolvedAppearancePayload {
+        let prefs = self.t3_code_preferences().appearance;
+        let desktop_file = T3DesktopClientSettingsReader::default_settings_file();
+        T3DesktopClientSettingsReader::resolved_payload(
+            prefs,
+            ghosthub_appearance_mode,
+            desktop_file.as_deref(),
+        )
+    }
+
+    /// Returns all durably watched T3 Code threads from `t3-watchlist.json`.
+    #[must_use]
+    pub fn watched_t3_threads(&self) -> Vec<WatchedT3Thread> {
+        self.scene
+            .runtime
+            .t3
+            .watchlist()
+            .map(|store| store.all_watched())
+            .unwrap_or_default()
+    }
+
+    /// Adds or updates a watched T3 Code thread in `t3-watchlist.json`.
+    #[must_use]
+    pub fn watch_t3_thread(&self, entry: WatchedT3Thread) -> Vec<WatchedT3Thread> {
+        let Some(store) = self.scene.runtime.t3.watchlist() else {
+            return Vec::new();
+        };
+        let (changed, updated) = store.watch(entry);
+        if changed {
+            self.scene.runtime.revision.fetch_add(1, Ordering::Release);
+        }
+        updated
+    }
+
+    /// Removes a watched T3 Code thread from Ghosthub's watchlist without
+    /// modifying or settling it in T3 Code.
+    #[must_use]
+    pub fn unwatch_t3_thread(
+        &self,
+        host_key: &str,
+        environment_id: &str,
+        thread_id: &str,
+    ) -> Vec<WatchedT3Thread> {
+        let Some(store) = self.scene.runtime.t3.watchlist() else {
+            return Vec::new();
+        };
+        let (changed, updated) = store.remove(host_key, environment_id, thread_id);
+        if changed {
+            self.scene.runtime.revision.fetch_add(1, Ordering::Release);
+        }
+        updated
+    }
+
+    /// Ranks cross-host T3 Code threads for the compact T3 Thread Finder.
+    #[must_use]
+    pub fn t3_finder_items(
+        &self,
+        query: &str,
+        server_hits: &[T3ServerSearchHit],
+    ) -> Vec<T3ThreadFinderItem> {
+        let snapshot = self.snapshot();
+        let catalogs: Vec<T3HostCatalog> = snapshot
+            .hosts()
+            .iter()
+            .map(|host| T3HostCatalog {
+                host_id: host.id().to_owned(),
+                host_key: host_key_for_host(!host.is_ssh(), host.id()),
+                host_name: host.name().to_owned(),
+                threads: host.t3_threads().to_vec(),
+                is_online: host.t3_available(),
+            })
+            .collect();
+        T3ThreadFinderModel::items(
+            &catalogs,
+            snapshot.t3_watched_threads(),
+            query,
+            server_hits,
+            T3ThreadFinderModel::DEFAULT_RECENT_LIMIT,
+            T3ThreadFinderModel::DEFAULT_SEARCH_LIMIT,
+        )
+    }
+
+    /// Synchronously polls one host's T3 Code server and updates cached workspace inventory.
+    ///
+    /// # Errors
+    /// Returns an error if T3 Code state is disabled or the target host is disconnected.
+    pub fn refresh_t3_host(
+        &self,
+        host_id: &str,
+        force_probe: bool,
+    ) -> Result<T3DiscoveryResult, WorkspaceError> {
+        let endpoints = self
+            .scene
+            .runtime
+            .t3
+            .endpoints()
+            .cloned()
+            .ok_or_else(|| WorkspaceError::new("T3 Code backend is unavailable"))?;
+        let (host_key, command_host) = resolve_command_host(&self.scene.runtime, host_id)?;
+        let result = endpoints.discover_threads(
+            &host_key,
+            &command_host,
+            force_probe,
+            &CancellationToken::new(),
+        );
+        self.scene
+            .runtime
+            .t3
+            .apply_discovery_result(host_id, &host_key, &result);
+        self.scene.runtime.revision.fetch_add(1, Ordering::Release);
+        Ok(result)
+    }
+
+    /// Fans out `orchestration.searchThreads` across all online T3 Code hosts in parallel.
+    #[must_use]
+    pub fn search_t3_threads(&self, query: &str, limit_per_host: usize) -> T3ServerSearchResult {
+        let Some(endpoints) = self.scene.runtime.t3.endpoints() else {
+            return T3ServerSearchResult::default();
+        };
+        let snapshot = self.snapshot();
+        let targets: Vec<T3SearchTarget> = snapshot
+            .hosts()
+            .iter()
+            .filter(|host| host.t3_available())
+            .map(|host| T3SearchTarget {
+                host_id: host.id().to_owned(),
+                host_key: host_key_for_host(!host.is_ssh(), host.id()),
+                host_name: host.name().to_owned(),
+            })
+            .collect();
+        endpoints.search_threads(query, &targets, limit_per_host, &CancellationToken::new())
+    }
+
+    /// Dispatches `thread.settle`, marks the cached catalog entry settled, and
+    /// removes the thread from Ghosthub's watchlist.
+    ///
+    /// # Errors
+    /// Returns an error if the backend is unavailable or T3 Code rejects the settle command.
+    pub fn settle_t3_thread(
+        &self,
+        host_id: &str,
+        environment_id: &str,
+        thread_id: &str,
+    ) -> Result<(), WorkspaceError> {
+        let endpoints = self
+            .scene
+            .runtime
+            .t3
+            .endpoints()
+            .cloned()
+            .ok_or_else(|| WorkspaceError::new("T3 Code backend is unavailable"))?;
+        let host_key = host_key_for_host(is_local_host_id(host_id), host_id);
+        endpoints
+            .settle_thread(
+                &host_key,
+                thread_id,
+                environment_id,
+                &CancellationToken::new(),
+            )
+            .map_err(|error| WorkspaceError::new(error.message()))?;
+        self.scene
+            .runtime
+            .t3
+            .mark_thread_settled(host_id, environment_id, thread_id);
+        if let Some(watchlist) = self.scene.runtime.t3.watchlist() {
+            let _ = watchlist.remove(&host_key, environment_id, thread_id);
+        }
+        self.scene.runtime.revision.fetch_add(1, Ordering::Release);
+        Ok(())
+    }
+
+    /// Creates a new T3 Code thread on `host_id`, watches it immediately, and
+    /// inserts it into cached host inventory.
+    ///
+    /// # Errors
+    /// Returns an error if the host is disconnected or T3 Code rejects thread creation.
+    pub fn create_t3_thread(
+        &self,
+        host_id: &str,
+        project_id: Option<&str>,
+        workspace_root: Option<&str>,
+        title: Option<&str>,
+    ) -> Result<T3ThreadSummary, WorkspaceError> {
+        let endpoints = self
+            .scene
+            .runtime
+            .t3
+            .endpoints()
+            .cloned()
+            .ok_or_else(|| WorkspaceError::new("T3 Code backend is unavailable"))?;
+        let (host_key, command_host) = resolve_command_host(&self.scene.runtime, host_id)?;
+        let created = endpoints
+            .create_thread(
+                &host_key,
+                &command_host,
+                project_id,
+                workspace_root,
+                title,
+                &CancellationToken::new(),
+            )
+            .map_err(|error| WorkspaceError::new(error.message()))?;
+        self.scene
+            .runtime
+            .t3
+            .insert_created_thread(host_id, created.clone());
+        if let Some(watchlist) = self.scene.runtime.t3.watchlist() {
+            let _ = watchlist.watch(WatchedT3Thread::new(
+                &host_key,
+                created.environment_id.clone(),
+                created.thread_id.clone(),
+                &created.title,
+                created.project_name.as_deref(),
+                created.branch.as_deref(),
+                created
+                    .updated_at
+                    .clone()
+                    .unwrap_or_else(|| format_utc_rfc3339(SystemTime::now())),
+            ));
+        }
+        self.scene.runtime.revision.fetch_add(1, Ordering::Release);
+        Ok(created)
+    }
+
+    /// Prepares a host's verified T3 Code loopback endpoint and view lease for
+    /// opening a thread in an embedded `WebView` or external browser.
+    ///
+    /// # Errors
+    /// Returns an error if the host is disconnected or preparation fails.
+    pub fn prepare_t3_endpoint(
+        &self,
+        host_id: &str,
+        force_repair: bool,
+        force_reauth: bool,
+    ) -> Result<T3PreparedEndpoint, WorkspaceError> {
+        let endpoints = self
+            .scene
+            .runtime
+            .t3
+            .endpoints()
+            .cloned()
+            .ok_or_else(|| WorkspaceError::new("T3 Code backend is unavailable"))?;
+        let (host_key, command_host) = resolve_command_host(&self.scene.runtime, host_id)?;
+        endpoints
+            .prepare_endpoint_load(
+                &host_key,
+                &command_host,
+                force_repair,
+                force_reauth,
+                &CancellationToken::new(),
+            )
+            .map_err(|error| WorkspaceError::new(error.to_string()))
+    }
+
+    /// Retires a host's T3 Code tunnel, cached catalog, and optionally persisted cookie.
+    pub fn retire_t3_host(&self, host_id: &str, remove_persisted_cookie: bool) {
+        let host_key = host_key_for_host(is_local_host_id(host_id), host_id);
+        self.scene.runtime.t3.clear_host(host_id);
+        if let Some(endpoints) = self.scene.runtime.t3.endpoints() {
+            endpoints.retire_host(&host_key, remove_persisted_cookie);
+        }
+        self.scene.runtime.revision.fetch_add(1, Ordering::Release);
+    }
+
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_t3_components_for_tests(
+        appearance: config::TerminalAppearance,
+        local_spec: Option<crate::LocalHostSpec>,
+        settings: config::ApplicationConfig,
+        roots: config::Roots,
+        endpoints: Arc<T3HostEndpointManager>,
+        watchlist: Arc<T3WatchlistStore>,
+    ) -> Self {
+        let (mut runtime, selected_host) = Self::application_runtime(
+            appearance,
+            local_spec,
+            Arc::new(crate::SystemLocalDiscovery::new()),
+            Arc::new(crate::ThreadRefreshRuntime),
+        );
+        runtime.t3 = State::with_components(endpoints, watchlist);
+        *runtime
+            .settings
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(crate::SettingsState {
+            config: settings,
+            roots,
+        });
+        Self {
+            scene: crate::attach_scene(
+                Arc::new(runtime),
+                crate::WorkspaceContent::Shell,
+                selected_host,
+                None,
+            ),
+        }
+    }
+}

@@ -1,0 +1,421 @@
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, SystemTime};
+
+use config::{ApplicationConfig, Roots, SidebarT3ThreadVisibility, TerminalAppearance};
+use host::t3::{
+    T3EndpointConfig, T3HostEndpoint, T3HostEndpointManager, T3LocalProcessIdentity,
+    T3LocalProcessVerifier, T3LoopbackAddressFamily, T3RuntimeParseOutcome, T3RuntimeState,
+    T3SessionCookieStore, T3VerifiedLocalEndpoint, T3WatchlistStore,
+};
+use host::{CommandOutput, LocalConfig};
+use serde_json::{Value, json};
+use workspace::{LocalHostSpec, WatchedT3Thread, Workspace};
+
+struct FakeVerifier(T3LocalProcessIdentity);
+
+impl T3LocalProcessVerifier for FakeVerifier {
+    fn verify_listening_process(
+        &self,
+        pid: u32,
+        port: u16,
+        allowed_families: &[T3LoopbackAddressFamily],
+    ) -> Option<T3VerifiedLocalEndpoint> {
+        if pid != self.0.pid || port == 0 {
+            return None;
+        }
+        Some(T3VerifiedLocalEndpoint {
+            identity: self.0,
+            family: *allowed_families.first()?,
+        })
+    }
+}
+
+struct LoopbackT3Server {
+    port: u16,
+    origin: String,
+    settled: Arc<Mutex<Vec<String>>>,
+    shutdown: Arc<AtomicBool>,
+    handle: Option<thread::JoinHandle<()>>,
+}
+
+impl LoopbackT3Server {
+    fn start() -> Self {
+        let listener =
+            TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0)).expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        listener.set_nonblocking(true).expect("nonblocking");
+        let origin = format!("http://127.0.0.1:{port}");
+        let settled = Arc::new(Mutex::new(Vec::new()));
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let s_settled = Arc::clone(&settled);
+        let s_shutdown = Arc::clone(&shutdown);
+
+        let handle = thread::spawn(move || {
+            while !s_shutdown.load(Ordering::Acquire) {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        let settled = Arc::clone(&s_settled);
+                        thread::spawn(move || serve_connection(stream, &settled));
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        Self {
+            port,
+            origin,
+            settled,
+            shutdown,
+            handle: Some(handle),
+        }
+    }
+}
+
+impl Drop for LoopbackT3Server {
+    fn drop(&mut self) {
+        self.shutdown.store(true, Ordering::Release);
+        let _ = TcpStream::connect(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), self.port));
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn serve_connection(mut stream: TcpStream, settled: &Mutex<Vec<String>>) {
+    let _ = stream.set_nonblocking(false);
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let mut peek = [0_u8; 512];
+    let Ok(n) = stream.peek(&mut peek) else {
+        return;
+    };
+    if String::from_utf8_lossy(&peek[..n]).starts_with("GET /ws") {
+        serve_websocket(stream, settled);
+        return;
+    }
+
+    let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+    let mut req_line = String::new();
+    if reader.read_line(&mut req_line).is_err() {
+        return;
+    }
+    let parts: Vec<&str> = req_line.split_whitespace().collect();
+    if parts.len() < 2 {
+        return;
+    }
+    let mut headers = HashMap::new();
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line).is_err() || line.trim().is_empty() {
+            break;
+        }
+        if let Some((k, v)) = line.split_once(':') {
+            headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_owned());
+        }
+    }
+    let content_len: usize = headers
+        .get("content-length")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    let mut body = vec![0_u8; content_len];
+    if content_len > 0 {
+        let _ = reader.read_exact(&mut body);
+    }
+
+    let (status, extra, payload) = match (parts[0], parts[1]) {
+        ("GET", "/.well-known/t3/environment") => (
+            200,
+            Vec::new(),
+            json!({"environmentId": "env-ws", "orchestrationProtocolVersion": 2}).to_string(),
+        ),
+        ("POST", "/api/auth/browser-session") => (
+            200,
+            vec!["Set-Cookie: t3_session=ws-tok; Path=/; HttpOnly; Max-Age=3600"],
+            r#"{"ok":true}"#.to_owned(),
+        ),
+        ("GET", "/api/auth/session") => (200, Vec::new(), r#"{"authenticated":true}"#.to_owned()),
+        ("GET", "/api/orchestration/shell") => (
+            200,
+            Vec::new(),
+            json!({
+                "projects": [{
+                    "id": "proj-1",
+                    "title": "demo-repo",
+                    "workspaceRoot": "/srv/demo-repo",
+                    "defaultModelSelection": {"instanceId": "prov", "model": "m-1"}
+                }],
+                "threads": [
+                    {
+                        "id": "thr-1",
+                        "projectId": "proj-1",
+                        "title": "Working thread",
+                        "activeRunId": "run-1",
+                        "updatedAt": "2026-12-06T12:00:00Z"
+                    },
+                    {
+                        "id": "thr-2",
+                        "projectId": "proj-1",
+                        "title": "Settled thread",
+                        "settledAt": "2026-12-05T00:00:00Z",
+                        "updatedAt": "2026-12-05T00:00:00Z"
+                    }
+                ]
+            })
+            .to_string(),
+        ),
+        _ => (404, Vec::new(), "{}".to_owned()),
+    };
+
+    let mut resp = format!(
+        "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n",
+        payload.len()
+    );
+    for header in extra {
+        resp.push_str(header);
+        resp.push_str("\r\n");
+    }
+    resp.push_str("\r\n");
+    resp.push_str(&payload);
+    let _ = stream.write_all(resp.as_bytes());
+}
+
+fn serve_websocket(stream: TcpStream, settled: &Mutex<Vec<String>>) {
+    let Ok(mut ws) = tungstenite::accept(stream) else {
+        return;
+    };
+    while let Ok(msg) = ws.read() {
+        let tungstenite::Message::Text(text) = msg else {
+            break;
+        };
+        let Ok(req) = serde_json::from_str::<Value>(&text) else {
+            continue;
+        };
+        let id = req["id"].as_str().unwrap_or("");
+        let tag = req["tag"].as_str().unwrap_or("");
+        let reply = match tag {
+            "orchestration.searchThreads" => json!({
+                "_tag": "Exit",
+                "requestId": id,
+                "exit": {
+                    "_tag": "Success",
+                    "value": {
+                        "matches": [{
+                            "threadId": "thr-1",
+                            "projectId": "proj-1",
+                            "snippet": "workspace test snippet",
+                            "quality": 0.95,
+                            "hits": 2
+                        }],
+                        "threads": [{"id": "thr-1", "projectId": "proj-1", "title": "Working thread"}]
+                    }
+                }
+            }),
+            "orchestration.dispatchCommand" => {
+                if req["payload"]["type"] == "thread.settle"
+                    && let Some(tid) = req["payload"]["threadId"].as_str()
+                {
+                    settled.lock().unwrap().push(tid.to_owned());
+                }
+                json!({
+                    "_tag": "Exit",
+                    "requestId": id,
+                    "exit": { "_tag": "Success", "value": {} }
+                })
+            }
+            _ => json!({
+                "_tag": "Exit",
+                "requestId": id,
+                "exit": { "_tag": "Success", "value": {} }
+            }),
+        };
+        let _ = ws.send(tungstenite::Message::Text(reply.to_string().into()));
+    }
+}
+
+fn build_test_workspace(server: &LoopbackT3Server) -> (tempfile::TempDir, Roots, Workspace) {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let roots = Roots {
+        ghosthub_home: temp.path().join("home").to_string_lossy().into_owned(),
+        config: temp.path().join("config").to_string_lossy().into_owned(),
+        state: temp.path().join("state").to_string_lossy().into_owned(),
+        helpers: temp.path().join("helpers").to_string_lossy().into_owned(),
+    };
+    let cookie_store = Arc::new(T3SessionCookieStore::in_state_root(std::path::Path::new(
+        &roots.state,
+    )));
+    let watchlist = Arc::new(T3WatchlistStore::in_state_root(std::path::Path::new(
+        &roots.state,
+    )));
+    let port = server.port;
+    let origin = server.origin.clone();
+
+    let endpoints = Arc::new(T3HostEndpointManager::with_factory(
+        Arc::clone(&cookie_store),
+        Arc::new(move |host_key| {
+            let origin = origin.clone();
+            Arc::new(T3HostEndpoint::new(
+                host_key,
+                T3EndpointConfig {
+                    cookie_store: Arc::clone(&cookie_store),
+                    local_process_verifier: Arc::new(FakeVerifier(T3LocalProcessIdentity {
+                        pid: 8888,
+                        owner_id: 1000,
+                        start_time: 10,
+                    })),
+                    local_runtime_probe: Arc::new(move || {
+                        T3RuntimeParseOutcome::Running(T3RuntimeState {
+                            version: 1,
+                            pid: 8888,
+                            host: Some("127.0.0.1".to_owned()),
+                            port,
+                            origin: origin.clone(),
+                            server_version: Some("2.0.0".to_owned()),
+                        })
+                    }),
+                    local_pair_runner: Arc::new(|_, _| {
+                        Ok(CommandOutput {
+                            status: 0,
+                            stdout: b"Token: ws-pair\n".to_vec(),
+                            stderr: Vec::new(),
+                        })
+                    }),
+                    tunnel_opener: Arc::new(|_, _, _, _, _| Err("unused".to_owned())),
+                    now: Arc::new(SystemTime::now),
+                    unavailable_probe_cooldown: Duration::from_mins(5),
+                },
+            ))
+        }),
+    ));
+
+    let local_spec =
+        LocalHostSpec::native(LocalConfig::native("/usr/bin/tmux", None).expect("local config"));
+    let workspace = Workspace::with_t3_components_for_tests(
+        TerminalAppearance::default(),
+        Some(local_spec),
+        ApplicationConfig::default(),
+        roots.clone(),
+        endpoints,
+        watchlist,
+    );
+    (temp, roots, workspace)
+}
+
+#[test]
+fn workspace_t3_discovery_visibility_and_finder_search() {
+    let server = LoopbackT3Server::start();
+    let (_temp, roots, workspace) = build_test_workspace(&server);
+
+    workspace
+        .refresh_t3_host("local", true)
+        .expect("refresh local T3");
+
+    let snap = workspace.snapshot();
+    assert_eq!(snap.unwatched_t3_attention_count(), 1);
+    let local_host = &snap.hosts()[0];
+    assert!(local_host.t3_available());
+    assert_eq!(local_host.t3_environment_id(), Some("env-ws"));
+    assert_eq!(local_host.t3_projects().len(), 1);
+
+    // Default visibility is WatchedOnly: nothing in sidebar yet, attention count is 1.
+    assert!(
+        local_host
+            .sidebar_t3_threads(
+                snap.t3_watched_threads(),
+                SidebarT3ThreadVisibility::WatchedOnly
+            )
+            .is_empty()
+    );
+    // ActiveAndWatched projects the active thread and zeroes unwatched attention count.
+    workspace
+        .update_t3_code_preferences(|prefs| {
+            prefs.sidebar_visibility = SidebarT3ThreadVisibility::ActiveAndWatched;
+        })
+        .expect("save t3 prefs");
+    let snap_active = workspace.snapshot();
+    assert_eq!(snap_active.unwatched_t3_attention_count(), 0);
+    let active_rows = snap_active.hosts()[0].sidebar_t3_threads(
+        snap_active.t3_watched_threads(),
+        SidebarT3ThreadVisibility::ActiveAndWatched,
+    );
+    assert_eq!(active_rows.len(), 1);
+    assert_eq!(active_rows[0].thread_id, "thr-1");
+
+    // Finder merges live server search hits.
+    let server_hits = workspace.search_t3_threads("workspace", 10);
+    assert_eq!(server_hits.hits.len(), 1);
+    let finder = workspace.t3_finder_items("workspace", &server_hits.hits);
+    assert_eq!(finder.len(), 1);
+    assert_eq!(
+        finder[0].match_snippet.as_deref(),
+        Some("workspace test snippet")
+    );
+
+    // Persisted [t3-code] preference reloads from disk.
+    let reloaded = ApplicationConfig::load(&roots).expect("reload config");
+    assert_eq!(
+        reloaded.t3_code().sidebar_visibility,
+        SidebarT3ThreadVisibility::ActiveAndWatched
+    );
+}
+
+#[test]
+fn workspace_t3_create_unwatch_and_settle_lifecycle() {
+    let server = LoopbackT3Server::start();
+    let (_temp, _roots, workspace) = build_test_workspace(&server);
+    workspace
+        .refresh_t3_host("local", true)
+        .expect("refresh local T3");
+
+    // Create thread immediately adds it to catalog and watchlist.
+    let created = workspace
+        .create_t3_thread("local", Some("proj-1"), None, Some("Fresh thread"))
+        .expect("create thread");
+    assert_eq!(created.title, "Fresh thread");
+    assert!(
+        workspace
+            .watched_t3_threads()
+            .iter()
+            .any(|w| w.thread_id == created.thread_id)
+    );
+
+    // Unwatching removes from Ghosthub watchlist without settling on the server.
+    let after_unwatch = workspace.unwatch_t3_thread("local", "env-ws", &created.thread_id);
+    assert!(
+        !after_unwatch
+            .iter()
+            .any(|w| w.thread_id == created.thread_id)
+    );
+    assert!(server.settled.lock().unwrap().is_empty());
+
+    // Watch thr-1, then settle it: settles on server, marks catalog settled, removes watch.
+    let watched = workspace.watch_t3_thread(WatchedT3Thread::new(
+        "local",
+        "env-ws",
+        "thr-1",
+        "Working thread",
+        Some("demo-repo"),
+        None,
+        "2026-12-06T12:00:00Z",
+    ));
+    assert_eq!(watched.len(), 1);
+    workspace
+        .settle_t3_thread("local", "env-ws", "thr-1")
+        .expect("settle thr-1");
+    assert_eq!(*server.settled.lock().unwrap(), vec!["thr-1"]);
+    assert!(workspace.watched_t3_threads().is_empty());
+    let after_settle = workspace.snapshot();
+    let settled_row = after_settle.hosts()[0]
+        .t3_threads()
+        .iter()
+        .find(|t| t.thread_id == "thr-1")
+        .expect("thr-1 in catalog");
+    assert!(settled_row.is_settled);
+    assert!(!settled_row.is_running);
+}

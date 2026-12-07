@@ -1456,7 +1456,8 @@ pub struct SshLease {
 
 impl SshLease {
     #[cfg(feature = "test-support")]
-    pub(crate) fn test_fixture(route_identity: &str, generation: u64) -> Self {
+    #[must_use]
+    pub fn test_fixture(route_identity: &str, generation: u64) -> Self {
         Self {
             result: SshLeaseResult {
                 lease_id: "test-lease".to_owned(),
@@ -1467,6 +1468,25 @@ impl SshLease {
             },
             process: Arc::new(LeaseState {
                 process: Mutex::new(None),
+                always_live: false,
+            }),
+        }
+    }
+
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn test_live_fixture(route_identity: &str, generation: u64) -> Self {
+        Self {
+            result: SshLeaseResult {
+                lease_id: "test-live-lease".to_owned(),
+                route_identity: route_identity.to_owned(),
+                generation,
+                mode: SshLeaseMode::Multiplexed,
+                arguments: Vec::new(),
+            },
+            process: Arc::new(LeaseState {
+                process: Mutex::new(None),
+                always_live: true,
             }),
         }
     }
@@ -1516,12 +1536,16 @@ enum StreamItem {
 
 struct LeaseState {
     process: Mutex<Option<LeaseProcess>>,
+    #[cfg(feature = "test-support")]
+    always_live: bool,
 }
 
 impl LeaseState {
     fn new(process: LeaseProcess) -> Self {
         Self {
             process: Mutex::new(Some(process)),
+            #[cfg(feature = "test-support")]
+            always_live: false,
         }
     }
 
@@ -1539,6 +1563,10 @@ impl LeaseState {
     }
 
     fn ensure_live(&self) -> Result<(), SshError> {
+        #[cfg(feature = "test-support")]
+        if self.always_live {
+            return Ok(());
+        }
         let mut process = self
             .process
             .lock()

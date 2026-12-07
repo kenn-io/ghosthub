@@ -23,6 +23,7 @@ pub mod rex;
 mod saved_sessions;
 mod split;
 mod ssh;
+pub mod t3;
 pub mod update;
 #[cfg(windows)]
 mod windows_system;

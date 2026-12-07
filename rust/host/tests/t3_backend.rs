@@ -1,0 +1,1304 @@
+use std::collections::HashMap;
+use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Barrier, Mutex};
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use host::t3::{
+    DecodedCommandResponse, DecodedSearchResponse, T3CommandHost, T3CommandRpc,
+    T3CreateThreadError, T3DiscoveryResult, T3EndpointConfig, T3EndpointError, T3HostEndpoint,
+    T3HostEndpointManager, T3LocalForwardListener, T3LocalProcessIdentity, T3LocalProcessVerifier,
+    T3LoopbackAddressFamily, T3LoopbackHost, T3ProxyUpstream, T3RuntimeParseOutcome,
+    T3RuntimeProbe, T3RuntimeState, T3SearchRpc, T3SearchTarget, T3SessionCookie,
+    T3SessionCookieStore, T3SettleError, T3ShellParser, T3SshHostContext, T3SshTunnelCommand,
+    T3Tunnel, T3TunnelViewLeaseResult, T3VerifiedLocalEndpoint, T3WatchlistStore,
+    host_data_store_identifier,
+};
+use host::{CancellationToken, CommandOutput, CommandRunner, SshExecutable, SshLease, SshTarget};
+use model::t3::{T3ModelSelection, WatchedT3Thread};
+use serde_json::{Value, json};
+use url::Url;
+
+struct FakeLocalVerifier {
+    identity: T3LocalProcessIdentity,
+    allowed: Arc<AtomicBool>,
+}
+
+impl T3LocalProcessVerifier for FakeLocalVerifier {
+    fn verify_listening_process(
+        &self,
+        pid: u32,
+        port: u16,
+        allowed_families: &[T3LoopbackAddressFamily],
+    ) -> Option<T3VerifiedLocalEndpoint> {
+        if !self.allowed.load(Ordering::Acquire) || pid != self.identity.pid || port == 0 {
+            return None;
+        }
+        let family = allowed_families.first().copied()?;
+        Some(T3VerifiedLocalEndpoint {
+            identity: self.identity,
+            family,
+        })
+    }
+}
+
+struct MockT3ServerState {
+    protocol_version: Option<u32>,
+    environment_id: String,
+    expected_token: String,
+    valid_cookie_value: Mutex<String>,
+    session_status_override: Mutex<Option<u16>>,
+    session_authenticated: AtomicBool,
+    shell_payload: Mutex<String>,
+    search_hits_payload: Mutex<Value>,
+    server_config_payload: Mutex<Value>,
+    settled_thread_ids: Mutex<Vec<String>>,
+    created_projects: Mutex<Vec<Value>>,
+    created_threads: Mutex<Vec<Value>>,
+    browser_session_calls: AtomicUsize,
+}
+
+struct MockT3Server {
+    port: u16,
+    origin: String,
+    state: Arc<MockT3ServerState>,
+    shutdown: Arc<AtomicBool>,
+    handle: Option<thread::JoinHandle<()>>,
+}
+
+impl MockT3Server {
+    fn start(protocol_version: Option<u32>, environment_id: &str) -> Self {
+        let listener =
+            TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0)).expect("bind");
+        let port = listener.local_addr().expect("local addr").port();
+        listener.set_nonblocking(true).expect("nonblocking");
+        let origin = format!("http://127.0.0.1:{port}");
+
+        let default_shell = json!({
+            "projects": [
+                {
+                    "id": "proj-1",
+                    "title": "alpha-repo",
+                    "workspaceRoot": "/srv/work/alpha-repo",
+                    "defaultModelSelection": { "instanceId": "prov-a", "model": "model-1" },
+                    "updatedAt": "2026-12-06T12:00:00Z"
+                }
+            ],
+            "threads": [
+                {
+                    "id": "thr-active",
+                    "projectId": "proj-1",
+                    "title": "Build proxy",
+                    "activeRunId": "run-1",
+                    "branch": "feat/proxy",
+                    "updatedAt": "2026-12-06T12:05:00Z"
+                },
+                {
+                    "id": "thr-subagent",
+                    "projectId": "proj-1",
+                    "title": "Hidden subagent",
+                    "lineage": { "relationshipToParent": "subagent" }
+                },
+                {
+                    "id": "thr-fork",
+                    "projectId": "proj-1",
+                    "title": "Kept fork",
+                    "lineage": { "relationshipToParent": "fork" },
+                    "updatedAt": "2026-12-06T11:00:00Z"
+                }
+            ]
+        })
+        .to_string();
+
+        let state = Arc::new(MockT3ServerState {
+            protocol_version,
+            environment_id: environment_id.to_owned(),
+            expected_token: "pair-token-42".to_owned(),
+            valid_cookie_value: Mutex::new("sess-abc".to_owned()),
+            session_status_override: Mutex::new(None),
+            session_authenticated: AtomicBool::new(true),
+            shell_payload: Mutex::new(default_shell),
+            search_hits_payload: Mutex::new(json!({
+                "matches": [
+                    {
+                        "threadId": "thr-active",
+                        "projectId": "proj-1",
+                        "snippet": "matched loopback proxy message",
+                        "messageCreatedAt": "2026-12-06T12:05:00Z",
+                        "quality": 0.9,
+                        "hits": 3
+                    }
+                ],
+                "threads": [
+                    { "id": "thr-active", "projectId": "proj-1", "title": "Build proxy" }
+                ]
+            })),
+            server_config_payload: Mutex::new(json!({
+                "settings": {
+                    "defaultModelSelection": { "instanceId": "cfg-prov", "model": "cfg-model" },
+                    "defaultRuntimeMode": "auto"
+                },
+                "providers": []
+            })),
+            settled_thread_ids: Mutex::new(Vec::new()),
+            created_projects: Mutex::new(Vec::new()),
+            created_threads: Mutex::new(Vec::new()),
+            browser_session_calls: AtomicUsize::new(0),
+        });
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let thread_state = Arc::clone(&state);
+        let thread_shutdown = Arc::clone(&shutdown);
+
+        let handle = thread::spawn(move || {
+            while !thread_shutdown.load(Ordering::Acquire) {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        let conn_state = Arc::clone(&thread_state);
+                        thread::spawn(move || handle_mock_connection(stream, &conn_state));
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        Self {
+            port,
+            origin,
+            state,
+            shutdown,
+            handle: Some(handle),
+        }
+    }
+}
+
+impl Drop for MockT3Server {
+    fn drop(&mut self) {
+        self.shutdown.store(true, Ordering::Release);
+        let _ = TcpStream::connect(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), self.port));
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn handle_mock_connection(mut stream: TcpStream, state: &MockT3ServerState) {
+    let _ = stream.set_nonblocking(false);
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+
+    let mut peek_buf = [0_u8; 4096];
+    let Ok(n) = stream.peek(&mut peek_buf) else {
+        return;
+    };
+    let head = String::from_utf8_lossy(&peek_buf[..n]);
+    if head.starts_with("GET /ws") {
+        handle_mock_websocket(stream, state);
+        return;
+    }
+
+    let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
+    let mut request_line = String::new();
+    if reader.read_line(&mut request_line).is_err() || request_line.is_empty() {
+        return;
+    }
+    let parts: Vec<&str> = request_line.split_whitespace().collect();
+    if parts.len() < 2 {
+        return;
+    }
+    let method = parts[0];
+    let path = parts[1];
+
+    let mut headers = HashMap::new();
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line).is_err() || line.trim().is_empty() {
+            break;
+        }
+        if let Some((key, value)) = line.split_once(':') {
+            headers.insert(key.trim().to_ascii_lowercase(), value.trim().to_owned());
+        }
+    }
+    let content_len: usize = headers
+        .get("content-length")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    let mut body = vec![0_u8; content_len];
+    if content_len > 0 && reader.read_exact(&mut body).is_err() {
+        return;
+    }
+
+    dispatch_mock_http_request(&mut stream, state, method, path, &headers, &body);
+}
+
+fn dispatch_mock_http_request(
+    stream: &mut TcpStream,
+    state: &MockT3ServerState,
+    method: &str,
+    path: &str,
+    headers: &HashMap<String, String>,
+    body: &[u8],
+) {
+    let cookie_ok = headers.get("cookie").is_some_and(|cookie| {
+        let expected = state.valid_cookie_value.lock().expect("cookie").clone();
+        cookie.contains(&format!("t3_session={expected}"))
+    });
+
+    match (method, path) {
+        ("GET", "/.well-known/t3/environment") => {
+            let mut obj = serde_json::Map::new();
+            obj.insert("environmentId".to_owned(), json!(state.environment_id));
+            obj.insert("label".to_owned(), json!("test-host"));
+            if let Some(version) = state.protocol_version {
+                obj.insert("orchestrationProtocolVersion".to_owned(), json!(version));
+            }
+            write_http_response(stream, 200, &[], &Value::Object(obj).to_string());
+        }
+        ("POST", "/api/auth/browser-session") => {
+            state.browser_session_calls.fetch_add(1, Ordering::AcqRel);
+            let parsed: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
+            if parsed.get("credential").and_then(Value::as_str) == Some(&state.expected_token) {
+                let cookie_val = state.valid_cookie_value.lock().expect("cookie").clone();
+                let set_cookie =
+                    format!("Set-Cookie: t3_session={cookie_val}; Path=/; HttpOnly; Max-Age=86400");
+                write_http_response(stream, 200, &[&set_cookie], r#"{"ok":true}"#);
+            } else {
+                write_http_response(stream, 401, &[], r#"{"error":"invalid token"}"#);
+            }
+        }
+        ("GET", "/api/auth/session") => {
+            if let Some(code) = *state.session_status_override.lock().expect("override") {
+                write_http_response(stream, code, &[], r#"{"error":"override"}"#);
+                return;
+            }
+            if !cookie_ok {
+                write_http_response(stream, 401, &[], r#"{"authenticated":false}"#);
+                return;
+            }
+            let auth = state.session_authenticated.load(Ordering::Acquire);
+            write_http_response(stream, 200, &[], &format!(r#"{{"authenticated":{auth}}}"#));
+        }
+        ("GET", "/api/orchestration/shell") => {
+            if !cookie_ok {
+                write_http_response(stream, 401, &[], r#"{"error":"unauthorized"}"#);
+                return;
+            }
+            if headers
+                .get("x-t3-orchestration-protocol")
+                .map(String::as_str)
+                != Some("2")
+            {
+                write_http_response(stream, 400, &[], r#"{"error":"missing protocol header"}"#);
+                return;
+            }
+            let payload = state.shell_payload.lock().expect("shell").clone();
+            write_http_response(stream, 200, &[], &payload);
+        }
+        _ => write_http_response(stream, 404, &[], r#"{"error":"not found"}"#),
+    }
+}
+
+#[allow(clippy::result_large_err)]
+fn handle_mock_websocket(stream: TcpStream, state: &MockT3ServerState) {
+    let expected_cookie = format!(
+        "t3_session={}",
+        state.valid_cookie_value.lock().expect("cookie").clone()
+    );
+    let mut authorized = false;
+    let Ok(mut ws) = tungstenite::accept_hdr(
+        stream,
+        |req: &tungstenite::handshake::server::Request,
+         resp: tungstenite::handshake::server::Response| {
+            let has_proto = req
+                .uri()
+                .query()
+                .is_some_and(|q| q.contains("orchestrationProtocol=2"));
+            let has_cookie = req
+                .headers()
+                .get("cookie")
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| v.contains(&expected_cookie));
+            authorized = has_proto && has_cookie;
+            Ok(resp)
+        },
+    ) else {
+        return;
+    };
+    if !authorized {
+        let _ = ws.close(None);
+        return;
+    }
+
+    while let Ok(message) = ws.read() {
+        let text = match message {
+            tungstenite::Message::Text(text) => text.to_string(),
+            tungstenite::Message::Close(_) => break,
+            _ => continue,
+        };
+        let Ok(req) = serde_json::from_str::<Value>(&text) else {
+            continue;
+        };
+        let reply = dispatch_mock_ws_request(state, &req);
+        let _ = ws.send(tungstenite::Message::Text(reply.to_string().into()));
+    }
+}
+
+fn dispatch_mock_ws_request(state: &MockT3ServerState, req: &Value) -> Value {
+    let id = req.get("id").and_then(Value::as_str).unwrap_or("");
+    let tag = req.get("tag").and_then(Value::as_str).unwrap_or("");
+    let payload = req.get("payload").cloned().unwrap_or(Value::Null);
+
+    match tag {
+        "orchestration.searchThreads" => {
+            let value = state.search_hits_payload.lock().expect("search").clone();
+            json!({
+                "_tag": "Exit",
+                "requestId": id,
+                "exit": { "_tag": "Success", "value": value }
+            })
+        }
+        "orchestration.dispatchCommand" => match payload.get("type").and_then(Value::as_str) {
+            Some("thread.settle") => {
+                if let Some(tid) = payload.get("threadId").and_then(Value::as_str) {
+                    state
+                        .settled_thread_ids
+                        .lock()
+                        .expect("settled")
+                        .push(tid.to_owned());
+                }
+                json!({
+                    "_tag": "Exit",
+                    "requestId": id,
+                    "exit": { "_tag": "Success", "value": {} }
+                })
+            }
+            Some("thread.create") => {
+                state
+                    .created_threads
+                    .lock()
+                    .expect("created threads")
+                    .push(payload);
+                json!({
+                    "_tag": "Exit",
+                    "requestId": id,
+                    "exit": { "_tag": "Success", "value": {} }
+                })
+            }
+            _ => json!({
+                "_tag": "Exit",
+                "requestId": id,
+                "exit": { "_tag": "Failure", "cause": { "message": "unknown command" } }
+            }),
+        },
+        "projects.mutate" => {
+            state
+                .created_projects
+                .lock()
+                .expect("created projects")
+                .push(payload);
+            json!({
+                "_tag": "Exit",
+                "requestId": id,
+                "exit": { "_tag": "Success", "value": {} }
+            })
+        }
+        "server.getConfig" => {
+            let value = state.server_config_payload.lock().expect("config").clone();
+            json!({
+                "_tag": "Exit",
+                "requestId": id,
+                "exit": { "_tag": "Success", "value": value }
+            })
+        }
+        _ => json!({
+            "_tag": "Exit",
+            "requestId": id,
+            "exit": { "_tag": "Failure", "cause": { "message": "unsupported tag" } }
+        }),
+    }
+}
+
+fn write_http_response(stream: &mut TcpStream, status: u16, extra_headers: &[&str], body: &str) {
+    let reason = match status {
+        200 => "OK",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        404 => "Not Found",
+        503 => "Service Unavailable",
+        _ => "Error",
+    };
+    let mut response = format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n",
+        body.len()
+    );
+    for header in extra_headers {
+        response.push_str(header);
+        response.push_str("\r\n");
+    }
+    response.push_str("\r\n");
+    response.push_str(body);
+    let _ = stream.write_all(response.as_bytes());
+    let _ = stream.flush();
+}
+
+#[test]
+fn runtime_probe_and_ssh_tunnel_command_contracts() {
+    assert_eq!(
+        T3RuntimeProbe::parse_runtime_state(10, "", ""),
+        T3RuntimeParseOutcome::Unavailable
+    );
+    assert_eq!(
+        T3RuntimeProbe::parse_runtime_state(12, "", ""),
+        T3RuntimeParseOutcome::Unavailable
+    );
+    assert_eq!(
+        T3RuntimeProbe::parse_runtime_state(255, "", "ssh lost"),
+        T3RuntimeParseOutcome::Failure("ssh lost".to_owned())
+    );
+
+    // Non-loopback origin is rejected as unavailable.
+    let remote_origin = "GHOSTHUB_T3_RUNTIME_BEGIN\n{\"version\":1,\"pid\":42,\"port\":4100,\"origin\":\"http://192.0.2.10:4100\"}\nGHOSTHUB_T3_RUNTIME_END\n";
+    assert_eq!(
+        T3RuntimeProbe::parse_runtime_state(0, remote_origin, ""),
+        T3RuntimeParseOutcome::Unavailable
+    );
+
+    // Valid IPv6 loopback runtime parses cleanly and targets `[::1]`.
+    let ipv6_stdout = "motd banner\nGHOSTHUB_T3_RUNTIME_BEGIN\n{\"version\":1,\"pid\":77,\"port\":4321,\"origin\":\"http://[::1]:4321\",\"serverVersion\":\"1.2.3\"}\nGHOSTHUB_T3_RUNTIME_END\n";
+    let T3RuntimeParseOutcome::Running(runtime) =
+        T3RuntimeProbe::parse_runtime_state(0, ipv6_stdout, "")
+    else {
+        panic!("expected running runtime");
+    };
+    assert_eq!(runtime.pid, 77);
+    assert_eq!(runtime.port, 4321);
+    assert_eq!(
+        T3RuntimeProbe::forward_target(&runtime),
+        T3LoopbackHost::Ipv6
+    );
+
+    // Shell metacharacters or path traversal in serverVersion are sanitized out.
+    let evil = T3RuntimeState {
+        version: 1,
+        pid: 77,
+        host: None,
+        port: 4321,
+        origin: "http://127.0.0.1:4321".to_owned(),
+        server_version: Some("../evil;rm -rf /".to_owned()),
+    };
+    let pair_cmd = T3RuntimeProbe::pair_command(&evil);
+    assert!(!pair_cmd.contains("../evil"));
+    assert!(!pair_cmd.contains("rm -rf"));
+
+    // ControlMaster and masterless SSH argument builders.
+    assert_eq!(
+        T3SshTunnelCommand::control_socket(&[
+            "-F".to_owned(),
+            "/dev/null".to_owned(),
+            "-S".to_owned(),
+            "/tmp/kwt.sock".to_owned(),
+        ]),
+        Some("/tmp/kwt.sock")
+    );
+    assert_eq!(
+        T3SshTunnelCommand::control_socket(&["-S".to_owned(), "none".to_owned()]),
+        None
+    );
+
+    let target = SshTarget::new("dev.example", Some("alice".to_owned()), Some(2222)).unwrap();
+    let fwd: Vec<String> = T3SshTunnelCommand::forward_arguments(
+        "/tmp/kwt.sock",
+        &target,
+        "/tmp/gh-t3/a.sock",
+        T3LoopbackHost::Ipv6,
+        4321,
+    )
+    .into_iter()
+    .map(|arg| arg.to_string_lossy().into_owned())
+    .collect();
+    assert_eq!(
+        fwd,
+        vec![
+            "-F",
+            "/dev/null",
+            "-S",
+            "/tmp/kwt.sock",
+            "-O",
+            "forward",
+            "-p",
+            "2222",
+            "-L",
+            "/tmp/gh-t3/a.sock:[::1]:4321",
+            "--",
+            "alice@dev.example",
+        ]
+    );
+}
+
+#[test]
+fn local_runtime_probe_reads_t3code_home_and_checks_pid_liveness() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let userdata = temp.path().join("userdata");
+    fs::create_dir_all(&userdata).expect("mkdir");
+    fs::write(
+        userdata.join("server-runtime.json"),
+        r#"{"version":1,"pid":555,"port":4100,"origin":"http://127.0.0.1:4100"}"#,
+    )
+    .expect("write runtime");
+
+    assert_eq!(
+        T3RuntimeProbe::probe_local_runtime_directly(Some(temp.path()), None, |_| false),
+        T3RuntimeParseOutcome::Unavailable
+    );
+    let outcome =
+        T3RuntimeProbe::probe_local_runtime_directly(Some(temp.path()), None, |pid| pid == 555);
+    assert!(matches!(outcome, T3RuntimeParseOutcome::Running(rt) if rt.port == 4100));
+}
+
+#[test]
+fn shell_parser_and_rpc_codecs_match_reference_semantics() {
+    let shell_json = br#"{
+        "projects": [
+            { "id": "p-archived", "title": "Old", "workspaceRoot": "/old", "archivedAt": "2026-01-01T00:00:00Z" },
+            { "id": "p-b", "title": "Beta", "workspaceRoot": "/work/beta", "updatedAt": "2026-12-01T00:00:00Z" },
+            { "id": "p-a", "workspaceRoot": "/work/alpha", "updatedAt": "2026-12-05T00:00:00Z" }
+        ],
+        "threads": [
+            { "id": "t-del", "projectId": "p-a", "title": "Deleted", "deletedAt": "2026-12-06T00:00:00Z" },
+            { "id": "t-sub", "projectId": "p-a", "title": "Sub", "lineage": { "relationshipToParent": "subagent" } },
+            { "id": "t-side", "projectId": "p-a", "title": "Side", "lineage": { "sideChat": true } },
+            { "id": "t-wf", "projectId": "p-a", "title": "WF", "lineage": { "workflowStep": true } },
+            { "id": "import:1", "projectId": "p-a", "title": "Imported", "settledAt": "2026-12-06T01:00:00Z", "updatedAt": "2026-12-06T09:00:00Z" },
+            { "id": "t-settled", "projectId": "p-a", "title": "Settled", "settledAt": "2026-12-06T01:00:00Z", "updatedAt": "2026-12-06T02:00:00Z" },
+            { "id": "t-active", "projectId": "p-b", "title": "Active", "status": "waiting", "pendingRuntimeRequest": {"id":"req-1"}, "snoozedUntil": "2026-12-07T00:00:00Z", "linkedPullRequest": {"number": 12}, "modelSelection": {"provider":"p1","model":"m1"}, "runtimeMode": "auto", "updatedAt": "2026-12-06T10:00:00Z" },
+            { "id": "t-pinned", "projectId": "p-a", "title": "Pinned", "pinnedAt": "2026-12-06T00:00:00Z", "pinOrderKey": "a", "lineage": { "relationshipToParent": "fork" } }
+        ]
+    }"#;
+
+    let parsed = T3ShellParser::parse_snapshot(shell_json, "env-1", "http://127.0.0.1:4100")
+        .expect("parse shell");
+    let thread_ids: Vec<&str> = parsed
+        .threads
+        .iter()
+        .map(|t| t.thread_id.as_str())
+        .collect();
+    // Pinned -> active -> non-imported settled -> imported settled; excluded lineages/deleted absent.
+    assert_eq!(
+        thread_ids,
+        vec!["t-pinned", "t-active", "t-settled", "import:1"]
+    );
+    // Beta has latest thread timestamp 2026-12-06T10:00:00Z, so it sorts before Alpha.
+    let project_ids: Vec<&str> = parsed.projects.iter().map(|p| p.id.as_str()).collect();
+    assert_eq!(project_ids, vec!["p-b", "p-a"]);
+    assert_eq!(parsed.projects[1].title, "alpha");
+    assert!(parsed.archived_project_ids.contains("p-archived"));
+    assert_eq!(
+        parsed.default_model_selection_by_project_id.get("p-b"),
+        Some(&T3ModelSelection::new("p1", "m1"))
+    );
+    assert_eq!(parsed.fallback_runtime_mode.as_deref(), Some("auto"));
+
+    let active = &parsed.threads[1];
+    assert!(active.is_running);
+    assert!(active.needs_approval);
+    assert!(active.is_snoozed);
+    assert_eq!(active.pull_request_count, 1);
+
+    // Search + command RPC decode checks.
+    let ws = T3SearchRpc::websocket_url(&Url::parse("http://127.0.0.1:4100").unwrap()).unwrap();
+    assert_eq!(
+        ws.as_str(),
+        "ws://127.0.0.1:4100/ws?orchestrationProtocol=2"
+    );
+
+    let search_reply = br#"{"_tag":"Exit","requestId":"req-1","exit":{"_tag":"Success","value":{"matches":[{"threadId":"t-1","projectId":"p-b","snippet":" hi ","quality":0.8,"hits":2},{"threadId":"t-1","snippet":"dup"}],"threads":[{"id":"t-1","title":"Title"}]}}}"#;
+    let DecodedSearchResponse::Success(hits) = T3SearchRpc::decode_search_response(
+        search_reply,
+        "req-1",
+        "local",
+        "local",
+        "Local",
+        "env-1",
+        &parsed.project_names_by_id,
+    )
+    .expect("decoded search") else {
+        panic!("expected search success");
+    };
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].project_name.as_deref(), Some("Beta"));
+    assert_eq!(hits[0].snippet.as_deref(), Some("hi"));
+
+    let fail_cmd = br#"{"_tag":"Exit","requestId":"r2","exit":{"_tag":"Failure","cause":{"error":{"message":"already settled"}}}}"#;
+    assert_eq!(
+        T3CommandRpc::decode_command_response(fail_cmd, "r2"),
+        Some(DecodedCommandResponse::Failure(Some(
+            "already settled".to_owned()
+        )))
+    );
+
+    // Deterministic RFC 4122 v5-formatted data store IDs differ when route/env changes.
+    let id_a = host_data_store_identifier("ssh:box", "route-a", "env-1");
+    let id_a2 = host_data_store_identifier("ssh:box", "route-a", "env-1");
+    let id_b = host_data_store_identifier("ssh:box", "route-b", "env-1");
+    assert_eq!(id_a, id_a2);
+    assert_ne!(id_a, id_b);
+    assert_eq!(id_a.len(), 36);
+}
+
+#[test]
+fn cookie_and_watchlist_stores_persist_with_owner_private_permissions() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let cookies = T3SessionCookieStore::in_state_root(temp.path());
+    let now = UNIX_EPOCH + Duration::from_hours(500_000);
+    let cookie = T3SessionCookie::parse_set_cookie_headers(
+        [
+            "other=ignored; Path=/",
+            "t3_session=tok-123; Path=/; HttpOnly; Max-Age=3600",
+        ],
+        "127.0.0.1",
+        now,
+    )
+    .expect("parse cookie");
+    assert_eq!(cookie.name, "t3_session");
+    assert_eq!(cookie.value, "tok-123");
+
+    cookies.save_cookie(cookie, "local", "local", "env-1");
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(cookies.file_path())
+            .expect("cookie metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    assert!(
+        cookies
+            .load_cookie("local", "local", "env-1", now)
+            .is_some()
+    );
+    assert!(
+        cookies
+            .load_cookie("local", "other-route", "env-1", now)
+            .is_none()
+    );
+    assert!(
+        cookies
+            .load_cookie("local", "local", "env-2", now)
+            .is_none()
+    );
+    assert!(
+        cookies
+            .load_cookie("local", "local", "env-1", now + Duration::from_secs(4000))
+            .is_none()
+    );
+
+    // Watchlist 60-second debounce & metadata refresh.
+    let watchlist = T3WatchlistStore::in_state_root(temp.path());
+    let (changed, items) = watchlist.watch(WatchedT3Thread::new(
+        "local",
+        "env-1",
+        "thr-1",
+        "Initial title",
+        Some("repo"),
+        Some("main"),
+        "2026-12-06T10:00:00Z",
+    ));
+    assert!(changed);
+    assert_eq!(items.len(), 1);
+
+    // Re-watching within 60s with identical metadata is a no-op.
+    let (changed_again, _) = watchlist.watch(WatchedT3Thread::new(
+        "local",
+        "env-1",
+        "thr-1",
+        "Initial title",
+        Some("repo"),
+        Some("main"),
+        "2026-12-06T10:00:30Z",
+    ));
+    assert!(!changed_again);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(watchlist.file_path())
+            .expect("watchlist metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    let (removed, remaining) = watchlist.remove("local", "env-1", "thr-1");
+    assert!(removed);
+    assert!(remaining.is_empty());
+}
+
+#[test]
+fn loopback_proxy_retains_port_while_leased_and_enforces_ownership_guard() {
+    let server = MockT3Server::start(Some(2), "env-proxy");
+    let guard_ok = Arc::new(AtomicBool::new(true));
+    let guard_flag = Arc::clone(&guard_ok);
+
+    let listener = T3LocalForwardListener::start(
+        T3ProxyUpstream::LoopbackIpv4(server.port),
+        Some(Arc::new(move || guard_flag.load(Ordering::Acquire))),
+    )
+    .expect("start listener");
+
+    let port = listener.local_port();
+    let lease = listener.retain_view_lease().expect("acquire view lease");
+    assert!(host::t3::client::probe_endpoint(
+        listener.local_origin(),
+        Duration::from_secs(2)
+    ));
+
+    // Flipping the ownership guard rejects traffic and detaches upstream, while
+    // the held ViewLease keeps `127.0.0.1:<port>` bound so no other process can hijack it.
+    guard_ok.store(false, Ordering::Release);
+    assert!(!host::t3::client::probe_endpoint(
+        listener.local_origin(),
+        Duration::from_secs(1)
+    ));
+    assert!(!listener.is_upstream_active());
+    assert!(listener.is_listener_bound());
+    assert!(
+        TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port)).is_err(),
+        "port must remain bound while a T3ViewLease is active"
+    );
+
+    // Releasing the last lease closes the listener cleanly.
+    lease.release();
+    assert!(!listener.is_listener_bound());
+    let mut rebound = false;
+    for _ in 0..40 {
+        if TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port)).is_ok() {
+            rebound = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(15));
+    }
+    assert!(
+        rebound,
+        "port should be released after the final lease drops"
+    );
+}
+
+#[test]
+fn endpoint_enforces_protocol_v2_before_pairing() {
+    let server = MockT3Server::start(Some(1), "env-v1");
+    let temp = tempfile::tempdir().expect("tempdir");
+    let pair_calls = Arc::new(AtomicUsize::new(0));
+    let pair_counter = Arc::clone(&pair_calls);
+    let port = server.port;
+    let origin = server.origin.clone();
+
+    let config = T3EndpointConfig {
+        cookie_store: Arc::new(T3SessionCookieStore::in_state_root(temp.path())),
+        local_process_verifier: Arc::new(FakeLocalVerifier {
+            identity: T3LocalProcessIdentity {
+                pid: 4242,
+                owner_id: 1000,
+                start_time: 100,
+            },
+            allowed: Arc::new(AtomicBool::new(true)),
+        }),
+        local_runtime_probe: Arc::new(move || {
+            T3RuntimeParseOutcome::Running(T3RuntimeState {
+                version: 1,
+                pid: 4242,
+                host: Some("127.0.0.1".to_owned()),
+                port,
+                origin: origin.clone(),
+                server_version: Some("1.0.0".to_owned()),
+            })
+        }),
+        local_pair_runner: Arc::new(move |_, _| {
+            pair_counter.fetch_add(1, Ordering::AcqRel);
+            Ok(CommandOutput {
+                status: 0,
+                stdout: b"Token: pair-token-42\n".to_vec(),
+                stderr: Vec::new(),
+            })
+        }),
+        tunnel_opener: Arc::new(|_, _, _, _, _| Err("unused".to_owned())),
+        now: Arc::new(SystemTime::now),
+        unavailable_probe_cooldown: Duration::from_mins(5),
+    };
+
+    let endpoint = T3HostEndpoint::new("local", config);
+    let result = endpoint.discover_threads(&T3CommandHost::Local, true, &CancellationToken::new());
+    assert!(
+        matches!(result, T3DiscoveryResult::Failure(ref msg) if msg.contains("protocol version 1")),
+        "expected protocol v1 rejection, got {result:?}"
+    );
+    assert_eq!(
+        pair_calls.load(Ordering::Acquire),
+        0,
+        "Ghosthub must never run `t3 pair` against an unsupported protocol version"
+    );
+}
+
+fn make_local_test_endpoint(
+    server: &MockT3Server,
+    cookie_store: &Arc<T3SessionCookieStore>,
+    pair_calls: &Arc<AtomicUsize>,
+) -> Arc<T3HostEndpoint> {
+    let port = server.port;
+    let origin = server.origin.clone();
+    let pair_counter = Arc::clone(pair_calls);
+    Arc::new(T3HostEndpoint::new(
+        "local",
+        T3EndpointConfig {
+            cookie_store: Arc::clone(cookie_store),
+            local_process_verifier: Arc::new(FakeLocalVerifier {
+                identity: T3LocalProcessIdentity {
+                    pid: 7777,
+                    owner_id: 1000,
+                    start_time: 200,
+                },
+                allowed: Arc::new(AtomicBool::new(true)),
+            }),
+            local_runtime_probe: Arc::new(move || {
+                T3RuntimeParseOutcome::Running(T3RuntimeState {
+                    version: 1,
+                    pid: 7777,
+                    host: Some("127.0.0.1".to_owned()),
+                    port,
+                    origin: origin.clone(),
+                    server_version: Some("2.0.0".to_owned()),
+                })
+            }),
+            local_pair_runner: Arc::new(move |_, _| {
+                pair_counter.fetch_add(1, Ordering::AcqRel);
+                Ok(CommandOutput {
+                    status: 0,
+                    stdout: b"Token: pair-token-42\n".to_vec(),
+                    stderr: Vec::new(),
+                })
+            }),
+            tunnel_opener: Arc::new(|_, _, _, _, _| Err("unused".to_owned())),
+            now: Arc::new(SystemTime::now),
+            unavailable_probe_cooldown: Duration::from_mins(5),
+        },
+    ))
+}
+
+#[test]
+fn endpoint_cold_start_pairing_and_search_rpc() {
+    let server = MockT3Server::start(Some(2), "env-live");
+    let temp = tempfile::tempdir().expect("tempdir");
+    let cookie_store = Arc::new(T3SessionCookieStore::in_state_root(temp.path()));
+    let pair_calls = Arc::new(AtomicUsize::new(0));
+    let endpoint = make_local_test_endpoint(&server, &cookie_store, &pair_calls);
+
+    let manager = Arc::new(T3HostEndpointManager::with_factory(
+        Arc::clone(&cookie_store),
+        Arc::new({
+            let endpoint = Arc::clone(&endpoint);
+            move |_| Arc::clone(&endpoint)
+        }),
+    ));
+
+    // Cold-start concurrent discovery must coalesce into ONE pairing call.
+    let barrier = Arc::new(Barrier::new(4));
+    let results: Vec<T3DiscoveryResult> = thread::scope(|scope| {
+        (0..4)
+            .map(|_| {
+                let mgr = Arc::clone(&manager);
+                let b = Arc::clone(&barrier);
+                scope.spawn(move || {
+                    b.wait();
+                    mgr.discover_threads(
+                        "local",
+                        &T3CommandHost::Local,
+                        false,
+                        &CancellationToken::new(),
+                    )
+                })
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|h| h.join().unwrap())
+            .collect()
+    });
+    for result in results {
+        let T3DiscoveryResult::Available {
+            threads,
+            environment_id,
+            projects,
+            ..
+        } = result
+        else {
+            panic!("expected available discovery, got {result:?}");
+        };
+        assert_eq!(environment_id.as_deref(), Some("env-live"));
+        assert_eq!(projects.len(), 1);
+        let ids: Vec<&str> = threads.iter().map(|t| t.thread_id.as_str()).collect();
+        assert_eq!(ids, vec!["thr-active", "thr-fork"]);
+    }
+    assert_eq!(
+        pair_calls.load(Ordering::Acquire),
+        1,
+        "overlapping cold-start callers must pair only once"
+    );
+
+    // Warm prepare_endpoint_load takes fast path without re-pairing.
+    let prepared = manager
+        .prepare_endpoint_load(
+            "local",
+            &T3CommandHost::Local,
+            false,
+            false,
+            &CancellationToken::new(),
+        )
+        .expect("prepare fast path");
+    assert!(prepared.used_fast_path);
+    assert_eq!(prepared.environment_id, "env-live");
+    drop(prepared);
+
+    // Parallel searchThreads fans out and surfaces failed unconfigured host names cleanly.
+    let search = manager.search_threads(
+        "loopback",
+        &[
+            T3SearchTarget {
+                host_id: "local".to_owned(),
+                host_key: "local".to_owned(),
+                host_name: "Local".to_owned(),
+            },
+            T3SearchTarget {
+                host_id: "ssh:offline".to_owned(),
+                host_key: "ssh:offline".to_owned(),
+                host_name: "Offline Box".to_owned(),
+            },
+        ],
+        15,
+        &CancellationToken::new(),
+    );
+    assert_eq!(search.hits.len(), 1);
+    assert_eq!(search.hits[0].thread_id, "thr-active");
+    assert_eq!(
+        search.hits[0].snippet.as_deref(),
+        Some("matched loopback proxy message")
+    );
+    assert_eq!(search.failed_host_names, vec!["Offline Box"]);
+
+    manager.shutdown_all();
+}
+
+#[test]
+fn endpoint_settle_and_create_thread_rpcs() {
+    let server = MockT3Server::start(Some(2), "env-live");
+    let temp = tempfile::tempdir().expect("tempdir");
+    let cookie_store = Arc::new(T3SessionCookieStore::in_state_root(temp.path()));
+    let pair_calls = Arc::new(AtomicUsize::new(0));
+    let endpoint = make_local_test_endpoint(&server, &cookie_store, &pair_calls);
+
+    let manager = Arc::new(T3HostEndpointManager::with_factory(
+        Arc::clone(&cookie_store),
+        Arc::new({
+            let endpoint = Arc::clone(&endpoint);
+            move |_| Arc::clone(&endpoint)
+        }),
+    ));
+    assert!(matches!(
+        manager.discover_threads(
+            "local",
+            &T3CommandHost::Local,
+            false,
+            &CancellationToken::new()
+        ),
+        T3DiscoveryResult::Available { .. }
+    ));
+
+    // Settle rejects mismatched environment ID before touching server, then succeeds on exact match.
+    assert_eq!(
+        manager.settle_thread(
+            "local",
+            "thr-active",
+            "wrong-env",
+            &CancellationToken::new()
+        ),
+        Err(T3SettleError::EnvironmentMismatch)
+    );
+    manager
+        .settle_thread("local", "thr-active", "env-live", &CancellationToken::new())
+        .expect("settle thread");
+    assert_eq!(
+        *server.state.settled_thread_ids.lock().unwrap(),
+        vec!["thr-active"]
+    );
+
+    // Create thread on existing project uses project default modelSelection.
+    let created = manager
+        .create_thread(
+            "local",
+            &T3CommandHost::Local,
+            Some("proj-1"),
+            None,
+            Some("Port T3"),
+            &CancellationToken::new(),
+        )
+        .expect("create thread");
+    assert_eq!(created.title, "Port T3");
+    assert_eq!(created.project_name.as_deref(), Some("alpha-repo"));
+
+    // Concurrent creates for the same unregistered custom folder register the
+    // project only ONCE and fall back to `server.getConfig` for model/runtimeMode.
+    let reg_barrier = Arc::new(Barrier::new(2));
+    let reg_results: Vec<Result<_, T3CreateThreadError>> = thread::scope(|scope| {
+        (0..2)
+            .map(|idx| {
+                let mgr = Arc::clone(&manager);
+                let b = Arc::clone(&reg_barrier);
+                scope.spawn(move || {
+                    b.wait();
+                    mgr.create_thread(
+                        "local",
+                        &T3CommandHost::Local,
+                        None,
+                        Some("/srv/work/new-folder"),
+                        Some(&format!("Thread {idx}")),
+                        &CancellationToken::new(),
+                    )
+                })
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|h| h.join().unwrap())
+            .collect()
+    });
+    assert!(reg_results.iter().all(Result::is_ok));
+    assert_eq!(
+        server.state.created_projects.lock().unwrap().len(),
+        1,
+        "concurrent custom-folder creates must register the project once"
+    );
+
+    manager.shutdown_all();
+}
+
+#[test]
+fn endpoint_reuses_persisted_cookie_and_handles_transient_vs_revoked_sessions() {
+    let server = MockT3Server::start(Some(2), "env-live");
+    let temp = tempfile::tempdir().expect("tempdir");
+    let cookie_store = Arc::new(T3SessionCookieStore::in_state_root(temp.path()));
+    let pair_calls = Arc::new(AtomicUsize::new(0));
+
+    let initial = make_local_test_endpoint(&server, &cookie_store, &pair_calls);
+    assert!(matches!(
+        initial.discover_threads(&T3CommandHost::Local, true, &CancellationToken::new()),
+        T3DiscoveryResult::Available { .. }
+    ));
+    assert_eq!(pair_calls.load(Ordering::Acquire), 1);
+
+    // Fresh endpoint instance reuses the persisted 0600 cookie without running `t3 pair` again.
+    let fresh_endpoint = make_local_test_endpoint(&server, &cookie_store, &pair_calls);
+    let fresh_result =
+        fresh_endpoint.discover_threads(&T3CommandHost::Local, true, &CancellationToken::new());
+    assert!(matches!(fresh_result, T3DiscoveryResult::Available { .. }));
+    assert_eq!(
+        pair_calls.load(Ordering::Acquire),
+        1,
+        "relaunch must reuse persisted cookie instead of re-pairing"
+    );
+
+    // Transient HTTP 503 on session check must preserve persisted cookie.
+    *server.state.session_status_override.lock().unwrap() = Some(503);
+    let transient_endpoint = make_local_test_endpoint(&server, &cookie_store, &pair_calls);
+    let transient =
+        transient_endpoint.discover_threads(&T3CommandHost::Local, true, &CancellationToken::new());
+    assert!(matches!(transient, T3DiscoveryResult::Failure(_)));
+    assert!(
+        cookie_store.stored_ownership("local").is_some(),
+        "transient server failure must not purge saved session cookie"
+    );
+    *server.state.session_status_override.lock().unwrap() = None;
+
+    // Server-side revocation (`authenticated: false`) purges cookie and re-pairs cleanly.
+    server
+        .state
+        .session_authenticated
+        .store(false, Ordering::Release);
+    *server.state.valid_cookie_value.lock().unwrap() = "sess-refreshed".to_owned();
+    let reauth_endpoint = make_local_test_endpoint(&server, &cookie_store, &pair_calls);
+    let reauth =
+        reauth_endpoint.discover_threads(&T3CommandHost::Local, true, &CancellationToken::new());
+    assert!(matches!(reauth, T3DiscoveryResult::Available { .. }));
+    assert_eq!(pair_calls.load(Ordering::Acquire), 2);
+
+    initial.shutdown();
+    fresh_endpoint.shutdown();
+    transient_endpoint.shutdown();
+    reauth_endpoint.shutdown();
+}
+
+struct CountingSshRunner {
+    calls: Arc<AtomicUsize>,
+}
+
+impl CommandRunner for CountingSshRunner {
+    fn run(
+        &self,
+        _program: &std::ffi::OsStr,
+        _args: &[std::ffi::OsString],
+        _cancellation: &CancellationToken,
+        _timeout: Duration,
+    ) -> std::io::Result<CommandOutput> {
+        self.calls.fetch_add(1, Ordering::AcqRel);
+        Ok(CommandOutput {
+            status: 10,
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+        })
+    }
+}
+
+#[test]
+fn ssh_unavailable_cooldown_suppresses_repeated_probes_until_forced_or_expired() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let probe_calls = Arc::new(AtomicUsize::new(0));
+    let clock = Arc::new(Mutex::new(UNIX_EPOCH + Duration::from_hours(500_000)));
+    let clock_reader = Arc::clone(&clock);
+
+    let endpoint = T3HostEndpoint::new(
+        "ssh:dev.example",
+        T3EndpointConfig {
+            cookie_store: Arc::new(T3SessionCookieStore::in_state_root(temp.path())),
+            local_process_verifier: Arc::new(FakeLocalVerifier {
+                identity: T3LocalProcessIdentity {
+                    pid: 1,
+                    owner_id: 1,
+                    start_time: 1,
+                },
+                allowed: Arc::new(AtomicBool::new(false)),
+            }),
+            local_runtime_probe: Arc::new(|| T3RuntimeParseOutcome::Unavailable),
+            local_pair_runner: Arc::new(|_, _| Err("unused".to_owned())),
+            tunnel_opener: Arc::new(|_, _, _, _, _| Err("unused".to_owned())),
+            now: Arc::new(move || *clock_reader.lock().unwrap()),
+            unavailable_probe_cooldown: Duration::from_mins(5),
+        },
+    );
+
+    let ssh_bin = temp.path().join("fake-ssh");
+    fs::write(&ssh_bin, b"").expect("create fake ssh path");
+    let ssh_host = T3CommandHost::Ssh(T3SshHostContext {
+        target: SshTarget::new("dev.example", None, None).unwrap(),
+        ssh_executable: SshExecutable::from_absolute(&ssh_bin).unwrap(),
+        lease: SshLease::test_live_fixture("route-1", 1),
+        runner: Arc::new(CountingSshRunner {
+            calls: Arc::clone(&probe_calls),
+        }),
+    });
+
+    assert_eq!(
+        endpoint.discover_threads(&ssh_host, false, &CancellationToken::new()),
+        T3DiscoveryResult::Unavailable
+    );
+    assert_eq!(probe_calls.load(Ordering::Acquire), 1);
+
+    // Within 5-minute cooldown, non-forced polls skip spawning ssh.
+    *clock.lock().unwrap() += Duration::from_mins(2);
+    assert_eq!(
+        endpoint.discover_threads(&ssh_host, false, &CancellationToken::new()),
+        T3DiscoveryResult::Unavailable
+    );
+    assert_eq!(probe_calls.load(Ordering::Acquire), 1);
+
+    // Manual refresh (`force_probe = true`) bypasses cooldown.
+    assert_eq!(
+        endpoint.discover_threads(&ssh_host, true, &CancellationToken::new()),
+        T3DiscoveryResult::Unavailable
+    );
+    assert_eq!(probe_calls.load(Ordering::Acquire), 2);
+
+    // After 5-minute cooldown expires, periodic poll probes again.
+    *clock.lock().unwrap() += Duration::from_mins(6);
+    assert_eq!(
+        endpoint.discover_threads(&ssh_host, false, &CancellationToken::new()),
+        T3DiscoveryResult::Unavailable
+    );
+    assert_eq!(probe_calls.load(Ordering::Acquire), 3);
+}
+
+struct StubTunnel {
+    origin: Url,
+}
+
+impl T3Tunnel for StubTunnel {
+    fn local_port(&self) -> u16 {
+        self.origin.port().unwrap_or(0)
+    }
+    fn remote_host(&self) -> T3LoopbackHost {
+        T3LoopbackHost::Ipv4
+    }
+    fn remote_port(&self) -> u16 {
+        4100
+    }
+    fn route_identity(&self) -> &'static str {
+        "route-1"
+    }
+    fn destination_key(&self) -> &'static str {
+        "ssh:@dev.example:"
+    }
+    fn local_origin(&self) -> &Url {
+        &self.origin
+    }
+    fn is_control_socket_alive(&self) -> bool {
+        true
+    }
+    fn retain_view_lease(&self) -> T3TunnelViewLeaseResult {
+        T3TunnelViewLeaseResult::NotApplicable
+    }
+    fn is_reachable(&self) -> bool {
+        true
+    }
+    fn stop(&self) {}
+}
+
+#[test]
+fn prepare_endpoint_load_reports_server_unavailable_when_local_runtime_missing() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let _stub = StubTunnel {
+        origin: Url::parse("http://127.0.0.1:4100").unwrap(),
+    };
+    let endpoint = T3HostEndpoint::new(
+        "local",
+        T3EndpointConfig {
+            cookie_store: Arc::new(T3SessionCookieStore::in_state_root(temp.path())),
+            local_process_verifier: Arc::new(FakeLocalVerifier {
+                identity: T3LocalProcessIdentity {
+                    pid: 1,
+                    owner_id: 1,
+                    start_time: 1,
+                },
+                allowed: Arc::new(AtomicBool::new(false)),
+            }),
+            local_runtime_probe: Arc::new(|| T3RuntimeParseOutcome::Unavailable),
+            local_pair_runner: Arc::new(|_, _| Err("unused".to_owned())),
+            tunnel_opener: Arc::new(|_, _, _, _, _| Err("unused".to_owned())),
+            now: Arc::new(SystemTime::now),
+            unavailable_probe_cooldown: Duration::from_mins(5),
+        },
+    );
+    assert_eq!(
+        endpoint
+            .prepare_endpoint_load(
+                &T3CommandHost::Local,
+                false,
+                false,
+                &CancellationToken::new()
+            )
+            .unwrap_err(),
+        T3EndpointError::ServerUnavailable
+    );
+}

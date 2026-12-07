@@ -10,7 +10,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 pub use config::{
-    AgentPreferences, CursorStyle, KeyChord, KeyboardPreferences, ShortcutAction, TerminalTheme,
+    AgentPreferences, CursorStyle, KeyChord, KeyboardPreferences, ShortcutAction,
+    SidebarT3ThreadVisibility, T3AppearanceColorScheme, T3AppearancePreferences, T3ChatWidth,
+    T3CodePreferences, T3DesktopClientSettingsReader, T3DiffColorScheme, T3DiffLayout,
+    T3ResolvedAppearancePayload, TerminalTheme,
 };
 use config::{ApplicationConfig, Roots, SshHostSettings, TerminalAppearance};
 use host::{
@@ -52,7 +55,14 @@ mod remote_herdr;
 mod remote_kwt;
 mod rex;
 mod saved_sessions;
-pub use host::rex::Direction as RexDirection;
+pub use host::t3::{
+    T3DiscoveryResult, T3PreparedEndpoint, T3SessionCookie, T3SessionCookieStore, T3WatchlistStore,
+};
+pub use model::t3::{
+    T3HostCatalog, T3ModelSelection, T3NavigationAction, T3ProjectSummary, T3ServerSearchHit,
+    T3ServerSearchResult, T3ThreadFinderItem, T3ThreadFinderModel, T3ThreadFinderSection,
+    T3ThreadNavigationPolicy, T3ThreadSelection, T3ThreadSummary, WatchedT3Thread,
+};
 pub use rex::{RexDivider, RexPaneSnapshot, RexRect, RexWindowSnapshot};
 mod remote_recovery;
 mod remote_workspace;
@@ -61,11 +71,14 @@ mod runtime;
 mod scene;
 mod session_rename;
 mod sidebar;
+mod t3;
 mod update;
 
+pub use host::rex::Direction as RexDirection;
 pub use host::update::{UpdatePackage, UpdatePackageFormat};
 pub use session_rename::{SessionRenameRequest, can_rename_session};
 pub use sidebar::session_order_id;
+pub use t3::project_sidebar_t3_threads;
 pub use update::{AppUpdateState, UpdateOffer};
 
 pub use config::{BackendLabel, SidebarPreferences, SidebarRowHeight, SidebarSort};
@@ -623,6 +636,12 @@ pub struct HostItem {
     rex_helper: Option<String>,
     rex_diagnostic: Option<HostDiagnostic>,
     saved_tmux_sessions: Vec<host::SavedTmuxSession>,
+    t3_available: bool,
+    t3_environment_id: Option<String>,
+    t3_server_origin: Option<String>,
+    t3_threads: Vec<T3ThreadSummary>,
+    t3_projects: Vec<T3ProjectSummary>,
+    t3_diagnostic: Option<HostDiagnostic>,
     /// How many tmux inventory reads of this host have finished, whether
     /// they listed sessions or failed.
     inventory_reads: u64,
@@ -933,6 +952,12 @@ impl HostItem {
             rex_helper: None,
             rex_diagnostic: None,
             saved_tmux_sessions: Vec::new(),
+            t3_available: false,
+            t3_environment_id: None,
+            t3_server_origin: None,
+            t3_threads: Vec::new(),
+            t3_projects: Vec::new(),
+            t3_diagnostic: None,
             inventory_reads: 0,
         }
     }
@@ -973,6 +998,12 @@ impl HostItem {
             rex_helper: None,
             rex_diagnostic: None,
             saved_tmux_sessions: Vec::new(),
+            t3_available: false,
+            t3_environment_id: None,
+            t3_server_origin: None,
+            t3_threads: Vec::new(),
+            t3_projects: Vec::new(),
+            t3_diagnostic: None,
             inventory_reads: 0,
         }
     }
@@ -1019,6 +1050,62 @@ impl HostItem {
     pub fn with_saved_tmux_sessions(mut self, sessions: Vec<host::SavedTmuxSession>) -> Self {
         self.saved_tmux_sessions = sessions;
         self
+    }
+
+    pub(crate) fn set_t3_inventory(
+        &mut self,
+        available: bool,
+        environment_id: Option<String>,
+        server_origin: Option<String>,
+        threads: Vec<T3ThreadSummary>,
+        projects: Vec<T3ProjectSummary>,
+        diagnostic: Option<HostDiagnostic>,
+    ) {
+        self.t3_available = available;
+        self.t3_environment_id = environment_id;
+        self.t3_server_origin = server_origin;
+        self.t3_threads = threads;
+        self.t3_projects = projects;
+        self.t3_diagnostic = diagnostic;
+    }
+
+    #[must_use]
+    pub const fn t3_available(&self) -> bool {
+        self.t3_available
+    }
+
+    #[must_use]
+    pub fn t3_environment_id(&self) -> Option<&str> {
+        self.t3_environment_id.as_deref()
+    }
+
+    #[must_use]
+    pub fn t3_server_origin(&self) -> Option<&str> {
+        self.t3_server_origin.as_deref()
+    }
+
+    #[must_use]
+    pub fn t3_threads(&self) -> &[T3ThreadSummary] {
+        &self.t3_threads
+    }
+
+    #[must_use]
+    pub fn t3_projects(&self) -> &[T3ProjectSummary] {
+        &self.t3_projects
+    }
+
+    #[must_use]
+    pub fn t3_diagnostic(&self) -> Option<&HostDiagnostic> {
+        self.t3_diagnostic.as_ref()
+    }
+
+    #[must_use]
+    pub fn sidebar_t3_threads(
+        &self,
+        watched: &[WatchedT3Thread],
+        visibility: SidebarT3ThreadVisibility,
+    ) -> Vec<T3ThreadSummary> {
+        t3::project_sidebar_t3_threads(self, watched, visibility)
     }
 
     #[must_use]
@@ -1311,6 +1398,8 @@ pub struct WorkspaceSnapshot {
     /// The active tmux attachment can verify its exact client, so
     /// client-guarded commands such as pane splits are available.
     tmux_client_guard: bool,
+    t3_watched_threads: Vec<WatchedT3Thread>,
+    unwatched_t3_attention_count: usize,
 }
 
 impl WorkspaceSnapshot {
@@ -1334,6 +1423,8 @@ impl WorkspaceSnapshot {
             retained_selections: Vec::new(),
             rex_window: None,
             tmux_client_guard: false,
+            t3_watched_threads: Vec::new(),
+            unwatched_t3_attention_count: 0,
         }
     }
 
@@ -1351,6 +1442,8 @@ impl WorkspaceSnapshot {
             retained_selections: Vec::new(),
             rex_window: None,
             tmux_client_guard: false,
+            t3_watched_threads: Vec::new(),
+            unwatched_t3_attention_count: 0,
         }
     }
 
@@ -1397,6 +1490,16 @@ impl WorkspaceSnapshot {
     #[must_use]
     pub fn rex_window(&self) -> Option<&RexWindowSnapshot> {
         self.rex_window.as_ref()
+    }
+
+    #[must_use]
+    pub fn t3_watched_threads(&self) -> &[WatchedT3Thread] {
+        &self.t3_watched_threads
+    }
+
+    #[must_use]
+    pub const fn unwatched_t3_attention_count(&self) -> usize {
+        self.unwatched_t3_attention_count
     }
 
     #[must_use]
@@ -4327,6 +4430,8 @@ impl Workspace {
             retained_selections: Vec::new(),
             rex_window: None,
             tmux_client_guard: false,
+            t3_watched_threads: Vec::new(),
+            unwatched_t3_attention_count: 0,
         })
     }
 
@@ -4359,6 +4464,7 @@ impl Workspace {
                     saved_tmux_restores: Arc::new(
                         saved_sessions::SavedTmuxRestoreCoordinator::new(),
                     ),
+                    t3: t3::State::disabled(),
                     remote_runner: Arc::new(StdCommandRunner),
                     remote_controller: None,
                     ssh_executable: None,
@@ -4452,6 +4558,7 @@ impl Workspace {
         runtime.remote_kwt_bundles = remote_kwt_bundles;
         let ssh_kwt_home = Path::new(&roots.state).join("ssh/kwt");
         runtime.window_state = window_state::WindowState::under(&roots.state);
+        runtime.t3 = t3::State::under(&roots.state);
         *runtime
             .settings
             .get_mut()
@@ -4561,6 +4668,7 @@ impl Workspace {
                 remote_hosts: Mutex::new(HashMap::new()),
                 rex_connections: rex::Connections::default(),
                 saved_tmux_restores: Arc::new(saved_sessions::SavedTmuxRestoreCoordinator::new()),
+                t3: t3::State::disabled(),
                 remote_runner: Arc::new(StdCommandRunner),
                 remote_controller: None,
                 ssh_executable: None,
@@ -4629,6 +4737,7 @@ impl Workspace {
                     saved_tmux_restores: Arc::new(
                         saved_sessions::SavedTmuxRestoreCoordinator::new(),
                     ),
+                    t3: t3::State::disabled(),
                     remote_runner: Arc::new(StdCommandRunner),
                     remote_controller: None,
                     ssh_executable: None,
@@ -5528,6 +5637,7 @@ impl Workspace {
             cancel_remote_constructive(&mut entry);
             cancel_remote_attachment(&mut entry);
         }
+        self.retire_t3_host(id, true);
         self.scene
             .runtime
             .hosts
@@ -6416,6 +6526,8 @@ impl Workspace {
                 selections
             };
             rex::project_inventory(&self.scene, &mut hosts);
+            let (t3_watched_threads, unwatched_t3_attention_count) =
+                t3::project_inventory(&self.scene.runtime, &mut hosts);
             let rex_window = rex::snapshot(&self.scene);
             let active_selection = rex_window
                 .as_ref()
@@ -6432,6 +6544,8 @@ impl Workspace {
                 retained_selections,
                 rex_window,
                 tmux_client_guard,
+                t3_watched_threads,
+                unwatched_t3_attention_count,
             }
         })
     }

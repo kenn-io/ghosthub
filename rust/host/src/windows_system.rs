@@ -10,7 +10,11 @@ use std::io;
 use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
 
+use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, STILL_ACTIVE};
 use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
+use windows_sys::Win32::System::Threading::{
+    GetExitCodeProcess, GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+};
 
 pub(crate) fn wsl_executable() -> io::Result<OsString> {
     system_executable("wsl.exe")
@@ -25,6 +29,47 @@ pub(crate) fn ssh_executable() -> io::Result<OsString> {
     path.push("OpenSSH");
     path.push("ssh.exe");
     Ok(path.into_os_string())
+}
+
+/// Returns the Win32 creation timestamp of a still-running process so PID
+/// reuse cannot spoof an exited local T3 Code server.
+pub(crate) fn process_start_time(pid: u32) -> Option<u64> {
+    if pid == 0 {
+        return None;
+    }
+    // SAFETY: `OpenProcess` with `PROCESS_QUERY_LIMITED_INFORMATION` returns a
+    // valid handle or null; we close non-null handles before returning.
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if handle.is_null() {
+        return None;
+    }
+    let mut exit_code: u32 = 0;
+    let mut creation = FILETIME {
+        dwLowDateTime: 0,
+        dwHighDateTime: 0,
+    };
+    let mut exit = creation;
+    let mut kernel = creation;
+    let mut user = creation;
+    // SAFETY: `handle` is valid and all out-pointers reference initialized stack structs.
+    let alive = unsafe { GetExitCodeProcess(handle, &raw mut exit_code) } != 0
+        && exit_code == u32::try_from(STILL_ACTIVE).unwrap_or(259);
+    let got_times = alive
+        && unsafe {
+            GetProcessTimes(
+                handle,
+                &raw mut creation,
+                &raw mut exit,
+                &raw mut kernel,
+                &raw mut user,
+            )
+        } != 0;
+    // SAFETY: `handle` is owned by this function and closed once.
+    unsafe {
+        let _ = CloseHandle(handle);
+    }
+    got_times
+        .then(|| (u64::from(creation.dwHighDateTime) << 32) | u64::from(creation.dwLowDateTime))
 }
 
 fn system_executable(name: &str) -> io::Result<OsString> {

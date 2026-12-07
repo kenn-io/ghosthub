@@ -2152,7 +2152,9 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tempfile",
  "tokio",
+ "tungstenite 0.30.0",
  "url",
  "windows-sys 0.61.2",
 ]
@@ -2257,6 +2259,8 @@ dependencies = [
  "ghosthub-surface",
  "ghosthub-terminal",
  "serde_json",
+ "tempfile",
+ "tungstenite 0.30.0",
 ]
 
 [[package]]

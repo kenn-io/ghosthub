@@ -28,6 +28,7 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tokio.workspace = true
+tungstenite.workspace = true
 url.workspace = true
 
 [target.'cfg(unix)'.dependencies]
@@ -46,6 +47,7 @@ windows-sys = { version = "=0.61.2", features = [
 [dev-dependencies]
 ghosthub-contracts.workspace = true
 portable-pty.workspace = true
+tempfile.workspace = true
 
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys = { version = "=0.61.2", features = [
