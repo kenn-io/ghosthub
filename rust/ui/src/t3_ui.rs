@@ -11,7 +11,7 @@ use workspace::{
     BackendLabel, HostConnectionState, HostItem, ShortcutAction, SidebarPreferences,
     SidebarT3ThreadVisibility, T3PreparedEndpoint, T3ServerSearchHit, T3ServerSearchResult,
     T3ThreadFinderItem, T3ThreadFinderSection, T3ThreadSummary, WatchedT3Thread, Workspace,
-    WorkspaceSnapshot, host_key_for_host,
+    WorkspaceSnapshot, t3_host_key,
 };
 
 use super::{
@@ -89,6 +89,12 @@ impl T3UiState {
         self.finder.is_some() || self.new_thread.is_some() || self.action_menu.is_some()
     }
 
+    pub(super) fn dismiss_modals(&mut self) {
+        self.finder = None;
+        self.new_thread = None;
+        self.action_menu = None;
+    }
+
     fn due_host_refresh(&mut self, host_id: &str, now: Instant) -> Option<bool> {
         if self.force_refresh_on_ready.remove(host_id) {
             self.polled_hosts.insert(host_id.to_owned(), now);
@@ -107,10 +113,20 @@ impl T3UiState {
     }
 }
 
+type FinderItemKey = (String, String, String);
+
+fn finder_item_key(item: &T3ThreadFinderItem) -> FinderItemKey {
+    (
+        item.host_id.clone(),
+        item.thread.environment_id.clone(),
+        item.thread.thread_id.clone(),
+    )
+}
+
 #[derive(Clone, Debug, Default)]
 pub(super) struct T3FinderState {
     pub(super) query: String,
-    pub(super) selected: usize,
+    pub(super) selected_key: Option<FinderItemKey>,
     pub(super) search_generation: u64,
     pub(super) searching: bool,
     pub(super) pending_search_at: Option<Instant>,
@@ -126,12 +142,37 @@ impl T3FinderState {
             }
             self.query.push(ch);
         }
-        self.selected = 0;
+        self.selected_key = None;
     }
 
     fn backspace(&mut self) {
         self.query.pop();
-        self.selected = 0;
+        self.selected_key = None;
+    }
+
+    fn selected_index(&self, items: &[T3ThreadFinderItem]) -> usize {
+        if items.is_empty() {
+            return 0;
+        }
+        self.selected_key
+            .as_ref()
+            .and_then(|key| items.iter().position(|item| finder_item_key(item) == *key))
+            .unwrap_or(0)
+    }
+
+    fn move_selection(&mut self, items: &[T3ThreadFinderItem], backwards: bool) {
+        let count = items.len();
+        if count == 0 {
+            self.selected_key = None;
+            return;
+        }
+        let current = self.selected_index(items);
+        let next = if backwards {
+            (current + count - 1) % count
+        } else {
+            (current + 1) % count
+        };
+        self.selected_key = Some(finder_item_key(&items[next]));
     }
 
     fn schedule_search(
@@ -141,6 +182,12 @@ impl T3FinderState {
         immediate: bool,
     ) -> Option<String> {
         self.search_generation = generation;
+        // Clear previous query's server hits immediately on query changes so
+        // pressing Enter during debounce/search never opens a stale result.
+        if !immediate {
+            self.server_hits.clear();
+            self.failed_host_names.clear();
+        }
         let trimmed = self.query.trim().to_owned();
         if trimmed.len() < 2 {
             self.searching = false;
@@ -388,6 +435,9 @@ fn watched_entry_for_thread(host_key: &str, thread: &T3ThreadSummary) -> Watched
 
 impl RootView {
     pub(super) fn trigger_host_t3_refresh(&mut self, host_id: &str) {
+        if host_id == "wsl" {
+            return;
+        }
         let snapshot = self.workspace.snapshot();
         let ready = snapshot
             .hosts()
@@ -423,10 +473,13 @@ impl RootView {
         let mut active_host_ids = HashSet::new();
         let mut active_host_keys = HashSet::new();
         for host in snapshot.hosts() {
+            if host.id() == "wsl" {
+                continue;
+            }
             let ready = !host.is_ssh() || host.connection() == HostConnectionState::Ready;
             if ready {
                 active_host_ids.insert(host.id().to_owned());
-                active_host_keys.insert(host_key_for_host(!host.is_ssh(), host.id()));
+                active_host_keys.insert(t3_host_key(host.id()));
                 if let Some(force) = self.t3.due_host_refresh(host.id(), now) {
                     let workspace = self.workspace.clone();
                     let host_id = host.id().to_owned();
@@ -507,17 +560,17 @@ impl RootView {
                 result,
             } => match result {
                 Ok(created) => {
-                    if self
+                    let still_open = self
                         .t3
                         .new_thread
                         .as_ref()
-                        .is_some_and(|dialog| dialog.request_id == request_id)
-                    {
+                        .is_some_and(|dialog| dialog.request_id == request_id);
+                    if still_open {
                         self.t3.new_thread = None;
-                    }
-                    self.diagnostic = None;
-                    if active_host_ids.contains(&host_id) {
-                        self.open_t3_thread_summary(&host_id, &created, cx);
+                        self.diagnostic = None;
+                        if active_host_ids.contains(&host_id) {
+                            self.open_t3_thread_summary(&host_id, &created, cx);
+                        }
                     }
                 }
                 Err(message) => {
@@ -564,7 +617,7 @@ impl RootView {
         self.t3.action_menu = None;
         self.t3.new_thread = None;
         self.t3.finder = Some(T3FinderState::default());
-        self.workspace.refresh_all_t3_hosts_async(false);
+        self.workspace.refresh_all_t3_hosts_async(true);
         window.focus(&self.t3_finder_focus);
         cx.notify();
     }
@@ -629,13 +682,7 @@ impl RootView {
         thread: &T3ThreadSummary,
         cx: &mut Context<Self>,
     ) {
-        let snapshot = self.workspace.snapshot();
-        let is_local = snapshot
-            .hosts()
-            .iter()
-            .find(|h| h.id() == host_id)
-            .is_some_and(|h| !h.is_ssh());
-        let host_key = host_key_for_host(is_local, host_id);
+        let host_key = t3_host_key(host_id);
         let watch_entry = Some(watched_entry_for_thread(&host_key, thread));
         self.launch_t3_thread_in_browser(
             host_id,
@@ -656,8 +703,7 @@ impl RootView {
     ) {
         let snapshot = self.workspace.snapshot();
         let host = snapshot.hosts().iter().find(|h| h.id() == host_id);
-        let is_local = host.is_some_and(|h| !h.is_ssh());
-        let host_key = host_key_for_host(is_local, host_id);
+        let host_key = t3_host_key(host_id);
         let watch_entry = host
             .and_then(|h| {
                 h.t3_threads()
@@ -735,7 +781,12 @@ impl RootView {
         cx.notify();
     }
 
-    fn unwatch_t3_thread_async(&self, host_key: &str, environment_id: &str, thread_id: &str) {
+    pub(super) fn unwatch_t3_thread_async(
+        &self,
+        host_key: &str,
+        environment_id: &str,
+        thread_id: &str,
+    ) {
         let workspace = self.workspace.clone();
         let host_key = host_key.to_owned();
         let environment_id = environment_id.to_owned();
@@ -747,7 +798,7 @@ impl RootView {
             });
     }
 
-    fn settle_t3_thread_async(
+    pub(super) fn settle_t3_thread_async(
         &mut self,
         host_id: &str,
         environment_id: &str,
@@ -771,10 +822,30 @@ impl RootView {
     }
 
     fn submit_new_t3_thread(&mut self, cx: &mut Context<Self>) {
+        let snapshot = self.workspace.snapshot();
         let Some(dialog) = &mut self.t3.new_thread else {
             return;
         };
         if dialog.submitting {
+            return;
+        }
+        let Some(host) = snapshot
+            .hosts()
+            .iter()
+            .find(|h| h.id() == dialog.host_id && h.t3_available())
+        else {
+            dialog.error = Some("Selected host is no longer running T3 Code.".to_owned());
+            cx.notify();
+            return;
+        };
+        if let Some(pid) = dialog.project_id.as_deref()
+            && !host.t3_projects().iter().any(|p| p.id == pid)
+        {
+            dialog.error = Some(
+                "Selected project is no longer available. Choose another project or Custom folder."
+                    .to_owned(),
+            );
+            cx.notify();
             return;
         }
         let host_id = dialog.host_id.clone();
@@ -879,7 +950,7 @@ impl RootView {
         let watched = snapshot.t3_watched_threads();
         let threads = host.sidebar_t3_threads(watched, visibility);
         let host_id = host.id().to_owned();
-        let host_key = host_key_for_host(!host.is_ssh(), host.id());
+        let host_key = t3_host_key(host.id());
         let height = sidebar::row_height(sidebar_prefs);
 
         threads
@@ -1179,9 +1250,9 @@ impl RootView {
         let items = self
             .workspace
             .t3_finder_items(&finder.query, &finder.server_hits);
-        let item_count = items.len();
-        let selected = finder.selected.min(item_count.saturating_sub(1));
+        let selected = finder.selected_index(&items);
         let any_t3_available = snapshot.hosts().iter().any(HostItem::t3_available);
+        let preferred_host_id = snapshot.selected_host().map(str::to_owned);
 
         let left = (APP_NAVIGATION_WIDTH + 12.0)
             .min((f32::from(window.bounds().size.width) - 480.0).max(16.0));
@@ -1387,8 +1458,12 @@ impl RootView {
                                 .cursor_pointer()
                                 .hover(|el| el.bg(rgb(0x2d_6496)))
                                 .child("+ New")
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.open_new_t3_thread_dialog(None, window, cx);
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.open_new_t3_thread_dialog(
+                                        preferred_host_id.as_deref(),
+                                        window,
+                                        cx,
+                                    );
                                 })),
                         )
                     }),
@@ -1477,17 +1552,17 @@ impl RootView {
             }
             "up" if count > 0 => {
                 if let Some(finder) = &mut self.t3.finder {
-                    finder.selected = (finder.selected.min(count - 1) + count - 1) % count;
+                    finder.move_selection(&items, true);
                 }
             }
             "down" if count > 0 => {
                 if let Some(finder) = &mut self.t3.finder {
-                    finder.selected = (finder.selected.min(count - 1) + 1) % count;
+                    finder.move_selection(&items, false);
                 }
             }
             "enter" if !event.is_held => {
                 if let Some(finder) = &self.t3.finder
-                    && let Some(item) = items.get(finder.selected.min(count.saturating_sub(1)))
+                    && let Some(item) = items.get(finder.selected_index(&items))
                 {
                     let chosen = item.clone();
                     self.open_finder_item(&chosen, window, cx);
@@ -1540,17 +1615,19 @@ impl RootView {
         let current_host = available_hosts
             .iter()
             .copied()
-            .find(|h| h.id() == dialog.host_id)
-            .or_else(|| available_hosts.first().copied());
+            .find(|h| h.id() == dialog.host_id);
+        let host_available = current_host.is_some();
         let host_label = current_host.map_or("Unavailable", HostItem::name);
         let projects = current_host.map_or(&[][..], HostItem::t3_projects);
-        let project_label = dialog
-            .project_id
-            .as_deref()
-            .and_then(|pid| projects.iter().find(|p| p.id == pid))
-            .map_or("Custom folder…".to_owned(), |p| {
-                format!("{} ({})", p.title, p.workspace_root)
-            });
+        let project_label = match dialog.project_id.as_deref() {
+            None => "Custom folder…".to_owned(),
+            Some(pid) => projects.iter().find(|p| p.id == pid).map_or_else(
+                || "Unavailable project".to_owned(),
+                |p| format!("{} ({})", p.title, p.workspace_root),
+            ),
+        };
+        let can_cycle_host =
+            available_hosts.len() > 1 || (!host_available && !available_hosts.is_empty());
 
         let border_for = |field: NewThreadField| {
             rgb(if dialog.field == field {
@@ -1600,12 +1677,12 @@ impl RootView {
                             .border_color(border_for(NewThreadField::Host))
                             .bg(rgb(0x10_1319))
                             .text_sm()
-                            .text_color(rgb(0xe1_e5ec))
+                            .text_color(rgb(if host_available { 0xe1_e5ec } else { 0x84_8c9a }))
                             .cursor_pointer()
                             .flex()
                             .items_center()
                             .child(div().flex_1().child(host_label.to_owned()))
-                            .when(available_hosts.len() > 1, |el| {
+                            .when(can_cycle_host, |el| {
                                 el.child(div().text_xs().text_color(rgb(0x84_8c9a)).child("⇄"))
                             })
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -1839,7 +1916,7 @@ impl RootView {
             .iter()
             .filter(|h| h.t3_available())
             .collect();
-        if hosts.len() <= 1 {
+        if hosts.is_empty() {
             return;
         }
         let Some(dialog) = &mut self.t3.new_thread else {
@@ -1848,11 +1925,14 @@ impl RootView {
         if dialog.submitting {
             return;
         }
-        let idx = hosts
-            .iter()
-            .position(|h| h.id() == dialog.host_id)
-            .unwrap_or(0);
-        let next = (idx + if reverse { hosts.len() - 1 } else { 1 }) % hosts.len();
+        let next = if let Some(idx) = hosts.iter().position(|h| h.id() == dialog.host_id) {
+            if hosts.len() <= 1 {
+                return;
+            }
+            (idx + if reverse { hosts.len() - 1 } else { 1 }) % hosts.len()
+        } else {
+            0
+        };
         let host = hosts[next];
         host.id().clone_into(&mut dialog.host_id);
         dialog.project_id = host.t3_projects().first().map(|p| p.id.clone());
@@ -2066,6 +2146,64 @@ mod tests {
         // Explicit refresh dispatches immediately without waiting for debounce.
         assert_eq!(finder.schedule_search(3, t0, true), Some("auth".to_owned()));
         assert!(finder.pending_search_at.is_none());
+
+        // Changing query immediately clears prior server hits so stale hits
+        // cannot stay selectable during the debounce window.
+        finder.server_hits.push(T3ServerSearchHit {
+            host_id: "local".to_owned(),
+            host_key: "local".to_owned(),
+            host_name: "Local".to_owned(),
+            environment_id: "env-1".to_owned(),
+            thread_id: "thr-1".to_owned(),
+            title: Some("Stale hit".to_owned()),
+            project_name: None,
+            snippet: Some("auth token".to_owned()),
+            message_created_at: None,
+            quality: 1.0,
+            hits: 1,
+        });
+        finder.push_text("z");
+        assert_eq!(finder.schedule_search(4, t0, false), None);
+        assert!(finder.server_hits.is_empty());
+        assert!(finder.failed_host_names.is_empty());
+    }
+
+    #[test]
+    fn finder_selection_tracks_thread_identity_across_list_reordering() {
+        let item_a = T3ThreadFinderItem {
+            section: T3ThreadFinderSection::Recent,
+            host_id: "local".to_owned(),
+            host_key: "local".to_owned(),
+            host_name: "Local".to_owned(),
+            thread: T3ThreadSummary {
+                thread_id: "thr-a".to_owned(),
+                ..sample_thread(false, false)
+            },
+            is_watched: false,
+            last_opened_at: None,
+            match_snippet: None,
+        };
+        let item_b = T3ThreadFinderItem {
+            section: T3ThreadFinderSection::Recent,
+            host_id: "local".to_owned(),
+            host_key: "local".to_owned(),
+            host_name: "Local".to_owned(),
+            thread: T3ThreadSummary {
+                thread_id: "thr-b".to_owned(),
+                ..sample_thread(false, false)
+            },
+            is_watched: false,
+            last_opened_at: None,
+            match_snippet: None,
+        };
+        let mut finder = T3FinderState::default();
+        let initial = vec![item_a.clone(), item_b.clone()];
+        finder.move_selection(&initial, false);
+        assert_eq!(finder.selected_index(&initial), 1);
+
+        // When async results arrive and reorder items, selection stays on thr-b.
+        let reordered = vec![item_b, item_a];
+        assert_eq!(finder.selected_index(&reordered), 0);
     }
 
     #[test]

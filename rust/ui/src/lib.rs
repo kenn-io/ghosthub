@@ -2347,12 +2347,7 @@ impl RootView {
             dialog.worktrees_editor = worktrees_settings::Editor::new(
                 &self.workspace.configured_sidebar().hidden_session_patterns,
             );
-            dialog.t3_editor = t3_settings::Editor::new(
-                self.workspace
-                    .t3_code_preferences()
-                    .appearance
-                    .uses_custom_layout_and_typography,
-            );
+            dialog.t3_editor = t3_settings::Editor::default();
         }
         self.session_action_menu = None;
         self.sidebar_menu = None;
@@ -9916,6 +9911,7 @@ impl Render for RootView {
         }
         if !self.ssh_prompts.is_empty() && !self.ssh_prompt_focus.is_focused(window) {
             self.palette = None;
+            self.t3.dismiss_modals();
             window.focus(&self.ssh_prompt_focus);
         }
         let title = workspace_window_title(snapshot.content());

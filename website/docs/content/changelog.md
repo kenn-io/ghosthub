@@ -787,10 +787,11 @@ from source; not yet packaged as public releases).
   cross-host **T3 Thread Finder** (`Ctrl+Shift+T`, customizable in
   **Settings → Keyboard**) from the sidebar **T3** button (with unwatched
   attention badges) or the Command Palette to search threads by title or
-  message text, open threads in your browser over Ghosthub's loopback proxy,
-  create new threads from a host's **+** menu or Finder, settle or remove rows
-  from each thread's `⋯` / context menu, and configure sidebar thread
-  visibility and T3 appearance in **Settings → T3 Code**.
+  message text, create new threads from a host's **+** menu or Finder, settle
+  or remove rows from each thread's `⋯` / context menu or the Command Palette,
+  and configure sidebar thread visibility in **Settings → T3 Code**. Opening a
+  thread launches Ghosthub's loopback URL in your system browser (which uses
+  the browser's own T3 pairing/session until embedded per-host webviews land).
 - Restore tmux sessions kwt saved before a host restarted, on this machine and
   over SSH. Saved sessions appear as dimmed **saved** or **interrupted** rows
   in the sidebar. Click one to restore and open it, or restore every saved

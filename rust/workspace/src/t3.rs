@@ -26,6 +26,12 @@ use crate::{
     next_operation_id,
 };
 
+/// Canonical T3 Code host key shared by workspace and UI layers.
+#[must_use]
+pub fn t3_host_key(host_id: &str) -> String {
+    host_key_for_host(host_id == "local", host_id)
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct HostT3State {
     pub(crate) available: bool,
@@ -954,7 +960,7 @@ impl Workspace {
             .snapshot()
             .hosts()
             .iter()
-            .filter(|host| !host.is_ssh() || host.accepts_session_actions())
+            .filter(|host| host.id() != "wsl" && (!host.is_ssh() || host.accepts_session_actions()))
             .map(|host| host.id().to_owned())
             .collect();
         for host_id in host_ids {
