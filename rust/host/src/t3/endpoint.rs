@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, SystemTime};
@@ -340,6 +341,8 @@ struct EndpointState {
     unavailable_probe_cooldown_until: Option<SystemTime>,
     cached_session: Option<CachedEndpointSession>,
     registration_sequence: u64,
+    next_discovery_sequence: u64,
+    last_published_discovery_sequence: u64,
     registered_projects_by_key: HashMap<RegisteredProjectKey, CachedRegisteredProject>,
 }
 
@@ -356,6 +359,8 @@ impl EndpointState {
             unavailable_probe_cooldown_until: None,
             cached_session: None,
             registration_sequence: 0,
+            next_discovery_sequence: 0,
+            last_published_discovery_sequence: 0,
             registered_projects_by_key: HashMap::new(),
         }
     }
@@ -575,6 +580,7 @@ impl T3HostEndpoint {
         };
 
         let mut snapshot_sequence = self.current_registration_sequence();
+        let mut discovery_sequence = self.next_discovery_sequence();
         let data =
             match fetch_shell_snapshot(&resolved.origin, &active_cookie, Duration::from_secs(8)) {
                 Ok(bytes) => bytes,
@@ -601,6 +607,7 @@ impl T3HostEndpoint {
                     };
                     active_cookie = refreshed;
                     snapshot_sequence = self.current_registration_sequence();
+                    discovery_sequence = self.next_discovery_sequence();
                     match fetch_shell_snapshot(
                         &resolved.origin,
                         &active_cookie,
@@ -632,9 +639,11 @@ impl T3HostEndpoint {
                 resolved.tunnel_generation,
                 &destination_key,
                 &route_identity,
-            ) {
+            ) || discovery_sequence < state.last_published_discovery_sequence
+            {
                 return T3DiscoveryResult::Failure("Cancelled.".to_owned());
             }
+            state.last_published_discovery_sequence = discovery_sequence;
             reconcile_registered_projects(
                 &mut state,
                 &parsed,
@@ -1005,29 +1014,10 @@ impl T3HostEndpoint {
         {
             return Err(T3SettleError::Disconnected);
         }
-        let previous_route = {
-            let state = self
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            (
-                state.active_destination_key.clone(),
-                state.active_route_identity.clone(),
-            )
-        };
-        let _ = self.retire_if_route_changed(&destination_key, &verified_route);
-        if previous_route
-            .0
-            .as_deref()
-            .is_some_and(|prev| prev != destination_key)
-            || previous_route
-                .1
-                .as_deref()
-                .is_some_and(|prev| prev != verified_route)
-        {
-            return Err(T3SettleError::Disconnected);
-        }
 
+        // Validate route/session purely under `self.state` without mutating or
+        // retiring any active connection so a stale caller from another window
+        // cannot tear down a newly reconnected tunnel or cookie.
         let (origin, cookie, _op_lease) = {
             let state = self
                 .state
@@ -1112,45 +1102,16 @@ impl T3HostEndpoint {
             return Err(T3CreateThreadError::Cancelled);
         }
         let destination_key = command_host.destination_key();
-        let previous_destination = {
-            let state = self
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if state.is_shut_down {
-                return Err(T3CreateThreadError::Cancelled);
-            }
-            state.active_destination_key.clone()
-        };
-        self.retire_if_destination_changed(command_host);
-        if previous_destination
-            .as_deref()
-            .is_some_and(|prev| prev != destination_key)
-        {
-            return Err(T3CreateThreadError::HostRouteChanged);
-        }
-
         let verified_route = command_host.route_identity().to_owned();
         if let T3CommandHost::Ssh(ssh) = command_host
             && ssh.lease.ensure_live().is_err()
         {
             return Err(T3CreateThreadError::Disconnected);
         }
-        let previous_route = {
-            let state = self
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            state.active_route_identity.clone()
-        };
-        let _ = self.retire_if_route_changed(&destination_key, &verified_route);
-        if previous_route
-            .as_deref()
-            .is_some_and(|prev| prev != verified_route)
-        {
-            return Err(T3CreateThreadError::HostRouteChanged);
-        }
 
+        // Validate route/session purely under `self.state` without mutating or
+        // retiring any active connection so a stale caller from another window
+        // cannot tear down a newly reconnected tunnel or cookie.
         let (expected_route_epoch, expected_tunnel_generation, session, tunnel, _op_lease) = {
             let state = self
                 .state
@@ -1158,6 +1119,17 @@ impl T3HostEndpoint {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if state.is_shut_down {
                 return Err(T3CreateThreadError::Cancelled);
+            }
+            if state
+                .active_destination_key
+                .as_deref()
+                .is_some_and(|active| active != destination_key)
+                || state
+                    .active_route_identity
+                    .as_deref()
+                    .is_some_and(|active| active != verified_route)
+            {
+                return Err(T3CreateThreadError::HostRouteChanged);
             }
             let (Some(session), Some(tunnel)) =
                 (state.cached_session.as_ref(), state.active_tunnel.as_ref())
@@ -1409,11 +1381,28 @@ impl T3HostEndpoint {
         }
     }
 
+    pub(crate) fn has_active_tunnel(&self) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .active_tunnel
+            .is_some()
+    }
+
     fn current_registration_sequence(&self) -> u64 {
         self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .registration_sequence
+    }
+
+    fn next_discovery_sequence(&self) -> u64 {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.next_discovery_sequence = state.next_discovery_sequence.wrapping_add(1);
+        state.next_discovery_sequence
     }
 
     fn is_current_tunnel_operation(
@@ -2729,20 +2718,73 @@ pub struct T3SearchTarget {
 struct DiscoveryFlight {
     destination_key: String,
     route_identity: String,
+    forced: bool,
     cancellation: CancellationToken,
+    active_callers: AtomicUsize,
+    finished: AtomicBool,
     result: Mutex<Option<T3DiscoveryResult>>,
     ready: Condvar,
 }
 
+struct FlightCallerGuard {
+    flight: Arc<DiscoveryFlight>,
+    released: Arc<AtomicBool>,
+    _cancel_guard: Option<crate::CancellationGuard>,
+}
+
+impl Drop for FlightCallerGuard {
+    fn drop(&mut self) {
+        if !self.released.swap(true, Ordering::AcqRel)
+            && self.flight.active_callers.fetch_sub(1, Ordering::AcqRel) == 1
+            && !self.flight.finished.load(Ordering::Acquire)
+        {
+            self.flight.cancel();
+        }
+    }
+}
+
 impl DiscoveryFlight {
-    fn new(destination_key: String, route_identity: String) -> Self {
+    fn new(destination_key: String, route_identity: String, forced: bool) -> Self {
         Self {
             destination_key,
             route_identity,
+            forced,
             cancellation: CancellationToken::new(),
+            active_callers: AtomicUsize::new(0),
+            finished: AtomicBool::new(false),
             result: Mutex::new(None),
             ready: Condvar::new(),
         }
+    }
+
+    fn attach_caller(
+        self: &Arc<Self>,
+        caller_cancellation: &CancellationToken,
+    ) -> Option<FlightCallerGuard> {
+        if caller_cancellation.is_cancelled() || self.finished.load(Ordering::Acquire) {
+            return None;
+        }
+        self.active_callers.fetch_add(1, Ordering::AcqRel);
+        self.ready.notify_all();
+        let released = Arc::new(AtomicBool::new(false));
+        let cancel_flight = Arc::clone(self);
+        let cancel_released = Arc::clone(&released);
+        let cancel_guard = caller_cancellation.on_cancel(move || {
+            if !cancel_released.swap(true, Ordering::AcqRel)
+                && cancel_flight.active_callers.fetch_sub(1, Ordering::AcqRel) == 1
+                && !cancel_flight.finished.load(Ordering::Acquire)
+            {
+                cancel_flight.cancel();
+            }
+        });
+        if caller_cancellation.is_cancelled() {
+            return None;
+        }
+        Some(FlightCallerGuard {
+            flight: Arc::clone(self),
+            released,
+            _cancel_guard: cancel_guard,
+        })
     }
 
     fn cancel(&self) {
@@ -2778,6 +2820,7 @@ impl DiscoveryFlight {
     }
 
     fn finish(&self, outcome: T3DiscoveryResult) {
+        self.finished.store(true, Ordering::Release);
         let mut guard = self
             .result
             .lock()
@@ -2799,21 +2842,24 @@ struct ManagerState {
 
 /// Deferred tunnel stop returned by [`T3HostEndpointManager::begin_disconnect_host`]
 /// after atomically advancing the host's lifecycle version, cancelling active
-/// discovery, and detaching any live tunnel in memory while preserving persisted
-/// credentials. Call [`Self::finish`] outside hot locks (or on a worker thread).
+/// discovery, and detaching the host endpoint in memory while preserving
+/// persisted credentials. Call [`Self::finish`] outside hot locks (or on a
+/// worker thread).
 pub struct ReleasedT3Tunnel {
-    tunnel: Option<Arc<dyn T3Tunnel>>,
+    endpoint: Option<Arc<T3HostEndpoint>>,
 }
 
 impl ReleasedT3Tunnel {
     #[must_use]
-    pub const fn has_tunnel(&self) -> bool {
-        self.tunnel.is_some()
+    pub fn has_tunnel(&self) -> bool {
+        self.endpoint
+            .as_ref()
+            .is_some_and(|endpoint| endpoint.has_active_tunnel())
     }
 
     pub fn finish(self) {
-        if let Some(tunnel) = self.tunnel {
-            tunnel.stop();
+        if let Some(endpoint) = self.endpoint {
+            endpoint.shutdown_and_retire(false);
         }
     }
 }
@@ -2938,8 +2984,8 @@ impl T3HostEndpointManager {
         cancellation: &CancellationToken,
     ) -> T3DiscoveryResult {
         enum FlightAction {
-            Join(Arc<DiscoveryFlight>),
-            Lead(Arc<DiscoveryFlight>, Arc<T3HostEndpoint>),
+            Join(Arc<DiscoveryFlight>, FlightCallerGuard),
+            Lead(Arc<DiscoveryFlight>, Arc<T3HostEndpoint>, FlightCallerGuard),
         }
 
         let key = normalize_host_key(host_key);
@@ -2972,15 +3018,23 @@ impl T3HostEndpointManager {
                 if expected_lifecycle.is_some_and(|expected| start_retirement_version != expected) {
                     return T3DiscoveryResult::Failure("Cancelled.".to_owned());
                 }
-                if !should_force
-                    && let Some(flight) = state.discovery_flights.get(&key)
+                // Coalesce both unforced and overlapping forced refreshes on the
+                // same `(host_key, dest_key, route_id)` so two probes never race
+                // and overwrite newer snapshots; if a forced caller joins an
+                // unforced flight that returned `Unavailable` due to cooldown, it
+                // loops once more to force-probe.
+                if let Some(flight) = state.discovery_flights.get(&key)
                     && flight.destination_key == dest_key
                     && flight.route_identity == route_id
+                    && !flight.finished.load(Ordering::Acquire)
                 {
+                    let Some(caller_guard) = flight.attach_caller(cancellation) else {
+                        return T3DiscoveryResult::Failure("Cancelled.".to_owned());
+                    };
                     (
                         start_version,
                         start_retirement_version,
-                        FlightAction::Join(Arc::clone(flight)),
+                        FlightAction::Join(Arc::clone(flight), caller_guard),
                     )
                 } else {
                     let endpoint = state
@@ -2988,21 +3042,31 @@ impl T3HostEndpointManager {
                         .entry(key.clone())
                         .or_insert_with(|| (self.make_endpoint)(&key))
                         .clone();
-                    let flight = Arc::new(DiscoveryFlight::new(dest_key.clone(), route_id.clone()));
+                    let flight = Arc::new(DiscoveryFlight::new(
+                        dest_key.clone(),
+                        route_id.clone(),
+                        should_force,
+                    ));
+                    let Some(caller_guard) = flight.attach_caller(cancellation) else {
+                        return T3DiscoveryResult::Failure("Cancelled.".to_owned());
+                    };
                     state
                         .discovery_flights
                         .insert(key.clone(), Arc::clone(&flight));
                     (
                         start_version,
                         start_retirement_version,
-                        FlightAction::Lead(flight, endpoint),
+                        FlightAction::Lead(flight, endpoint, caller_guard),
                     )
                 }
             };
 
-            let result = match action {
-                FlightAction::Join(flight) => flight.wait(cancellation),
-                FlightAction::Lead(flight, endpoint) => {
+            let (joined_unforced_flight, result) = match action {
+                FlightAction::Join(flight, _caller_guard) => {
+                    let outcome = flight.wait(cancellation);
+                    (!flight.forced, outcome)
+                }
+                FlightAction::Lead(flight, endpoint, _caller_guard) => {
                     if should_force {
                         endpoint.clear_unavailable_cooldown();
                     }
@@ -3023,7 +3087,7 @@ impl T3HostEndpointManager {
                     {
                         state.discovery_flights.remove(&key);
                     }
-                    outcome
+                    (false, outcome)
                 }
             };
 
@@ -3052,10 +3116,42 @@ impl T3HostEndpointManager {
             if is_shut_down || current_retirement_version != start_retirement_version {
                 return T3DiscoveryResult::Failure("Cancelled.".to_owned());
             }
+            if should_force
+                && joined_unforced_flight
+                && matches!(result, T3DiscoveryResult::Unavailable)
+            {
+                // The joined unforced flight may have skipped probing due to
+                // the unavailable cooldown; retry once as a forced leader.
+                continue;
+            }
             if current_version == start_version {
                 return result;
             }
             should_force = false;
+        }
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn wait_for_discovery_callers(&self, host_key: &str, expected: usize) {
+        let key = normalize_host_key(host_key);
+        let flight = {
+            let state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.discovery_flights.get(&key).cloned()
+        };
+        if let Some(flight) = flight {
+            let mut guard = flight
+                .result
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            while flight.active_callers.load(Ordering::Acquire) < expected && guard.is_none() {
+                guard = flight
+                    .ready
+                    .wait(guard)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+            }
         }
     }
 
@@ -3134,7 +3230,7 @@ impl T3HostEndpointManager {
         };
         let result =
             endpoint.prepare_endpoint_load(command_host, force_repair, force_reauth, cancellation);
-        let retired = {
+        let (lifecycle_changed, should_shutdown_endpoint) = {
             let state = self
                 .state
                 .lock()
@@ -3144,10 +3240,18 @@ impl T3HostEndpointManager {
                 .get(&key)
                 .copied()
                 .unwrap_or(0);
-            state.is_shut_down || current_retirement_version != start_retirement_version
+            let still_registered = state
+                .endpoints_by_host_key
+                .get(&key)
+                .is_some_and(|current| Arc::ptr_eq(current, &endpoint));
+            let changed =
+                state.is_shut_down || current_retirement_version != start_retirement_version;
+            (changed, state.is_shut_down || !still_registered)
         };
-        if retired {
-            endpoint.shutdown_and_retire(false);
+        if lifecycle_changed {
+            if should_shutdown_endpoint {
+                endpoint.shutdown_and_retire(false);
+            }
             return Err(T3EndpointError::Cancelled);
         }
         result
@@ -3165,6 +3269,30 @@ impl T3HostEndpointManager {
         expected_environment_id: &str,
         cancellation: &CancellationToken,
     ) -> Result<(), T3SettleError> {
+        self.settle_thread_in_lifecycle(
+            host_key,
+            command_host,
+            thread_id,
+            expected_environment_id,
+            None,
+            cancellation,
+        )
+    }
+
+    /// Settles a thread fenced to an optional `expected_lifecycle` captured via
+    /// [`Self::host_lifecycle_version`] before resolving the host.
+    ///
+    /// # Errors
+    /// Returns `T3SettleError` if shut down, disconnected, stale, or the RPC fails.
+    pub fn settle_thread_in_lifecycle(
+        &self,
+        host_key: &str,
+        command_host: &T3CommandHost,
+        thread_id: &str,
+        expected_environment_id: &str,
+        expected_lifecycle: Option<u64>,
+        cancellation: &CancellationToken,
+    ) -> Result<(), T3SettleError> {
         let key = normalize_host_key(host_key);
         let endpoint = {
             let state = self
@@ -3173,6 +3301,14 @@ impl T3HostEndpointManager {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if state.is_shut_down {
                 return Err(T3SettleError::Cancelled);
+            }
+            let current_lifecycle = state
+                .retirement_version_by_host_key
+                .get(&key)
+                .copied()
+                .unwrap_or(0);
+            if expected_lifecycle.is_some_and(|expected| current_lifecycle != expected) {
+                return Err(T3SettleError::Disconnected);
             }
             state
                 .endpoints_by_host_key
@@ -3214,6 +3350,33 @@ impl T3HostEndpointManager {
         title: Option<&str>,
         cancellation: &CancellationToken,
     ) -> Result<T3ThreadSummary, T3CreateThreadError> {
+        self.create_thread_in_lifecycle(
+            host_key,
+            command_host,
+            project_id,
+            workspace_root,
+            title,
+            None,
+            cancellation,
+        )
+    }
+
+    /// Creates a new thread fenced to an optional `expected_lifecycle` captured
+    /// via [`Self::host_lifecycle_version`] before resolving the host.
+    ///
+    /// # Errors
+    /// Returns `T3CreateThreadError` if shut down, disconnected, stale, or creation fails.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_thread_in_lifecycle(
+        &self,
+        host_key: &str,
+        command_host: &T3CommandHost,
+        project_id: Option<&str>,
+        workspace_root: Option<&str>,
+        title: Option<&str>,
+        expected_lifecycle: Option<u64>,
+        cancellation: &CancellationToken,
+    ) -> Result<T3ThreadSummary, T3CreateThreadError> {
         let key = normalize_host_key(host_key);
         let endpoint = {
             let state = self
@@ -3222,6 +3385,14 @@ impl T3HostEndpointManager {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if state.is_shut_down {
                 return Err(T3CreateThreadError::Cancelled);
+            }
+            let current_lifecycle = state
+                .retirement_version_by_host_key
+                .get(&key)
+                .copied()
+                .unwrap_or(0);
+            if expected_lifecycle.is_some_and(|expected| current_lifecycle != expected) {
+                return Err(T3CreateThreadError::HostRouteChanged);
             }
             state
                 .endpoints_by_host_key
@@ -3340,13 +3511,14 @@ impl T3HostEndpointManager {
 
     /// Atomically invalidates a disconnected host's in-flight T3 operations in
     /// memory (advancing its lifecycle version, cancelling any active discovery
-    /// flight, and detaching any live tunnel) without performing blocking
-    /// subprocess I/O and while preserving persisted cookies. Call
-    /// [`ReleasedT3Tunnel::finish`] outside hot locks or on a worker thread.
+    /// flight, and detaching the host endpoint so a later reconnect gets a fresh
+    /// instance) without performing blocking subprocess I/O and while preserving
+    /// persisted cookies. Call [`ReleasedT3Tunnel::finish`] outside hot locks or
+    /// on a worker thread.
     #[must_use]
     pub fn begin_disconnect_host(&self, host_key: &str) -> ReleasedT3Tunnel {
         let key = normalize_host_key(host_key);
-        let (cancelled_flight, endpoint) = {
+        let (cancelled_flight, removed) = {
             let mut state = self
                 .state
                 .lock()
@@ -3357,14 +3529,16 @@ impl T3HostEndpointManager {
                 .or_insert(0);
             *lifecycle = lifecycle.wrapping_add(1);
             let flight = state.discovery_flights.remove(&key);
-            let endpoint = state.endpoints_by_host_key.get(&key).cloned();
+            let endpoint = state.endpoints_by_host_key.remove(&key);
             (flight, endpoint)
         };
         if let Some(flight) = cancelled_flight {
             flight.cancel();
         }
-        let tunnel = endpoint.and_then(|ep| ep.begin_release_tunnel());
-        ReleasedT3Tunnel { tunnel }
+        if let Some(endpoint) = &removed {
+            endpoint.mark_shut_down();
+        }
+        ReleasedT3Tunnel { endpoint: removed }
     }
 
     pub fn release_tunnel(&self, host_key: &str) {

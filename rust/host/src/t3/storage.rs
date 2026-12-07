@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use model::t3::{T3ThreadSummary, WatchedT3Thread, normalize_host_key};
@@ -457,11 +457,20 @@ struct WatchlistEnvelope {
     threads: Vec<WatchedThreadWire>,
 }
 
+struct WatchlistWriterState {
+    loaded: bool,
+    threads: Vec<WatchedT3Thread>,
+}
+
 /// Durable, owner-private (`0600`) store for T3 Code threads explicitly watched
 /// in Ghosthub's sidebar under `<state_root>/t3-watchlist.json`.
+///
+/// Snapshot readers read from `published` without touching disk or waiting on
+/// `write_lock` while mutations serialize atomic disk writes.
 pub struct T3WatchlistStore {
     file_path: PathBuf,
-    cached: Mutex<Option<Vec<WatchedT3Thread>>>,
+    published: RwLock<Arc<Vec<WatchedT3Thread>>>,
+    write_lock: Mutex<WatchlistWriterState>,
 }
 
 impl T3WatchlistStore {
@@ -469,7 +478,11 @@ impl T3WatchlistStore {
     pub fn new(file_path: PathBuf) -> Self {
         Self {
             file_path,
-            cached: Mutex::new(None),
+            published: RwLock::new(Arc::new(Vec::new())),
+            write_lock: Mutex::new(WatchlistWriterState {
+                loaded: false,
+                threads: Vec::new(),
+            }),
         }
     }
 
@@ -483,13 +496,33 @@ impl T3WatchlistStore {
         &self.file_path
     }
 
+    /// Returns the latest published in-memory watched-thread snapshot without
+    /// performing disk I/O or waiting on any in-progress storage write.
     #[must_use]
-    pub fn all_watched(&self) -> Vec<WatchedT3Thread> {
+    pub fn snapshot(&self) -> Vec<WatchedT3Thread> {
+        self.published
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .clone()
+    }
+
+    /// Loads `t3-watchlist.json` from disk on first call and publishes the
+    /// result into memory. Intended for background startup hydration or
+    /// direct synchronous callers.
+    #[must_use]
+    pub fn load_from_disk_if_needed(&self) -> Vec<WatchedT3Thread> {
         let mut guard = self
-            .cached
+            .write_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.load_locked(&mut guard)
+        self.ensure_loaded_locked(&mut guard);
+        guard.threads.clone()
+    }
+
+    #[must_use]
+    pub fn all_watched(&self) -> Vec<WatchedT3Thread> {
+        self.load_from_disk_if_needed()
     }
 
     /// Watches or updates a thread entry. Returns `(changed, updated_list)`.
@@ -497,11 +530,12 @@ impl T3WatchlistStore {
     /// minute do not churn disk writes or notifications unless metadata changed.
     pub fn watch(&self, entry: WatchedT3Thread) -> (bool, Vec<WatchedT3Thread>) {
         let mut guard = self
-            .cached
+            .write_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut current = self.load_locked(&mut guard);
-        if let Some(existing) = current
+        self.ensure_loaded_locked(&mut guard);
+        if let Some(existing) = guard
+            .threads
             .iter_mut()
             .find(|item| item.matches(&entry.host_key, &entry.environment_id, &entry.thread_id))
         {
@@ -510,7 +544,7 @@ impl T3WatchlistStore {
                 || (entry.branch.is_some() && existing.branch != entry.branch);
             let delta_secs = timestamp_delta_secs(&existing.last_opened_at, &entry.last_opened_at);
             if !metadata_changed && delta_secs < 60 {
-                return (false, current);
+                return (false, guard.threads.clone());
             }
             existing.title = entry.title;
             if let Some(project) = entry.project_name {
@@ -522,12 +556,14 @@ impl T3WatchlistStore {
             if entry.last_opened_at > existing.last_opened_at {
                 existing.last_opened_at = entry.last_opened_at;
             }
-            self.save_locked(&mut guard, &current);
-            return (metadata_changed, current);
+            let updated = guard.threads.clone();
+            self.publish_and_save_locked(&updated);
+            return (metadata_changed, updated);
         }
-        current.push(entry);
-        self.save_locked(&mut guard, &current);
-        (true, current)
+        guard.threads.push(entry);
+        let updated = guard.threads.clone();
+        self.publish_and_save_locked(&updated);
+        (true, updated)
     }
 
     /// Removes one watched thread from Ghosthub's watchlist without modifying T3 Code.
@@ -538,17 +574,20 @@ impl T3WatchlistStore {
         thread_id: &str,
     ) -> (bool, Vec<WatchedT3Thread>) {
         let mut guard = self
-            .cached
+            .write_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut current = self.load_locked(&mut guard);
-        let before = current.len();
-        current.retain(|entry| !entry.matches(host_key, environment_id, thread_id));
-        if current.len() == before {
-            return (false, current);
+        self.ensure_loaded_locked(&mut guard);
+        let before = guard.threads.len();
+        guard
+            .threads
+            .retain(|entry| !entry.matches(host_key, environment_id, thread_id));
+        if guard.threads.len() == before {
+            return (false, guard.threads.clone());
         }
-        self.save_locked(&mut guard, &current);
-        (true, current)
+        let updated = guard.threads.clone();
+        self.publish_and_save_locked(&updated);
+        (true, updated)
     }
 
     /// Refreshes cached display metadata (title, project, branch) for watched
@@ -567,12 +606,13 @@ impl T3WatchlistStore {
         let resolved_host_key = normalize_host_key(host_key);
 
         let mut guard = self
-            .cached
+            .write_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut current = self.load_locked(&mut guard);
+        self.ensure_loaded_locked(&mut guard);
         let mut modified = false;
-        for entry in current
+        for entry in guard
+            .threads
             .iter_mut()
             .filter(|entry| entry.host_key == resolved_host_key)
         {
@@ -602,13 +642,14 @@ impl T3WatchlistStore {
         if !modified {
             return None;
         }
-        self.save_locked(&mut guard, &current);
-        Some(current)
+        let updated = guard.threads.clone();
+        self.publish_and_save_locked(&updated);
+        Some(updated)
     }
 
-    fn load_locked(&self, slot: &mut Option<Vec<WatchedT3Thread>>) -> Vec<WatchedT3Thread> {
-        if let Some(cached) = slot.as_ref() {
-            return cached.clone();
+    fn ensure_loaded_locked(&self, state: &mut WatchlistWriterState) {
+        if state.loaded {
+            return;
         }
         let loaded = fs::read(&self.file_path)
             .ok()
@@ -621,12 +662,19 @@ impl T3WatchlistStore {
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
-        *slot = Some(loaded.clone());
-        loaded
+        state.loaded = true;
+        state.threads.clone_from(&loaded);
+        *self
+            .published
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::new(loaded);
     }
 
-    fn save_locked(&self, slot: &mut Option<Vec<WatchedT3Thread>>, threads: &[WatchedT3Thread]) {
-        *slot = Some(threads.to_vec());
+    fn publish_and_save_locked(&self, threads: &[WatchedT3Thread]) {
+        *self
+            .published
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::new(threads.to_vec());
         let envelope = WatchlistEnvelope {
             version: 1,
             threads: threads.iter().map(WatchedThreadWire::from).collect(),
