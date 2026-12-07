@@ -664,7 +664,8 @@ CAPTURE_SCENARIO ?= tools/rust_capture/sidebar.sh
 .PHONY: rust-capture
 rust-capture: ensure-kwt-variants
 	@test -n "$(SCREENSHOT_DIR)" || { printf 'Set SCREENSHOT_DIR to an output directory.\n' >&2; exit 2; }
-	@sh tools/rust_capture/run.sh "$(CAPTURE_SCENARIO)" "$(SCREENSHOT_DIR)"
+	@KWT_VARIANTS_DIR="$(KWT_VARIANTS_DIR)" sh tools/rust_capture/run.sh \
+		"$(CAPTURE_SCENARIO)" "$(SCREENSHOT_DIR)"
 
 .PHONY: rust-test-fonts-live
 rust-test-fonts-live:

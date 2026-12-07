@@ -16,8 +16,10 @@ case $(uname -m) in
   arm64 | aarch64) variant=linux-arm64 ;;
   *) echo "unsupported architecture $(uname -m)" >&2; exit 2 ;;
 esac
-test -x "$repo/.build/kwt/variants/$variant/kwt" ||
-  { echo "Run make bootstrap-kwt-variants first" >&2; exit 2; }
+variants=${KWT_VARIANTS_DIR:-$repo/.build/kwt/variants}
+test -x "$variants/$variant/kwt" ||
+  { echo "no kwt helpers in $variants; run make bootstrap-kwt-variants" >&2; exit 2; }
+variants=$(cd "$variants" && pwd -P)
 
 toolchain=$(sed -n 's/^channel = "\(.*\)"/\1/p' "$repo/rust/rust-toolchain.toml")
 image=ghosthub-rust-capture:$toolchain
@@ -36,11 +38,12 @@ docker run --rm --volume "$cache:/cache" "$image" chown "$(id -u):$(id -g)" /cac
 # reuse each other's stale output. capture.sh gives each checkout its own.
 docker run --rm --init --user "$(id -u):$(id -g)" \
   --volume "$repo:$repo" \
+  --volume "$variants:$variants:ro" \
   --volume "$cache:/cache" \
   --volume "$(dirname "$scenario"):/scenario:ro" \
   --volume "$output:/output" \
   --env "CAPTURE_REPO=$repo" \
-  --env "GHOSTHUB_KWT_BUNDLE=$repo/.build/kwt/variants/$variant/kwt" \
-  --env "GHOSTHUB_KWT_VARIANTS_DIR=$repo/.build/kwt/variants" \
+  --env "GHOSTHUB_KWT_BUNDLE=$variants/$variant/kwt" \
+  --env "GHOSTHUB_KWT_VARIANTS_DIR=$variants" \
   "$image" bash "$repo/tools/rust_capture/capture.sh" \
   "/scenario/$(basename "$scenario")" /output

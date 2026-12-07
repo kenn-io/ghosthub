@@ -15,7 +15,7 @@ mkdir -p "$cache" "$output"
 # shared, and each checkout builds into its own directory.
 checkout=$(printf '%s' "$repo" | sha256sum | cut -c1-16)
 export HOME=/tmp/build-home CARGO_HOME=/cache/cargo CARGO_TARGET_DIR=/cache/target/$checkout \
-  UV_CACHE_DIR=$cache/uv UV_PROJECT_ENVIRONMENT=$cache/venv
+  UV_CACHE_DIR=$cache/uv UV_PROJECT_ENVIRONMENT=$cache/venv UV_PYTHON_INSTALL_DIR=$cache/python
 mkdir -p "$HOME"
 cd "$repo"
 uv run --frozen python tools/build_libghostty_vt.py --install-zig >/dev/null
