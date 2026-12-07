@@ -969,23 +969,21 @@ impl<R: CommandRunner> LocalHost<R> {
             )
         })?;
         let helper = self.ensure_kwt_helper(endpoint, runtime, bundle, cancellation)?;
-        let output = self.run_scrubbed(
-            endpoint,
-            &[&helper, "agent-hook", action.command(), "--json"],
-            cancellation,
-        )?;
-        if output.status != 0 {
+        let mut command = vec![helper.as_str()];
+        command.extend_from_slice(action.arguments());
+        let output = self.run_scrubbed(endpoint, &command, cancellation)?;
+        let Some(result) = crate::agent_hooks::read(action, output.status, &output.stdout) else {
             return Err(classify_kwt_command_failure(
                 &output,
-                match action {
-                    crate::AgentHookAction::Status => "read agent hook status",
-                    crate::AgentHookAction::Install => "install agent hooks",
+                if action.mutates() {
+                    "install agent hooks"
+                } else {
+                    "read agent hook status"
                 },
             ));
-        }
+        };
         self.require_runtime(endpoint, runtime, cancellation)?;
-        crate::agent_hooks::parse(&output.stdout)
-            .map_err(|error| HostError::new(DiagnosticKind::MalformedOutput, error))
+        result.map_err(|error| HostError::new(DiagnosticKind::MalformedOutput, error))
     }
 
     /// Save the local host's tmux sessions and list restorable entries via the

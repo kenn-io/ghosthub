@@ -386,28 +386,33 @@ async fn relay_tcp_to_tcp(
     upstream: TcpStream,
     mut detach_rx: watch::Receiver<bool>,
 ) {
-    let client = Arc::new(client);
-    let upstream = Arc::new(upstream);
-    let c2u = copy_tcp_direction(Arc::clone(&client), Arc::clone(&upstream));
-    let u2c = copy_tcp_direction(Arc::clone(&upstream), Arc::clone(&client));
+    let (client_read, client_write) = client.into_split();
+    let (upstream_read, upstream_write) = upstream.into_split();
+    // Dropping an `OwnedWriteHalf` shuts down the write half (`SHUT_WR`), so
+    // EOF on either input half-closes the peer write side while allowing the
+    // reverse direction to finish draining. `try_join!` aborts both directions
+    // immediately on I/O error.
+    let c2u = copy_tcp_direction(client_read, upstream_write);
+    let u2c = copy_tcp_direction(upstream_read, client_write);
     tokio::select! {
         biased;
         () = wait_detached(&mut detach_rx) => {}
-        () = async {
-            let _ = tokio::join!(c2u, u2c);
-        } => {}
+        _ = async { tokio::try_join!(c2u, u2c) } => {}
     }
 }
 
-async fn copy_tcp_direction(src: Arc<TcpStream>, dst: Arc<TcpStream>) -> io::Result<()> {
+async fn copy_tcp_direction(
+    src: tokio::net::tcp::OwnedReadHalf,
+    dst: tokio::net::tcp::OwnedWriteHalf,
+) -> io::Result<()> {
     let mut buf = vec![0_u8; RELAY_BUFFER_BYTES];
     loop {
         src.readable().await?;
         match src.try_read(&mut buf) {
             Ok(0) => {
-                // Best-effort half-close on the destination write side.
-                let _ = dst.try_write(&[]);
-                break;
+                // Dropping `dst` propagates TCP write half-close (FIN) to peer.
+                drop(dst);
+                return Ok(());
             }
             Ok(n) => {
                 write_all_tcp(&dst, &buf[..n]).await?;
@@ -416,10 +421,9 @@ async fn copy_tcp_direction(src: Arc<TcpStream>, dst: Arc<TcpStream>) -> io::Res
             Err(error) => return Err(error),
         }
     }
-    Ok(())
 }
 
-async fn write_all_tcp(dst: &TcpStream, mut data: &[u8]) -> io::Result<()> {
+async fn write_all_tcp(dst: &tokio::net::tcp::OwnedWriteHalf, mut data: &[u8]) -> io::Result<()> {
     while !data.is_empty() {
         dst.writable().await?;
         match dst.try_write(data) {
@@ -443,26 +447,31 @@ async fn relay_tcp_to_unix(
     upstream: UnixStream,
     mut detach_rx: watch::Receiver<bool>,
 ) {
-    let client = Arc::new(client);
-    let upstream = Arc::new(upstream);
-    let c2u = copy_tcp_to_unix(Arc::clone(&client), Arc::clone(&upstream));
-    let u2c = copy_unix_to_tcp(Arc::clone(&upstream), Arc::clone(&client));
+    let (client_read, client_write) = client.into_split();
+    let (upstream_read, upstream_write) = upstream.into_split();
+    let c2u = copy_tcp_to_unix(client_read, upstream_write);
+    let u2c = copy_unix_to_tcp(upstream_read, client_write);
     tokio::select! {
         biased;
         () = wait_detached(&mut detach_rx) => {}
-        () = async {
-            let _ = tokio::join!(c2u, u2c);
-        } => {}
+        _ = async { tokio::try_join!(c2u, u2c) } => {}
     }
 }
 
 #[cfg(unix)]
-async fn copy_tcp_to_unix(src: Arc<TcpStream>, dst: Arc<UnixStream>) -> io::Result<()> {
+async fn copy_tcp_to_unix(
+    src: tokio::net::tcp::OwnedReadHalf,
+    dst: tokio::net::unix::OwnedWriteHalf,
+) -> io::Result<()> {
     let mut buf = vec![0_u8; RELAY_BUFFER_BYTES];
     loop {
         src.readable().await?;
         match src.try_read(&mut buf) {
-            Ok(0) => break,
+            Ok(0) => {
+                // Dropping `dst` shuts down the Unix socket write half.
+                drop(dst);
+                return Ok(());
+            }
             Ok(n) => {
                 let mut slice = &buf[..n];
                 while !slice.is_empty() {
@@ -484,22 +493,27 @@ async fn copy_tcp_to_unix(src: Arc<TcpStream>, dst: Arc<UnixStream>) -> io::Resu
             Err(error) => return Err(error),
         }
     }
-    Ok(())
 }
 
 #[cfg(unix)]
-async fn copy_unix_to_tcp(src: Arc<UnixStream>, dst: Arc<TcpStream>) -> io::Result<()> {
+async fn copy_unix_to_tcp(
+    src: tokio::net::unix::OwnedReadHalf,
+    dst: tokio::net::tcp::OwnedWriteHalf,
+) -> io::Result<()> {
     let mut buf = vec![0_u8; RELAY_BUFFER_BYTES];
     loop {
         src.readable().await?;
         match src.try_read(&mut buf) {
-            Ok(0) => break,
+            Ok(0) => {
+                // Dropping `dst` propagates TCP write half-close (FIN) to client.
+                drop(dst);
+                return Ok(());
+            }
             Ok(n) => write_all_tcp(&dst, &buf[..n]).await?,
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
             Err(error) => return Err(error),
         }
     }
-    Ok(())
 }
 
 async fn wait_detached(detach_rx: &mut watch::Receiver<bool>) {

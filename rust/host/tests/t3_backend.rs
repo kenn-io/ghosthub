@@ -262,6 +262,7 @@ fn dispatch_mock_http_request(
             state.browser_session_calls.fetch_add(1, Ordering::AcqRel);
             let parsed: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
             if parsed.get("credential").and_then(Value::as_str) == Some(&state.expected_token) {
+                state.session_authenticated.store(true, Ordering::Release);
                 let cookie_val = state.valid_cookie_value.lock().expect("cookie").clone();
                 let set_cookie =
                     format!("Set-Cookie: t3_session={cookie_val}; Path=/; HttpOnly; Max-Age=86400");
@@ -714,8 +715,9 @@ fn cookie_and_watchlist_stores_persist_with_owner_private_permissions() {
     assert!(changed);
     assert_eq!(items.len(), 1);
 
-    // Re-watching within 60s with identical metadata is a no-op.
-    let (changed_again, _) = watchlist.watch(WatchedT3Thread::new(
+    // Re-watching within 60s with identical metadata is a no-op and preserves
+    // the original `last_opened_at` timestamp both in memory and on disk.
+    let (changed_again, returned_again) = watchlist.watch(WatchedT3Thread::new(
         "local",
         "env-1",
         "thr-1",
@@ -725,6 +727,13 @@ fn cookie_and_watchlist_stores_persist_with_owner_private_permissions() {
         "2026-12-06T10:00:30Z",
     ));
     assert!(!changed_again);
+    assert_eq!(returned_again.len(), 1);
+    assert_eq!(returned_again[0].last_opened_at, "2026-12-06T10:00:00Z");
+
+    let reloaded = T3WatchlistStore::in_state_root(temp.path());
+    let persisted = reloaded.all_watched();
+    assert_eq!(persisted.len(), 1);
+    assert_eq!(persisted[0].last_opened_at, "2026-12-06T10:00:00Z");
 
     #[cfg(unix)]
     {
@@ -995,6 +1004,7 @@ fn endpoint_cold_start_pairing_and_search_rpc() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn endpoint_settle_and_create_thread_rpcs() {
     let server = MockT3Server::start(Some(2), "env-live");
     let temp = tempfile::tempdir().expect("tempdir");
@@ -1023,6 +1033,7 @@ fn endpoint_settle_and_create_thread_rpcs() {
     assert_eq!(
         manager.settle_thread(
             "local",
+            &T3CommandHost::Local,
             "thr-active",
             "wrong-env",
             &CancellationToken::new()
@@ -1030,7 +1041,13 @@ fn endpoint_settle_and_create_thread_rpcs() {
         Err(T3SettleError::EnvironmentMismatch)
     );
     manager
-        .settle_thread("local", "thr-active", "env-live", &CancellationToken::new())
+        .settle_thread(
+            "local",
+            &T3CommandHost::Local,
+            "thr-active",
+            "env-live",
+            &CancellationToken::new(),
+        )
         .expect("settle thread");
     assert_eq!(
         *server.state.settled_thread_ids.lock().unwrap(),
@@ -1083,6 +1100,26 @@ fn endpoint_settle_and_create_thread_rpcs() {
         "concurrent custom-folder creates must register the project once"
     );
 
+    let recorded_threads = server.state.created_threads.lock().unwrap();
+    assert_eq!(recorded_threads.len(), 3);
+    let proj_thread = recorded_threads
+        .iter()
+        .find(|payload| payload["projectId"] == "proj-1")
+        .expect("recorded project thread.create");
+    assert_eq!(proj_thread["modelSelection"]["instanceId"], "prov-a");
+    assert_eq!(proj_thread["modelSelection"]["model"], "model-1");
+    let custom_threads: Vec<&Value> = recorded_threads
+        .iter()
+        .filter(|payload| payload["projectId"] != "proj-1")
+        .collect();
+    assert_eq!(custom_threads.len(), 2);
+    for custom in custom_threads {
+        assert_eq!(custom["modelSelection"]["instanceId"], "cfg-prov");
+        assert_eq!(custom["modelSelection"]["model"], "cfg-model");
+        assert_eq!(custom["runtimeMode"], "auto");
+    }
+    drop(recorded_threads);
+
     manager.shutdown_all();
 }
 
@@ -1123,22 +1160,140 @@ fn endpoint_reuses_persisted_cookie_and_handles_transient_vs_revoked_sessions() 
     );
     *server.state.session_status_override.lock().unwrap() = None;
 
-    // Server-side revocation (`authenticated: false`) purges cookie and re-pairs cleanly.
+    // Case A: Recognized cookie receiving HTTP 200 `{"authenticated": false}`
+    // must purge the revoked cookie and re-pair exactly once.
     server
         .state
         .session_authenticated
         .store(false, Ordering::Release);
-    *server.state.valid_cookie_value.lock().unwrap() = "sess-refreshed".to_owned();
-    let reauth_endpoint = make_local_test_endpoint(&server, &cookie_store, &pair_calls);
-    let reauth =
-        reauth_endpoint.discover_threads(&T3CommandHost::Local, true, &CancellationToken::new());
-    assert!(matches!(reauth, T3DiscoveryResult::Available { .. }));
+    let revoked_endpoint = make_local_test_endpoint(&server, &cookie_store, &pair_calls);
+    let revoked =
+        revoked_endpoint.discover_threads(&T3CommandHost::Local, true, &CancellationToken::new());
+    assert!(matches!(revoked, T3DiscoveryResult::Available { .. }));
     assert_eq!(pair_calls.load(Ordering::Acquire), 2);
+
+    // Case B: Unrecognized/rotated cookie receiving HTTP 401 must also purge
+    // and re-pair exactly once.
+    *server.state.valid_cookie_value.lock().unwrap() = "sess-rotated".to_owned();
+    let unauthorized_endpoint = make_local_test_endpoint(&server, &cookie_store, &pair_calls);
+    let unauthorized = unauthorized_endpoint.discover_threads(
+        &T3CommandHost::Local,
+        true,
+        &CancellationToken::new(),
+    );
+    assert!(matches!(unauthorized, T3DiscoveryResult::Available { .. }));
+    assert_eq!(pair_calls.load(Ordering::Acquire), 3);
 
     initial.shutdown();
     fresh_endpoint.shutdown();
     transient_endpoint.shutdown();
-    reauth_endpoint.shutdown();
+    revoked_endpoint.shutdown();
+    unauthorized_endpoint.shutdown();
+}
+
+#[test]
+fn overlapping_initial_prepare_endpoint_load_reuses_route_epoch_without_cancelling() {
+    let server = MockT3Server::start(Some(2), "env-live");
+    let temp = tempfile::tempdir().expect("tempdir");
+    let cookie_store = Arc::new(T3SessionCookieStore::in_state_root(temp.path()));
+    let pair_calls = Arc::new(AtomicUsize::new(0));
+    let endpoint = make_local_test_endpoint(&server, &cookie_store, &pair_calls);
+
+    let barrier = Arc::new(Barrier::new(4));
+    let outcomes: Vec<_> = thread::scope(|scope| {
+        (0..4)
+            .map(|_| {
+                let ep = Arc::clone(&endpoint);
+                let b = Arc::clone(&barrier);
+                scope.spawn(move || {
+                    b.wait();
+                    ep.prepare_endpoint_load(
+                        &T3CommandHost::Local,
+                        false,
+                        false,
+                        &CancellationToken::new(),
+                    )
+                })
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|h| h.join().unwrap())
+            .collect()
+    });
+    for outcome in outcomes {
+        let prepared = outcome.expect("concurrent initial prepare must not cancel peer");
+        assert_eq!(prepared.environment_id, "env-live");
+    }
+    assert_eq!(pair_calls.load(Ordering::Acquire), 1);
+    endpoint.shutdown();
+}
+
+#[test]
+fn loopback_proxy_propagates_half_close_for_close_delimited_tcp_and_unix_responses() {
+    // TCP close-delimited response (HTTP/1.0-style: server writes body and closes).
+    let tcp_backend =
+        TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0)).expect("bind tcp");
+    let tcp_port = tcp_backend.local_addr().expect("addr").port();
+    let tcp_server = thread::spawn(move || {
+        let (mut conn, _) = tcp_backend.accept().expect("accept tcp");
+        let mut req = [0_u8; 64];
+        let _ = conn.read(&mut req);
+        conn.write_all(b"HTTP/1.0 200 OK\r\n\r\nclose-delimited-tcp")
+            .expect("write tcp");
+        // Closing `conn` without Content-Length relies on FIN propagation.
+    });
+    let tcp_proxy =
+        T3LocalForwardListener::start(T3ProxyUpstream::LoopbackIpv4(tcp_port), None).expect("tcp");
+    let mut client = TcpStream::connect(SocketAddr::new(
+        IpAddr::V4(Ipv4Addr::LOCALHOST),
+        tcp_proxy.local_port(),
+    ))
+    .expect("connect tcp proxy");
+    client
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .expect("timeout");
+    client.write_all(b"GET / HTTP/1.0\r\n\r\n").expect("req");
+    let mut tcp_response = String::new();
+    client
+        .read_to_string(&mut tcp_response)
+        .expect("read close-delimited tcp response without timeout");
+    assert!(tcp_response.ends_with("close-delimited-tcp"));
+    tcp_server.join().expect("tcp join");
+    tcp_proxy.detach_upstream();
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::net::UnixListener;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sock_path = dir.path().join("close.sock");
+        let unix_backend = UnixListener::bind(&sock_path).expect("bind unix");
+        let unix_server = thread::spawn(move || {
+            let (mut conn, _) = unix_backend.accept().expect("accept unix");
+            let mut req = [0_u8; 64];
+            let _ = conn.read(&mut req);
+            conn.write_all(b"HTTP/1.0 200 OK\r\n\r\nclose-delimited-unix")
+                .expect("write unix");
+        });
+        let unix_proxy =
+            T3LocalForwardListener::start(T3ProxyUpstream::UnixSocket(sock_path), None)
+                .expect("unix");
+        let mut client = TcpStream::connect(SocketAddr::new(
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            unix_proxy.local_port(),
+        ))
+        .expect("connect unix proxy");
+        client
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .expect("timeout");
+        client.write_all(b"GET / HTTP/1.0\r\n\r\n").expect("req");
+        let mut unix_response = String::new();
+        client
+            .read_to_string(&mut unix_response)
+            .expect("read close-delimited unix response without timeout");
+        assert!(unix_response.ends_with("close-delimited-unix"));
+        unix_server.join().expect("unix join");
+        unix_proxy.detach_upstream();
+    }
 }
 
 struct CountingSshRunner {

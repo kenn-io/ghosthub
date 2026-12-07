@@ -828,6 +828,11 @@ from source; not yet packaged as public releases).
 
 ### Fixed
 
+- **Install Hooks** in the Rust app no longer fails when another tool (such as
+  Skillshare or a dotfiles repo) manages an agent's kwt hooks. **Settings →
+  Hosts** shows who manages them, installs hooks for the other agents, and
+  offers **Replace Hooks** to take them over. Hooks an earlier Ghosthub
+  release installed on an SSH host show **Previous Ghosthub version**.
 - Connecting to a new SSH host in the Rust app now serializes remote kwt helper
   installation per host so concurrent KWT and Rex discovery tasks upload and
   activate the helper once.

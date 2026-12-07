@@ -22,7 +22,7 @@ use model::t3::{
 
 use crate::{
     CancellationToken, HostConnectionState, HostDiagnostic, HostItem, Ordering, Runtime, Workspace,
-    WorkspaceError, current_remote_context, is_local_host_id, lock_live_navigation,
+    WorkspaceError, current_remote_context, lock_live_navigation,
 };
 
 #[derive(Clone, Debug, Default)]
@@ -35,11 +35,18 @@ pub(crate) struct HostT3State {
     pub(crate) diagnostic: Option<HostDiagnostic>,
 }
 
+#[derive(Default)]
+struct T3HostsState {
+    hosts: HashMap<String, HostT3State>,
+    versions: HashMap<String, u64>,
+    published_routes: HashMap<String, String>,
+}
+
 /// Process-wide T3 Code state owned by `Runtime`.
 pub(crate) struct State {
     endpoints: Option<Arc<T3HostEndpointManager>>,
     watchlist: Option<Arc<T3WatchlistStore>>,
-    hosts: Mutex<HashMap<String, HostT3State>>,
+    inner: Mutex<T3HostsState>,
 }
 
 impl State {
@@ -48,7 +55,7 @@ impl State {
         Self {
             endpoints: None,
             watchlist: None,
-            hosts: Mutex::new(HashMap::new()),
+            inner: Mutex::new(T3HostsState::default()),
         }
     }
 
@@ -58,7 +65,7 @@ impl State {
         Self {
             endpoints: Some(Arc::new(T3HostEndpointManager::in_state_root(root))),
             watchlist: Some(Arc::new(T3WatchlistStore::in_state_root(root))),
-            hosts: Mutex::new(HashMap::new()),
+            inner: Mutex::new(T3HostsState::default()),
         }
     }
 
@@ -70,7 +77,7 @@ impl State {
         Self {
             endpoints: Some(endpoints),
             watchlist: Some(watchlist),
-            hosts: Mutex::new(HashMap::new()),
+            inner: Mutex::new(T3HostsState::default()),
         }
     }
 
@@ -83,23 +90,66 @@ impl State {
     }
 
     pub(crate) fn host_snapshot(&self, host_id: &str) -> Option<HostT3State> {
-        self.hosts
+        self.inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .hosts
             .get(host_id)
             .cloned()
     }
 
-    pub(crate) fn apply_discovery_result(
+    pub(crate) fn host_version(&self, host_id: &str) -> u64 {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .versions
+            .get(host_id)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// Records a published remote SSH route identity for `host_id`. When the
+    /// route changed from a previously published identity, clears cached T3
+    /// inventory and bumps the host's lifecycle version so stale in-flight
+    /// refreshes cannot repopulate old server state; returns `true` when the
+    /// caller should retire the endpoint and its persisted cookie.
+    pub(crate) fn note_remote_route(&self, host_id: &str, route_identity: &str) -> bool {
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let changed = inner
+            .published_routes
+            .get(host_id)
+            .is_some_and(|prev| prev != route_identity);
+        inner
+            .published_routes
+            .insert(host_id.to_owned(), route_identity.to_owned());
+        if changed {
+            inner.hosts.remove(host_id);
+            let version = inner.versions.entry(host_id.to_owned()).or_insert(0);
+            *version = version.wrapping_add(1);
+        }
+        changed
+    }
+
+    /// Atomically publishes a discovery result if the host's mutation/lifecycle
+    /// version has not advanced since discovery began.
+    pub(crate) fn apply_discovery_result_if_current(
         &self,
         host_id: &str,
         host_key: &str,
+        expected_version: u64,
         result: &T3DiscoveryResult,
-    ) {
-        let mut hosts = self
-            .hosts
+    ) -> bool {
+        let mut inner = self
+            .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let current_version = inner.versions.get(host_id).copied().unwrap_or(0);
+        if current_version != expected_version {
+            return false;
+        }
         match result {
             T3DiscoveryResult::Available {
                 threads,
@@ -107,7 +157,7 @@ impl State {
                 environment_id,
                 projects,
             } => {
-                hosts.insert(
+                inner.hosts.insert(
                     host_id.to_owned(),
                     HostT3State {
                         available: true,
@@ -118,13 +168,13 @@ impl State {
                         diagnostic: None,
                     },
                 );
-                drop(hosts);
+                drop(inner);
                 if let Some(watchlist) = &self.watchlist {
                     let _ = watchlist.refresh_metadata(host_key, threads);
                 }
             }
             T3DiscoveryResult::Unavailable => {
-                hosts.insert(
+                inner.hosts.insert(
                     host_id.to_owned(),
                     HostT3State {
                         available: false,
@@ -137,7 +187,7 @@ impl State {
                 );
             }
             T3DiscoveryResult::Failure(message) => {
-                let entry = hosts.entry(host_id.to_owned()).or_default();
+                let entry = inner.hosts.entry(host_id.to_owned()).or_default();
                 entry.available = false;
                 entry.diagnostic = Some(HostDiagnostic::new(
                     DiagnosticKind::Transport,
@@ -145,14 +195,17 @@ impl State {
                 ));
             }
         }
+        true
     }
 
     pub(crate) fn mark_thread_settled(&self, host_id: &str, environment_id: &str, thread_id: &str) {
-        let mut hosts = self
-            .hosts
+        let mut inner = self
+            .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(entry) = hosts.get_mut(host_id) {
+        let version = inner.versions.entry(host_id.to_owned()).or_insert(0);
+        *version = version.wrapping_add(1);
+        if let Some(entry) = inner.hosts.get_mut(host_id) {
             for thread in &mut entry.threads {
                 if thread.environment_id == environment_id && thread.thread_id == thread_id {
                     thread.is_settled = true;
@@ -164,11 +217,13 @@ impl State {
     }
 
     pub(crate) fn insert_created_thread(&self, host_id: &str, thread: T3ThreadSummary) {
-        let mut hosts = self
-            .hosts
+        let mut inner = self
+            .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let entry = hosts.entry(host_id.to_owned()).or_default();
+        let version = inner.versions.entry(host_id.to_owned()).or_insert(0);
+        *version = version.wrapping_add(1);
+        let entry = inner.hosts.entry(host_id.to_owned()).or_default();
         if !entry.threads.iter().any(|existing| {
             existing.environment_id == thread.environment_id
                 && existing.thread_id == thread.thread_id
@@ -178,10 +233,20 @@ impl State {
     }
 
     pub(crate) fn clear_host(&self, host_id: &str) {
-        self.hosts
+        let mut inner = self
+            .inner
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(host_id);
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        inner.hosts.remove(host_id);
+        inner.published_routes.remove(host_id);
+        let version = inner.versions.entry(host_id.to_owned()).or_insert(0);
+        *version = version.wrapping_add(1);
+    }
+
+    pub(crate) fn retire_endpoint_for_host_key(&self, host_key: &str) {
+        if let Some(endpoints) = &self.endpoints {
+            endpoints.retire_host(host_key, true);
+        }
     }
 }
 
@@ -228,7 +293,7 @@ pub(crate) fn project_inventory(
             );
             catalogs.push(T3HostCatalog {
                 host_id: host.id().to_owned(),
-                host_key: host_key_for_host(!host.is_ssh(), host.id()),
+                host_key: host_key_for_host(host.id() == "local", host.id()),
                 host_name: host.name().to_owned(),
                 threads: t3_state.threads,
                 is_online: online,
@@ -236,7 +301,7 @@ pub(crate) fn project_inventory(
         } else {
             catalogs.push(T3HostCatalog {
                 host_id: host.id().to_owned(),
-                host_key: host_key_for_host(!host.is_ssh(), host.id()),
+                host_key: host_key_for_host(host.id() == "local", host.id()),
                 host_name: host.name().to_owned(),
                 threads: Vec::new(),
                 is_online: false,
@@ -262,7 +327,7 @@ pub fn project_sidebar_t3_threads(
     watched: &[WatchedT3Thread],
     visibility: SidebarT3ThreadVisibility,
 ) -> Vec<T3ThreadSummary> {
-    let host_key = host_key_for_host(!host.is_ssh(), host.id());
+    let host_key = host_key_for_host(host.id() == "local", host.id());
     let live_by_id: HashMap<(&str, &str), &T3ThreadSummary> = host
         .t3_threads()
         .iter()
@@ -306,7 +371,27 @@ fn resolve_command_host(
     runtime: &Runtime,
     host_id: &str,
 ) -> Result<(String, T3CommandHost), WorkspaceError> {
-    if is_local_host_id(host_id) {
+    if host_id == "wsl" {
+        return Err(WorkspaceError::new(
+            "T3 Code over WSL is not supported yet.",
+        ));
+    }
+    if host_id == "local" {
+        let targets_wsl = runtime
+            .local_executable
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(|exec| !exec.is_native())
+            || runtime
+                .local_config
+                .as_ref()
+                .is_some_and(|cfg| cfg.distro().is_some());
+        if targets_wsl {
+            return Err(WorkspaceError::new(
+                "T3 Code over WSL is not supported yet.",
+            ));
+        }
         return Ok(("local".to_owned(), T3CommandHost::Local));
     }
     let entries = runtime
@@ -453,7 +538,7 @@ impl Workspace {
             .iter()
             .map(|host| T3HostCatalog {
                 host_id: host.id().to_owned(),
-                host_key: host_key_for_host(!host.is_ssh(), host.id()),
+                host_key: host_key_for_host(host.id() == "local", host.id()),
                 host_name: host.name().to_owned(),
                 threads: host.t3_threads().to_vec(),
                 is_online: host.t3_available(),
@@ -486,17 +571,21 @@ impl Workspace {
             .cloned()
             .ok_or_else(|| WorkspaceError::new("T3 Code backend is unavailable"))?;
         let (host_key, command_host) = resolve_command_host(&self.scene.runtime, host_id)?;
+        let expected_version = self.scene.runtime.t3.host_version(host_id);
         let result = endpoints.discover_threads(
             &host_key,
             &command_host,
             force_probe,
             &CancellationToken::new(),
         );
-        self.scene
-            .runtime
-            .t3
-            .apply_discovery_result(host_id, &host_key, &result);
-        self.scene.runtime.revision.fetch_add(1, Ordering::Release);
+        if self.scene.runtime.t3.apply_discovery_result_if_current(
+            host_id,
+            &host_key,
+            expected_version,
+            &result,
+        ) {
+            self.scene.runtime.revision.fetch_add(1, Ordering::Release);
+        }
         Ok(result)
     }
 
@@ -513,7 +602,7 @@ impl Workspace {
             .filter(|host| host.t3_available())
             .map(|host| T3SearchTarget {
                 host_id: host.id().to_owned(),
-                host_key: host_key_for_host(!host.is_ssh(), host.id()),
+                host_key: host_key_for_host(host.id() == "local", host.id()),
                 host_name: host.name().to_owned(),
             })
             .collect();
@@ -538,10 +627,11 @@ impl Workspace {
             .endpoints()
             .cloned()
             .ok_or_else(|| WorkspaceError::new("T3 Code backend is unavailable"))?;
-        let host_key = host_key_for_host(is_local_host_id(host_id), host_id);
+        let (host_key, command_host) = resolve_command_host(&self.scene.runtime, host_id)?;
         endpoints
             .settle_thread(
                 &host_key,
+                &command_host,
                 thread_id,
                 environment_id,
                 &CancellationToken::new(),
@@ -673,7 +763,7 @@ impl Workspace {
 
     /// Retires a host's T3 Code tunnel, cached catalog, and optionally persisted cookie.
     pub fn retire_t3_host(&self, host_id: &str, remove_persisted_cookie: bool) {
-        let host_key = host_key_for_host(is_local_host_id(host_id), host_id);
+        let host_key = host_key_for_host(host_id == "local", host_id);
         self.scene.runtime.t3.clear_host(host_id);
         if let Some(endpoints) = self.scene.runtime.t3.endpoints() {
             endpoints.retire_host(&host_key, remove_persisted_cookie);

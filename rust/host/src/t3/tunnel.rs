@@ -4,6 +4,7 @@ use std::ffi::OsString;
 use std::fmt;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener};
+#[cfg(unix)]
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -15,9 +16,11 @@ use url::Url;
 use crate::command_process::{self, CommandContainment};
 use crate::t3::client::probe_endpoint;
 use crate::t3::local_process::{
-    T3LocalProcessIdentity, T3LocalProcessVerifier, T3LoopbackAddressFamily,
+    OsLocalProcessVerifier, T3LocalProcessIdentity, T3LocalProcessVerifier, T3LoopbackAddressFamily,
 };
-use crate::t3::protocol::{T3LoopbackHost, random_uuid_v4};
+use crate::t3::protocol::T3LoopbackHost;
+#[cfg(unix)]
+use crate::t3::protocol::random_uuid_v4;
 use crate::t3::proxy::{T3LocalForwardListener, T3ProxyUpstream, T3ViewLease};
 use crate::{CancellationToken, CommandRunner, SshExecutable, SshLease, SshLeaseMode, SshTarget};
 
@@ -402,7 +405,9 @@ enum SshTunnelBackend {
         local_socket_path: PathBuf,
     },
     Masterless {
-        child: Mutex<Option<MasterlessForwardChild>>,
+        child: Arc<Mutex<Option<MasterlessForwardChild>>>,
+        expected_identity: T3LocalProcessIdentity,
+        forward_port: u16,
     },
 }
 
@@ -663,6 +668,7 @@ impl T3SshTunnel {
         Err(last_error)
     }
 
+    #[allow(clippy::too_many_lines)]
     fn open_masterless(
         target: &SshTarget,
         ssh_executable: &SshExecutable,
@@ -713,15 +719,87 @@ impl T3SshTunnel {
                     continue;
                 }
             };
-            let mut forward_child = MasterlessForwardChild { child, containment };
+            let ssh_pid = child.id();
+            let forward_child = Arc::new(Mutex::new(Some(MasterlessForwardChild {
+                child,
+                containment,
+            })));
+            let verifier = Arc::new(OsLocalProcessVerifier);
+
+            // Wait for the spawned SSH child process itself to own the loopback
+            // forwarding socket before exposing or sending anything over it.
+            let ready_deadline = Instant::now() + Duration::from_secs(4);
+            let mut verified_identity: Option<T3LocalProcessIdentity> = None;
+            while Instant::now() < ready_deadline {
+                if cancellation.is_cancelled() {
+                    break;
+                }
+                let still_running = forward_child
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .as_mut()
+                    .is_some_and(MasterlessForwardChild::is_running);
+                if !still_running {
+                    break;
+                }
+                if let Some(verified) = verifier.verify_listening_process(
+                    ssh_pid,
+                    forward_port,
+                    &[T3LoopbackAddressFamily::Ipv4],
+                ) {
+                    verified_identity = Some(verified.identity);
+                    break;
+                }
+                thread::sleep(Duration::from_millis(80));
+            }
+            let Some(expected_identity) = verified_identity else {
+                if let Some(mut fc) = forward_child
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .take()
+                {
+                    fc.terminate();
+                }
+                last_error = format!(
+                    "T3 Code tunnel to {}:{remote_port} did not bind its local forward socket.",
+                    target.hostname()
+                );
+                continue;
+            };
+
+            let guard_child = Arc::clone(&forward_child);
+            let guard_verifier = Arc::clone(&verifier);
+            let upstream_guard: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(move || {
+                let running = guard_child
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .as_mut()
+                    .is_some_and(MasterlessForwardChild::is_running);
+                if !running {
+                    return false;
+                }
+                guard_verifier
+                    .verify_listening_process(
+                        expected_identity.pid,
+                        forward_port,
+                        &[T3LoopbackAddressFamily::Ipv4],
+                    )
+                    .is_some_and(|v| v.identity == expected_identity)
+            });
 
             let listener = match T3LocalForwardListener::start(
                 T3ProxyUpstream::LoopbackIpv4(forward_port),
-                None,
+                Some(upstream_guard),
             ) {
                 Ok(listener) => listener,
                 Err(error) => {
-                    forward_child.terminate();
+                    if let Some(mut fc) = forward_child
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .take()
+                    {
+                        fc.terminate();
+                    }
                     last_error = error.to_string();
                     continue;
                 }
@@ -730,7 +808,15 @@ impl T3SshTunnel {
             let deadline = Instant::now() + Duration::from_secs(4);
             let mut ready = false;
             while Instant::now() < deadline {
-                if cancellation.is_cancelled() || !forward_child.is_running() {
+                if cancellation.is_cancelled() {
+                    break;
+                }
+                let running = forward_child
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .as_mut()
+                    .is_some_and(MasterlessForwardChild::is_running);
+                if !running {
                     break;
                 }
                 if probe_endpoint(listener.local_origin(), Duration::from_secs(1)) {
@@ -748,14 +834,22 @@ impl T3SshTunnel {
                     destination_key: T3SshTunnelCommand::destination_key(target),
                     listener,
                     backend: SshTunnelBackend::Masterless {
-                        child: Mutex::new(Some(forward_child)),
+                        child: forward_child,
+                        expected_identity,
+                        forward_port,
                     },
                     lease: Mutex::new(Some(lease)),
                 }));
             }
 
             listener.detach_upstream();
-            forward_child.terminate();
+            if let Some(mut fc) = forward_child
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take()
+            {
+                fc.terminate();
+            }
             last_error = format!(
                 "T3 Code tunnel to {}:{remote_port} did not become ready.",
                 target.hostname()
@@ -801,11 +895,31 @@ impl T3Tunnel for T3SshTunnel {
                 local_socket_path,
                 ..
             } => control_socket.exists() && local_socket_path.exists(),
-            SshTunnelBackend::Masterless { child } => child
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .as_mut()
-                .is_some_and(MasterlessForwardChild::is_running),
+            SshTunnelBackend::Masterless {
+                child,
+                expected_identity,
+                forward_port,
+            } => {
+                let running = child
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .as_mut()
+                    .is_some_and(MasterlessForwardChild::is_running);
+                let owned = running
+                    && OsLocalProcessVerifier
+                        .verify_listening_process(
+                            expected_identity.pid,
+                            *forward_port,
+                            &[T3LoopbackAddressFamily::Ipv4],
+                        )
+                        .is_some_and(|v| v.identity == *expected_identity);
+                if !owned {
+                    // Detach forwarding immediately while keeping any leased port
+                    // reserved so another local user cannot steal credentials.
+                    self.listener.detach_upstream();
+                }
+                owned
+            }
         }
     }
 
@@ -852,7 +966,7 @@ impl T3Tunnel for T3SshTunnel {
                 );
                 let _ = std::fs::remove_file(local_socket_path);
             }
-            SshTunnelBackend::Masterless { child } => {
+            SshTunnelBackend::Masterless { child, .. } => {
                 if let Some(mut forward_child) = child
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)

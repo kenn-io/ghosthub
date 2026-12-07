@@ -618,6 +618,7 @@ pub(crate) fn publish_remote_connection(
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let snapshot_write = begin_snapshot_write(&scene.runtime);
     let mut stale_presentations = Vec::new();
+    let mut retire_t3_host_key: Option<String> = None;
     let pending_reconciliation;
     let mut entries = scene
         .runtime
@@ -662,6 +663,9 @@ pub(crate) fn publish_remote_connection(
                 Some(RemoteInventory::from(&snapshot)),
             );
             set_remote_host_snapshot(&scene.runtime, host_id, &snapshot);
+            if scene.runtime.t3.note_remote_route(host_id, &route_identity) {
+                retire_t3_host_key = Some(model::t3::host_key_for_host(false, host_id));
+            }
             crate::remote_recovery::restore_tmux(&scenes, host_id, generation, &host, &snapshot);
         }
         Err(error) => {
@@ -694,6 +698,10 @@ pub(crate) fn publish_remote_connection(
     drop(stale_presentations);
     crate::remote_recovery::restore_pending(&scene.runtime, host_id);
     drop(publication);
+    if let Some(host_key) = retire_t3_host_key {
+        scene.runtime.t3.retire_endpoint_for_host_key(&host_key);
+        scene.runtime.revision.fetch_add(1, Ordering::Release);
+    }
     crate::remote_kwt::start(scene, host_id);
     crate::rex::refresh(scene, host_id);
     crate::saved_sessions::refresh_remote(scene, host_id);

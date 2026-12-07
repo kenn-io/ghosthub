@@ -419,3 +419,13 @@ fn workspace_t3_create_unwatch_and_settle_lifecycle() {
     assert!(settled_row.is_settled);
     assert!(!settled_row.is_running);
 }
+
+#[test]
+fn workspace_t3_rejects_wsl_host_instead_of_targeting_native_local() {
+    let server = LoopbackT3Server::start();
+    let (_temp, _roots, workspace) = build_test_workspace(&server);
+    let err = workspace
+        .refresh_t3_host("wsl", true)
+        .expect_err("WSL must not silently target native local T3");
+    assert!(err.to_string().contains("WSL"));
+}
