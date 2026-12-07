@@ -13,7 +13,7 @@ pub use model::DiagnosticKind as HostErrorKind;
 
 mod agent_hooks;
 mod command_process;
-pub use agent_hooks::{AgentHookAction, AgentHookStatus};
+pub use agent_hooks::{AgentHookAction, AgentHookStatus, ForeignAgentHook};
 mod herdr;
 mod kwt;
 mod local;

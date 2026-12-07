@@ -21,8 +21,8 @@ use host::{
     StdCommandRunner, WslExecutable, ZellijInventory,
 };
 pub use host::{
-    AgentHookAction, AgentHookStatus, KwtTmuxAttachMode, PaneSplitDirection, SavedTmuxSession,
-    SavedTmuxSocket, TmuxRestoreEntry, TmuxRestorePane, TmuxRestoreReport,
+    AgentHookAction, AgentHookStatus, ForeignAgentHook, KwtTmuxAttachMode, PaneSplitDirection,
+    SavedTmuxSession, SavedTmuxSocket, TmuxRestoreEntry, TmuxRestorePane, TmuxRestoreReport,
 };
 pub use input::{KeyEvent, KeyInput, Modifiers, MouseAction, MouseButton, MouseInput, NamedKey};
 use model::DiagnosticKind;

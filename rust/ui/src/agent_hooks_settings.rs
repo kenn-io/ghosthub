@@ -18,10 +18,22 @@ pub(super) struct Panel {
 }
 
 impl Panel {
+    /// An agent kwt can set up without touching another tool's hooks.
     fn needs_install(&self) -> bool {
         self.statuses
             .iter()
-            .any(|status| status.available && !status.current)
+            .any(|status| status.available && !status.current && status.foreign.is_empty())
+    }
+
+    fn has_foreign_hooks(&self) -> bool {
+        self.statuses
+            .iter()
+            .any(|status| status.available && !status.foreign.is_empty())
+    }
+
+    /// The buttons after Reload.
+    fn extra_actions(&self) -> usize {
+        usize::from(self.needs_install()) + usize::from(self.has_foreign_hooks())
     }
 
     pub(super) fn finish(&mut self, id: u64, result: Result<Vec<AgentHookStatus>, String>) {
@@ -36,7 +48,7 @@ impl Panel {
             }
             Err(error) => self.error = Some(error),
         }
-        self.focus = self.focus.min(usize::from(self.needs_install()));
+        self.focus = self.focus.min(self.extra_actions());
     }
 }
 
@@ -45,6 +57,62 @@ enum Action {
     Connect,
     Reload,
     Install,
+    Replace,
+}
+
+/// Who owns hooks that carry kwt's marker but that kwt did not install.
+fn foreign_owner(status: &AgentHookStatus) -> String {
+    let mut managers: Vec<&str> = Vec::new();
+    let mut unlabeled = false;
+    let mut all_previous_ghosthub = true;
+    for hook in &status.foreign {
+        if let Some(manager) = hook
+            .managed_by
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+        {
+            all_previous_ghosthub = false;
+            if !managers.contains(&manager) {
+                managers.push(manager);
+            }
+        } else {
+            unlabeled = true;
+            // An older Ghosthub installed these with its versioned helper
+            // path, before kwt recorded which hooks it owns.
+            if !hook.command.contains("/.ghosthub/helpers/kwt/") {
+                all_previous_ghosthub = false;
+            }
+        }
+    }
+    if all_previous_ghosthub {
+        "Previous Ghosthub version".to_owned()
+    } else if managers.is_empty() {
+        "Not managed by Ghosthub".to_owned()
+    } else if unlabeled {
+        format!("Managed by {} and another tool", managers.join(", "))
+    } else {
+        format!("Managed by {}", managers.join(", "))
+    }
+}
+
+fn state_label(status: &AgentHookStatus) -> String {
+    if !status.foreign.is_empty() {
+        let owner = foreign_owner(status);
+        return if status.installed {
+            format!("Installed · {owner}")
+        } else {
+            owner
+        };
+    }
+    if status.current {
+        "Installed"
+    } else if status.installed {
+        "Update available"
+    } else {
+        "Not installed"
+    }
+    .to_owned()
 }
 
 fn should_tab_to_agent_hooks(dialog: &SettingsDialog, reverse: bool) -> bool {
@@ -109,13 +177,15 @@ impl RootView {
             return vec![Action::Connect];
         }
         let mut actions = vec![Action::Reload];
-        if self
+        let panel = self
             .settings_dialog
             .as_ref()
-            .and_then(|dialog| dialog.hook_panels.get(host.id()))
-            .is_some_and(Panel::needs_install)
-        {
+            .and_then(|dialog| dialog.hook_panels.get(host.id()));
+        if panel.is_some_and(Panel::needs_install) {
             actions.push(Action::Install);
+        }
+        if panel.is_some_and(Panel::has_foreign_hooks) {
+            actions.push(Action::Replace);
         }
         actions
     }
@@ -194,6 +264,7 @@ impl RootView {
             }
             Action::Reload => self.start_agent_hooks(host.id(), AgentHookAction::Status),
             Action::Install => self.start_agent_hooks(host.id(), AgentHookAction::Install),
+            Action::Replace => self.start_agent_hooks(host.id(), AgentHookAction::Replace),
         }
         cx.notify();
     }
@@ -358,13 +429,7 @@ impl RootView {
             section = section.child(note("No supported agents found", false));
         }
         for status in available {
-            let label = if status.current {
-                "Installed"
-            } else if status.installed {
-                "Update available"
-            } else {
-                "Not installed"
-            };
+            let label = state_label(status);
             section = section.child(
                 div()
                     .flex()
@@ -383,6 +448,12 @@ impl RootView {
         }
         if let Some(error) = &panel.error {
             section = section.child(note(error, true));
+        }
+        if panel.has_foreign_hooks() {
+            section = section.child(note(
+                "Replacing overwrites existing kwt hooks managed outside Ghosthub.",
+                false,
+            ));
         }
         section
             .child(self.hook_buttons(&panel, &host, window, cx))
@@ -407,6 +478,8 @@ impl RootView {
                 Action::Reload => "Reload",
                 Action::Install if pending == Some(AgentHookAction::Install) => "Installing…",
                 Action::Install => "Install Hooks",
+                Action::Replace if pending == Some(AgentHookAction::Replace) => "Replacing…",
+                Action::Replace => "Replace Hooks",
             };
             buttons = buttons.child(
                 div()
@@ -491,7 +564,79 @@ mod tests {
             available: true,
             installed: current,
             current,
+            foreign: Vec::new(),
         }
+    }
+
+    fn foreign(command: &str, managed_by: Option<&str>) -> workspace::ForeignAgentHook {
+        workspace::ForeignAgentHook {
+            event: "Stop".to_owned(),
+            matcher: None,
+            command: command.to_owned(),
+            managed_by: managed_by.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn another_tools_hooks_offer_replace_instead_of_install() {
+        let mut owned = status(false);
+        owned.foreign = vec![foreign("/opt/tools/kwt agent-hook run", Some("skillshare"))];
+        let mut panel = Panel {
+            attempted: true,
+            pending: Some((7, AgentHookAction::Install)),
+            statuses: vec![owned],
+            focus: 2,
+            ..Panel::default()
+        };
+        assert!(
+            !panel.needs_install(),
+            "Install would skip these hooks again"
+        );
+        assert!(panel.has_foreign_hooks());
+
+        // A clean agent next to it still needs Install, so both buttons show.
+        let mut clean = status(false);
+        clean.agent = "claude".to_owned();
+        panel.finish(7, Ok(vec![panel.statuses[0].clone(), clean]));
+        assert!(panel.needs_install());
+        assert_eq!(
+            panel.focus, 2,
+            "Reload, Install, and Replace are all present"
+        );
+
+        // Replacing takes the hooks over; nothing is left to offer.
+        panel.pending = Some((8, AgentHookAction::Replace));
+        panel.finish(8, Ok(vec![status(true)]));
+        assert!(!panel.has_foreign_hooks());
+        assert_eq!(panel.focus, 0, "focus returns to Reload");
+    }
+
+    #[test]
+    fn rows_name_who_owns_another_tools_hooks() {
+        let mut row = status(false);
+        row.foreign = vec![foreign("/opt/tools/kwt agent-hook run", Some("skillshare"))];
+        assert_eq!(state_label(&row), "Managed by skillshare");
+
+        row.installed = true;
+        row.foreign
+            .push(foreign("/usr/local/bin/kwt agent-hook run", Some("  ")));
+        assert_eq!(
+            state_label(&row),
+            "Installed · Managed by skillshare and another tool"
+        );
+
+        row.foreign = vec![foreign("/usr/local/bin/kwt agent-hook run", None)];
+        assert_eq!(state_label(&row), "Installed · Not managed by Ghosthub");
+
+        row.installed = false;
+        row.foreign = vec![foreign(
+            "/home/dev/.ghosthub/helpers/kwt/0123abcd/kwt agent-hook run",
+            None,
+        )];
+        assert_eq!(state_label(&row), "Previous Ghosthub version");
+
+        assert_eq!(state_label(&status(true)), "Installed");
+        assert_eq!(state_label(&status(false)), "Not installed");
     }
 
     #[test]
