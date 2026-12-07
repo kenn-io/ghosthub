@@ -688,6 +688,8 @@ mod tests {
                 retained_selections: Vec::new(),
                 rex_window: None,
                 tmux_client_guard: false,
+                t3_watched_threads: Vec::new(),
+                unwatched_t3_attention_count: 0,
             }
         };
         assert!(snapshot_with(true).supports_pane_split());

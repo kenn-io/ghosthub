@@ -23,6 +23,7 @@ pub mod rex;
 mod saved_sessions;
 mod split;
 mod ssh;
+pub mod t3;
 pub mod update;
 #[cfg(windows)]
 mod windows_system;
@@ -107,11 +108,43 @@ pub struct CommandOutput {
     pub stderr: Vec<u8>,
 }
 
-#[derive(Debug, Default)]
+type CancelCallback = Box<dyn FnOnce() + Send>;
+
+#[derive(Default)]
+struct CancelCallbacks {
+    next_id: u64,
+    entries: Vec<(u64, CancelCallback)>,
+}
+
+#[derive(Default)]
 struct CancellationState {
     cancelled: AtomicBool,
-    mutex: Mutex<()>,
+    mutex: Mutex<CancelCallbacks>,
     wake: Condvar,
+}
+
+impl std::fmt::Debug for CancellationState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CancellationState")
+            .field("cancelled", &self.cancelled.load(Ordering::Acquire))
+            .finish_non_exhaustive()
+    }
+}
+
+pub(crate) struct CancellationGuard {
+    state: Arc<CancellationState>,
+    id: u64,
+}
+
+impl Drop for CancellationGuard {
+    fn drop(&mut self) {
+        let mut callbacks = self
+            .state
+            .mutex
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        callbacks.entries.retain(|(id, _)| *id != self.id);
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -124,18 +157,50 @@ impl CancellationToken {
     }
 
     pub fn cancel(&self) {
-        let _guard = self
-            .0
-            .mutex
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.0.cancelled.store(true, Ordering::Release);
-        self.0.wake.notify_all();
+        let pending = {
+            let mut callbacks = self
+                .0
+                .mutex
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.0.cancelled.store(true, Ordering::Release);
+            self.0.wake.notify_all();
+            std::mem::take(&mut callbacks.entries)
+        };
+        for (_, callback) in pending {
+            callback();
+        }
     }
 
     #[must_use]
     pub fn is_cancelled(&self) -> bool {
         self.0.cancelled.load(Ordering::Acquire)
+    }
+
+    /// Registers a one-shot callback invoked when this token cancels (or
+    /// immediately if already cancelled). Dropping the returned guard
+    /// unregisters the callback if it has not yet fired.
+    pub(crate) fn on_cancel(
+        &self,
+        callback: impl FnOnce() + Send + 'static,
+    ) -> Option<CancellationGuard> {
+        let mut callbacks = self
+            .0
+            .mutex
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.is_cancelled() {
+            drop(callbacks);
+            callback();
+            return None;
+        }
+        callbacks.next_id = callbacks.next_id.wrapping_add(1);
+        let id = callbacks.next_id;
+        callbacks.entries.push((id, Box::new(callback)));
+        Some(CancellationGuard {
+            state: Arc::clone(&self.0),
+            id,
+        })
     }
 
     pub(crate) fn run_if_active<T>(&self, operation: impl FnOnce() -> T) -> Option<T> {
@@ -167,7 +232,7 @@ impl CancellationToken {
         let _wait = self
             .0
             .wake
-            .wait_timeout_while(guard, timeout, |()| !self.is_cancelled())
+            .wait_timeout_while(guard, timeout, |_| !self.is_cancelled())
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.is_cancelled()
     }

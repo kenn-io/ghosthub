@@ -10,7 +10,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 pub use config::{
-    AgentPreferences, CursorStyle, KeyChord, KeyboardPreferences, ShortcutAction, TerminalTheme,
+    AgentPreferences, CursorStyle, KeyChord, KeyboardPreferences, ShortcutAction,
+    SidebarT3ThreadVisibility, T3AppearanceColorScheme, T3AppearancePreferences, T3ChatWidth,
+    T3CodePreferences, T3DesktopClientSettingsReader, T3DiffColorScheme, T3DiffLayout,
+    T3ResolvedAppearancePayload, TerminalTheme,
 };
 use config::{ApplicationConfig, Roots, SshHostSettings, TerminalAppearance};
 use host::{
@@ -52,7 +55,14 @@ mod remote_herdr;
 mod remote_kwt;
 mod rex;
 mod saved_sessions;
-pub use host::rex::Direction as RexDirection;
+pub use host::t3::{
+    T3DiscoveryResult, T3PreparedEndpoint, T3SessionCookie, T3SessionCookieStore, T3WatchlistStore,
+};
+pub use model::t3::{
+    T3HostCatalog, T3ModelSelection, T3NavigationAction, T3ProjectSummary, T3ServerSearchHit,
+    T3ServerSearchResult, T3ThreadFinderItem, T3ThreadFinderModel, T3ThreadFinderSection,
+    T3ThreadNavigationPolicy, T3ThreadSelection, T3ThreadSummary, WatchedT3Thread,
+};
 pub use rex::{RexDivider, RexPaneSnapshot, RexRect, RexWindowSnapshot};
 mod remote_recovery;
 mod remote_workspace;
@@ -61,11 +71,14 @@ mod runtime;
 mod scene;
 mod session_rename;
 mod sidebar;
+mod t3;
 mod update;
 
+pub use host::rex::Direction as RexDirection;
 pub use host::update::{UpdatePackage, UpdatePackageFormat};
 pub use session_rename::{SessionRenameRequest, can_rename_session};
 pub use sidebar::session_order_id;
+pub use t3::project_sidebar_t3_threads;
 pub use update::{AppUpdateState, UpdateOffer};
 
 pub use config::{BackendLabel, SidebarPreferences, SidebarRowHeight, SidebarSort};
@@ -623,6 +636,12 @@ pub struct HostItem {
     rex_helper: Option<String>,
     rex_diagnostic: Option<HostDiagnostic>,
     saved_tmux_sessions: Vec<host::SavedTmuxSession>,
+    t3_available: bool,
+    t3_environment_id: Option<String>,
+    t3_server_origin: Option<String>,
+    t3_threads: Vec<T3ThreadSummary>,
+    t3_projects: Vec<T3ProjectSummary>,
+    t3_diagnostic: Option<HostDiagnostic>,
     /// How many tmux inventory reads of this host have finished, whether
     /// they listed sessions or failed.
     inventory_reads: u64,
@@ -933,6 +952,12 @@ impl HostItem {
             rex_helper: None,
             rex_diagnostic: None,
             saved_tmux_sessions: Vec::new(),
+            t3_available: false,
+            t3_environment_id: None,
+            t3_server_origin: None,
+            t3_threads: Vec::new(),
+            t3_projects: Vec::new(),
+            t3_diagnostic: None,
             inventory_reads: 0,
         }
     }
@@ -973,6 +998,12 @@ impl HostItem {
             rex_helper: None,
             rex_diagnostic: None,
             saved_tmux_sessions: Vec::new(),
+            t3_available: false,
+            t3_environment_id: None,
+            t3_server_origin: None,
+            t3_threads: Vec::new(),
+            t3_projects: Vec::new(),
+            t3_diagnostic: None,
             inventory_reads: 0,
         }
     }
@@ -1019,6 +1050,62 @@ impl HostItem {
     pub fn with_saved_tmux_sessions(mut self, sessions: Vec<host::SavedTmuxSession>) -> Self {
         self.saved_tmux_sessions = sessions;
         self
+    }
+
+    pub(crate) fn set_t3_inventory(
+        &mut self,
+        available: bool,
+        environment_id: Option<String>,
+        server_origin: Option<String>,
+        threads: Vec<T3ThreadSummary>,
+        projects: Vec<T3ProjectSummary>,
+        diagnostic: Option<HostDiagnostic>,
+    ) {
+        self.t3_available = available;
+        self.t3_environment_id = environment_id;
+        self.t3_server_origin = server_origin;
+        self.t3_threads = threads;
+        self.t3_projects = projects;
+        self.t3_diagnostic = diagnostic;
+    }
+
+    #[must_use]
+    pub const fn t3_available(&self) -> bool {
+        self.t3_available
+    }
+
+    #[must_use]
+    pub fn t3_environment_id(&self) -> Option<&str> {
+        self.t3_environment_id.as_deref()
+    }
+
+    #[must_use]
+    pub fn t3_server_origin(&self) -> Option<&str> {
+        self.t3_server_origin.as_deref()
+    }
+
+    #[must_use]
+    pub fn t3_threads(&self) -> &[T3ThreadSummary] {
+        &self.t3_threads
+    }
+
+    #[must_use]
+    pub fn t3_projects(&self) -> &[T3ProjectSummary] {
+        &self.t3_projects
+    }
+
+    #[must_use]
+    pub fn t3_diagnostic(&self) -> Option<&HostDiagnostic> {
+        self.t3_diagnostic.as_ref()
+    }
+
+    #[must_use]
+    pub fn sidebar_t3_threads(
+        &self,
+        watched: &[WatchedT3Thread],
+        visibility: SidebarT3ThreadVisibility,
+    ) -> Vec<T3ThreadSummary> {
+        t3::project_sidebar_t3_threads(self, watched, visibility)
     }
 
     #[must_use]
@@ -1311,6 +1398,8 @@ pub struct WorkspaceSnapshot {
     /// The active tmux attachment can verify its exact client, so
     /// client-guarded commands such as pane splits are available.
     tmux_client_guard: bool,
+    t3_watched_threads: Vec<WatchedT3Thread>,
+    unwatched_t3_attention_count: usize,
 }
 
 impl WorkspaceSnapshot {
@@ -1334,6 +1423,8 @@ impl WorkspaceSnapshot {
             retained_selections: Vec::new(),
             rex_window: None,
             tmux_client_guard: false,
+            t3_watched_threads: Vec::new(),
+            unwatched_t3_attention_count: 0,
         }
     }
 
@@ -1351,6 +1442,8 @@ impl WorkspaceSnapshot {
             retained_selections: Vec::new(),
             rex_window: None,
             tmux_client_guard: false,
+            t3_watched_threads: Vec::new(),
+            unwatched_t3_attention_count: 0,
         }
     }
 
@@ -1397,6 +1490,16 @@ impl WorkspaceSnapshot {
     #[must_use]
     pub fn rex_window(&self) -> Option<&RexWindowSnapshot> {
         self.rex_window.as_ref()
+    }
+
+    #[must_use]
+    pub fn t3_watched_threads(&self) -> &[WatchedT3Thread] {
+        &self.t3_watched_threads
+    }
+
+    #[must_use]
+    pub const fn unwatched_t3_attention_count(&self) -> usize {
+        self.unwatched_t3_attention_count
     }
 
     #[must_use]
@@ -4327,6 +4430,8 @@ impl Workspace {
             retained_selections: Vec::new(),
             rex_window: None,
             tmux_client_guard: false,
+            t3_watched_threads: Vec::new(),
+            unwatched_t3_attention_count: 0,
         })
     }
 
@@ -4359,6 +4464,7 @@ impl Workspace {
                     saved_tmux_restores: Arc::new(
                         saved_sessions::SavedTmuxRestoreCoordinator::new(),
                     ),
+                    t3: t3::State::disabled(),
                     remote_runner: Arc::new(StdCommandRunner),
                     remote_controller: None,
                     ssh_executable: None,
@@ -4452,6 +4558,7 @@ impl Workspace {
         runtime.remote_kwt_bundles = remote_kwt_bundles;
         let ssh_kwt_home = Path::new(&roots.state).join("ssh/kwt");
         runtime.window_state = window_state::WindowState::under(&roots.state);
+        runtime.t3 = t3::State::under(&roots.state);
         *runtime
             .settings
             .get_mut()
@@ -4499,13 +4606,10 @@ impl Workspace {
                 selected_host = hosts.first().map(|host| host.id().to_owned());
             }
         }
+        let runtime = Arc::new(runtime);
+        t3::start_watchlist_loader(&runtime);
         Self {
-            scene: attach_scene(
-                Arc::new(runtime),
-                WorkspaceContent::Shell,
-                selected_host,
-                None,
-            ),
+            scene: attach_scene(runtime, WorkspaceContent::Shell, selected_host, None),
         }
     }
 
@@ -4517,13 +4621,10 @@ impl Workspace {
     ) -> Self {
         let (runtime, selected_host) =
             Self::application_runtime(appearance, wsl, discovery, refresh_runtime);
+        let runtime = Arc::new(runtime);
+        t3::start_watchlist_loader(&runtime);
         Self {
-            scene: attach_scene(
-                Arc::new(runtime),
-                WorkspaceContent::Shell,
-                selected_host,
-                None,
-            ),
+            scene: attach_scene(runtime, WorkspaceContent::Shell, selected_host, None),
         }
     }
 
@@ -4561,6 +4662,7 @@ impl Workspace {
                 remote_hosts: Mutex::new(HashMap::new()),
                 rex_connections: rex::Connections::default(),
                 saved_tmux_restores: Arc::new(saved_sessions::SavedTmuxRestoreCoordinator::new()),
+                t3: t3::State::disabled(),
                 remote_runner: Arc::new(StdCommandRunner),
                 remote_controller: None,
                 ssh_executable: None,
@@ -4629,6 +4731,7 @@ impl Workspace {
                     saved_tmux_restores: Arc::new(
                         saved_sessions::SavedTmuxRestoreCoordinator::new(),
                     ),
+                    t3: t3::State::disabled(),
                     remote_runner: Arc::new(StdCommandRunner),
                     remote_controller: None,
                     ssh_executable: None,
@@ -4926,7 +5029,7 @@ impl Workspace {
         // Same mutation-then-fence discipline as save_appearance: the
         // persistence and the runtime publication of this host are one
         // serialized transition, refused for a closed scene.
-        let _mutation = self
+        let mutation = self
             .scene
             .runtime
             .settings_mutation
@@ -4982,7 +5085,13 @@ impl Workspace {
                 .map_err(|error| WorkspaceError::new(error.to_string()))?;
             Path::new(&roots.state).join("ssh/kwt")
         };
-        self.publish_saved_ssh_host(&navigation, original_id, &host, &ssh_kwt_home)?;
+        let retired_t3_host =
+            self.publish_saved_ssh_host(&navigation, original_id, &host, &ssh_kwt_home)?;
+        drop(navigation);
+        drop(mutation);
+        if let Some(retired) = retired_t3_host {
+            retired.finish(true);
+        }
         Ok(id)
     }
 
@@ -4996,7 +5105,7 @@ impl Workspace {
         // fence, and the removal loop takes other scenes' navigation locks
         // only under it, so two scenes' settings mutations serialize
         // instead of deadlocking across navigation locks.
-        let _mutation = self
+        let mutation = self
             .scene
             .runtime
             .settings_mutation
@@ -5025,7 +5134,12 @@ impl Workspace {
                 .replace_ssh_hosts(&roots, hosts)
                 .map_err(|error| WorkspaceError::new(error.to_string()))?;
         }
-        self.remove_ssh_host_runtime(&navigation, id, None);
+        let retired_t3_host = self.remove_ssh_host_runtime(&navigation, id, None);
+        drop(navigation);
+        drop(mutation);
+        if let Some(retired) = retired_t3_host {
+            retired.finish(true);
+        }
         Ok(())
     }
 
@@ -5208,7 +5322,7 @@ impl Workspace {
                 publish_remote_connection(&scene, &host_id, generation, result);
             }),
         ) {
-            let stale_context = {
+            let (stale_context, released_t3_tunnel) = {
                 let _snapshot_write = begin_snapshot_write(&self.scene.runtime);
                 let stale_context = self
                     .scene
@@ -5224,7 +5338,7 @@ impl Workspace {
                         entry.session_recoveries.clear();
                         entry.context.take()
                     });
-                if stale_context.is_some() {
+                let released_t3_tunnel = if stale_context.is_some() {
                     set_remote_host_state(
                         &self.scene.runtime,
                         id,
@@ -5232,10 +5346,16 @@ impl Workspace {
                         None,
                         None,
                     );
-                }
-                stale_context.flatten()
+                    self.scene.runtime.t3.begin_disconnect_host(id)
+                } else {
+                    None
+                };
+                (stale_context.flatten(), released_t3_tunnel)
             };
             drop(stale_context);
+            if let Some(released) = released_t3_tunnel {
+                released.finish();
+            }
             return Err(WorkspaceError::new(format!(
                 "start SSH connection: {error}"
             )));
@@ -5256,23 +5376,23 @@ impl Workspace {
     }
 
     fn cancel_host_connection_scoped(&self, id: &str, generation: Option<u64>) -> bool {
-        // Publication before the fence, matching connect_host; a retained
-        // handle of a closed scene cannot cancel work active scenes use or
-        // publish shared disconnected state, so the cancellation is
-        // rejected rather than performed.
-        let _publication = self
-            .scene
-            .runtime
-            .remote_publication
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Ok(_navigation) = lock_live_navigation(&self.scene) else {
-            return false;
-        };
-        if is_local_host_id(id) {
-            return cancel_refresh(&self.scene.runtime);
-        }
         let cancelled = {
+            // Publication before the fence, matching connect_host; a retained
+            // handle of a closed scene cannot cancel work active scenes use or
+            // publish shared disconnected state, so the cancellation is
+            // rejected rather than performed.
+            let _publication = self
+                .scene
+                .runtime
+                .remote_publication
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Ok(_navigation) = lock_live_navigation(&self.scene) else {
+                return false;
+            };
+            if is_local_host_id(id) {
+                return cancel_refresh(&self.scene.runtime);
+            }
             let _snapshot_write = begin_snapshot_write(&self.scene.runtime);
             let cancelled = {
                 let mut entries = self
@@ -5297,7 +5417,7 @@ impl Workspace {
                     Some((cancellation, entry.context.take()))
                 })
             };
-            if cancelled.is_some() {
+            let released_t3_tunnel = if cancelled.is_some() {
                 set_remote_host_state(
                     &self.scene.runtime,
                     id,
@@ -5305,14 +5425,22 @@ impl Workspace {
                     None,
                     None,
                 );
-            }
-            cancelled
+                self.scene.runtime.t3.begin_disconnect_host(id)
+            } else {
+                None
+            };
+            cancelled.map(|(cancellation, stale_context)| {
+                (cancellation, stale_context, released_t3_tunnel)
+            })
         };
-        if let Some((cancellation, stale_context)) = cancelled {
+        if let Some((cancellation, stale_context, released_t3_tunnel)) = cancelled {
             if let Some(cancellation) = cancellation {
                 cancellation.cancel();
             }
             drop(stale_context);
+            if let Some(released) = released_t3_tunnel {
+                released.finish();
+            }
             true
         } else {
             false
@@ -5385,7 +5513,7 @@ impl Workspace {
         original_id: Option<&str>,
         settings: &SshHostSettings,
         kwt_home: &Path,
-    ) -> Result<(), WorkspaceError> {
+    ) -> Result<Option<host::t3::RetiredT3Host>, WorkspaceError> {
         debug_assert!(
             navigation.fences(&self.scene),
             "the fence must belong to the initiating scene"
@@ -5394,16 +5522,15 @@ impl Workspace {
             .with_kwt_bundles(self.scene.runtime.remote_kwt_bundles.clone());
         let new_id = config.id().to_owned();
         if self.update_ssh_host_metadata(original_id, &config) {
-            return Ok(());
+            return Ok(None);
         }
         // One writer guard spans the removal and the re-add: selections
         // re-pointed at the renamed id and the renamed host's list entry
         // publish to snapshot readers as a single transition, never a
         // dangling selection.
         let _snapshot_write = begin_snapshot_write(&self.scene.runtime);
-        if let Some(original_id) = original_id {
-            self.remove_ssh_host_runtime(navigation, original_id, Some(&new_id));
-        }
+        let retired_t3_host =
+            original_id.and_then(|id| self.remove_ssh_host_runtime(navigation, id, Some(&new_id)));
         let missing_dependency_message = if self.scene.runtime.remote_controller.is_none() {
             Some("This build does not contain the pinned KWT SSH controller")
         } else if self.scene.runtime.ssh_executable.is_none() {
@@ -5478,7 +5605,7 @@ impl Workspace {
         // the original id selected at the renamed id; re-asserting it here
         // from a pre-captured flag could overwrite a selection made since.
         self.scene.runtime.revision.fetch_add(1, Ordering::Release);
-        Ok(())
+        Ok(retired_t3_host)
     }
 
     /// Tear down runtime and per-scene state for one host id. On a host
@@ -5500,7 +5627,7 @@ impl Workspace {
         navigation: &NavigationFence<'_>,
         id: &str,
         successor: Option<&str>,
-    ) {
+    ) -> Option<host::t3::RetiredT3Host> {
         debug_assert!(
             navigation.fences(&self.scene),
             "the fence must belong to the initiating scene"
@@ -5528,6 +5655,7 @@ impl Workspace {
             cancel_remote_constructive(&mut entry);
             cancel_remote_attachment(&mut entry);
         }
+        let retired_t3_host = self.scene.runtime.t3.clear_host_and_begin_retire(id);
         self.scene
             .runtime
             .hosts
@@ -5598,6 +5726,7 @@ impl Workspace {
             bump_scene_revision(&scene);
         }
         self.scene.runtime.revision.fetch_add(1, Ordering::Release);
+        retired_t3_host
     }
 
     /// Refresh the current local inventory without requiring an app restart.
@@ -6416,6 +6545,8 @@ impl Workspace {
                 selections
             };
             rex::project_inventory(&self.scene, &mut hosts);
+            let (t3_watched_threads, unwatched_t3_attention_count) =
+                t3::project_inventory(&self.scene.runtime, &mut hosts);
             let rex_window = rex::snapshot(&self.scene);
             let active_selection = rex_window
                 .as_ref()
@@ -6432,6 +6563,8 @@ impl Workspace {
                 retained_selections,
                 rex_window,
                 tmux_client_guard,
+                t3_watched_threads,
+                unwatched_t3_attention_count,
             }
         })
     }

@@ -27,6 +27,8 @@ serde_json.workspace = true
 [dev-dependencies]
 ghosthub-host = { workspace = true, features = ["test-support"] }
 ghosthub-terminal = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true
+tungstenite.workspace = true
 
 [lints]
 workspace = true

@@ -6,6 +6,13 @@ pub use keyboard::{KeyChord, KeyboardPreferences, ShortcutAction};
 mod sidebar;
 pub use sidebar::{BackendLabel, SidebarPreferences, SidebarRowHeight, SidebarSort};
 
+mod t3;
+pub use t3::{
+    SidebarT3ThreadVisibility, T3AppearanceColorScheme, T3AppearancePreferences, T3ChatWidth,
+    T3CodePreferences, T3DesktopClientSettingsReader, T3DiffColorScheme, T3DiffLayout,
+    T3ResolvedAppearancePayload,
+};
+
 use std::{
     collections::BTreeMap,
     fmt, fs,
@@ -96,6 +103,7 @@ pub struct ApplicationConfig {
     sidebar: SidebarPreferences,
     keyboard: KeyboardPreferences,
     agents: AgentPreferences,
+    t3_code: T3CodePreferences,
     ssh_hosts: Vec<SshHostSettings>,
 }
 
@@ -290,6 +298,28 @@ impl ApplicationConfig {
         self.agents
     }
 
+    #[must_use]
+    pub const fn t3_code(&self) -> T3CodePreferences {
+        self.t3_code
+    }
+
+    /// Save T3 Code preferences without changing hosts or terminal settings.
+    ///
+    /// # Errors
+    /// Returns an error if configuration cannot be written.
+    pub fn replace_t3_code(
+        &mut self,
+        roots: &Roots,
+        mut t3_code: T3CodePreferences,
+    ) -> Result<(), ConfigError> {
+        t3_code.normalize();
+        let mut candidate = self.clone();
+        candidate.t3_code = t3_code;
+        candidate.save(roots)?;
+        *self = candidate;
+        Ok(())
+    }
+
     /// Save agent preferences without changing hosts or terminal settings.
     ///
     /// # Errors
@@ -451,6 +481,8 @@ struct ConfigFile {
     sidebar: SidebarPreferences,
     keyboard: KeyboardPreferences,
     agents: AgentPreferences,
+    #[serde(rename = "t3-code")]
+    t3_code: T3CodePreferences,
     #[serde(rename = "ssh-host")]
     ssh_hosts: Vec<SshHostFile>,
 }
@@ -561,6 +593,9 @@ impl TryFrom<ConfigFile> for ApplicationConfig {
             .collect::<Result<Vec<_>, ConfigError>>()?;
         validate_unique_ssh_hosts(&ssh_hosts)?;
 
+        let mut t3_code = file.t3_code;
+        t3_code.normalize();
+
         Ok(Self {
             local,
             wsl: WslSettings {
@@ -572,6 +607,7 @@ impl TryFrom<ConfigFile> for ApplicationConfig {
             sidebar: file.sidebar,
             keyboard: file.keyboard,
             agents: file.agents,
+            t3_code,
             ssh_hosts,
         })
     }
@@ -643,6 +679,7 @@ impl From<&ApplicationConfig> for ConfigFile {
             sidebar: config.sidebar.clone(),
             keyboard: config.keyboard.clone(),
             agents: config.agents,
+            t3_code: config.t3_code,
             local: LocalFile {
                 tmux_binary: Some(config.local.tmux_binary.clone()),
                 socket_directory: config.local.socket_directory.clone(),

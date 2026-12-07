@@ -58,6 +58,7 @@ pub(crate) struct Runtime {
     pub(crate) remote_hosts: Mutex<HashMap<String, RemoteEntry>>,
     pub(crate) rex_connections: crate::rex::Connections,
     pub(crate) saved_tmux_restores: Arc<crate::saved_sessions::SavedTmuxRestoreCoordinator>,
+    pub(crate) t3: crate::t3::State,
     pub(crate) remote_runner: SharedCommandRunner,
     pub(crate) remote_controller: Option<KwtSshExecutable>,
     pub(crate) ssh_executable: Option<SshExecutable>,

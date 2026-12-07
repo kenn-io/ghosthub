@@ -412,6 +412,7 @@ pub(crate) fn release_scene(scene: &Scene) {
     crate::remote_kwt::cancel_scene(scene);
     crate::rex::cancel_scene(scene);
     crate::agent_hooks::cancel_scene(scene);
+    crate::t3::cancel_scene(scene);
     {
         // The detach denies the withheld paste at the worker before killing
         // it. Constructive entry points parked on this mutex observe the
@@ -603,6 +604,7 @@ pub(crate) fn request_ssh_prompt(
     result
 }
 
+#[allow(clippy::too_many_lines)]
 pub(crate) fn publish_remote_connection(
     scene: &Arc<Scene>,
     host_id: &str,
@@ -618,6 +620,7 @@ pub(crate) fn publish_remote_connection(
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let snapshot_write = begin_snapshot_write(&scene.runtime);
     let mut stale_presentations = Vec::new();
+    let retired_t3_host: Option<host::t3::RetiredT3Host>;
     let pending_reconciliation;
     let mut entries = scene
         .runtime
@@ -662,6 +665,7 @@ pub(crate) fn publish_remote_connection(
                 Some(RemoteInventory::from(&snapshot)),
             );
             set_remote_host_snapshot(&scene.runtime, host_id, &snapshot);
+            retired_t3_host = scene.runtime.t3.note_remote_route(host_id, &route_identity);
             crate::remote_recovery::restore_tmux(&scenes, host_id, generation, &host, &snapshot);
         }
         Err(error) => {
@@ -683,10 +687,14 @@ pub(crate) fn publish_remote_connection(
                 None,
                 Some(diagnostic),
             );
+            let released_t3_tunnel = scene.runtime.t3.begin_disconnect_host(host_id);
             drop(snapshot_write);
             drop(stale_context);
             drop(stale_presentations);
             drop(publication);
+            if let Some(released) = released_t3_tunnel {
+                released.finish();
+            }
             return;
         }
     }
@@ -694,6 +702,10 @@ pub(crate) fn publish_remote_connection(
     drop(stale_presentations);
     crate::remote_recovery::restore_pending(&scene.runtime, host_id);
     drop(publication);
+    if let Some(retired) = retired_t3_host {
+        retired.finish(true);
+        scene.runtime.revision.fetch_add(1, Ordering::Release);
+    }
     crate::remote_kwt::start(scene, host_id);
     crate::rex::refresh(scene, host_id);
     crate::saved_sessions::refresh_remote(scene, host_id);

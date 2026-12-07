@@ -28,6 +28,7 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tokio.workspace = true
+tungstenite.workspace = true
 url.workspace = true
 
 [target.'cfg(unix)'.dependencies]
@@ -36,7 +37,10 @@ libc.workspace = true
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "=0.61.2", features = [
     "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_Networking_WinSock",
     "Win32_Security",
+    "Win32_Storage_FileSystem",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_JobObjects",
     "Win32_System_SystemInformation",
@@ -46,6 +50,7 @@ windows-sys = { version = "=0.61.2", features = [
 [dev-dependencies]
 ghosthub-contracts.workspace = true
 portable-pty.workspace = true
+tempfile.workspace = true
 
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys = { version = "=0.61.2", features = [
