@@ -19,6 +19,11 @@ Windows packages ship.
   button. The copied PNG and TIFF data stays on the clipboard after closing the
   preview window.
 
+### Fixed
+
+- Embedded T3 Code threads on macOS now open the native file picker when you
+  click the composer file attachment button or any same-origin file input.
+
 ## [0.15.0] - 2026-12-06
 
 First-class Rex sessions with window tabs and live agent badges, local and

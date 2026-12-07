@@ -118,11 +118,55 @@ enum T3ThreadNavigationPolicy {
         return threadID
     }
 
+    static func allowsOpenPanel(
+        securityOriginScheme: String,
+        securityOriginHost: String,
+        securityOriginPort: Int,
+        serverOrigin: URL?
+    ) -> Bool {
+        guard let serverOrigin,
+              let expectedScheme = serverOrigin.scheme?.lowercased(),
+              let expectedHost = serverOrigin.host
+        else {
+            return false
+        }
+        let actualScheme = securityOriginScheme.lowercased()
+        guard actualScheme == expectedScheme,
+              normalizedHost(securityOriginHost) == normalizedHost(expectedHost)
+        else {
+            return false
+        }
+        return effectivePort(scheme: actualScheme, port: securityOriginPort)
+            == effectivePort(scheme: expectedScheme, port: serverOrigin.port)
+    }
+
     static func isSameOrigin(_ url: URL, serverOrigin: URL?) -> Bool {
         guard let serverOrigin else { return false }
         return url.scheme?.lowercased() == serverOrigin.scheme?.lowercased()
             && url.host?.lowercased() == serverOrigin.host?.lowercased()
             && url.port == serverOrigin.port
+    }
+
+    private static func normalizedHost(_ host: String) -> String {
+        let lowercased = host.lowercased()
+        if lowercased.hasPrefix("["), lowercased.hasSuffix("]"), lowercased.count >= 2 {
+            return String(lowercased.dropFirst().dropLast())
+        }
+        return lowercased
+    }
+
+    private static func effectivePort(scheme: String, port: Int?) -> Int? {
+        if let port, port > 0 {
+            return port
+        }
+        switch scheme {
+        case "http":
+            return 80
+        case "https":
+            return 443
+        default:
+            return nil
+        }
     }
 }
 
@@ -207,6 +251,12 @@ final class T3ThreadWKWebView: WKWebView {
     }
 }
 
+/// Parameters forwarded from WebKit's `WKOpenPanelParameters` for `<input type="file">`.
+struct T3WebViewOpenPanelRequest: Equatable, Sendable {
+    let allowsMultipleSelection: Bool
+    let allowsDirectories: Bool
+}
+
 /// Hosts a single pinned T3 Code thread inside an isolated WKWebView backed by
 /// that host's dedicated persistent WebKit data store.
 @MainActor
@@ -221,6 +271,11 @@ final class T3ThreadWebViewModel: ObservableObject {
         -> T3PreparedWebViewEndpoint
     typealias AppearancePayloadProvider = @MainActor () -> T3ResolvedAppearancePayload
     typealias WebsiteDataStoreProvider = @MainActor (UUID) -> WKWebsiteDataStore
+    typealias OpenPanelPresenter = @MainActor (
+        _ request: T3WebViewOpenPanelRequest,
+        _ window: NSWindow?,
+        _ completion: @escaping @MainActor ([URL]?) -> Void
+    ) -> (@MainActor () -> Void)
 
     @Published private(set) var loadState: LoadState = .loading
     @Published private(set) var selection: WorkspaceT3ThreadSelection
@@ -237,6 +292,7 @@ final class T3ThreadWebViewModel: ObservableObject {
     private let prepareEndpoint: EndpointPreparer
     private let appearancePayloadProvider: AppearancePayloadProvider
     private let websiteDataStoreProvider: WebsiteDataStoreProvider
+    private let openPanelPresenter: OpenPanelPresenter
 
     private var activeDataStoreIdentifier: UUID?
     private var heldListenerLeases: [T3CodeLocalForwardListener.ViewLease] = []
@@ -260,7 +316,8 @@ final class T3ThreadWebViewModel: ObservableObject {
         appearancePayloadProvider: @escaping AppearancePayloadProvider = {
             SettingsStore.shared.resolvedT3AppearancePayload
         },
-        websiteDataStoreProvider: WebsiteDataStoreProvider? = nil
+        websiteDataStoreProvider: WebsiteDataStoreProvider? = nil,
+        openPanelPresenter: OpenPanelPresenter? = nil
     ) {
         self.selection = selection
         self.hostKey = hostKey
@@ -269,6 +326,7 @@ final class T3ThreadWebViewModel: ObservableObject {
         self.websiteDataStoreProvider = websiteDataStoreProvider ?? { identifier in
             T3CodeHostEndpointManager.websiteDataStore(forIdentifier: identifier)
         }
+        self.openPanelPresenter = openPanelPresenter ?? Self.presentOpenPanel
         prepareEndpoint = { forceRepair, forceRePair in
             try await T3CodeHostEndpointManager.shared.prepareWebViewLoad(
                 hostKey: hostKey,
@@ -290,6 +348,7 @@ final class T3ThreadWebViewModel: ObservableObject {
             )
         },
         websiteDataStoreProvider: WebsiteDataStoreProvider? = nil,
+        openPanelPresenter: OpenPanelPresenter? = nil,
         prepareEndpoint: @escaping EndpointPreparer
     ) {
         self.selection = selection
@@ -299,6 +358,7 @@ final class T3ThreadWebViewModel: ObservableObject {
         self.websiteDataStoreProvider = websiteDataStoreProvider ?? { identifier in
             T3CodeHostEndpointManager.websiteDataStore(forIdentifier: identifier)
         }
+        self.openPanelPresenter = openPanelPresenter ?? Self.presentOpenPanel
         self.prepareEndpoint = prepareEndpoint
     }
 
@@ -313,6 +373,7 @@ final class T3ThreadWebViewModel: ObservableObject {
             )
         },
         websiteDataStoreProvider: WebsiteDataStoreProvider? = nil,
+        openPanelPresenter: OpenPanelPresenter? = nil,
         prepareEndpoint: @escaping @Sendable (_ forceRepair: Bool) async throws
             -> T3PreparedWebViewEndpoint
     ) {
@@ -323,8 +384,41 @@ final class T3ThreadWebViewModel: ObservableObject {
         self.websiteDataStoreProvider = websiteDataStoreProvider ?? { identifier in
             T3CodeHostEndpointManager.websiteDataStore(forIdentifier: identifier)
         }
+        self.openPanelPresenter = openPanelPresenter ?? Self.presentOpenPanel
         self.prepareEndpoint = { forceRepair, forceRePair in
             try await prepareEndpoint(forceRepair || forceRePair)
+        }
+    }
+
+    static func makeOpenPanel(for request: T3WebViewOpenPanelRequest) -> NSOpenPanel {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = request.allowsDirectories
+        panel.allowsMultipleSelection = request.allowsMultipleSelection
+        panel.canCreateDirectories = false
+        return panel
+    }
+
+    static func presentOpenPanel(
+        request: T3WebViewOpenPanelRequest,
+        in window: NSWindow?,
+        completion: @escaping @MainActor ([URL]?) -> Void
+    ) -> (@MainActor () -> Void) {
+        let panel = makeOpenPanel(for: request)
+        let handleResponse: @MainActor (NSApplication.ModalResponse) -> Void = { response in
+            completion(response == .OK ? panel.urls : nil)
+        }
+        if let window {
+            panel.beginSheetModal(for: window) { response in
+                handleResponse(response)
+            }
+        } else {
+            panel.begin { response in
+                handleResponse(response)
+            }
+        }
+        return { [weak panel] in
+            panel?.cancel(nil)
         }
     }
 
@@ -716,7 +810,8 @@ final class T3ThreadWebViewModel: ObservableObject {
             },
             onWebContentProcessTerminated: { [weak self] in
                 self?.handleWebContentProcessTerminated()
-            }
+            },
+            onRunOpenPanel: openPanelPresenter
         )
         coordinator.observeURL(of: view)
         view.navigationDelegate = coordinator
@@ -890,11 +985,14 @@ final class T3ThreadWebViewModel: ObservableObject {
     private final class NavigationCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
         private var serverOrigin: URL?
         private var urlObservation: NSKeyValueObservation?
+        private var isInvalidated = false
+        private var openPanelCancellations: [UUID: @MainActor () -> Void] = [:]
         private let onFinish: () -> Void
         private let onFail: (String) -> Void
         private let onPairingRequired: () -> Void
         private let onURLChange: (URL?) -> Void
         private let onWebContentProcessTerminated: () -> Void
+        private let onRunOpenPanel: OpenPanelPresenter
 
         init(
             serverOrigin: URL? = nil,
@@ -902,7 +1000,8 @@ final class T3ThreadWebViewModel: ObservableObject {
             onFail: @escaping (String) -> Void,
             onPairingRequired: @escaping () -> Void,
             onURLChange: @escaping (URL?) -> Void,
-            onWebContentProcessTerminated: @escaping () -> Void
+            onWebContentProcessTerminated: @escaping () -> Void,
+            onRunOpenPanel: @escaping OpenPanelPresenter
         ) {
             self.serverOrigin = serverOrigin
             self.onFinish = onFinish
@@ -910,6 +1009,7 @@ final class T3ThreadWebViewModel: ObservableObject {
             self.onPairingRequired = onPairingRequired
             self.onURLChange = onURLChange
             self.onWebContentProcessTerminated = onWebContentProcessTerminated
+            self.onRunOpenPanel = onRunOpenPanel
         }
 
         func observeURL(of webView: WKWebView) {
@@ -934,8 +1034,14 @@ final class T3ThreadWebViewModel: ObservableObject {
         }
 
         func invalidate() {
+            isInvalidated = true
             urlObservation?.invalidate()
             urlObservation = nil
+            let activePanels = openPanelCancellations
+            openPanelCancellations.removeAll()
+            for cancel in activePanels.values {
+                cancel()
+            }
         }
 
         func updateServerOrigin(_ origin: URL) {
@@ -1010,6 +1116,52 @@ final class T3ThreadWebViewModel: ObservableObject {
                 NSWorkspace.shared.open(url)
             }
             return nil
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            runOpenPanelWith parameters: WKOpenPanelParameters,
+            initiatedByFrame frame: WKFrameInfo,
+            completionHandler: @escaping @MainActor ([URL]?) -> Void
+        ) {
+            guard !isInvalidated,
+                  T3ThreadNavigationPolicy.allowsOpenPanel(
+                      securityOriginScheme: frame.securityOrigin.protocol,
+                      securityOriginHost: frame.securityOrigin.host,
+                      securityOriginPort: frame.securityOrigin.port,
+                      serverOrigin: serverOrigin
+                  )
+            else {
+                completionHandler(nil)
+                return
+            }
+
+            let token = UUID()
+            var pendingCompletion: (@MainActor ([URL]?) -> Void)? = completionHandler
+            let finishOnce: @MainActor ([URL]?) -> Void = { [weak self] urls in
+                guard let completion = pendingCompletion else { return }
+                pendingCompletion = nil
+                self?.openPanelCancellations.removeValue(forKey: token)
+                completion(urls)
+            }
+
+            let request = T3WebViewOpenPanelRequest(
+                allowsMultipleSelection: parameters.allowsMultipleSelection,
+                allowsDirectories: parameters.allowsDirectories
+            )
+            var cancelPresentedPanel: (@MainActor () -> Void)?
+            openPanelCancellations[token] = {
+                finishOnce(nil)
+                cancelPresentedPanel?()
+            }
+            let cancel = onRunOpenPanel(request, webView.window) { urls in
+                finishOnce(urls)
+            }
+            if pendingCompletion != nil {
+                cancelPresentedPanel = cancel
+            } else if isInvalidated {
+                cancel()
+            }
         }
 
         private func handleError(_ error: Error) {
