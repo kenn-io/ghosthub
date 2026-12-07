@@ -1457,3 +1457,205 @@ fn prepare_endpoint_load_reports_server_unavailable_when_local_runtime_missing()
         T3EndpointError::ServerUnavailable
     );
 }
+
+#[test]
+fn retire_host_cancels_in_flight_discovery_without_recreating_endpoint_or_restoring_cookie() {
+    let server = MockT3Server::start(Some(2), "env-live");
+    let temp = tempfile::tempdir().expect("tempdir");
+    let cookie_store = Arc::new(T3SessionCookieStore::in_state_root(temp.path()));
+    let saved = T3SessionCookie::parse_set_cookie_headers(
+        ["t3_session=sess-initial; Path=/; HttpOnly"],
+        "127.0.0.1",
+        SystemTime::now(),
+    )
+    .expect("parse cookie");
+    cookie_store.save_cookie(saved, "local", "local", "env-live");
+    assert!(cookie_store.stored_ownership("local").is_some());
+
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let entered_tx = Arc::new(Mutex::new(Some(entered_tx)));
+    let release_rx = Arc::new(Mutex::new(release_rx));
+    let pair_calls = Arc::new(AtomicUsize::new(0));
+    let endpoint_creations = Arc::new(AtomicUsize::new(0));
+
+    let port = server.port;
+    let origin = server.origin.clone();
+    let factory_store = Arc::clone(&cookie_store);
+    let factory_pairs = Arc::clone(&pair_calls);
+    let factory_creations = Arc::clone(&endpoint_creations);
+    let manager = Arc::new(T3HostEndpointManager::with_factory(
+        Arc::clone(&cookie_store),
+        Arc::new(move |host_key| {
+            factory_creations.fetch_add(1, Ordering::AcqRel);
+            let entered_tx = Arc::clone(&entered_tx);
+            let release_rx = Arc::clone(&release_rx);
+            let origin = origin.clone();
+            let pair_counter = Arc::clone(&factory_pairs);
+            Arc::new(T3HostEndpoint::new(
+                host_key,
+                T3EndpointConfig {
+                    cookie_store: Arc::clone(&factory_store),
+                    local_process_verifier: Arc::new(FakeLocalVerifier {
+                        identity: T3LocalProcessIdentity {
+                            pid: 7777,
+                            owner_id: 1000,
+                            start_time: 200,
+                        },
+                        allowed: Arc::new(AtomicBool::new(true)),
+                    }),
+                    local_runtime_probe: Arc::new(move || {
+                        if let Some(tx) = entered_tx.lock().unwrap().take() {
+                            let _ = tx.send(());
+                        }
+                        let _ = release_rx.lock().unwrap().recv();
+                        T3RuntimeParseOutcome::Running(T3RuntimeState {
+                            version: 1,
+                            pid: 7777,
+                            host: Some("127.0.0.1".to_owned()),
+                            port,
+                            origin: origin.clone(),
+                            server_version: Some("2.0.0".to_owned()),
+                        })
+                    }),
+                    local_pair_runner: Arc::new(move |_, _| {
+                        pair_counter.fetch_add(1, Ordering::AcqRel);
+                        Ok(CommandOutput {
+                            status: 0,
+                            stdout: b"Token: pair-token-42\n".to_vec(),
+                            stderr: Vec::new(),
+                        })
+                    }),
+                    tunnel_opener: Arc::new(|_, _, _, _, _| Err("unused".to_owned())),
+                    now: Arc::new(SystemTime::now),
+                    unavailable_probe_cooldown: Duration::from_mins(5),
+                },
+            ))
+        }),
+    ));
+
+    let mgr_for_thread = Arc::clone(&manager);
+    let handle = thread::spawn(move || {
+        mgr_for_thread.discover_threads(
+            "local",
+            &T3CommandHost::Local,
+            true,
+            &CancellationToken::new(),
+        )
+    });
+
+    entered_rx.recv().expect("probe entered");
+    manager.retire_host("local", true);
+    assert!(
+        cookie_store.stored_ownership("local").is_none(),
+        "retire_host must remove persisted cookie"
+    );
+    release_tx.send(()).expect("release probe");
+
+    let outcome = handle.join().expect("join discovery");
+    assert_eq!(outcome, T3DiscoveryResult::Failure("Cancelled.".to_owned()));
+    assert_eq!(pair_calls.load(Ordering::Acquire), 0);
+    assert_eq!(
+        endpoint_creations.load(Ordering::Acquire),
+        1,
+        "retired discovery must abort rather than loop and recreate an endpoint"
+    );
+    assert!(
+        cookie_store.stored_ownership("local").is_none(),
+        "aborted retired discovery must not restore deleted cookie"
+    );
+}
+
+#[test]
+fn websocket_rpc_aborts_during_stalled_handshake_and_preserves_post_send_completion() {
+    use host::t3::client::{WsRpcError, send_websocket_rpc};
+
+    // Part 1: cancelling while the TCP handshake stalls aborts promptly without dispatching a frame.
+    let stalled_listener =
+        TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0)).expect("bind");
+    let stalled_port = stalled_listener.local_addr().expect("addr").port();
+    let (accepted_tx, accepted_rx) = std::sync::mpsc::channel();
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+    let stalled_server = thread::spawn(move || {
+        let (_conn, _) = stalled_listener.accept().expect("accept");
+        let _ = accepted_tx.send(());
+        let _ = done_rx.recv();
+    });
+
+    let origin = Url::parse(&format!("http://127.0.0.1:{stalled_port}")).expect("origin");
+    let cookie = T3SessionCookie::parse_set_cookie_headers(
+        ["t3_session=sess-live; Path=/; HttpOnly"],
+        "127.0.0.1",
+        SystemTime::now(),
+    )
+    .expect("parse cookie");
+    let cancel = CancellationToken::new();
+    let cancel_for_rpc = cancel.clone();
+    let rpc_handle = thread::spawn(move || {
+        send_websocket_rpc(
+            &origin,
+            &cookie,
+            r#"{"id":"req-1","tag":"orchestration.dispatchCommand"}"#,
+            Duration::from_secs(10),
+            &cancel_for_rpc,
+            |_| Some(()),
+        )
+    });
+
+    accepted_rx.recv().expect("server accepted tcp connection");
+    cancel.cancel();
+    let stalled_result = rpc_handle.join().expect("join stalled rpc");
+    assert_eq!(stalled_result, Err(WsRpcError::Cancelled));
+    let _ = done_tx.send(());
+    stalled_server.join().expect("join stalled server");
+
+    // Part 2: once the RPC frame has been dispatched, cancelling while waiting for the reply
+    // preserves the server's completion response instead of falsely reporting Cancelled.
+    let completion_listener =
+        TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0)).expect("bind");
+    let completion_port = completion_listener.local_addr().expect("addr").port();
+    let (received_tx, received_rx) = std::sync::mpsc::channel();
+    let (cancel_done_tx, cancel_done_rx) = std::sync::mpsc::channel::<()>();
+    let completion_server = thread::spawn(move || {
+        let (stream, _) = completion_listener.accept().expect("accept");
+        let mut ws = tungstenite::accept(stream).expect("ws accept");
+        let frame = ws.read().expect("read dispatched frame");
+        assert!(matches!(frame, tungstenite::Message::Text(_)));
+        let _ = received_tx.send(());
+        let _ = cancel_done_rx.recv();
+        ws.send(tungstenite::Message::Text(
+            r#"{"_tag":"Exit","requestId":"req-2","exit":{"_tag":"Success","value":{}}}"#.into(),
+        ))
+        .expect("send completion reply");
+    });
+
+    let origin = Url::parse(&format!("http://127.0.0.1:{completion_port}")).expect("origin");
+    let cookie = T3SessionCookie::parse_set_cookie_headers(
+        ["t3_session=sess-live; Path=/; HttpOnly"],
+        "127.0.0.1",
+        SystemTime::now(),
+    )
+    .expect("parse cookie");
+    let cancel = CancellationToken::new();
+    let cancel_for_rpc = cancel.clone();
+    let rpc_handle = thread::spawn(move || {
+        send_websocket_rpc(
+            &origin,
+            &cookie,
+            r#"{"id":"req-2","tag":"orchestration.dispatchCommand"}"#,
+            Duration::from_secs(5),
+            &cancel_for_rpc,
+            |bytes| {
+                let value: Value = serde_json::from_slice(bytes).ok()?;
+                (value["requestId"] == "req-2").then_some("completed")
+            },
+        )
+    });
+
+    received_rx.recv().expect("server received dispatched rpc");
+    cancel.cancel();
+    cancel_done_tx.send(()).expect("allow server reply");
+    let completed = rpc_handle.join().expect("join completion rpc");
+    assert_eq!(completed, Ok("completed"));
+    completion_server.join().expect("join completion server");
+}

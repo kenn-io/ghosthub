@@ -936,6 +936,7 @@ impl T3HostEndpoint {
             &cookie,
             &frame,
             Duration::from_millis(3500),
+            cancellation,
             |bytes| {
                 T3SearchRpc::decode_search_response(
                     bytes,
@@ -1072,13 +1073,19 @@ impl T3HostEndpoint {
         let command_id = random_uuid_v4();
         let frame =
             T3CommandRpc::encode_settle_request(&request_id, &command_id, trimmed_thread_id);
-        match send_websocket_rpc(&origin, &cookie, &frame, Duration::from_secs(6), |bytes| {
-            T3CommandRpc::decode_command_response(bytes, &request_id)
-        }) {
+        match send_websocket_rpc(
+            &origin,
+            &cookie,
+            &frame,
+            Duration::from_secs(6),
+            cancellation,
+            |bytes| T3CommandRpc::decode_command_response(bytes, &request_id),
+        ) {
             Ok(DecodedCommandResponse::Success) => Ok(()),
             Ok(DecodedCommandResponse::Failure(reason)) => {
                 Err(T3SettleError::ServerRejected(reason))
             }
+            Err(WsRpcError::Cancelled) => Err(T3SettleError::Cancelled),
             Err(WsRpcError::TimedOut) => Err(T3SettleError::TimedOut),
             Err(WsRpcError::Transport(message)) => Err(T3SettleError::RequestFailed(message)),
         }
@@ -1284,9 +1291,6 @@ impl T3HostEndpoint {
             &request_id,
             cancellation,
         )?;
-        if cancellation.is_cancelled() {
-            return Err(T3CreateThreadError::Cancelled);
-        }
         if !self.is_session_and_route_unchanged(
             &destination_key,
             &verified_route,
@@ -1350,15 +1354,35 @@ impl T3HostEndpoint {
     }
 
     pub fn shutdown(&self) {
-        {
+        self.shutdown_and_retire(false);
+    }
+
+    /// Permanently shuts down this endpoint instance so any already-captured
+    /// in-flight discovery or tunnel operations abort and can never reopen a
+    /// tunnel or rewrite a deleted cookie.
+    pub fn shutdown_and_retire(&self, remove_persisted_cookie: bool) {
+        let tunnel_to_stop = {
             let mut state = self
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             state.is_shut_down = true;
             state.route_epoch = state.route_epoch.wrapping_add(1);
+            state.cached_session = None;
+            state.registered_projects_by_key.clear();
+            state.active_destination_key = None;
+            state.active_route_identity = None;
+            state.has_observed_running_server = false;
+            state.unavailable_probe_cooldown_until = None;
+            state.active_tunnel_generation = state.active_tunnel_generation.wrapping_add(1);
+            state.active_tunnel.take()
+        };
+        if let Some(tunnel) = tunnel_to_stop {
+            tunnel.stop();
         }
-        self.release_tunnel();
+        if remove_persisted_cookie {
+            self.config.cookie_store.remove_cookie(&self.host_key);
+        }
     }
 
     fn current_registration_sequence(&self) -> u64 {
@@ -1436,6 +1460,9 @@ impl T3HostEndpoint {
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if state.is_shut_down {
+                return;
+            }
             state
                 .active_destination_key
                 .as_deref()
@@ -1448,6 +1475,9 @@ impl T3HostEndpoint {
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.is_shut_down {
+            return;
+        }
         state.active_destination_key = Some(next_key);
     }
 
@@ -1457,6 +1487,9 @@ impl T3HostEndpoint {
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if state.is_shut_down {
+                return state.route_epoch;
+            }
             match (
                 state.active_route_identity.as_deref(),
                 state.active_destination_key.as_deref(),
@@ -2482,26 +2515,19 @@ fn send_ws_command(
     expected_request_id: &str,
     cancellation: &CancellationToken,
 ) -> Result<(), T3CreateThreadError> {
-    if cancellation.is_cancelled() {
-        return Err(T3CreateThreadError::Cancelled);
-    }
     match send_websocket_rpc(
         origin,
         cookie,
         frame_text,
         Duration::from_secs(8),
+        cancellation,
         |bytes| T3CommandRpc::decode_command_response(bytes, expected_request_id),
     ) {
-        Ok(DecodedCommandResponse::Success) => {
-            if cancellation.is_cancelled() {
-                Err(T3CreateThreadError::Cancelled)
-            } else {
-                Ok(())
-            }
-        }
+        Ok(DecodedCommandResponse::Success) => Ok(()),
         Ok(DecodedCommandResponse::Failure(reason)) => {
             Err(T3CreateThreadError::ServerRejected(reason))
         }
+        Err(WsRpcError::Cancelled) => Err(T3CreateThreadError::Cancelled),
         Err(WsRpcError::TimedOut) => Err(T3CreateThreadError::TimedOut),
         Err(WsRpcError::Transport(message)) => Err(T3CreateThreadError::RequestFailed(message)),
     }
@@ -2512,22 +2538,19 @@ fn fetch_server_config_defaults(
     cookie: &T3SessionCookie,
     cancellation: &CancellationToken,
 ) -> Result<crate::t3::protocol::T3ServerConfigDefaults, T3CreateThreadError> {
-    if cancellation.is_cancelled() {
-        return Err(T3CreateThreadError::Cancelled);
-    }
     let request_id = random_uuid_v4();
     let frame = T3CommandRpc::encode_get_server_config_request(&request_id);
-    match send_websocket_rpc(origin, cookie, &frame, Duration::from_secs(6), |bytes| {
-        T3CommandRpc::decode_server_config_defaults(bytes, &request_id)
-    }) {
-        Ok(Ok(defaults)) => {
-            if cancellation.is_cancelled() {
-                Err(T3CreateThreadError::Cancelled)
-            } else {
-                Ok(defaults)
-            }
-        }
+    match send_websocket_rpc(
+        origin,
+        cookie,
+        &frame,
+        Duration::from_secs(6),
+        cancellation,
+        |bytes| T3CommandRpc::decode_server_config_defaults(bytes, &request_id),
+    ) {
+        Ok(Ok(defaults)) => Ok(defaults),
         Ok(Err(reason)) => Err(T3CreateThreadError::ServerRejected(reason)),
+        Err(WsRpcError::Cancelled) => Err(T3CreateThreadError::Cancelled),
         Err(WsRpcError::TimedOut) => Err(T3CreateThreadError::TimedOut),
         Err(WsRpcError::Transport(message)) => Err(T3CreateThreadError::RequestFailed(message)),
     }
@@ -2651,6 +2674,7 @@ pub struct T3SearchTarget {
 struct DiscoveryFlight {
     destination_key: String,
     route_identity: String,
+    cancellation: CancellationToken,
     result: Mutex<Option<T3DiscoveryResult>>,
     ready: Condvar,
 }
@@ -2660,21 +2684,38 @@ impl DiscoveryFlight {
         Self {
             destination_key,
             route_identity,
+            cancellation: CancellationToken::new(),
             result: Mutex::new(None),
             ready: Condvar::new(),
         }
     }
 
-    fn wait(&self) -> T3DiscoveryResult {
+    fn cancel(&self) {
+        self.cancellation.cancel();
+        let mut guard = self
+            .result
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.is_none() {
+            *guard = Some(T3DiscoveryResult::Failure("Cancelled.".to_owned()));
+        }
+        self.ready.notify_all();
+    }
+
+    fn wait(&self, caller_cancellation: &CancellationToken) -> T3DiscoveryResult {
         let mut guard = self
             .result
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         while guard.is_none() {
-            guard = self
+            if caller_cancellation.is_cancelled() || self.cancellation.is_cancelled() {
+                return T3DiscoveryResult::Failure("Cancelled.".to_owned());
+            }
+            let (next_guard, _) = self
                 .ready
-                .wait(guard)
+                .wait_timeout(guard, Duration::from_millis(100))
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard = next_guard;
         }
         guard
             .clone()
@@ -2697,6 +2738,7 @@ struct ManagerState {
     endpoints_by_host_key: HashMap<String, Arc<T3HostEndpoint>>,
     discovery_flights: HashMap<String, Arc<DiscoveryFlight>>,
     mutation_version_by_host_key: HashMap<String, u64>,
+    retirement_version_by_host_key: HashMap<String, u64>,
     is_shut_down: bool,
 }
 
@@ -2736,6 +2778,7 @@ impl T3HostEndpointManager {
                 endpoints_by_host_key: HashMap::new(),
                 discovery_flights: HashMap::new(),
                 mutation_version_by_host_key: HashMap::new(),
+                retirement_version_by_host_key: HashMap::new(),
                 is_shut_down: false,
             }),
         }
@@ -2762,6 +2805,7 @@ impl T3HostEndpointManager {
     /// same `(host_key, destination_key, route_identity)`. Re-runs if a thread
     /// mutation (`settle_thread` or `create_thread`) landed mid-discovery.
     #[must_use]
+    #[allow(clippy::too_many_lines)]
     pub fn discover_threads(
         &self,
         host_key: &str,
@@ -2783,7 +2827,7 @@ impl T3HostEndpointManager {
             if cancellation.is_cancelled() {
                 return T3DiscoveryResult::Failure("Cancelled.".to_owned());
             }
-            let (start_version, action) = {
+            let (start_version, start_retirement_version, action) = {
                 let mut state = self
                     .state
                     .lock()
@@ -2796,12 +2840,21 @@ impl T3HostEndpointManager {
                     .get(&key)
                     .copied()
                     .unwrap_or(0);
+                let start_retirement_version = state
+                    .retirement_version_by_host_key
+                    .get(&key)
+                    .copied()
+                    .unwrap_or(0);
                 if !should_force
                     && let Some(flight) = state.discovery_flights.get(&key)
                     && flight.destination_key == dest_key
                     && flight.route_identity == route_id
                 {
-                    (start_version, FlightAction::Join(Arc::clone(flight)))
+                    (
+                        start_version,
+                        start_retirement_version,
+                        FlightAction::Join(Arc::clone(flight)),
+                    )
                 } else {
                     let endpoint = state
                         .endpoints_by_host_key
@@ -2812,18 +2865,25 @@ impl T3HostEndpointManager {
                     state
                         .discovery_flights
                         .insert(key.clone(), Arc::clone(&flight));
-                    (start_version, FlightAction::Lead(flight, endpoint))
+                    (
+                        start_version,
+                        start_retirement_version,
+                        FlightAction::Lead(flight, endpoint),
+                    )
                 }
             };
 
             let result = match action {
-                FlightAction::Join(flight) => flight.wait(),
+                FlightAction::Join(flight) => flight.wait(cancellation),
                 FlightAction::Lead(flight, endpoint) => {
                     if should_force {
                         endpoint.clear_unavailable_cooldown();
                     }
-                    let outcome =
-                        endpoint.discover_threads(command_host, should_force, cancellation);
+                    let outcome = if cancellation.is_cancelled() {
+                        T3DiscoveryResult::Failure("Cancelled.".to_owned())
+                    } else {
+                        endpoint.discover_threads(command_host, should_force, &flight.cancellation)
+                    };
                     flight.finish(outcome.clone());
                     let mut state = self
                         .state
@@ -2843,7 +2903,7 @@ impl T3HostEndpointManager {
             if cancellation.is_cancelled() {
                 return T3DiscoveryResult::Failure("Cancelled.".to_owned());
             }
-            let (is_shut_down, current_version) = {
+            let (is_shut_down, current_version, current_retirement_version) = {
                 let state = self
                     .state
                     .lock()
@@ -2855,9 +2915,14 @@ impl T3HostEndpointManager {
                         .get(&key)
                         .copied()
                         .unwrap_or(0),
+                    state
+                        .retirement_version_by_host_key
+                        .get(&key)
+                        .copied()
+                        .unwrap_or(0),
                 )
             };
-            if is_shut_down {
+            if is_shut_down || current_retirement_version != start_retirement_version {
                 return T3DiscoveryResult::Failure("Cancelled.".to_owned());
             }
             if current_version == start_version {
@@ -3111,31 +3176,48 @@ impl T3HostEndpointManager {
 
     pub fn retire_host(&self, host_key: &str, remove_persisted_cookie: bool) {
         let key = normalize_host_key(host_key);
-        let removed = {
+        let (cancelled_flight, removed) = {
             let mut state = self
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            state.discovery_flights.remove(&key);
-            state.endpoints_by_host_key.remove(&key)
+            let retirement = state
+                .retirement_version_by_host_key
+                .entry(key.clone())
+                .or_insert(0);
+            *retirement = retirement.wrapping_add(1);
+            let flight = state.discovery_flights.remove(&key);
+            let endpoint = state.endpoints_by_host_key.remove(&key);
+            (flight, endpoint)
         };
+        if let Some(flight) = cancelled_flight {
+            flight.cancel();
+        }
         if let Some(endpoint) = removed {
-            endpoint.retire(remove_persisted_cookie);
+            endpoint.shutdown_and_retire(remove_persisted_cookie);
         } else if remove_persisted_cookie {
             self.cookie_store.remove_cookie(&key);
         }
     }
 
     pub fn shutdown_all(&self) {
-        let endpoints: Vec<Arc<T3HostEndpoint>> = {
+        let (flights, endpoints): (Vec<Arc<DiscoveryFlight>>, Vec<Arc<T3HostEndpoint>>) = {
             let mut state = self
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             state.is_shut_down = true;
-            state.discovery_flights.clear();
-            state.endpoints_by_host_key.values().cloned().collect()
+            let flights = state
+                .discovery_flights
+                .drain()
+                .map(|(_, flight)| flight)
+                .collect();
+            let endpoints = state.endpoints_by_host_key.values().cloned().collect();
+            (flights, endpoints)
         };
+        for flight in flights {
+            flight.cancel();
+        }
         for endpoint in endpoints {
             endpoint.shutdown();
         }

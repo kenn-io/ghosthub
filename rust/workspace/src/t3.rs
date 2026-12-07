@@ -21,8 +21,9 @@ use model::t3::{
 };
 
 use crate::{
-    CancellationToken, HostConnectionState, HostDiagnostic, HostItem, Ordering, Runtime, Workspace,
-    WorkspaceError, current_remote_context, lock_live_navigation,
+    CancellationToken, HostConnectionState, HostDiagnostic, HostItem, Ordering, Runtime, Scene,
+    SceneId, Workspace, WorkspaceError, current_remote_context, lock_live_navigation,
+    next_operation_id,
 };
 
 #[derive(Clone, Debug, Default)]
@@ -40,6 +41,46 @@ struct T3HostsState {
     hosts: HashMap<String, HostT3State>,
     versions: HashMap<String, u64>,
     published_routes: HashMap<String, String>,
+    active_ops: HashMap<u64, (SceneId, CancellationToken)>,
+}
+
+struct SceneT3OpGuard<'a> {
+    state: &'a State,
+    op_id: u64,
+    cancellation: CancellationToken,
+}
+
+impl Drop for SceneT3OpGuard<'_> {
+    fn drop(&mut self) {
+        self.state
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .active_ops
+            .remove(&self.op_id);
+    }
+}
+
+pub(crate) fn cancel_scene(scene: &Scene) {
+    let tokens: Vec<CancellationToken> = {
+        let mut inner = scene
+            .runtime
+            .t3
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let ids: Vec<u64> = inner
+            .active_ops
+            .iter()
+            .filter_map(|(id, (owner, _))| (*owner == scene.id).then_some(*id))
+            .collect();
+        ids.into_iter()
+            .filter_map(|id| inner.active_ops.remove(&id).map(|(_, token)| token))
+            .collect()
+    };
+    for token in tokens {
+        token.cancel();
+    }
 }
 
 /// Process-wide T3 Code state owned by `Runtime`.
@@ -133,13 +174,33 @@ impl State {
         changed
     }
 
+    fn register_scene_operation(
+        &self,
+        scene: &Scene,
+    ) -> Result<SceneT3OpGuard<'_>, WorkspaceError> {
+        let _nav = lock_live_navigation(scene)?;
+        let op_id = next_operation_id(&scene.runtime);
+        let cancellation = CancellationToken::new();
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .active_ops
+            .insert(op_id, (scene.id, cancellation.clone()));
+        Ok(SceneT3OpGuard {
+            state: self,
+            op_id,
+            cancellation,
+        })
+    }
+
     /// Atomically publishes a discovery result if the host's mutation/lifecycle
-    /// version has not advanced since discovery began.
+    /// version and published remote route have not advanced since discovery began.
     pub(crate) fn apply_discovery_result_if_current(
         &self,
         host_id: &str,
         host_key: &str,
         expected_version: u64,
+        expected_remote_route: Option<&str>,
         result: &T3DiscoveryResult,
     ) -> bool {
         let mut inner = self
@@ -148,6 +209,14 @@ impl State {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let current_version = inner.versions.get(host_id).copied().unwrap_or(0);
         if current_version != expected_version {
+            return false;
+        }
+        if let Some(expected_route) = expected_remote_route
+            && inner
+                .published_routes
+                .get(host_id)
+                .is_some_and(|current| current != expected_route)
+        {
             return false;
         }
         match result {
@@ -246,6 +315,14 @@ impl State {
     pub(crate) fn retire_endpoint_for_host_key(&self, host_key: &str) {
         if let Some(endpoints) = &self.endpoints {
             endpoints.retire_host(host_key, true);
+        }
+    }
+
+    pub(crate) fn retire_host(&self, host_id: &str, remove_persisted_cookie: bool) {
+        let host_key = host_key_for_host(host_id == "local", host_id);
+        self.clear_host(host_id);
+        if let Some(endpoints) = &self.endpoints {
+            endpoints.retire_host(&host_key, remove_persisted_cookie);
         }
     }
 }
@@ -494,11 +571,15 @@ impl Workspace {
     }
 
     /// Adds or updates a watched T3 Code thread in `t3-watchlist.json`.
+    /// No-ops if this window handle has already been closed.
     #[must_use]
     pub fn watch_t3_thread(&self, entry: WatchedT3Thread) -> Vec<WatchedT3Thread> {
         let Some(store) = self.scene.runtime.t3.watchlist() else {
             return Vec::new();
         };
+        if lock_live_navigation(&self.scene).is_err() {
+            return store.all_watched();
+        }
         let (changed, updated) = store.watch(entry);
         if changed {
             self.scene.runtime.revision.fetch_add(1, Ordering::Release);
@@ -507,7 +588,8 @@ impl Workspace {
     }
 
     /// Removes a watched T3 Code thread from Ghosthub's watchlist without
-    /// modifying or settling it in T3 Code.
+    /// modifying or settling it in T3 Code. No-ops if this window handle has
+    /// already been closed.
     #[must_use]
     pub fn unwatch_t3_thread(
         &self,
@@ -518,6 +600,9 @@ impl Workspace {
         let Some(store) = self.scene.runtime.t3.watchlist() else {
             return Vec::new();
         };
+        if lock_live_navigation(&self.scene).is_err() {
+            return store.all_watched();
+        }
         let (changed, updated) = store.remove(host_key, environment_id, thread_id);
         if changed {
             self.scene.runtime.revision.fetch_add(1, Ordering::Release);
@@ -563,6 +648,11 @@ impl Workspace {
         host_id: &str,
         force_probe: bool,
     ) -> Result<T3DiscoveryResult, WorkspaceError> {
+        let op = self
+            .scene
+            .runtime
+            .t3
+            .register_scene_operation(&self.scene)?;
         let endpoints = self
             .scene
             .runtime
@@ -570,28 +660,43 @@ impl Workspace {
             .endpoints()
             .cloned()
             .ok_or_else(|| WorkspaceError::new("T3 Code backend is unavailable"))?;
-        let (host_key, command_host) = resolve_command_host(&self.scene.runtime, host_id)?;
+        // Capture the host lifecycle/mutation version BEFORE resolving the host
+        // so an SSH reconnect publishing a new route between resolution and
+        // discovery cannot pair an old `command_host` with the new version.
         let expected_version = self.scene.runtime.t3.host_version(host_id);
-        let result = endpoints.discover_threads(
-            &host_key,
-            &command_host,
-            force_probe,
-            &CancellationToken::new(),
-        );
+        let (host_key, command_host) = resolve_command_host(&self.scene.runtime, host_id)?;
+        let expected_remote_route = matches!(command_host, T3CommandHost::Ssh(_))
+            .then(|| command_host.route_identity().to_owned());
+        if self.scene.runtime.t3.host_version(host_id) != expected_version
+            || op.cancellation.is_cancelled()
+        {
+            return Ok(T3DiscoveryResult::Failure("Cancelled.".to_owned()));
+        }
+        let result =
+            endpoints.discover_threads(&host_key, &command_host, force_probe, &op.cancellation);
+        if op.cancellation.is_cancelled() {
+            return Ok(T3DiscoveryResult::Failure("Cancelled.".to_owned()));
+        }
         if self.scene.runtime.t3.apply_discovery_result_if_current(
             host_id,
             &host_key,
             expected_version,
+            expected_remote_route.as_deref(),
             &result,
         ) {
             self.scene.runtime.revision.fetch_add(1, Ordering::Release);
+            Ok(result)
+        } else {
+            Ok(T3DiscoveryResult::Failure("Cancelled.".to_owned()))
         }
-        Ok(result)
     }
 
     /// Fans out `orchestration.searchThreads` across all online T3 Code hosts in parallel.
     #[must_use]
     pub fn search_t3_threads(&self, query: &str, limit_per_host: usize) -> T3ServerSearchResult {
+        let Ok(op) = self.scene.runtime.t3.register_scene_operation(&self.scene) else {
+            return T3ServerSearchResult::default();
+        };
         let Some(endpoints) = self.scene.runtime.t3.endpoints() else {
             return T3ServerSearchResult::default();
         };
@@ -606,7 +711,7 @@ impl Workspace {
                 host_name: host.name().to_owned(),
             })
             .collect();
-        endpoints.search_threads(query, &targets, limit_per_host, &CancellationToken::new())
+        endpoints.search_threads(query, &targets, limit_per_host, &op.cancellation)
     }
 
     /// Dispatches `thread.settle`, marks the cached catalog entry settled, and
@@ -620,6 +725,11 @@ impl Workspace {
         environment_id: &str,
         thread_id: &str,
     ) -> Result<(), WorkspaceError> {
+        let op = self
+            .scene
+            .runtime
+            .t3
+            .register_scene_operation(&self.scene)?;
         let endpoints = self
             .scene
             .runtime
@@ -634,7 +744,7 @@ impl Workspace {
                 &command_host,
                 thread_id,
                 environment_id,
-                &CancellationToken::new(),
+                &op.cancellation,
             )
             .map_err(|error| WorkspaceError::new(error.message()))?;
         self.scene
@@ -660,6 +770,11 @@ impl Workspace {
         workspace_root: Option<&str>,
         title: Option<&str>,
     ) -> Result<T3ThreadSummary, WorkspaceError> {
+        let op = self
+            .scene
+            .runtime
+            .t3
+            .register_scene_operation(&self.scene)?;
         let endpoints = self
             .scene
             .runtime
@@ -675,7 +790,7 @@ impl Workspace {
                 project_id,
                 workspace_root,
                 title,
-                &CancellationToken::new(),
+                &op.cancellation,
             )
             .map_err(|error| WorkspaceError::new(error.message()))?;
         self.scene
@@ -711,6 +826,11 @@ impl Workspace {
         force_repair: bool,
         force_reauth: bool,
     ) -> Result<T3PreparedEndpoint, WorkspaceError> {
+        let op = self
+            .scene
+            .runtime
+            .t3
+            .register_scene_operation(&self.scene)?;
         let endpoints = self
             .scene
             .runtime
@@ -725,18 +845,20 @@ impl Workspace {
                 &command_host,
                 force_repair,
                 force_reauth,
-                &CancellationToken::new(),
+                &op.cancellation,
             )
             .map_err(|error| WorkspaceError::new(error.to_string()))
     }
 
     /// Retires a host's T3 Code tunnel, cached catalog, and optionally persisted cookie.
     pub fn retire_t3_host(&self, host_id: &str, remove_persisted_cookie: bool) {
-        let host_key = host_key_for_host(host_id == "local", host_id);
-        self.scene.runtime.t3.clear_host(host_id);
-        if let Some(endpoints) = self.scene.runtime.t3.endpoints() {
-            endpoints.retire_host(&host_key, remove_persisted_cookie);
+        if lock_live_navigation(&self.scene).is_err() {
+            return;
         }
+        self.scene
+            .runtime
+            .t3
+            .retire_host(host_id, remove_persisted_cookie);
         self.scene.runtime.revision.fetch_add(1, Ordering::Release);
     }
 
