@@ -1076,3 +1076,111 @@ fn saved_sessions_come_back_after_the_server_stops_unless_killed_or_dismissed() 
     assert!(kwt_offers("keep"));
     assert_eq!(saved_names(), ["keep"]);
 }
+
+fn terminal_presentation_id(workspace: &Workspace, expected_session: &str) -> Option<u64> {
+    match workspace.snapshot().content() {
+        WorkspaceContent::Terminal {
+            session,
+            presentation_id,
+            ..
+        } if session == expected_session => Some(*presentation_id),
+        _ => None,
+    }
+}
+
+#[test]
+#[ignore = "requires a staged pinned Linux KWT helper; run make rust-test-kwt-live"]
+fn ended_tmux_window_restores_saved_copy_across_windows_and_reopens_when_none_exists() {
+    let Some(fixture) = isolated_fixture(
+        "ended_tmux_window_restores_saved_copy_across_windows_and_reopens_when_none_exists",
+        false,
+    ) else {
+        return;
+    };
+    let live = |name: &str| {
+        fixture.workspace.snapshot().hosts()[0]
+            .sessions()
+            .iter()
+            .any(|session| session.name() == name)
+    };
+    let endpoint = fixture.workspace.snapshot().hosts()[0]
+        .endpoint()
+        .to_owned();
+    fixture.tmux(&["new-session", "-d", "-s", "work", "/bin/sh"]);
+    fixture.tmux(&["new-window", "-t", "=work", "-n", "saved-marker", "/bin/sh"]);
+    fixture.workspace.refresh().unwrap();
+    fixture.wait(|| live("work").then_some(()));
+
+    // Attach two windows to the same plain tmux session.
+    let work_selection = SessionSelection::new("local", &endpoint, "work");
+    let second = fixture.workspace.open_scene();
+    fixture.workspace.attach(&work_selection).unwrap();
+    second.attach(&work_selection).unwrap();
+    let (old_first_id, old_second_id) = fixture.wait(|| {
+        Some((
+            terminal_presentation_id(&fixture.workspace, "work")?,
+            terminal_presentation_id(&second, "work")?,
+        ))
+    });
+
+    // Save the live tmux server with kwt, then stop the server like a reboot.
+    fixture.kwt(&["session", "snapshot"]);
+    let old_pid =
+        String::from_utf8(fixture.tmux(&["display-message", "-p", "#{pid}"]).stdout).unwrap();
+    fixture.tmux(&["kill-server"]);
+
+    // Both windows should detect the ended session, run a fresh snapshot
+    // listing, restore "work" through the shared coordinator, and attach to
+    // the newly restored tmux server without manual intervention.
+    fixture.wait(|| {
+        let first_id = terminal_presentation_id(&fixture.workspace, "work")?;
+        let second_id = terminal_presentation_id(&second, "work")?;
+        (first_id != old_first_id && second_id != old_second_id).then_some(())
+    });
+    let new_pid =
+        String::from_utf8(fixture.tmux(&["display-message", "-p", "#{pid}"]).stdout).unwrap();
+    assert_ne!(
+        old_pid.trim(),
+        new_pid.trim(),
+        "work must attach on the restored server"
+    );
+    let restored_windows = String::from_utf8(
+        fixture
+            .tmux(&["list-windows", "-t", "=work", "-F", "#{window_name}"])
+            .stdout,
+    )
+    .unwrap();
+    assert!(
+        restored_windows.lines().any(|name| name == "saved-marker"),
+        "restored session must preserve saved windows, got: {restored_windows:?}"
+    );
+    second.close();
+
+    // Create a session with no saved copy, attach, and kill it externally: the
+    // window must wait for a fresh listing and then offer Reopen (None).
+    fixture.tmux(&["new-session", "-d", "-s", "ephemeral", "/bin/sh"]);
+    fixture.workspace.refresh().unwrap();
+    fixture.wait(|| live("ephemeral").then_some(()));
+    let ephemeral_selection = SessionSelection::new("local", &endpoint, "ephemeral");
+    fixture
+        .workspace
+        .switch_session(&ephemeral_selection)
+        .unwrap();
+    fixture.wait(|| terminal_presentation_id(&fixture.workspace, "ephemeral"));
+    fixture.tmux(&["kill-session", "-t", "=ephemeral"]);
+    fixture.wait(|| {
+        matches!(
+            fixture.workspace.snapshot().content(),
+            WorkspaceContent::SessionEnded {
+                session,
+                saved_restore: None,
+                ..
+            } if session == "ephemeral"
+        )
+        .then_some(())
+    });
+
+    // Reopen creates a fresh empty session with the same name and attaches.
+    fixture.workspace.reopen_ended_tmux_session().unwrap();
+    fixture.wait(|| terminal_presentation_id(&fixture.workspace, "ephemeral"));
+}

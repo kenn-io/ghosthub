@@ -115,6 +115,7 @@ pub(crate) fn confirm_restoration(
         return;
     };
     crate::scene::set_remote_tmux_client(scene, presentation_id, attached.client().cloned());
+    crate::saved_sessions::confirm_ended_window_attached(scene, navigation_generation);
     if cancellation.is_cancelled()
         || scene.navigation_generation.load(Ordering::Acquire) != navigation_generation
     {
@@ -303,6 +304,7 @@ mod tests {
                             request.session.identity().clone(),
                         ),
                     },
+                    session_name: request.session.name().to_owned(),
                     navigation_generation: scene.navigation_generation.load(Ordering::Acquire),
                 });
             }

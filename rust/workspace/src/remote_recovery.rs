@@ -47,6 +47,7 @@ impl Workspace {
 
 pub(crate) struct InterruptedTmux {
     key: crate::RemotePresentationKey,
+    session_name: String,
     navigation_generation: u64,
 }
 
@@ -102,6 +103,7 @@ pub(crate) fn remember_tmux(scene: &crate::Scene, active: &crate::RemoteActive) 
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(InterruptedTmux {
         key: active.key.clone(),
+        session_name: active.selection.session().to_owned(),
         navigation_generation: active.navigation_generation,
     });
     retry::schedule(scene, &active.key.host_id);
@@ -156,6 +158,97 @@ pub(crate) fn forget_tmux_host(scene: &crate::Scene, host_id: &str) {
     }
 }
 
+enum InterruptedTmuxOutcome {
+    Attach(Box<crate::RemoteTmuxAttachRequest>),
+    EndedPlain {
+        session_name: String,
+        original_identity: session::SessionIdentity,
+    },
+    Error(WorkspaceError),
+}
+
+fn resolve_interrupted_tmux_outcome(
+    scene: &crate::Scene,
+    host_id: &str,
+    generation: u64,
+    host: &crate::RuntimeRemoteHost,
+    snapshot: &RemoteTmuxSnapshot,
+    pending: &InterruptedTmux,
+) -> Option<InterruptedTmuxOutcome> {
+    let (server, identity) = match &pending.key.session_identity {
+        crate::RemoteSessionIdentity::Tmux(identity) => (host::RemoteTmuxServer::Default, identity),
+        crate::RemoteSessionIdentity::KwtTmux(identity) => (host::RemoteTmuxServer::Kwt, identity),
+        _ => unreachable!("only ordinary tmux clients are remembered"),
+    };
+    // Failed inventory is not evidence that the session ended. A later reconnect can retry.
+    let diagnostic = match server {
+        host::RemoteTmuxServer::Default => snapshot.tmux_diagnostic(),
+        host::RemoteTmuxServer::Kwt => snapshot.kwt_tmux_diagnostic(),
+    };
+    if diagnostic.is_some() {
+        return None;
+    }
+    if pending.key.endpoint != snapshot.endpoint()
+        || pending.key.route_identity != snapshot.route_identity()
+    {
+        return Some(InterruptedTmuxOutcome::Error(WorkspaceError::new(
+            "The SSH route changed. Select a session to open it.",
+        )));
+    }
+    if let Some(session) = snapshot
+        .sessions_on(server)
+        .iter()
+        .find(|session| session.identity() == identity)
+    {
+        return Some(InterruptedTmuxOutcome::Attach(Box::new(
+            crate::RemoteTmuxAttachRequest {
+                host_id: host_id.to_owned(),
+                connection_generation: generation,
+                selection: pending
+                    .key
+                    .selection(crate::SessionKind::Tmux, session.name()),
+                host: host.clone(),
+                snapshot: snapshot.clone(),
+                session: session.clone(),
+            },
+        )));
+    }
+    if server == host::RemoteTmuxServer::Default {
+        if let Some(returned) = snapshot
+            .sessions_on(server)
+            .iter()
+            .find(|session| session.name() == pending.session_name)
+        {
+            if scene.runtime.saved_tmux_restores.was_session_restored(
+                host_id,
+                &pending.session_name,
+                returned.identity(),
+            ) {
+                return Some(InterruptedTmuxOutcome::Attach(Box::new(
+                    crate::RemoteTmuxAttachRequest {
+                        host_id: host_id.to_owned(),
+                        connection_generation: generation,
+                        selection: pending
+                            .key
+                            .selection(crate::SessionKind::Tmux, returned.name()),
+                        host: host.clone(),
+                        snapshot: snapshot.clone(),
+                        session: returned.clone(),
+                    },
+                )));
+            }
+        } else {
+            return Some(InterruptedTmuxOutcome::EndedPlain {
+                session_name: pending.session_name.clone(),
+                original_identity: identity.clone(),
+            });
+        }
+    }
+    Some(InterruptedTmuxOutcome::Error(WorkspaceError::new(
+        "The interrupted tmux session is no longer running.",
+    )))
+}
+
 /// A successful reconnect supplies fresh inventory. Never create a missing session.
 /// The caller holds publication and retains all scene handles until it releases that lock.
 pub(crate) fn restore_tmux(
@@ -165,6 +258,24 @@ pub(crate) fn restore_tmux(
     host: &crate::RuntimeRemoteHost,
     snapshot: &RemoteTmuxSnapshot,
 ) {
+    if let Some(first) = scenes.first()
+        && snapshot.tmux_diagnostic().is_none()
+    {
+        let live_sessions: Vec<(&str, &session::SessionIdentity)> = snapshot
+            .sessions_on(host::RemoteTmuxServer::Default)
+            .iter()
+            .map(|item| (item.name(), item.identity()))
+            .collect();
+        let discovery_generation = first
+            .runtime
+            .saved_tmux_restores
+            .published_remote_discovery_generation(host_id);
+        first.runtime.saved_tmux_restores.observe_live_sessions(
+            host_id,
+            discovery_generation,
+            &live_sessions,
+        );
+    }
     for scene in scenes {
         let Ok(_navigation) = lock_live_navigation(scene) else {
             continue;
@@ -185,67 +296,51 @@ pub(crate) fn restore_tmux(
             interrupted.take();
             continue;
         }
-        let (server, identity) = match &pending.key.session_identity {
-            crate::RemoteSessionIdentity::Tmux(identity) => {
-                (host::RemoteTmuxServer::Default, identity)
-            }
-            crate::RemoteSessionIdentity::KwtTmux(identity) => {
-                (host::RemoteTmuxServer::Kwt, identity)
-            }
-            _ => unreachable!("only ordinary tmux clients are remembered"),
-        };
-        // Failed inventory is not evidence that the session ended. A later reconnect can retry.
-        let diagnostic = match server {
-            host::RemoteTmuxServer::Default => snapshot.tmux_diagnostic(),
-            host::RemoteTmuxServer::Kwt => snapshot.kwt_tmux_diagnostic(),
-        };
-        if diagnostic.is_some() {
+        let Some(outcome) =
+            resolve_interrupted_tmux_outcome(scene, host_id, generation, host, snapshot, pending)
+        else {
             continue;
-        }
-        let request = if pending.key.endpoint != snapshot.endpoint()
-            || pending.key.route_identity != snapshot.route_identity()
-        {
-            Err(WorkspaceError::new(
-                "The SSH route changed. Select a session to open it.",
-            ))
-        } else {
-            snapshot
-                .sessions_on(server)
-                .iter()
-                .find(|session| session.identity() == identity)
-                .map(|session| crate::RemoteTmuxAttachRequest {
-                    host_id: host_id.to_owned(),
-                    connection_generation: generation,
-                    selection: pending
-                        .key
-                        .selection(crate::SessionKind::Tmux, session.name()),
-                    host: host.clone(),
-                    snapshot: snapshot.clone(),
-                    session: session.clone(),
-                })
-                .ok_or_else(|| {
-                    WorkspaceError::new("The interrupted tmux session is no longer running.")
-                })
         };
         let mut pending = interrupted.take().expect("matched interrupted session");
         drop(interrupted);
-        let workspace = Workspace {
-            scene: crate::Arc::clone(scene),
-        };
-        let result = request.and_then(|request| {
-            let navigation = workspace.begin_navigation();
-            // A second reconnect can cancel this queued attachment. Keep its target until
-            // publication, when the active presentation takes ownership. User navigation
-            // still clears it through begin_navigation.
-            pending.navigation_generation = navigation;
-            *scene
-                .interrupted_tmux
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(pending);
-            workspace.start_remote_tmux_attachment(request, navigation)
-        });
-        if let Err(error) = result {
-            workspace.push_operation_error(error.to_string());
+        match outcome {
+            InterruptedTmuxOutcome::EndedPlain {
+                session_name,
+                original_identity,
+            } => {
+                crate::saved_sessions::note_interrupted_remote_tmux_ended(
+                    scene,
+                    host_id,
+                    snapshot.endpoint(),
+                    snapshot.route_identity(),
+                    &session_name,
+                    original_identity,
+                    pending.navigation_generation,
+                );
+            }
+            InterruptedTmuxOutcome::Error(error) => {
+                let workspace = Workspace {
+                    scene: crate::Arc::clone(scene),
+                };
+                workspace.push_operation_error(error.to_string());
+            }
+            InterruptedTmuxOutcome::Attach(request) => {
+                let workspace = Workspace {
+                    scene: crate::Arc::clone(scene),
+                };
+                let navigation = workspace.begin_navigation();
+                // A second reconnect can cancel this queued attachment. Keep its target until
+                // publication, when the active presentation takes ownership. User navigation
+                // still clears it through begin_navigation.
+                pending.navigation_generation = navigation;
+                *scene
+                    .interrupted_tmux
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(pending);
+                if let Err(error) = workspace.start_remote_tmux_attachment(*request, navigation) {
+                    workspace.push_operation_error(error.to_string());
+                }
+            }
         }
     }
 }

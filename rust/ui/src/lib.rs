@@ -5000,6 +5000,11 @@ impl RootView {
             WorkspaceContent::Attaching {
                 endpoint, session, ..
             } => centered(format!("Attaching to {endpoint} · {session}…")),
+            WorkspaceContent::SessionEnded {
+                session,
+                saved_restore,
+                ..
+            } => Self::session_ended_element(session, saved_restore.as_ref(), cx),
             WorkspaceContent::Ready { endpoint, sessions } => {
                 Self::ready_element(endpoint, sessions, None, cx)
             }
@@ -5052,6 +5057,11 @@ impl RootView {
                 WorkspaceContent::Attaching {
                     endpoint, session, ..
                 } => centered(format!("Attaching to {endpoint} · {session}…")),
+                WorkspaceContent::SessionEnded {
+                    session,
+                    saved_restore,
+                    ..
+                } => Self::session_ended_element(session, saved_restore.as_ref(), cx),
                 WorkspaceContent::Loading => centered("Starting WSL and discovering sessions…"),
                 WorkspaceContent::Error { message } => centered(message.clone()),
                 WorkspaceContent::Shell | WorkspaceContent::Ready { .. } => selected.map_or_else(
@@ -9131,6 +9141,105 @@ impl RootView {
             )
     }
 
+    fn session_ended_element(
+        session: &str,
+        saved_restore: Option<&workspace::SavedTmuxWindowRestore>,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        match saved_restore {
+            Some(workspace::SavedTmuxWindowRestore::Checking) => {
+                centered(format!("Looking for a saved copy of “{session}”…"))
+            }
+            Some(workspace::SavedTmuxWindowRestore::Restoring) => {
+                centered(format!("Restoring “{session}”…"))
+            }
+            Some(workspace::SavedTmuxWindowRestore::Failed(message)) => div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .p_6()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .text_base()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(0xee_f0_f4))
+                        .child(format!("Couldn’t restore “{session}”")),
+                )
+                .child(
+                    div()
+                        .max_w(px(460.0))
+                        .text_sm()
+                        .text_color(rgb(0xb7_bc_c6))
+                        .child(message.clone()),
+                )
+                .child(
+                    div()
+                        .id("retry-saved-restore")
+                        .px_3()
+                        .py_1()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(rgb(0x2a_2f_3a))
+                        .text_sm()
+                        .text_color(rgb(0xee_f0_f4))
+                        .child("Retry Restore")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Err(error) = this.workspace.retry_ended_tmux_saved_restore() {
+                                this.diagnostic = Some(error.to_string());
+                            }
+                            cx.notify();
+                        })),
+                )
+                .into_any_element(),
+            None => div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .p_6()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .text_base()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(0xee_f0_f4))
+                        .child("Session ended"),
+                )
+                .child(
+                    div()
+                        .max_w(px(460.0))
+                        .text_sm()
+                        .text_color(rgb(0xb7_bc_c6))
+                        .child(format!(
+                            "The tmux session “{session}” ended. Reopen to create a new session with the same name."
+                        )),
+                )
+                .child(
+                    div()
+                        .id("reopen-ended-session")
+                        .px_3()
+                        .py_1()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(rgb(0x2a_2f_3a))
+                        .text_sm()
+                        .text_color(rgb(0xee_f0_f4))
+                        .child("Reopen")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Err(error) = this.workspace.reopen_ended_tmux_session() {
+                                this.diagnostic = Some(error.to_string());
+                            }
+                            cx.notify();
+                        })),
+                )
+                .into_any_element(),
+        }
+    }
+
     fn host_landing_element(host: &HostItem, cx: &mut Context<Self>) -> gpui::AnyElement {
         if host.connection() == HostConnectionState::Ready {
             return centered(host_landing_text(host));
@@ -9501,6 +9610,7 @@ fn active_session_selection(content: &WorkspaceContent) -> Option<SessionSelecti
         WorkspaceContent::Shell
         | WorkspaceContent::Loading
         | WorkspaceContent::Ready { .. }
+        | WorkspaceContent::SessionEnded { .. }
         | WorkspaceContent::Error { .. } => None,
     }
 }
@@ -9750,6 +9860,9 @@ fn workspace_window_title(content: &WorkspaceContent) -> String {
             endpoint, session, ..
         }
         | WorkspaceContent::Terminal {
+            endpoint, session, ..
+        }
+        | WorkspaceContent::SessionEnded {
             endpoint, session, ..
         } => format!("{session} — {endpoint} — {WINDOW_TITLE}"),
         WorkspaceContent::Ready { endpoint, .. } => format!("{endpoint} — {WINDOW_TITLE}"),

@@ -225,6 +225,8 @@ impl Workspace {
         let mut exited_worker_generation = None;
         let mut exit_error = None;
         let mut retry_term = false;
+        let mut exit_detached = false;
+        let mut exit_confirmed_live = false;
         let mut processed = 0;
         for _ in 0..ACTIVE_EVENT_BUDGET {
             let Some((event, source_worker_generation, client_confirmed_live)) =
@@ -283,12 +285,16 @@ impl Workspace {
                 }
                 Ok(Some(TerminalEvent::Exited { code, output_tail })) => {
                     processed += 1;
+                    let detached = code == 0
+                        && crate::saved_sessions::output_indicates_tmux_detach(&output_tail);
                     let Some((request, term, generation, fallback)) =
                         self.attachment_for_worker(source_worker_generation)
                     else {
-                        if self.handle_remote_terminal_exit(
+                        if self.handle_remote_terminal_exit_with_detach(
                             source_worker_generation,
                             code == 255,
+                            detached,
+                            client_confirmed_live,
                             self.classify_active_remote_terminal_exit(
                                 source_worker_generation,
                                 code,
@@ -306,6 +312,8 @@ impl Workspace {
                         term,
                         client_confirmed_live,
                     );
+                    exit_detached = detached;
+                    exit_confirmed_live = client_confirmed_live;
                     exited_attachment = Some((request, generation, fallback));
                     exited_worker_generation = Some(source_worker_generation);
                     exited = true;
@@ -320,9 +328,11 @@ impl Workspace {
                     let Some((request, _, generation, fallback)) =
                         self.attachment_for_worker(source_worker_generation)
                     else {
-                        if self.handle_remote_terminal_exit(
+                        if self.handle_remote_terminal_exit_with_detach(
                             source_worker_generation,
                             false,
+                            false,
+                            client_confirmed_live,
                             Some(error.to_string()),
                             &mut emitted,
                         ) {
@@ -331,6 +341,7 @@ impl Workspace {
                         break;
                     };
                     exit_error = Some(error.to_string());
+                    exit_confirmed_live = client_confirmed_live;
                     exited_attachment = Some((request, generation, fallback));
                     exited_worker_generation = Some(source_worker_generation);
                     exited = true;
@@ -343,6 +354,8 @@ impl Workspace {
                 exited_attachment,
                 worker_generation,
                 retry_term,
+                exit_detached,
+                exit_confirmed_live,
                 exit_error,
                 &mut emitted,
             );
@@ -390,10 +403,12 @@ impl Workspace {
                 .has_workers()
     }
 
-    pub(crate) fn handle_remote_terminal_exit(
+    pub(crate) fn handle_remote_terminal_exit_with_detach(
         &self,
         worker_generation: u64,
         transport_lost: bool,
+        detached: bool,
+        client_confirmed_live: bool,
         error: Option<String>,
         emitted: &mut Vec<WorkspaceEvent>,
     ) -> bool {
@@ -444,17 +459,38 @@ impl Workspace {
         }
         clear_pending_paste(&self.scene);
         clear_terminal_notice(&self.scene);
-        self.restore_inventory_state();
-        if let Some(error) = error {
-            emitted.push(if recoverable {
-                WorkspaceEvent::RemoteSessionInterrupted(error)
-            } else {
-                WorkspaceEvent::Error(error)
-            });
+        let attach_confirmed = active.attached_tmux_client.is_some() || client_confirmed_live;
+        let recovered_unconfirmed_attach = !transport_lost
+            && !detached
+            && !attach_confirmed
+            && crate::saved_sessions::recover_failed_ended_window_attach(
+                &self.scene,
+                active.navigation_generation,
+                error.clone().unwrap_or_else(|| {
+                    "The restored session ended before Ghosthub could attach.".to_owned()
+                }),
+            );
+        if !recovered_unconfirmed_attach {
+            if attach_confirmed {
+                crate::saved_sessions::confirm_ended_window_attached(
+                    &self.scene,
+                    active.navigation_generation,
+                );
+            }
+            self.restore_inventory_state();
+            if let Some(error) = error {
+                emitted.push(if recoverable {
+                    WorkspaceEvent::RemoteSessionInterrupted(error)
+                } else {
+                    WorkspaceEvent::Error(error)
+                });
+            }
         }
         drop(navigation);
         if recoverable {
             crate::remote_recovery::restore_after_tmux_exit(&self.scene, &active);
+        } else if !transport_lost && !detached && !recovered_unconfirmed_attach {
+            crate::saved_sessions::note_remote_tmux_client_exited(&self.scene, &active);
         }
         true
     }
@@ -617,19 +653,24 @@ impl Workspace {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn handle_terminal_exit(
         &self,
         attachment: Option<(AttachRequest, u64, Option<FallbackAuthority>)>,
         worker_generation: u64,
         retry_term: bool,
+        detached: bool,
+        client_confirmed_live: bool,
         exit_error: Option<String>,
         emitted: &mut Vec<WorkspaceEvent>,
     ) {
         let Some((request, generation, fallback)) = attachment else {
             return;
         };
+        let nav_gen = self.scene.navigation_generation.load(Ordering::Acquire);
         let fallback =
             fallback.filter(|fallback| fallback_owns_request(&self.scene, fallback, &request));
+        let mut recovered_unconfirmed_attach = false;
         {
             let mut attachment = self
                 .scene
@@ -655,10 +696,10 @@ impl Workspace {
             // whether a TERM retry relaunches the presentation — the dead
             // incarnation's authority ended with its process.
             purge_queued_clipboard_writes(&self.scene);
-            if let Some(error) = exit_error {
-                emitted.push(WorkspaceEvent::Error(error));
-            }
             if retry_term {
+                if let Some(error) = exit_error {
+                    emitted.push(WorkspaceEvent::Error(error));
+                }
                 publish_terminfo_retry_boundary(
                     &self.scene,
                     &request.host_id,
@@ -669,13 +710,37 @@ impl Workspace {
             } else {
                 clear_pending_paste(&self.scene);
                 clear_terminal_notice(&self.scene);
-                self.restore_inventory_state();
+                let attach_confirmed =
+                    request.attached_tmux_client.is_some() || client_confirmed_live;
+                if fallback.is_none()
+                    && !detached
+                    && !attach_confirmed
+                    && crate::saved_sessions::recover_failed_ended_window_attach(
+                        &self.scene,
+                        nav_gen,
+                        exit_error.clone().unwrap_or_else(|| {
+                            "The restored session ended before Ghosthub could attach.".to_owned()
+                        }),
+                    )
+                {
+                    recovered_unconfirmed_attach = true;
+                } else {
+                    if attach_confirmed {
+                        crate::saved_sessions::confirm_ended_window_attached(&self.scene, nav_gen);
+                    }
+                    if let Some(error) = exit_error {
+                        emitted.push(WorkspaceEvent::Error(error));
+                    }
+                    self.restore_inventory_state();
+                }
             }
         }
         if retry_term {
             self.retry_with_xterm(request, generation, emitted);
-        } else {
+        } else if fallback.is_some() {
             restore_attach_fallback(&self.scene, fallback);
+        } else if !detached && !recovered_unconfirmed_attach {
+            crate::saved_sessions::note_local_tmux_client_exited(&self.scene, &request, nav_gen);
         }
     }
 

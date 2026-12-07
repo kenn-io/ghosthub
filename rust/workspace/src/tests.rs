@@ -12,11 +12,11 @@ use crate::scene::{
     publish_attachment_failure, publish_kwt_error, publish_kwt_inventory,
     publish_kwt_mutation_failure, publish_kwt_project_mutation,
     publish_kwt_removal_capture_failure, publish_legacy_inventory_state, publish_local_notice,
-    publish_remote_inventory, publish_retained_stale_failure, publish_stale_attachment_failure,
-    reconcile_remote_constructive_with_backoff, reserve_current_constructive_inventory,
-    reserve_kwt_refresh, resolve_pending_kwt_creations, resolve_pending_kwt_creations_at,
-    retained_retry_exact_kwt_endpoint, set_inventory_state, settle_constructive_inventory,
-    with_current_remote_attachment_launch,
+    publish_remote_connection, publish_remote_inventory, publish_retained_stale_failure,
+    publish_stale_attachment_failure, reconcile_remote_constructive_with_backoff,
+    reserve_current_constructive_inventory, reserve_kwt_refresh, resolve_pending_kwt_creations,
+    resolve_pending_kwt_creations_at, retained_retry_exact_kwt_endpoint, set_inventory_state,
+    settle_constructive_inventory, with_current_remote_attachment_launch,
 };
 #[cfg(windows)]
 use crate::scene::{
@@ -1672,7 +1672,7 @@ impl ManualRefreshRuntime {
             .collect()
     }
 
-    fn take_work_names(&self) -> Vec<String> {
+    pub(super) fn take_work_names(&self) -> Vec<String> {
         std::mem::take(&mut *self.work_names.lock().expect("work names"))
     }
 
@@ -12474,7 +12474,14 @@ fn a_remote_terminal_exit_retires_its_clipboard_authority() {
     let observed = seed_clipboard_write(&workspace, "queued before exit");
 
     let mut emitted = Vec::new();
-    let handled = workspace.handle_remote_terminal_exit(generation, false, None, &mut emitted);
+    let handled = workspace.handle_remote_terminal_exit_with_detach(
+        generation,
+        false,
+        false,
+        true,
+        None,
+        &mut emitted,
+    );
     assert!(handled, "the registered remote worker's exit is claimed");
 
     assert_clipboard_authority_retired(&workspace, observed, "terminal exit");

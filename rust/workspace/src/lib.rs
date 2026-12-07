@@ -122,12 +122,12 @@ use scene::{
     finish_kwt_worktree_operation, invalidate_pending_herdr_lifecycle, invalidate_pending_kill,
     invalidate_pending_kill_with_intent, join_runtime, lock_live_navigation, presentation_is_open,
     publish_discovered_host, publish_herdr_lifecycle_response, publish_pending_kill,
-    publish_remote_connection, publish_remote_worker, publish_restored_retained_presentation,
-    publish_terminfo_retry_boundary, purge_queued_clipboard_writes,
-    reconcile_herdr_lifecycle_inventory, reconcile_presentation_session_names,
-    reconcile_remote_presentations, reinsert_retained_presentation, release_scene,
-    reopen_closed_retained_presentation, request_ssh_prompt, reserve_kwt_project_mutation,
-    reserve_kwt_worktree_operation, restore_attach_fallback, restore_attach_fallback_locked,
+    publish_remote_worker, publish_restored_retained_presentation, publish_terminfo_retry_boundary,
+    purge_queued_clipboard_writes, reconcile_herdr_lifecycle_inventory,
+    reconcile_presentation_session_names, reconcile_remote_presentations,
+    reinsert_retained_presentation, release_scene, reopen_closed_retained_presentation,
+    request_ssh_prompt, reserve_kwt_project_mutation, reserve_kwt_worktree_operation,
+    restore_attach_fallback, restore_attach_fallback_locked,
     restore_inventory_after_creation_failure, restore_pending_kwt_removal,
     restore_scene_inventory_state, retire_clipboard_writes, run_attach, run_attach_over_remote,
     run_create, run_herdr_create, run_kwt_project_mutation, run_kwt_worktree_operation,
@@ -1357,6 +1357,21 @@ impl HostItem {
     }
 }
 
+/// Automatic saved-copy restoration state for a window whose plain tmux
+/// session ended.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SavedTmuxWindowRestore {
+    /// Waiting for a fresh `kwt session snapshot --json` listing on the host
+    /// before deciding whether to restore a saved copy or offer Reopen.
+    Checking,
+    /// Restoring the saved copy through the shared host coordinator (or
+    /// waiting for discovery to list the restored session).
+    Restoring,
+    /// Listing or restore failed, or the restored session ended before
+    /// Ghosthub attached. Offers Retry Restore and never retries on its own.
+    Failed(String),
+}
+
 #[derive(Clone)]
 pub enum WorkspaceContent {
     Shell,
@@ -1378,6 +1393,17 @@ pub enum WorkspaceContent {
         kind: SessionKind,
         presentation_id: u64,
         surface: Arc<SurfaceStore>,
+    },
+    /// The plain tmux session this window was showing ended.
+    ///
+    /// While `saved_restore` is `Some(...)`, the window is checking for a saved
+    /// copy, restoring it, or showing a failure with Retry Restore. Once a
+    /// fresh listing finds no saved copy (`None`), the window offers Reopen.
+    SessionEnded {
+        host_id: String,
+        endpoint: String,
+        session: String,
+        saved_restore: Option<SavedTmuxWindowRestore>,
     },
     Error {
         message: String,
@@ -5268,7 +5294,7 @@ impl Workspace {
                 agent_hooks::cancel_host(&self.scene.runtime, id);
                 remote_kwt::cancel_for_reconnect(entry);
                 rex::cancel(entry);
-                self.scene.runtime.saved_tmux_restores.cancel_listing(id);
+                self.scene.runtime.saved_tmux_restores.clear_host_state(id);
                 if let Some(previous) = entry.cancellation.replace(cancellation.clone()) {
                     previous.cancel();
                 }
@@ -5292,6 +5318,8 @@ impl Workspace {
                 let prompt_scene = Arc::clone(&scene);
                 let prompt_host = host_id.clone();
                 let prompt_cancel = cancellation.clone();
+                let discovery_generation =
+                    scene.runtime.saved_tmux_restores.begin_remote_discovery();
                 let result = remote_recovery::retry::attempt(
                     &scene.runtime,
                     &cancellation,
@@ -5319,7 +5347,13 @@ impl Workspace {
                         })
                     },
                 );
-                publish_remote_connection(&scene, &host_id, generation, result);
+                scene::publish_remote_connection_for_generation(
+                    &scene,
+                    &host_id,
+                    generation,
+                    Some(discovery_generation),
+                    result,
+                );
             }),
         ) {
             let (stale_context, released_t3_tunnel) = {
@@ -5644,7 +5678,7 @@ impl Workspace {
             if let Some(entry) = entries.get(id) {
                 remote_kwt::cancel(entry);
                 rex::cancel(entry);
-                self.scene.runtime.saved_tmux_restores.cancel_listing(id);
+                self.scene.runtime.saved_tmux_restores.clear_host_state(id);
             }
             entries.remove(id)
         };
@@ -5706,6 +5740,7 @@ impl Workspace {
                 workspace.detach_locked();
             }
             remote_recovery::forget_tmux_host(&scene, id);
+            saved_sessions::forget_ended_host(&scene, id);
             scene
                 .remote_retained
                 .lock()
@@ -5744,7 +5779,7 @@ impl Workspace {
     }
 
     /// Refresh with the live-navigation fence already held by the caller.
-    fn refresh_locked(&self) -> Result<(), WorkspaceError> {
+    pub(crate) fn refresh_locked(&self) -> Result<(), WorkspaceError> {
         let config = self.scene.runtime.local_config.clone().ok_or_else(|| {
             WorkspaceError::new("preview workspace cannot refresh the local host")
         })?;
@@ -8798,16 +8833,22 @@ impl Workspace {
             &request.snapshot,
         ) {
             let cancellation = CancellationToken::new();
+            let discovery_generation = self
+                .scene
+                .runtime
+                .saved_tmux_restores
+                .begin_remote_discovery();
             let inventory = refresh(&host, &snapshot, &cancellation).map_err(|error| {
                 WorkspaceError::new(format!("Session killed, but refresh failed: {error}"))
             })?;
-            if scene::publish_remote_inventory(
+            if scene::publish_remote_inventory_for_generation(
                 &self.scene,
                 &request.host_id,
                 request.connection_generation,
                 &snapshot,
                 &cancellation,
                 inventory,
+                Some(discovery_generation),
             )
             .is_ok()
             {
@@ -9709,6 +9750,7 @@ impl Workspace {
                         context.host.socket_directory().map(str::to_owned),
                     )
                 });
+                let discovery_error = resolved.as_ref().err().map(ToString::to_string);
                 let mut delayed_recoveries = Vec::new();
                 let published = publish_refresh(&task_scene.runtime, generation, || {
                     if task_cancellation.is_cancelled() {
@@ -9732,13 +9774,26 @@ impl Workspace {
                         .refresh_finished
                         .store(generation, Ordering::Release);
                 });
-                if published && let Some((snapshot, socket_directory)) = reconciliation {
-                    reconcile_presentation_session_names(
-                        &task_scene.runtime,
-                        generation,
-                        &snapshot,
-                        socket_directory.as_deref(),
-                    );
+                if published {
+                    if let Some((snapshot, socket_directory)) = reconciliation {
+                        reconcile_presentation_session_names(
+                            &task_scene.runtime,
+                            generation,
+                            &snapshot,
+                            socket_directory.as_deref(),
+                        );
+                        saved_sessions::reconcile_local_discovery(
+                            &task_scene,
+                            generation,
+                            &snapshot,
+                        );
+                    } else if let Some(error) = discovery_error {
+                        saved_sessions::reconcile_local_discovery_failure(
+                            &task_scene,
+                            generation,
+                            &error,
+                        );
+                    }
                 }
                 task_cancellation.cancel();
                 if published {

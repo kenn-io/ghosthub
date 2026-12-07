@@ -9,12 +9,14 @@ use std::time::{Duration, Instant};
 use host::{CancellationToken, SavedTmuxSession, TmuxRestoreReport};
 
 use crate::{
-    HostItem, RemoteTmuxAttachRequest, RuntimeHost, RuntimeRemoteHost, Scene, SessionSelection,
-    Workspace, WorkspaceError, WorkspaceEvent, begin_snapshot_write, current_remote_context,
-    is_local_host_id, lock_live_navigation, scene,
+    AttachRequest, AttachTarget, HostItem, RemoteTmuxAttachRequest, RuntimeHost, RuntimeRemoteHost,
+    SavedTmuxWindowRestore, Scene, SessionSelection, Workspace, WorkspaceContent, WorkspaceError,
+    WorkspaceEvent, begin_snapshot_write, current_remote_context, is_local_host_id,
+    lock_live_navigation, scene,
 };
 
 type RestoreKey = (String, String);
+type FailedRestoreKey = (String, String, i64);
 type FenceKey = (String, String, Option<String>);
 
 struct InFlightRestore {
@@ -72,9 +74,36 @@ struct CoordinatorState {
     restored: HashSet<RestoreKey>,
     /// Hosts with a listing running.
     refreshes_in_flight: HashMap<String, Listing>,
+    /// Monotonic counter used to prove a listing started after a session ended.
+    next_listing_epoch: u64,
+    /// Highest `started_epoch` of a listing that succeeded for each host.
+    completed_listing_epoch: HashMap<String, u64>,
+    /// Error from the latest failed snapshot listing on each host; cleared once
+    /// a listing succeeds or the user explicitly retries.
+    last_listing_error: HashMap<String, String>,
+    /// Plain tmux session names rebuilt by Ghosthub that have not yet been
+    /// observed by discovery to learn their new `SessionIdentity`, keyed by
+    /// the minimum post-restore discovery generation that can confirm absence.
+    pending_restored_session_names: HashMap<String, HashMap<String, u64>>,
+    /// Exact `SessionIdentity` observed for each Ghosthub-restored plain tmux
+    /// session on a host, so late-exiting windows only reattach to the actual
+    /// restored session rather than an unrelated later session with the same name.
+    restored_session_identities: HashMap<String, HashMap<String, session::SessionIdentity>>,
+    /// Monotonic counter used to prove a remote inventory discovery started
+    /// after a tmux client exited or after a restore completed.
+    next_remote_discovery_generation: u64,
+    /// Highest remote discovery generation published per host, so older
+    /// remote snapshots cannot supersede newer ones.
+    published_remote_discovery_generation: HashMap<String, u64>,
+    /// Failed window-restore results keyed by `(host_id, entry_id, saved_at)`,
+    /// retained across background listings until an explicit Retry Restore or
+    /// a newer saved copy arrives so overlapping/late windows share the error.
+    failed_window_restores: HashMap<FailedRestoreKey, String>,
 }
 
 struct Listing {
+    /// Epoch minted when this listing claimed `refreshes_in_flight`.
+    started_epoch: u64,
     /// A request arrived while this listing ran, so its result may predate
     /// that request's change.
     again: bool,
@@ -83,6 +112,10 @@ struct Listing {
     cancellation: CancellationToken,
 }
 
+#[cfg(test)]
+type TestRestoreRunner =
+    Arc<dyn Fn(&str, &[String], bool) -> Result<TmuxRestoreReport, String> + Send + Sync>;
+
 /// Shared across all scenes on one `Runtime`: deduplicates overlapping restores
 /// of the same saved tmux entry (so a second caller never tears down a session
 /// mid-restore) and holds reference-counted kill fences until `kwt session
@@ -90,6 +123,8 @@ struct Listing {
 #[derive(Default)]
 pub(crate) struct SavedTmuxRestoreCoordinator {
     state: Mutex<CoordinatorState>,
+    #[cfg(test)]
+    test_restore_runner: Mutex<Option<TestRestoreRunner>>,
 }
 
 struct RestoreClaimGuard<'a> {
@@ -125,6 +160,101 @@ impl Drop for RestoreClaimGuard<'_> {
     }
 }
 
+struct OwnedRestoreClaimGuard {
+    coordinator: Arc<SavedTmuxRestoreCoordinator>,
+    key: RestoreKey,
+    saved_at: i64,
+    flight: Arc<InFlightRestore>,
+    completed: bool,
+}
+
+impl OwnedRestoreClaimGuard {
+    /// Atomically record either restored entries or a window-restore failure
+    /// and release active restore ownership under one coordinator lock, then
+    /// wake any joined windows with the result.
+    fn finish(
+        mut self,
+        report: Result<TmuxRestoreReport, String>,
+        failure_message: Option<String>,
+    ) {
+        let host_id = self.key.0.clone();
+        let entry_id = self.key.1.clone();
+        {
+            let mut state = self
+                .coordinator
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Ok(ok_report) = &report {
+                let mut any = false;
+                for entry in &ok_report.entries {
+                    if entry.id == entry_id
+                        && matches!(entry.outcome.as_str(), "restored" | "partially restored")
+                    {
+                        state.restored.insert((host_id.clone(), entry.id.clone()));
+                        state
+                            .failed_window_restores
+                            .retain(|(h, id, _), _| !(h == &host_id && id == &entry.id));
+                        any = true;
+                    }
+                }
+                if any && let Some(listing) = state.refreshes_in_flight.get_mut(&host_id) {
+                    listing.again = true;
+                }
+            }
+            if let Some(message) = failure_message {
+                state
+                    .failed_window_restores
+                    .insert((host_id, entry_id, self.saved_at), message);
+            }
+            if state
+                .active
+                .get(&self.key)
+                .is_some_and(|existing| Arc::ptr_eq(existing, &self.flight))
+            {
+                state.active.remove(&self.key);
+            }
+        }
+        self.completed = true;
+        self.flight.finish(report);
+    }
+}
+
+impl Drop for OwnedRestoreClaimGuard {
+    fn drop(&mut self) {
+        if !self.completed {
+            let message = "saved tmux session restore ended unexpectedly".to_owned();
+            {
+                let mut state = self
+                    .coordinator
+                    .state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                state.failed_window_restores.insert(
+                    (self.key.0.clone(), self.key.1.clone(), self.saved_at),
+                    message.clone(),
+                );
+                if state
+                    .active
+                    .get(&self.key)
+                    .is_some_and(|existing| Arc::ptr_eq(existing, &self.flight))
+                {
+                    state.active.remove(&self.key);
+                }
+            }
+            self.flight.finish(Err(message));
+        }
+    }
+}
+
+enum WindowRestoreClaim {
+    Owner(OwnedRestoreClaimGuard),
+    Joiner(Arc<InFlightRestore>),
+    Failed(String),
+    AlreadyRestored,
+    Dismissing,
+}
+
 impl SavedTmuxRestoreCoordinator {
     #[must_use]
     pub(crate) fn new() -> Self {
@@ -152,6 +282,7 @@ impl SavedTmuxRestoreCoordinator {
 
     /// A listing made after every finished restore on this host is about to
     /// be published, so it speaks for those entries now.
+    #[cfg(test)]
     fn forget_restored(&self, host_id: &str) {
         self.state
             .lock()
@@ -160,18 +291,380 @@ impl SavedTmuxRestoreCoordinator {
             .retain(|(host, _)| host != host_id);
     }
 
-    /// Stop the host's running listing, which may be waiting on a connection
-    /// the host no longer owns.
-    pub(crate) fn cancel_listing(&self, host_id: &str) {
-        if let Some(listing) = self
+    /// Cancel any running listing and drop per-host listing freshness, error,
+    /// and restored-name state when a host disconnects or is removed.
+    pub(crate) fn clear_host_state(&self, host_id: &str) {
+        let mut state = self
             .state
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .refreshes_in_flight
-            .get(host_id)
-        {
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(listing) = state.refreshes_in_flight.get(host_id) {
             listing.cancellation.cancel();
         }
+        state.completed_listing_epoch.remove(host_id);
+        state.last_listing_error.remove(host_id);
+        state.pending_restored_session_names.remove(host_id);
+        state.restored_session_identities.remove(host_id);
+        state.published_remote_discovery_generation.remove(host_id);
+        state
+            .failed_window_restores
+            .retain(|(host, _, _), _| host != host_id);
+    }
+
+    fn record_failed_window_restore(
+        &self,
+        host_id: &str,
+        entry_id: &str,
+        saved_at: i64,
+        message: String,
+    ) {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .failed_window_restores
+            .insert((host_id.to_owned(), entry_id.to_owned(), saved_at), message);
+    }
+
+    fn failed_window_restore(
+        &self,
+        host_id: &str,
+        entry_id: &str,
+        saved_at: i64,
+    ) -> Option<String> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .failed_window_restores
+            .get(&(host_id.to_owned(), entry_id.to_owned(), saved_at))
+            .cloned()
+    }
+
+    /// Synchronously claim or join a shared window restore BEFORE queuing work
+    /// on the background runtime so overlapping windows never miss an in-flight
+    /// attempt, auto-retry a failed copy, or spawn a duplicate `kwt session restore`.
+    fn claim_or_join_window_restore(
+        self: &Arc<Self>,
+        host_id: &str,
+        entry_id: &str,
+        saved_at: i64,
+        continuing: bool,
+    ) -> WindowRestoreClaim {
+        let key = (host_id.to_owned(), entry_id.to_owned());
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.dismissing.contains(&key) {
+            return WindowRestoreClaim::Dismissing;
+        }
+        if state.restored.contains(&key) {
+            return WindowRestoreClaim::AlreadyRestored;
+        }
+        if let Some(existing) = state.active.get(&key) {
+            return WindowRestoreClaim::Joiner(Arc::clone(existing));
+        }
+        if let Some(message) = state
+            .failed_window_restores
+            .get(&(host_id.to_owned(), entry_id.to_owned(), saved_at))
+            .cloned()
+        {
+            return WindowRestoreClaim::Failed(message);
+        }
+        let flight = Arc::new(InFlightRestore::new(continuing));
+        state.active.insert(key.clone(), Arc::clone(&flight));
+        WindowRestoreClaim::Owner(OwnedRestoreClaimGuard {
+            coordinator: Arc::clone(self),
+            key,
+            saved_at,
+            flight,
+            completed: false,
+        })
+    }
+
+    /// Mint a monotonic discovery generation before starting a remote
+    /// inventory read or SSH connection.
+    pub(crate) fn begin_remote_discovery(&self) -> u64 {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.next_remote_discovery_generation += 1;
+        state.next_remote_discovery_generation
+    }
+
+    /// Minimum remote discovery generation strictly newer than any remote
+    /// discovery started so far.
+    pub(crate) fn next_remote_discovery_generation(&self) -> u64 {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .next_remote_discovery_generation
+            + 1
+    }
+
+    /// Record publication of `generation` for `host_id`. Returns `false` if a
+    /// strictly newer remote discovery generation was already published.
+    pub(crate) fn accept_remote_discovery(&self, host_id: &str, generation: Option<u64>) -> bool {
+        let Some(generation) = generation else {
+            return true;
+        };
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let published = state
+            .published_remote_discovery_generation
+            .get(host_id)
+            .copied()
+            .unwrap_or(0);
+        if generation < published {
+            return false;
+        }
+        state
+            .published_remote_discovery_generation
+            .insert(host_id.to_owned(), generation);
+        true
+    }
+
+    pub(crate) fn is_remote_discovery_superseded(&self, host_id: &str, generation: u64) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .published_remote_discovery_generation
+            .get(host_id)
+            .is_some_and(|published| generation < *published)
+    }
+
+    pub(crate) fn published_remote_discovery_generation(&self, host_id: &str) -> Option<u64> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .published_remote_discovery_generation
+            .get(host_id)
+            .copied()
+    }
+
+    pub(crate) fn record_restored_session_name(
+        &self,
+        host_id: &str,
+        session: &str,
+        min_discovery_generation: u64,
+    ) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let entry = state
+            .pending_restored_session_names
+            .entry(host_id.to_owned())
+            .or_default()
+            .entry(session.to_owned())
+            .or_insert(min_discovery_generation);
+        *entry = (*entry).max(min_discovery_generation);
+    }
+
+    /// Reconcile restored session provenance against a fresh live session list:
+    /// bind pending restored names to their exact observed `SessionIdentity`,
+    /// discard pending names once a post-restore discovery confirms they are
+    /// absent, and evict recorded identities once those restored sessions
+    /// disappear or are replaced by a different identity.
+    pub(crate) fn observe_live_sessions(
+        &self,
+        host_id: &str,
+        discovery_generation: Option<u64>,
+        live_sessions: &[(&str, &session::SessionIdentity)],
+    ) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let live_map: HashMap<&str, &session::SessionIdentity> =
+            live_sessions.iter().copied().collect();
+        let mut promoted: Vec<(String, session::SessionIdentity)> = Vec::new();
+        if let Some(pending) = state.pending_restored_session_names.get_mut(host_id) {
+            pending.retain(|name, min_generation| {
+                if let Some(identity) = live_map.get(name.as_str()) {
+                    promoted.push((name.clone(), (*identity).clone()));
+                    false
+                } else {
+                    discovery_generation.is_none_or(|generation| generation < *min_generation)
+                }
+            });
+            if pending.is_empty() {
+                state.pending_restored_session_names.remove(host_id);
+            }
+        }
+        if let Some(identities) = state.restored_session_identities.get_mut(host_id) {
+            identities.retain(|name, recorded| {
+                live_map
+                    .get(name.as_str())
+                    .is_some_and(|current| **current == *recorded)
+            });
+            if identities.is_empty() {
+                state.restored_session_identities.remove(host_id);
+            }
+        }
+        if !promoted.is_empty() {
+            let entry = state
+                .restored_session_identities
+                .entry(host_id.to_owned())
+                .or_default();
+            for (name, identity) in promoted {
+                entry.insert(name, identity);
+            }
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn was_session_restored(
+        &self,
+        host_id: &str,
+        session: &str,
+        identity: &session::SessionIdentity,
+    ) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .restored_session_identities
+            .get(host_id)
+            .and_then(|identities| identities.get(session))
+            .is_some_and(|recorded| recorded == identity)
+    }
+
+    fn has_restored_session_name(&self, host_id: &str, session: &str) -> bool {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state
+            .pending_restored_session_names
+            .get(host_id)
+            .is_some_and(|names| names.contains_key(session))
+            || state
+                .restored_session_identities
+                .get(host_id)
+                .is_some_and(|identities| identities.contains_key(session))
+    }
+
+    /// Reserve a freshness epoch strictly newer than any completed or in-flight
+    /// listing on `host_id`. If a listing is currently running, marks it stale
+    /// so a fresh listing runs after it.
+    pub(crate) fn request_fresh_listing_epoch(&self, host_id: &str) -> u64 {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.next_listing_epoch += 1;
+        let needed = state.next_listing_epoch;
+        if let Some(listing) = state.refreshes_in_flight.get_mut(host_id) {
+            listing.again = true;
+        }
+        needed
+    }
+
+    fn listing_status(&self, host_id: &str) -> (u64, bool, Option<String>) {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let completed = state
+            .completed_listing_epoch
+            .get(host_id)
+            .copied()
+            .unwrap_or(0);
+        let in_flight = state.refreshes_in_flight.contains_key(host_id);
+        let error = state.last_listing_error.get(host_id).cloned();
+        (completed, in_flight, error)
+    }
+
+    /// Atomically commit a successful listing while it still owns
+    /// `refreshes_in_flight` and has not been invalidated by a newer request
+    /// or cancellation. Clears `restored` and `last_listing_error` and advances
+    /// `completed_listing_epoch` together so stale results never overwrite
+    /// newer entries or appear fresh.
+    fn commit_listing_publication(&self, host_id: &str, started_epoch: u64) -> bool {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let owns_fresh = state
+            .refreshes_in_flight
+            .get(host_id)
+            .is_some_and(|listing| {
+                listing.started_epoch == started_epoch
+                    && !listing.again
+                    && !listing.cancellation.is_cancelled()
+            });
+        let completed = state
+            .completed_listing_epoch
+            .get(host_id)
+            .copied()
+            .unwrap_or(0);
+        if !owns_fresh || started_epoch <= completed {
+            return false;
+        }
+        state.restored.retain(|(host, _)| host != host_id);
+        state.last_listing_error.remove(host_id);
+        state
+            .completed_listing_epoch
+            .insert(host_id.to_owned(), started_epoch);
+        true
+    }
+
+    /// Record a listing scheduling failure and release `refreshes_in_flight`
+    /// atomically so even when another request arrived meanwhile, waiting
+    /// windows immediately surface the error instead of stalling on Checking.
+    fn fail_refresh_spawn(&self, host_id: &str, started_epoch: u64, message: String) -> bool {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(listing) = state.refreshes_in_flight.get(host_id) else {
+            return false;
+        };
+        if listing.started_epoch != started_epoch {
+            return false;
+        }
+        let cancelled = listing.cancellation.is_cancelled();
+        state.refreshes_in_flight.remove(host_id);
+        if cancelled {
+            return false;
+        }
+        state.last_listing_error.insert(host_id.to_owned(), message);
+        true
+    }
+
+    /// Atomically record a listing failure while the listing still owns
+    /// `refreshes_in_flight` and has not been superseded or cancelled.
+    fn commit_listing_error(&self, host_id: &str, started_epoch: u64, message: String) -> bool {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let owns_fresh = state
+            .refreshes_in_flight
+            .get(host_id)
+            .is_some_and(|listing| {
+                listing.started_epoch == started_epoch
+                    && !listing.again
+                    && !listing.cancellation.is_cancelled()
+            });
+        if !owns_fresh {
+            return false;
+        }
+        state.last_listing_error.insert(host_id.to_owned(), message);
+        true
+    }
+
+    fn clear_listing_error(&self, host_id: &str) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.last_listing_error.remove(host_id);
+        state
+            .failed_window_restores
+            .retain(|(host, _, _), _| host != host_id);
     }
 
     pub(crate) fn fence_kill(&self, host_id: &str, session: &str, socket_name: Option<&str>) {
@@ -185,6 +678,14 @@ impl SavedTmuxRestoreCoordinator {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         *state.fenced.entry(key).or_insert(0) += 1;
+        if socket_name.is_none() {
+            if let Some(names) = state.pending_restored_session_names.get_mut(host_id) {
+                names.remove(session);
+            }
+            if let Some(identities) = state.restored_session_identities.get_mut(host_id) {
+                identities.remove(session);
+            }
+        }
     }
 
     pub(crate) fn lift_kill_fence(&self, host_id: &str, session: &str, socket_name: Option<&str>) {
@@ -225,10 +726,10 @@ impl SavedTmuxRestoreCoordinator {
             .contains_key(&key)
     }
 
-    /// Claim the host's listing and return the token that cancels it. A
-    /// caller that finds one running asks it to list again when it finishes
-    /// and gets `None`.
-    fn begin_refresh(&self, host_id: &str) -> Option<CancellationToken> {
+    /// Claim the host's listing and return its cancellation token and start
+    /// epoch. A caller that finds one running asks it to list again when it
+    /// finishes and gets `None`.
+    fn begin_refresh(&self, host_id: &str) -> Option<(CancellationToken, u64)> {
         let mut state = self
             .state
             .lock()
@@ -237,19 +738,45 @@ impl SavedTmuxRestoreCoordinator {
             listing.again = true;
             return None;
         }
+        state.next_listing_epoch += 1;
+        let started_epoch = state.next_listing_epoch;
         let cancellation = CancellationToken::new();
         state.refreshes_in_flight.insert(
             host_id.to_owned(),
             Listing {
+                started_epoch,
                 again: false,
                 cancellation: cancellation.clone(),
             },
         );
-        Some(cancellation)
+        Some((cancellation, started_epoch))
+    }
+
+    /// Release the host's listing if it still belongs to `started_epoch`.
+    /// Returns true when a request arrived while it ran, so the host must be
+    /// listed again.
+    fn end_refresh_if_current(&self, host_id: &str, started_epoch: u64) -> bool {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state
+            .refreshes_in_flight
+            .get(host_id)
+            .is_some_and(|listing| listing.started_epoch == started_epoch)
+        {
+            state
+                .refreshes_in_flight
+                .remove(host_id)
+                .is_some_and(|listing| listing.again)
+        } else {
+            false
+        }
     }
 
     /// Release the host's listing. True when a request arrived while it ran,
     /// so its result may be stale and the host must be listed again.
+    #[cfg(test)]
     fn end_refresh(&self, host_id: &str) -> bool {
         self.state
             .lock()
@@ -385,6 +912,9 @@ impl SavedTmuxRestoreCoordinator {
                 state
                     .restored
                     .insert((host_id.to_owned(), entry.id.clone()));
+                state
+                    .failed_window_restores
+                    .retain(|(host, id, _), _| !(host == host_id && id == &entry.id));
                 any = true;
             }
         }
@@ -498,8 +1028,9 @@ fn publish_saved_sessions(
     scene: &Scene,
     host_id: &str,
     socket_directory: Option<&str>,
+    started_epoch: u64,
     sessions: Vec<SavedTmuxSession>,
-) {
+) -> bool {
     let _snapshot_write = begin_snapshot_write(&scene.runtime);
     let coordinator = &scene.runtime.saved_tmux_restores;
     let mut hosts = scene
@@ -516,7 +1047,9 @@ fn publish_saved_sessions(
                 crate::HostConnectionState::Disconnected | crate::HostConnectionState::Unavailable
             )
     }) {
-        coordinator.forget_restored(host_id);
+        if !coordinator.commit_listing_publication(host_id, started_epoch) {
+            return false;
+        }
         let projected: Vec<SavedTmuxSession> = sessions
             .into_iter()
             .filter(|entry| {
@@ -536,7 +1069,9 @@ fn publish_saved_sessions(
             host.saved_tmux_sessions = projected;
             scene.runtime.revision.fetch_add(1, Ordering::Release);
         }
+        return true;
     }
+    false
 }
 
 /// The scene that started a background task, or another live scene when that
@@ -588,7 +1123,9 @@ pub(crate) fn refresh_local(scene: &Arc<Scene>) {
     }) else {
         return;
     };
-    let Some(cancellation) = scene.runtime.saved_tmux_restores.begin_refresh(&host_id) else {
+    let Some((cancellation, started_epoch)) =
+        scene.runtime.saved_tmux_restores.begin_refresh(&host_id)
+    else {
         return;
     };
     let socket_directory = host.socket_directory().map(str::to_owned);
@@ -600,26 +1137,48 @@ pub(crate) fn refresh_local(scene: &Arc<Scene>) {
         "ghosthub-saved-tmux-local",
         Box::new(move || {
             let result = host.discover_saved_tmux_sessions(&endpoint, &runtime, &cancellation);
-            // The coordinator outlives this scene, so the next listing must
-            // not stay blocked when the scene closed during this one.
-            let stale = restores.end_refresh(&task_host_id);
+            // Publish and advance freshness while this listing still owns
+            // `refreshes_in_flight`, so an older listing can never overwrite
+            // a newer one or appear current after a fresh request arrived.
             let Some(scene) = surviving_scene(&weak_scene, &weak_runtime) else {
+                restores.end_refresh_if_current(&task_host_id, started_epoch);
                 return;
             };
+            let committed = if cancellation.is_cancelled() {
+                false
+            } else {
+                match result {
+                    Ok(Some(sessions)) => publish_saved_sessions(
+                        &scene,
+                        &task_host_id,
+                        socket_directory.as_deref(),
+                        started_epoch,
+                        sessions,
+                    ),
+                    Ok(None) => restores.commit_listing_publication(&task_host_id, started_epoch),
+                    Err(error) => restores.commit_listing_error(
+                        &task_host_id,
+                        started_epoch,
+                        error.to_string(),
+                    ),
+                }
+            };
+            let stale = restores.end_refresh_if_current(&task_host_id, started_epoch);
             if stale {
                 refresh_local(&scene);
-            } else if let Ok(Some(sessions)) = result {
-                publish_saved_sessions(
-                    &scene,
-                    &task_host_id,
-                    socket_directory.as_deref(),
-                    sessions,
-                );
+            } else if committed {
+                reconcile_ended_windows_after_listing(&scene.runtime, &task_host_id);
             }
         }),
     );
-    if spawn_result.is_err() {
-        scene.runtime.saved_tmux_restores.end_refresh(&host_id);
+    if let Err(error) = spawn_result
+        && scene.runtime.saved_tmux_restores.fail_refresh_spawn(
+            &host_id,
+            started_epoch,
+            format!("Could not check saved tmux sessions: {error}"),
+        )
+    {
+        reconcile_ended_windows_after_listing(&scene.runtime, &host_id);
     }
 }
 
@@ -644,7 +1203,9 @@ pub(crate) fn refresh_remote(scene: &Arc<Scene>, host_id: &str) {
     }) else {
         return;
     };
-    let Some(cancellation) = scene.runtime.saved_tmux_restores.begin_refresh(host_id) else {
+    let Some((cancellation, started_epoch)) =
+        scene.runtime.saved_tmux_restores.begin_refresh(host_id)
+    else {
         return;
     };
     let socket_directory = host.config().socket_directory().map(str::to_owned);
@@ -659,12 +1220,12 @@ pub(crate) fn refresh_remote(scene: &Arc<Scene>, host_id: &str) {
             // removed or reconnects meanwhile cancels it, releasing its lease.
             let result = host.discover_saved_tmux_sessions(&snapshot, &cancellation);
             drop(snapshot);
-            let stale = restores.end_refresh(&task_host_id);
             let Some(scene) = surviving_scene(&weak_scene, &weak_runtime) else {
+                restores.end_refresh_if_current(&task_host_id, started_epoch);
                 return;
             };
-            if stale {
-                refresh_remote(&scene, &task_host_id);
+            let committed = if cancellation.is_cancelled() {
+                false
             } else {
                 let still_current = scene
                     .runtime
@@ -673,19 +1234,41 @@ pub(crate) fn refresh_remote(scene: &Arc<Scene>, host_id: &str) {
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .get(&task_host_id)
                     .is_some_and(|entry| entry.generation == generation);
-                if still_current && let Ok(sessions) = result {
-                    publish_saved_sessions(
-                        &scene,
-                        &task_host_id,
-                        socket_directory.as_deref(),
-                        sessions,
-                    );
+                if still_current {
+                    match result {
+                        Ok(sessions) => publish_saved_sessions(
+                            &scene,
+                            &task_host_id,
+                            socket_directory.as_deref(),
+                            started_epoch,
+                            sessions,
+                        ),
+                        Err(error) => restores.commit_listing_error(
+                            &task_host_id,
+                            started_epoch,
+                            error.to_string(),
+                        ),
+                    }
+                } else {
+                    false
                 }
+            };
+            let stale = restores.end_refresh_if_current(&task_host_id, started_epoch);
+            if stale {
+                refresh_remote(&scene, &task_host_id);
+            } else if committed {
+                reconcile_ended_windows_after_listing(&scene.runtime, &task_host_id);
             }
         }),
     );
-    if spawn_result.is_err() {
-        scene.runtime.saved_tmux_restores.end_refresh(host_id);
+    if let Err(error) = spawn_result
+        && scene.runtime.saved_tmux_restores.fail_refresh_spawn(
+            host_id,
+            started_epoch,
+            format!("Could not check saved tmux sessions: {error}"),
+        )
+    {
+        reconcile_ended_windows_after_listing(&scene.runtime, host_id);
     }
 }
 
@@ -847,6 +1430,17 @@ fn finish_restore_report(
     report: &TmuxRestoreReport,
 ) {
     let scene = &workspace.scene;
+    let next_discovery_gen = next_discovery_generation(&scene.runtime, host_id);
+    for entry in &report.entries {
+        if matches!(entry.outcome.as_str(), "restored" | "partially restored")
+            && let Some(session) = entry.session.as_deref().filter(|name| !name.is_empty())
+        {
+            scene
+                .runtime
+                .saved_tmux_restores
+                .record_restored_session_name(host_id, session, next_discovery_gen);
+        }
+    }
     if is_local_host_id(host_id) {
         let _ = workspace.refresh_reanchored();
         refresh_local(scene);
@@ -857,7 +1451,7 @@ fn finish_restore_report(
             ..
         } = target
         {
-            refresh_remote_inventory(scene, host_id, *connection_generation, snapshot);
+            let _ = refresh_remote_inventory(scene, host_id, *connection_generation, snapshot);
         }
         refresh_remote(scene, host_id);
     }
@@ -914,33 +1508,40 @@ fn refresh_remote_inventory(
     host_id: &str,
     connection_generation: u64,
     expected: &host::RemoteTmuxSnapshot,
-) {
+) -> Result<(), String> {
+    let mut last_error = "Could not publish refreshed remote session inventory.".to_owned();
     for _ in 0..3 {
-        let Ok((host, snapshot)) = crate::runtime::recapture_remote_attachment_context(
+        let (host, snapshot) = crate::runtime::recapture_remote_attachment_context(
             &scene.runtime,
             host_id,
             connection_generation,
             expected,
-        ) else {
-            return;
-        };
+        )
+        .map_err(|error| error.to_string())?;
         let cancellation = CancellationToken::new();
-        let Ok(inventory) = host.refresh(snapshot.lease(), &cancellation) else {
-            return;
-        };
-        if scene::publish_remote_inventory(
+        let discovery_generation = scene.runtime.saved_tmux_restores.begin_remote_discovery();
+        let inventory = host
+            .refresh(snapshot.lease(), &cancellation)
+            .map_err(|error| error.to_string())?;
+        match scene::publish_remote_inventory_for_generation(
             scene,
             host_id,
             connection_generation,
             &snapshot,
             &cancellation,
             inventory,
-        )
-        .is_ok()
-        {
-            return;
+            Some(discovery_generation),
+        ) {
+            Ok(published) => {
+                if let Some(diagnostic) = published.tmux_diagnostic() {
+                    return Err(diagnostic.to_string());
+                }
+                return Ok(());
+            }
+            Err(error) => last_error = error.to_string(),
         }
     }
+    Err(last_error)
 }
 
 impl Workspace {
@@ -1186,6 +1787,1808 @@ impl Workspace {
                 WorkspaceError::new(format!("Could not dismiss saved tmux session: {error}"))
             })
     }
+    /// Retry a failed saved-copy restore for the window's ended tmux session.
+    ///
+    /// Clears the failed state and host listing error, transitions back to
+    /// `Checking`, and starts a fresh `kwt session snapshot --json` listing.
+    ///
+    /// # Errors
+    /// Returns an error if the scene is closed or has no failed ended-session
+    /// restore to retry.
+    pub fn retry_ended_tmux_saved_restore(&self) -> Result<(), WorkspaceError> {
+        let _navigation = lock_live_navigation(&self.scene)?;
+        let nav_gen = self.scene.navigation_generation.load(Ordering::Acquire);
+        let host_id = {
+            let mut ended_guard = self
+                .scene
+                .ended_tmux
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let ended = ended_guard
+                .as_mut()
+                .filter(|ended| ended.navigation_generation == nav_gen)
+                .ok_or_else(|| WorkspaceError::new("No ended tmux session is waiting to retry."))?;
+            if !matches!(ended.state, Some(SavedTmuxWindowRestore::Failed(_))) {
+                return Err(WorkspaceError::new(
+                    "The ended tmux session does not have a failed restore to retry.",
+                ));
+            }
+            let host_id = ended.host_id.clone();
+            let is_local = is_local_host_id(&host_id);
+            if !is_local
+                && let Some((endpoint, route_identity)) =
+                    current_remote_destination(&self.scene.runtime, &host_id)
+                && ended_window_route_mismatch(ended, &endpoint, &route_identity)
+            {
+                ended_guard.take();
+                drop(ended_guard);
+                crate::restore_scene_inventory_state(&self.scene);
+                return Err(WorkspaceError::new(SSH_ROUTE_CHANGED_MESSAGE));
+            }
+            let supports_saved = host_supports_saved_sessions(&self.scene.runtime, &host_id);
+            let restores = &self.scene.runtime.saved_tmux_restores;
+            restores.clear_listing_error(&host_id);
+            ended.phase = EndedTmuxPhase::Idle;
+            // Always refresh running sessions first before attaching,
+            // restoring, or offering Reopen so stale membership or an
+            // unavailable host cannot stall or target a dead session.
+            ended.min_discovery_generation = if is_local {
+                self.scene
+                    .runtime
+                    .refresh_generation
+                    .load(Ordering::Acquire)
+                    + 1
+            } else {
+                restores.next_remote_discovery_generation()
+            };
+            if ended.confirmed_ended && supports_saved {
+                ended.required_listing_epoch = restores.request_fresh_listing_epoch(&host_id);
+            }
+            ended.state = Some(SavedTmuxWindowRestore::Checking);
+            publish_ended_window_state(&self.scene, ended);
+            host_id
+        };
+        if is_local_host_id(&host_id) {
+            if let Err(error) = self.refresh_locked() {
+                mark_ended_window_failed(&self.scene, nav_gen, error.to_string());
+            }
+        } else {
+            spawn_remote_inventory_check(&self.scene, &host_id, nav_gen);
+        }
+        Ok(())
+    }
+
+    /// Create a new empty tmux session with the ended window's name after a
+    /// fresh listing confirmed no saved copy is available.
+    ///
+    /// # Errors
+    /// Returns an error if the scene is closed, a saved-copy check or restore
+    /// is still pending or failed, or session creation fails.
+    pub fn reopen_ended_tmux_session(&self) -> Result<(), WorkspaceError> {
+        let nav_gen = self.scene.navigation_generation.load(Ordering::Acquire);
+        let (host_id, endpoint, route_identity, session) = {
+            let ended_guard = self
+                .scene
+                .ended_tmux
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let ended = ended_guard
+                .as_ref()
+                .filter(|ended| ended.navigation_generation == nav_gen && ended.confirmed_ended)
+                .ok_or_else(|| {
+                    WorkspaceError::new("No ended tmux session is open in this window.")
+                })?;
+            if ended.state.is_some() {
+                return Err(WorkspaceError::new(
+                    "Wait for the saved-session check to finish before reopening.",
+                ));
+            }
+            (
+                ended.host_id.clone(),
+                ended.endpoint.clone(),
+                ended.route_identity.clone(),
+                ended.session.clone(),
+            )
+        };
+        if !is_local_host_id(&host_id)
+            && let Some((current_endpoint, current_route)) =
+                current_remote_destination(&self.scene.runtime, &host_id)
+            && route_identity
+                .as_deref()
+                .is_some_and(|expected| expected != current_route || endpoint != current_endpoint)
+        {
+            if let Ok(_navigation) = lock_live_navigation(&self.scene) {
+                let mut ended_guard = self
+                    .scene
+                    .ended_tmux
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if ended_guard
+                    .as_ref()
+                    .is_some_and(|ended| ended.navigation_generation == nav_gen)
+                {
+                    ended_guard.take();
+                    drop(ended_guard);
+                    crate::restore_scene_inventory_state(&self.scene);
+                }
+            }
+            return Err(WorkspaceError::new(SSH_ROUTE_CHANGED_MESSAGE));
+        }
+        self.create_session(&host_id, &endpoint, &session)
+    }
+}
+
+const SSH_ROUTE_CHANGED_MESSAGE: &str = "The SSH route changed. Select a session to open it.";
+
+fn next_discovery_generation(runtime: &crate::runtime::Runtime, host_id: &str) -> u64 {
+    if is_local_host_id(host_id) {
+        runtime.refresh_generation.load(Ordering::Acquire) + 1
+    } else {
+        runtime
+            .saved_tmux_restores
+            .next_remote_discovery_generation()
+    }
+}
+
+fn current_remote_destination(
+    runtime: &crate::runtime::Runtime,
+    host_id: &str,
+) -> Option<(String, String)> {
+    let entries = runtime
+        .remote_hosts
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    entries.get(host_id).and_then(|entry| {
+        current_remote_context(entry).map(|ctx| {
+            (
+                ctx.snapshot.endpoint().to_owned(),
+                ctx.snapshot.route_identity().to_owned(),
+            )
+        })
+    })
+}
+
+fn ended_window_route_mismatch(
+    ended: &EndedTmuxWindow,
+    endpoint: &str,
+    route_identity: &str,
+) -> bool {
+    ended
+        .route_identity
+        .as_deref()
+        .is_some_and(|expected| expected != route_identity || ended.endpoint != endpoint)
+}
+
+fn abort_ended_window_for_route_change(
+    scene: &Scene,
+    mut ended_guard: std::sync::MutexGuard<'_, Option<EndedTmuxWindow>>,
+) {
+    ended_guard.take();
+    drop(ended_guard);
+    crate::restore_scene_inventory_state(scene);
+    scene::push_operation_event(
+        scene,
+        WorkspaceEvent::Error(SSH_ROUTE_CHANGED_MESSAGE.to_owned()),
+    );
+}
+
+/// Per-scene tracking for a plain default-socket tmux session whose attached
+/// client exited without user-initiated Ghosthub navigation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EndedTmuxPhase {
+    Idle,
+    RestoreInFlight,
+    AwaitingRestoredDiscovery,
+    Attaching,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct EndedTmuxWindow {
+    pub(crate) host_id: String,
+    pub(crate) endpoint: String,
+    pub(crate) route_identity: Option<String>,
+    pub(crate) session: String,
+    pub(crate) original_identity: session::SessionIdentity,
+    pub(crate) navigation_generation: u64,
+    pub(crate) confirmed_ended: bool,
+    pub(crate) state: Option<SavedTmuxWindowRestore>,
+    pub(crate) phase: EndedTmuxPhase,
+    pub(crate) min_discovery_generation: u64,
+    pub(crate) required_listing_epoch: u64,
+}
+
+fn utf8_lead_byte_len(byte: u8) -> usize {
+    match byte {
+        0xc0..=0xdf => 2,
+        0xe0..=0xef => 3,
+        0xf0..=0xf7 => 4,
+        _ => 1,
+    }
+}
+
+fn csi_breaks_line(params: &[u8], final_byte: u8) -> bool {
+    matches!(final_byte, b'H' | b'f' | b'J')
+        || (final_byte == b'l' && matches!(params, b"?1049" | b"?1047" | b"?47"))
+}
+
+fn strip_terminal_escapes_bytes(bytes: &[u8]) -> String {
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut idx = 0;
+    while idx < bytes.len() {
+        if bytes[idx] == 0x1b {
+            idx += 1;
+            if idx >= bytes.len() {
+                break;
+            }
+            match bytes[idx] {
+                b'[' => {
+                    // CSI: ESC [ params intermediates final (0x40..=0x7E)
+                    idx += 1;
+                    let params_start = idx;
+                    while idx < bytes.len() && !(0x40..=0x7e).contains(&bytes[idx]) {
+                        idx += 1;
+                    }
+                    if idx < bytes.len() {
+                        let final_byte = bytes[idx];
+                        if csi_breaks_line(&bytes[params_start..idx], final_byte) {
+                            out.push(b'\n');
+                        }
+                        idx += 1;
+                    }
+                }
+                b']' => {
+                    // OSC: terminated by BEL (0x07) or ST (ESC \)
+                    idx += 1;
+                    while idx < bytes.len() {
+                        if bytes[idx] == 0x07 {
+                            idx += 1;
+                            break;
+                        }
+                        if bytes[idx] == 0x1b && idx + 1 < bytes.len() && bytes[idx + 1] == b'\\' {
+                            idx += 2;
+                            break;
+                        }
+                        idx += 1;
+                    }
+                }
+                b'P' | b'X' | b'^' | b'_' => {
+                    // DCS / SOS / PM / APC: terminated by ST (ESC \)
+                    idx += 1;
+                    while idx < bytes.len() {
+                        if bytes[idx] == 0x1b && idx + 1 < bytes.len() && bytes[idx + 1] == b'\\' {
+                            idx += 2;
+                            break;
+                        }
+                        idx += 1;
+                    }
+                }
+                0x20..=0x2f => {
+                    // ECMA-48 nF escape sequence (e.g. ESC ( B, ESC # 8):
+                    // one or more intermediate bytes 0x20..=0x2F plus final 0x30..=0x7E.
+                    while idx < bytes.len() && (0x20..=0x2f).contains(&bytes[idx]) {
+                        idx += 1;
+                    }
+                    if idx < bytes.len() && (0x30..=0x7e).contains(&bytes[idx]) {
+                        idx += 1;
+                    }
+                }
+                lead => {
+                    // Two-byte escape sequence (e.g. ESC >, ESC =). Skip full
+                    // UTF-8 width if non-ASCII follows ESC so we never split a
+                    // multibyte sequence.
+                    idx = (idx + utf8_lead_byte_len(lead)).min(bytes.len());
+                }
+            }
+        } else {
+            out.push(bytes[idx]);
+            idx += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn strip_terminal_escapes(text: &str) -> String {
+    strip_terminal_escapes_bytes(text.as_bytes())
+}
+
+fn is_ssh_closed_banner(line: &str) -> bool {
+    (line.starts_with("Connection to ") || line.starts_with("Shared connection to "))
+        && line.ends_with(" closed.")
+}
+
+/// Whether tmux's final client exit status line shows a deliberate detach
+/// (`Ctrl-b d` or `tmux detach-client`) rather than the session or server
+/// ending. Earlier terminal output containing `[detached` followed by an exit
+/// status does not qualify.
+pub(crate) fn output_indicates_tmux_detach(output_tail: &str) -> bool {
+    let cleaned = strip_terminal_escapes(output_tail);
+    let mut lines: Vec<&str> = cleaned
+        .split(['\r', '\n'])
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    while lines.last().is_some_and(|line| is_ssh_closed_banner(line)) {
+        lines.pop();
+    }
+    lines.last().is_some_and(|line| {
+        *line == "[detached]" || (line.starts_with("[detached (") && line.ends_with(']'))
+    })
+}
+
+fn host_supports_saved_sessions(runtime: &crate::runtime::Runtime, host_id: &str) -> bool {
+    if is_local_host_id(host_id) {
+        runtime
+            .local_config
+            .as_ref()
+            .is_some_and(|config| config.kwt_bundle().is_some())
+    } else {
+        !runtime.remote_kwt_bundles.is_empty()
+    }
+}
+
+/// Pick the newest restorable saved copy for a window's plain default-socket
+/// tmux session. Omits worktree/directory entries, already-taken names, and
+/// kill-fenced sessions.
+pub(crate) fn saved_copy_for_window(
+    host_id: &str,
+    session_name: &str,
+    raw: &[SavedTmuxSession],
+    coordinator: &SavedTmuxRestoreCoordinator,
+) -> Option<SavedTmuxSession> {
+    if coordinator.is_kill_fenced(host_id, session_name, None) {
+        return None;
+    }
+    let mut newest: Option<&SavedTmuxSession> = None;
+    for entry in raw {
+        if !entry.is_on_default_server()
+            || entry.worktree
+            || entry.name_taken
+            || entry.session != session_name
+        {
+            continue;
+        }
+        match newest {
+            Some(existing) if existing.saved_at >= entry.saved_at => {}
+            _ => newest = Some(entry),
+        }
+    }
+    newest.cloned()
+}
+
+fn publish_ended_window_state(scene: &Scene, ended: &EndedTmuxWindow) {
+    scene::set_scene_state(
+        scene,
+        WorkspaceContent::SessionEnded {
+            host_id: ended.host_id.clone(),
+            endpoint: ended.endpoint.clone(),
+            session: ended.session.clone(),
+            saved_restore: ended.state.clone(),
+        },
+    );
+}
+
+pub(crate) fn forget_ended_host(scene: &Scene, host_id: &str) {
+    let cleared = {
+        let mut ended = scene
+            .ended_tmux
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if ended
+            .as_ref()
+            .is_some_and(|window| window.host_id == host_id)
+        {
+            ended.take().is_some()
+        } else {
+            false
+        }
+    };
+    if cleared {
+        let is_showing_ended = matches!(
+            &*scene
+                .state
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            WorkspaceContent::SessionEnded { host_id: active, .. } if active == host_id
+        );
+        if is_showing_ended {
+            crate::restore_scene_inventory_state(scene);
+        }
+    }
+}
+
+/// Record a non-detach local plain tmux client exit and kick off a discovery
+/// refresh to confirm whether the session ended or came back under a new ID.
+pub(crate) fn note_local_tmux_client_exited(
+    scene: &Arc<Scene>,
+    request: &AttachRequest,
+    navigation_generation: u64,
+) -> bool {
+    let AttachTarget::Tmux(identity) = &request.target else {
+        return false;
+    };
+    if scene.closed.load(Ordering::Acquire)
+        || scene.runtime.local_config.is_none()
+        || scene.navigation_generation.load(Ordering::Acquire) != navigation_generation
+    {
+        return false;
+    }
+    let min_discovery_generation = scene.runtime.refresh_generation.load(Ordering::Acquire) + 1;
+    *scene
+        .ended_tmux
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(EndedTmuxWindow {
+        host_id: request.host_id.clone(),
+        endpoint: request.endpoint.name().to_owned(),
+        route_identity: None,
+        session: request.name.clone(),
+        original_identity: identity.clone(),
+        navigation_generation,
+        confirmed_ended: false,
+        state: None,
+        phase: EndedTmuxPhase::Idle,
+        min_discovery_generation,
+        required_listing_epoch: 0,
+    });
+    let workspace = Workspace {
+        scene: Arc::clone(scene),
+    };
+    if let Err(error) = workspace.refresh_reanchored() {
+        mark_ended_window_failed(scene, navigation_generation, error.to_string());
+    }
+    true
+}
+
+/// Record a non-255, non-detach remote plain tmux client exit and kick off a
+/// remote inventory refresh to confirm whether the session ended.
+pub(crate) fn note_remote_tmux_client_exited(
+    scene: &Arc<Scene>,
+    active: &crate::RemoteActive,
+) -> bool {
+    let crate::RemoteSessionIdentity::Tmux(identity) = &active.key.session_identity else {
+        return false;
+    };
+    if scene.closed.load(Ordering::Acquire)
+        || scene.navigation_generation.load(Ordering::Acquire) != active.navigation_generation
+    {
+        return false;
+    }
+    let host_id = active.key.host_id.clone();
+    let min_discovery_generation = scene
+        .runtime
+        .saved_tmux_restores
+        .next_remote_discovery_generation();
+    *scene
+        .ended_tmux
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(EndedTmuxWindow {
+        host_id: host_id.clone(),
+        endpoint: active.key.endpoint.clone(),
+        route_identity: Some(active.key.route_identity.clone()),
+        session: active.selection.session().to_owned(),
+        original_identity: identity.clone(),
+        navigation_generation: active.navigation_generation,
+        confirmed_ended: false,
+        state: None,
+        phase: EndedTmuxPhase::Idle,
+        min_discovery_generation,
+        required_listing_epoch: 0,
+    });
+    spawn_remote_inventory_check(scene, &host_id, active.navigation_generation);
+    true
+}
+
+/// Transition a window whose interrupted remote plain tmux session was found
+/// gone on reconnect directly into the confirmed-ended saved-restore flow.
+pub(crate) fn note_interrupted_remote_tmux_ended(
+    scene: &Arc<Scene>,
+    host_id: &str,
+    endpoint: &str,
+    route_identity: &str,
+    session_name: &str,
+    original_identity: session::SessionIdentity,
+    navigation_generation: u64,
+) {
+    if scene.closed.load(Ordering::Acquire)
+        || scene.navigation_generation.load(Ordering::Acquire) != navigation_generation
+    {
+        return;
+    }
+    let supports_saved = host_supports_saved_sessions(&scene.runtime, host_id);
+    let required_listing_epoch = if supports_saved {
+        scene
+            .runtime
+            .saved_tmux_restores
+            .request_fresh_listing_epoch(host_id)
+    } else {
+        0
+    };
+    let ended = EndedTmuxWindow {
+        host_id: host_id.to_owned(),
+        endpoint: endpoint.to_owned(),
+        route_identity: Some(route_identity.to_owned()),
+        session: session_name.to_owned(),
+        original_identity,
+        navigation_generation,
+        confirmed_ended: true,
+        state: supports_saved.then_some(SavedTmuxWindowRestore::Checking),
+        phase: EndedTmuxPhase::Idle,
+        min_discovery_generation: 0,
+        required_listing_epoch,
+    };
+    publish_ended_window_state(scene, &ended);
+    *scene
+        .ended_tmux
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(ended);
+    if supports_saved {
+        refresh_remote(scene, host_id);
+    }
+}
+
+fn spawn_remote_inventory_check(scene: &Arc<Scene>, host_id: &str, expected_nav_gen: u64) {
+    let Some((connection_generation, snapshot)) = ({
+        let entries = scene
+            .runtime
+            .remote_hosts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        entries.get(host_id).and_then(|entry| {
+            current_remote_context(entry).map(|ctx| (entry.generation, ctx.snapshot.clone()))
+        })
+    }) else {
+        mark_ended_window_failed(
+            scene,
+            expected_nav_gen,
+            "The SSH host is not connected.".to_owned(),
+        );
+        return;
+    };
+    let weak_scene = Arc::downgrade(scene);
+    let weak_runtime = Arc::downgrade(&scene.runtime);
+    let host_id = host_id.to_owned();
+    if let Err(error) = scene.runtime.refresh_runtime.spawn(
+        "ghosthub-ended-tmux-remote-check",
+        Box::new(move || {
+            let Some(refresh_scene) = surviving_scene(&weak_scene, &weak_runtime) else {
+                return;
+            };
+            if let Err(message) =
+                refresh_remote_inventory(&refresh_scene, &host_id, connection_generation, &snapshot)
+                && let Some(origin) = weak_scene.upgrade()
+            {
+                mark_ended_window_failed(&origin, expected_nav_gen, message);
+            }
+        }),
+    ) {
+        mark_ended_window_failed(
+            scene,
+            expected_nav_gen,
+            format!("Could not check remote session status: {error}"),
+        );
+    }
+}
+
+/// Propagate a current-generation local discovery failure, scheduling failure,
+/// or timeout to waiting ended-tmux windows (both post-restore and unconfirmed
+/// exit checks), ignoring superseded generations.
+pub(crate) fn reconcile_local_discovery_failure(
+    scene: &Scene,
+    discovery_generation: u64,
+    message: &str,
+) {
+    if scene.runtime.refresh_generation.load(Ordering::Acquire) > discovery_generation {
+        return;
+    }
+    let superseded = scene
+        .runtime
+        .host
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        .is_some_and(|published| published.generation > discovery_generation);
+    if superseded {
+        return;
+    }
+    for live_scene in crate::runtime::live_scenes(&scene.runtime) {
+        let current_nav = live_scene.navigation_generation.load(Ordering::Acquire);
+        let mut ended_guard = live_scene
+            .ended_tmux
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(ended) = ended_guard.as_mut() else {
+            continue;
+        };
+        if !is_local_host_id(&ended.host_id)
+            || ended.navigation_generation != current_nav
+            || discovery_generation < ended.min_discovery_generation
+        {
+            continue;
+        }
+        let awaiting_restore_discovery = ended.state == Some(SavedTmuxWindowRestore::Restoring)
+            && ended.phase == EndedTmuxPhase::AwaitingRestoredDiscovery;
+        let awaiting_exit_check = !ended.confirmed_ended && ended.phase == EndedTmuxPhase::Idle;
+        let awaiting_retry_discovery = ended.state == Some(SavedTmuxWindowRestore::Checking)
+            && ended.min_discovery_generation > 0
+            && ended.phase == EndedTmuxPhase::Idle;
+        if awaiting_restore_discovery || awaiting_exit_check || awaiting_retry_discovery {
+            ended.phase = EndedTmuxPhase::Idle;
+            ended.state = Some(SavedTmuxWindowRestore::Failed(message.to_owned()));
+            publish_ended_window_state(&live_scene, ended);
+        }
+    }
+}
+
+pub(crate) fn reconcile_local_discovery(
+    scene: &Arc<Scene>,
+    discovery_generation: u64,
+    snapshot: &host::HostSnapshot,
+) {
+    let superseded = scene
+        .runtime
+        .host
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        .is_some_and(|published| published.generation > discovery_generation);
+    if superseded {
+        return;
+    }
+    let Some(host_id) = scene
+        .runtime
+        .hosts
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .find(|host| is_local_host_id(host.id()))
+        .map(|host| host.id().to_owned())
+    else {
+        return;
+    };
+    let live_sessions: Vec<(&str, &session::SessionIdentity)> = snapshot
+        .sessions()
+        .iter()
+        .map(|item| (item.name(), item.identity()))
+        .collect();
+    reconcile_ended_windows_after_discovery(
+        &scene.runtime,
+        &host_id,
+        Some(discovery_generation),
+        None,
+        &live_sessions,
+    );
+}
+
+pub(crate) fn reconcile_remote_discovery(
+    scene: &Scene,
+    host_id: &str,
+    discovery_generation: Option<u64>,
+    snapshot: &host::RemoteTmuxSnapshot,
+) {
+    if snapshot.tmux_diagnostic().is_some() {
+        return;
+    }
+    if let Some(generation) = discovery_generation
+        && scene
+            .runtime
+            .saved_tmux_restores
+            .is_remote_discovery_superseded(host_id, generation)
+    {
+        return;
+    }
+    let live_sessions: Vec<(&str, &session::SessionIdentity)> = snapshot
+        .sessions_on(host::RemoteTmuxServer::Default)
+        .iter()
+        .map(|item| (item.name(), item.identity()))
+        .collect();
+    reconcile_ended_windows_after_discovery(
+        &scene.runtime,
+        host_id,
+        discovery_generation,
+        Some((snapshot.endpoint(), snapshot.route_identity())),
+        &live_sessions,
+    );
+}
+
+enum DiscoveryAction {
+    Attach {
+        scene: Arc<Scene>,
+        nav_gen: u64,
+        host_id: String,
+        endpoint: String,
+        session: String,
+    },
+    RefreshSaved {
+        scene: Arc<Scene>,
+        host_id: String,
+    },
+}
+
+fn refresh_saved_for_host(scene: &Arc<Scene>, host_id: &str) {
+    if is_local_host_id(host_id) {
+        refresh_local(scene);
+    } else {
+        refresh_remote(scene, host_id);
+    }
+}
+
+fn clear_unconfirmed_ended(
+    scene: &Scene,
+    mut ended_guard: std::sync::MutexGuard<'_, Option<EndedTmuxWindow>>,
+) {
+    let restore_view = ended_guard
+        .take()
+        .is_some_and(|ended| ended.state.is_some());
+    drop(ended_guard);
+    if restore_view {
+        crate::restore_scene_inventory_state(scene);
+    }
+}
+
+fn reconcile_scene_after_discovery(
+    scene: &Arc<Scene>,
+    host_id: &str,
+    discovery_generation: Option<u64>,
+    remote_destination: Option<(&str, &str)>,
+    live_sessions: &[(&str, &session::SessionIdentity)],
+) -> Option<DiscoveryAction> {
+    // Hold navigation across generation check, recovery cleanup, and state
+    // publication so user navigation cannot race with restoring Shell.
+    let Ok(_navigation) = lock_live_navigation(scene) else {
+        return None;
+    };
+    let current_nav = scene.navigation_generation.load(Ordering::Acquire);
+    let mut ended_guard = scene
+        .ended_tmux
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let ended = ended_guard.as_mut()?;
+    if ended.host_id != host_id {
+        return None;
+    }
+    if ended.navigation_generation != current_nav {
+        ended_guard.take();
+        return None;
+    }
+    if let Some((endpoint, route_identity)) = remote_destination
+        && ended_window_route_mismatch(ended, endpoint, route_identity)
+    {
+        abort_ended_window_for_route_change(scene, ended_guard);
+        return None;
+    }
+    if ended.phase == EndedTmuxPhase::Attaching
+        || matches!(ended.state, Some(SavedTmuxWindowRestore::Failed(_)))
+        || (ended.min_discovery_generation > 0
+            && discovery_generation
+                .is_none_or(|generation| generation < ended.min_discovery_generation))
+    {
+        return None;
+    }
+    ended.min_discovery_generation = 0;
+    let original_still_live = live_sessions
+        .iter()
+        .any(|(_, identity)| **identity == ended.original_identity);
+    let returned_by_name = live_sessions
+        .iter()
+        .find(|(name, _)| *name == ended.session);
+
+    if original_still_live {
+        if !ended.confirmed_ended {
+            // Clean detach or rename while still running — never ended.
+            clear_unconfirmed_ended(scene, ended_guard);
+            return None;
+        }
+        return returned_by_name.map(|(name, _)| DiscoveryAction::Attach {
+            scene: Arc::clone(scene),
+            nav_gen: current_nav,
+            host_id: ended.host_id.clone(),
+            endpoint: ended.endpoint.clone(),
+            session: (*name).to_owned(),
+        });
+    }
+
+    if let Some((name, identity)) = returned_by_name {
+        let attach_allowed = ended.confirmed_ended
+            || scene
+                .runtime
+                .saved_tmux_restores
+                .was_session_restored(host_id, name, identity);
+        if attach_allowed {
+            return Some(DiscoveryAction::Attach {
+                scene: Arc::clone(scene),
+                nav_gen: current_nav,
+                host_id: ended.host_id.clone(),
+                endpoint: ended.endpoint.clone(),
+                session: (*name).to_owned(),
+            });
+        }
+        clear_unconfirmed_ended(scene, ended_guard);
+        return None;
+    }
+
+    reconcile_absent_ended_session(scene, host_id, ended)
+}
+
+fn reconcile_absent_ended_session(
+    scene: &Arc<Scene>,
+    host_id: &str,
+    ended: &mut EndedTmuxWindow,
+) -> Option<DiscoveryAction> {
+    if !ended.confirmed_ended {
+        ended.confirmed_ended = true;
+        if host_supports_saved_sessions(&scene.runtime, host_id) {
+            ended.required_listing_epoch = scene
+                .runtime
+                .saved_tmux_restores
+                .request_fresh_listing_epoch(host_id);
+            ended.state = Some(SavedTmuxWindowRestore::Checking);
+            publish_ended_window_state(scene, ended);
+            return Some(DiscoveryAction::RefreshSaved {
+                scene: Arc::clone(scene),
+                host_id: host_id.to_owned(),
+            });
+        }
+        ended.state = None;
+        publish_ended_window_state(scene, ended);
+    } else if ended.state == Some(SavedTmuxWindowRestore::Restoring)
+        && ended.phase == EndedTmuxPhase::AwaitingRestoredDiscovery
+    {
+        ended.phase = EndedTmuxPhase::Idle;
+        ended.state = Some(SavedTmuxWindowRestore::Failed(
+            "The restored session ended before Ghosthub could attach.".to_owned(),
+        ));
+        publish_ended_window_state(scene, ended);
+    } else if ended.state == Some(SavedTmuxWindowRestore::Checking)
+        && ended.phase == EndedTmuxPhase::Idle
+    {
+        if host_supports_saved_sessions(&scene.runtime, host_id) {
+            return Some(DiscoveryAction::RefreshSaved {
+                scene: Arc::clone(scene),
+                host_id: host_id.to_owned(),
+            });
+        }
+        ended.state = None;
+        publish_ended_window_state(scene, ended);
+    }
+    None
+}
+
+fn reconcile_ended_windows_after_discovery(
+    runtime: &Arc<crate::runtime::Runtime>,
+    host_id: &str,
+    discovery_generation: Option<u64>,
+    remote_destination: Option<(&str, &str)>,
+    live_sessions: &[(&str, &session::SessionIdentity)],
+) {
+    runtime
+        .saved_tmux_restores
+        .observe_live_sessions(host_id, discovery_generation, live_sessions);
+    let actions: Vec<DiscoveryAction> = crate::runtime::live_scenes(runtime)
+        .iter()
+        .filter_map(|scene| {
+            reconcile_scene_after_discovery(
+                scene,
+                host_id,
+                discovery_generation,
+                remote_destination,
+                live_sessions,
+            )
+        })
+        .collect();
+    for action in actions {
+        match action {
+            DiscoveryAction::Attach {
+                scene,
+                nav_gen,
+                host_id,
+                endpoint,
+                session,
+            } => attach_returned_ended_tmux(&scene, nav_gen, &host_id, &endpoint, &session),
+            DiscoveryAction::RefreshSaved { scene, host_id } => {
+                refresh_saved_for_host(&scene, &host_id);
+            }
+        }
+    }
+}
+
+enum ListingAction {
+    Attach {
+        scene: Arc<Scene>,
+        nav_gen: u64,
+        host_id: String,
+        endpoint: String,
+        session: String,
+    },
+    Restore {
+        scene: Arc<Scene>,
+        nav_gen: u64,
+        entry: SavedTmuxSession,
+    },
+    RefreshSaved {
+        scene: Arc<Scene>,
+        host_id: String,
+    },
+    AbortRouteChanged {
+        scene: Arc<Scene>,
+        nav_gen: u64,
+    },
+}
+
+fn reconcile_scene_after_listing(
+    scene: &Arc<Scene>,
+    host_id: &str,
+    completed_epoch: u64,
+    last_error: Option<&str>,
+    remote_destination: Option<(&str, &str)>,
+    saved: &[SavedTmuxSession],
+    live_names: &HashSet<String>,
+) -> Option<ListingAction> {
+    let current_nav = scene.navigation_generation.load(Ordering::Acquire);
+    let mut ended_guard = scene
+        .ended_tmux
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let ended = ended_guard.as_mut()?;
+    if ended.host_id != host_id {
+        return None;
+    }
+    if ended.navigation_generation != current_nav {
+        ended_guard.take();
+        return None;
+    }
+    if let Some((endpoint, route_identity)) = remote_destination
+        && ended_window_route_mismatch(ended, endpoint, route_identity)
+    {
+        return Some(ListingAction::AbortRouteChanged {
+            scene: Arc::clone(scene),
+            nav_gen: current_nav,
+        });
+    }
+    if !ended.confirmed_ended
+        || ended.min_discovery_generation != 0
+        || ended.phase != EndedTmuxPhase::Idle
+        || matches!(
+            ended.state,
+            Some(SavedTmuxWindowRestore::Restoring | SavedTmuxWindowRestore::Failed(_))
+        )
+    {
+        return None;
+    }
+    if let Some(error) = last_error {
+        ended.state = Some(SavedTmuxWindowRestore::Failed(error.to_owned()));
+        publish_ended_window_state(scene, ended);
+        return None;
+    }
+    if completed_epoch < ended.required_listing_epoch {
+        if ended.state != Some(SavedTmuxWindowRestore::Checking) {
+            ended.state = Some(SavedTmuxWindowRestore::Checking);
+            publish_ended_window_state(scene, ended);
+        }
+        return Some(ListingAction::RefreshSaved {
+            scene: Arc::clone(scene),
+            host_id: host_id.to_owned(),
+        });
+    }
+    if live_names.contains(&ended.session) {
+        return Some(ListingAction::Attach {
+            scene: Arc::clone(scene),
+            nav_gen: current_nav,
+            host_id: ended.host_id.clone(),
+            endpoint: ended.endpoint.clone(),
+            session: ended.session.clone(),
+        });
+    }
+    let coordinator = &scene.runtime.saved_tmux_restores;
+    if let Some(copy) = saved_copy_for_window(host_id, &ended.session, saved, coordinator) {
+        if let Some(message) = coordinator.failed_window_restore(host_id, &copy.id, copy.saved_at) {
+            ended.state = Some(SavedTmuxWindowRestore::Failed(message));
+            publish_ended_window_state(scene, ended);
+            return None;
+        }
+        ended.state = Some(SavedTmuxWindowRestore::Restoring);
+        ended.phase = EndedTmuxPhase::RestoreInFlight;
+        publish_ended_window_state(scene, ended);
+        return Some(ListingAction::Restore {
+            scene: Arc::clone(scene),
+            nav_gen: current_nav,
+            entry: copy,
+        });
+    }
+    if ended.state.is_some() {
+        ended.state = None;
+        publish_ended_window_state(scene, ended);
+    }
+    None
+}
+
+type RestoreGroup = (SavedTmuxSession, Vec<(Arc<Scene>, u64)>);
+
+pub(crate) fn reconcile_ended_windows_after_listing(
+    runtime: &Arc<crate::runtime::Runtime>,
+    host_id: &str,
+) {
+    let coordinator = &runtime.saved_tmux_restores;
+    let (completed_epoch, in_flight, last_error) = coordinator.listing_status(host_id);
+    if in_flight {
+        return;
+    }
+    let (saved, live_names): (Vec<SavedTmuxSession>, HashSet<String>) = {
+        let hosts = runtime
+            .hosts
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        hosts
+            .iter()
+            .find(|host| host.id() == host_id)
+            .map(|host| {
+                (
+                    host.saved_tmux_sessions.clone(),
+                    host.sessions()
+                        .iter()
+                        .map(|session| session.name().to_owned())
+                        .collect(),
+                )
+            })
+            .unwrap_or_default()
+    };
+
+    let remote_destination = if is_local_host_id(host_id) {
+        None
+    } else {
+        current_remote_destination(runtime, host_id)
+    };
+    let remote_destination_ref = remote_destination
+        .as_ref()
+        .map(|(endpoint, route)| (endpoint.as_str(), route.as_str()));
+
+    let actions: Vec<ListingAction> = crate::runtime::live_scenes(runtime)
+        .iter()
+        .filter_map(|scene| {
+            reconcile_scene_after_listing(
+                scene,
+                host_id,
+                completed_epoch,
+                last_error.as_deref(),
+                remote_destination_ref,
+                &saved,
+                &live_names,
+            )
+        })
+        .collect();
+    let mut restore_groups: BTreeMap<String, RestoreGroup> = BTreeMap::new();
+    for action in actions {
+        match action {
+            ListingAction::Attach {
+                scene,
+                nav_gen,
+                host_id,
+                endpoint,
+                session,
+            } => attach_returned_ended_tmux(&scene, nav_gen, &host_id, &endpoint, &session),
+            ListingAction::Restore {
+                scene,
+                nav_gen,
+                entry,
+            } => {
+                restore_groups
+                    .entry(entry.id.clone())
+                    .or_insert_with(|| (entry, Vec::new()))
+                    .1
+                    .push((scene, nav_gen));
+            }
+            ListingAction::RefreshSaved { scene, host_id } => {
+                refresh_saved_for_host(&scene, &host_id);
+            }
+            ListingAction::AbortRouteChanged { scene, nav_gen } => {
+                if let Ok(_navigation) = lock_live_navigation(&scene) {
+                    let ended_guard = scene
+                        .ended_tmux
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if ended_guard.as_ref().is_some_and(|ended| {
+                        ended.navigation_generation == nav_gen
+                            && scene.navigation_generation.load(Ordering::Acquire) == nav_gen
+                    }) {
+                        abort_ended_window_for_route_change(&scene, ended_guard);
+                    }
+                }
+            }
+        }
+    }
+    for (_, (entry, windows)) in restore_groups {
+        spawn_window_saved_restore_group(host_id, &entry, &windows);
+    }
+}
+
+fn mark_ended_window_failed(scene: &Scene, expected_nav_gen: u64, message: String) {
+    let mut ended_guard = scene
+        .ended_tmux
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(ended) = ended_guard.as_mut()
+        && ended.navigation_generation == expected_nav_gen
+        && scene.navigation_generation.load(Ordering::Acquire) == expected_nav_gen
+    {
+        ended.phase = EndedTmuxPhase::Idle;
+        ended.state = Some(SavedTmuxWindowRestore::Failed(message));
+        publish_ended_window_state(scene, ended);
+    }
+}
+
+/// Whether `scene` is currently awaiting client attach confirmation for an
+/// ended tmux session matching `navigation_generation`, `host_id`, and
+/// `session_name`.
+pub(crate) fn is_attaching_ended_window(
+    scene: &Scene,
+    navigation_generation: u64,
+    host_id: &str,
+    session_name: &str,
+) -> bool {
+    scene
+        .ended_tmux
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        .is_some_and(|ended| {
+            ended.navigation_generation == navigation_generation
+                && ended.phase == EndedTmuxPhase::Attaching
+                && ended.host_id == host_id
+                && ended.session == session_name
+        })
+}
+
+/// Clear ended-session recovery tracking once tmux confirms the replacement
+/// client attached under `navigation_generation`.
+pub(crate) fn confirm_ended_window_attached(scene: &Scene, navigation_generation: u64) {
+    let mut ended_guard = scene
+        .ended_tmux
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if ended_guard.as_ref().is_some_and(|ended| {
+        ended.navigation_generation == navigation_generation
+            && ended.phase == EndedTmuxPhase::Attaching
+    }) {
+        ended_guard.take();
+    }
+}
+
+/// If `scene` is attaching a returned/restored ended tmux session under
+/// `expected_nav_gen`, transition it back to `SessionEnded { Failed }` with
+/// Retry Restore and return `true` so callers do not replace the view with the
+/// session list or a generic error.
+pub(crate) fn recover_failed_ended_window_attach(
+    scene: &Scene,
+    expected_nav_gen: u64,
+    message: String,
+) -> bool {
+    let mut ended_guard = scene
+        .ended_tmux
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(ended) = ended_guard.as_mut()
+        && ended.navigation_generation == expected_nav_gen
+        && scene.navigation_generation.load(Ordering::Acquire) == expected_nav_gen
+        && ended.phase == EndedTmuxPhase::Attaching
+    {
+        ended.phase = EndedTmuxPhase::Idle;
+        ended.state = Some(SavedTmuxWindowRestore::Failed(message));
+        publish_ended_window_state(scene, ended);
+        return true;
+    }
+    false
+}
+
+fn fail_waiting_restored_windows(
+    runtime: &Arc<crate::runtime::Runtime>,
+    host_id: &str,
+    message: &str,
+) {
+    for scene in crate::runtime::live_scenes(runtime) {
+        let current_nav = scene.navigation_generation.load(Ordering::Acquire);
+        let mut ended_guard = scene
+            .ended_tmux
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(ended) = ended_guard.as_mut() else {
+            continue;
+        };
+        if ended.host_id != host_id || ended.navigation_generation != current_nav {
+            continue;
+        }
+        if ended.state == Some(SavedTmuxWindowRestore::Restoring)
+            && ended.phase == EndedTmuxPhase::AwaitingRestoredDiscovery
+        {
+            ended.phase = EndedTmuxPhase::Idle;
+            ended.state = Some(SavedTmuxWindowRestore::Failed(message.to_owned()));
+            publish_ended_window_state(&scene, ended);
+        }
+    }
+}
+
+fn filter_windows_for_target_destination(
+    target: &SavedTarget,
+    windows: &[(Arc<Scene>, u64)],
+) -> Vec<(Arc<Scene>, u64)> {
+    let SavedTarget::Remote { snapshot, .. } = target else {
+        return windows.to_vec();
+    };
+    let mut matching = Vec::with_capacity(windows.len());
+    for (scene, expected_nav_gen) in windows {
+        let mismatch = scene
+            .ended_tmux
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(|ended| {
+                ended.navigation_generation == *expected_nav_gen
+                    && ended_window_route_mismatch(
+                        ended,
+                        snapshot.endpoint(),
+                        snapshot.route_identity(),
+                    )
+            });
+        if mismatch {
+            if let Ok(_navigation) = lock_live_navigation(scene) {
+                let ended_guard = scene
+                    .ended_tmux
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if ended_guard.as_ref().is_some_and(|ended| {
+                    ended.navigation_generation == *expected_nav_gen
+                        && scene.navigation_generation.load(Ordering::Acquire) == *expected_nav_gen
+                }) {
+                    abort_ended_window_for_route_change(scene, ended_guard);
+                }
+            }
+        } else {
+            matching.push((Arc::clone(scene), *expected_nav_gen));
+        }
+    }
+    matching
+}
+
+fn window_restore_failure_message(
+    entry_id: &str,
+    result: &Result<TmuxRestoreReport, String>,
+) -> Option<String> {
+    match result {
+        Err(message) => Some(message.clone()),
+        Ok(report) => {
+            let matched = report.entries.iter().find(|item| item.id == entry_id)?;
+            if matches!(matched.outcome.as_str(), "restored" | "partially restored") {
+                return None;
+            }
+            let problems = report.problems();
+            Some(if problems.is_empty() {
+                "Could not restore saved session.".to_owned()
+            } else {
+                problems.join("\n")
+            })
+        }
+    }
+}
+
+fn spawn_window_saved_restore_group(
+    host_id: &str,
+    entry: &SavedTmuxSession,
+    windows: &[(Arc<Scene>, u64)],
+) {
+    let Some((lead_scene, _)) = windows.first() else {
+        return;
+    };
+    let target = match resolve_saved_target(lead_scene, host_id) {
+        Ok(target) => target,
+        Err(error) => {
+            let message = error.to_string();
+            lead_scene
+                .runtime
+                .saved_tmux_restores
+                .record_failed_window_restore(host_id, &entry.id, entry.saved_at, message.clone());
+            for (scene, expected_nav_gen) in windows {
+                mark_ended_window_failed(scene, *expected_nav_gen, message.clone());
+            }
+            return;
+        }
+    };
+    let windows = filter_windows_for_target_destination(&target, windows);
+    let Some((lead_scene, _)) = windows.first() else {
+        return;
+    };
+    let lead_workspace = Workspace {
+        scene: Arc::clone(lead_scene),
+    };
+    let continuing = lead_workspace
+        .configured_agents()
+        .continue_interrupted_agents;
+    let coordinator = Arc::clone(&lead_scene.runtime.saved_tmux_restores);
+    match coordinator.claim_or_join_window_restore(host_id, &entry.id, entry.saved_at, continuing) {
+        WindowRestoreClaim::Owner(guard) => {
+            spawn_owned_window_saved_restore(
+                lead_scene, target, host_id, entry, &windows, continuing, guard,
+            );
+        }
+        WindowRestoreClaim::Joiner(flight) => {
+            spawn_joined_window_saved_restore(lead_scene, target, host_id, entry, &windows, flight);
+        }
+        WindowRestoreClaim::Failed(message) => {
+            for (scene, expected_nav_gen) in &windows {
+                mark_ended_window_failed(scene, *expected_nav_gen, message.clone());
+            }
+        }
+        WindowRestoreClaim::AlreadyRestored | WindowRestoreClaim::Dismissing => {
+            settle_window_saved_restore_group(
+                &target,
+                host_id,
+                entry,
+                &windows,
+                Ok(TmuxRestoreReport::default()),
+            );
+        }
+    }
+}
+
+fn spawn_owned_window_saved_restore(
+    lead_scene: &Arc<Scene>,
+    target: SavedTarget,
+    host_id: &str,
+    entry: &SavedTmuxSession,
+    windows: &[(Arc<Scene>, u64)],
+    continuing: bool,
+    guard: OwnedRestoreClaimGuard,
+) {
+    sync_restoring_flags(lead_scene, host_id);
+    let spawn_scene = Arc::clone(lead_scene);
+    let task_windows = windows.to_vec();
+    let task_host_id = host_id.to_owned();
+    let task_entry = entry.clone();
+    let shared_guard = Arc::new(Mutex::new(Some(guard)));
+    let task_guard = Arc::clone(&shared_guard);
+    let spawn_result = lead_scene.runtime.refresh_runtime.spawn(
+        "ghosthub-window-saved-tmux-restore",
+        Box::new(move || {
+            let Some(guard) = task_guard
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take()
+            else {
+                return;
+            };
+            let claimed = vec![task_entry.id.clone()];
+            let report = run_window_saved_restore_target(
+                &guard.coordinator,
+                &task_host_id,
+                &target,
+                &claimed,
+                continuing,
+            );
+            let failure_message = window_restore_failure_message(&task_entry.id, &report);
+            guard.finish(report.clone(), failure_message);
+            sync_restoring_flags(&spawn_scene, &task_host_id);
+            settle_window_saved_restore_group(
+                &target,
+                &task_host_id,
+                &task_entry,
+                &task_windows,
+                report,
+            );
+        }),
+    );
+    if let Err(error) = spawn_result {
+        let message = format!("Could not start saved tmux restore: {error}");
+        if let Some(guard) = shared_guard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        {
+            guard.finish(Err(message.clone()), Some(message.clone()));
+        } else {
+            lead_scene
+                .runtime
+                .saved_tmux_restores
+                .record_failed_window_restore(host_id, &entry.id, entry.saved_at, message.clone());
+        }
+        sync_restoring_flags(lead_scene, host_id);
+        for (scene, expected_nav_gen) in windows {
+            mark_ended_window_failed(scene, *expected_nav_gen, message.clone());
+        }
+    }
+}
+
+fn spawn_joined_window_saved_restore(
+    lead_scene: &Arc<Scene>,
+    target: SavedTarget,
+    host_id: &str,
+    entry: &SavedTmuxSession,
+    windows: &[(Arc<Scene>, u64)],
+    flight: Arc<InFlightRestore>,
+) {
+    let task_windows = windows.to_vec();
+    let task_host_id = host_id.to_owned();
+    let task_entry = entry.clone();
+    let spawn_result = lead_scene.runtime.refresh_runtime.spawn(
+        "ghosthub-window-saved-tmux-restore-join",
+        Box::new(move || {
+            let report = flight.wait();
+            settle_window_saved_restore_group(
+                &target,
+                &task_host_id,
+                &task_entry,
+                &task_windows,
+                report,
+            );
+        }),
+    );
+    if let Err(error) = spawn_result {
+        let message = format!("Could not wait for saved tmux restore: {error}");
+        for (scene, expected_nav_gen) in windows {
+            mark_ended_window_failed(scene, *expected_nav_gen, message.clone());
+        }
+    }
+}
+
+fn run_window_saved_restore_target(
+    #[cfg_attr(not(test), allow(unused_variables))] coordinator: &SavedTmuxRestoreCoordinator,
+    #[cfg_attr(not(test), allow(unused_variables))] host_id: &str,
+    target: &SavedTarget,
+    claimed: &[String],
+    continuing: bool,
+) -> Result<TmuxRestoreReport, String> {
+    #[cfg(test)]
+    if let Some(runner) = coordinator
+        .test_restore_runner
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+    {
+        return runner(host_id, claimed, continuing);
+    }
+    match target {
+        SavedTarget::Local {
+            host,
+            endpoint,
+            runtime,
+            ..
+        } => host
+            .restore_saved_tmux_sessions(
+                endpoint,
+                runtime,
+                claimed,
+                continuing,
+                &CancellationToken::new(),
+            )
+            .map_err(|error| error.to_string()),
+        SavedTarget::Remote { host, snapshot, .. } => host
+            .restore_saved_tmux_sessions(snapshot, claimed, continuing, &CancellationToken::new())
+            .map_err(|error| error.to_string()),
+    }
+}
+
+fn finish_window_restore_success_group(
+    target: &SavedTarget,
+    host_id: &str,
+    entry: &SavedTmuxSession,
+    windows: &[(Arc<Scene>, u64)],
+    problems: &[String],
+    next_discovery_gen: u64,
+) {
+    let Some((lead_scene, _)) = windows.first() else {
+        return;
+    };
+    let already_live = lead_scene
+        .runtime
+        .hosts
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .find(|host| host.id() == host_id)
+        .is_some_and(|host| {
+            host.sessions()
+                .iter()
+                .any(|item| item.name() == entry.session)
+        });
+    for (scene, expected_nav_gen) in windows {
+        if !problems.is_empty() {
+            scene::push_operation_event(scene, WorkspaceEvent::Error(problems.join("\n")));
+        }
+        let endpoint = {
+            let mut ended_guard = scene
+                .ended_tmux
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            ended_guard
+                .as_mut()
+                .filter(|ended| {
+                    ended.navigation_generation == *expected_nav_gen
+                        && scene.navigation_generation.load(Ordering::Acquire) == *expected_nav_gen
+                        && ended.state == Some(SavedTmuxWindowRestore::Restoring)
+                })
+                .map(|ended| {
+                    ended.phase = EndedTmuxPhase::AwaitingRestoredDiscovery;
+                    ended.min_discovery_generation = next_discovery_gen;
+                    ended.endpoint.clone()
+                })
+        };
+        if already_live && let Some(endpoint) = endpoint {
+            attach_returned_ended_tmux(
+                scene,
+                *expected_nav_gen,
+                host_id,
+                &endpoint,
+                &entry.session,
+            );
+        }
+    }
+    // Always refresh shared host inventory and saved sessions once per group
+    // after a successful restore even if every initiating window navigated away
+    // or closed, using another surviving window when needed.
+    let weak_scene = Arc::downgrade(lead_scene);
+    let weak_runtime = Arc::downgrade(&lead_scene.runtime);
+    let Some(refresh_scene) = surviving_scene(&weak_scene, &weak_runtime) else {
+        return;
+    };
+    let refresh_workspace = Workspace {
+        scene: Arc::clone(&refresh_scene),
+    };
+    if is_local_host_id(host_id) {
+        if let Err(error) = refresh_workspace.refresh_reanchored() {
+            fail_waiting_restored_windows(&refresh_scene.runtime, host_id, &error.to_string());
+        }
+        refresh_local(&refresh_scene);
+    } else {
+        if let SavedTarget::Remote {
+            snapshot,
+            connection_generation,
+            ..
+        } = target
+            && let Err(error) =
+                refresh_remote_inventory(&refresh_scene, host_id, *connection_generation, snapshot)
+        {
+            fail_waiting_restored_windows(&refresh_scene.runtime, host_id, &error);
+        }
+        refresh_remote(&refresh_scene, host_id);
+    }
+}
+
+fn settle_window_saved_restore_group(
+    target: &SavedTarget,
+    host_id: &str,
+    entry: &SavedTmuxSession,
+    windows: &[(Arc<Scene>, u64)],
+    result: Result<TmuxRestoreReport, String>,
+) {
+    let Some((lead_scene, _)) = windows.first() else {
+        return;
+    };
+    let coordinator = &lead_scene.runtime.saved_tmux_restores;
+    match result {
+        Ok(report) => {
+            let matched = report.entries.iter().find(|item| item.id == entry.id);
+            let succeeded = matched.is_some_and(|item| {
+                matches!(item.outcome.as_str(), "restored" | "partially restored")
+            });
+            let already_restored = matched.is_none()
+                && (coordinator.was_restored(host_id, &entry.id)
+                    || coordinator.has_restored_session_name(host_id, &entry.session));
+            if succeeded || already_restored {
+                let next_discovery_gen = next_discovery_generation(&lead_scene.runtime, host_id);
+                if succeeded {
+                    coordinator.record_restored_session_name(
+                        host_id,
+                        &entry.session,
+                        next_discovery_gen,
+                    );
+                }
+                finish_window_restore_success_group(
+                    target,
+                    host_id,
+                    entry,
+                    windows,
+                    &report.problems(),
+                    next_discovery_gen,
+                );
+            } else if matched.is_none() {
+                let needed = coordinator.request_fresh_listing_epoch(host_id);
+                for (scene, expected_nav_gen) in windows {
+                    let mut ended_guard = scene
+                        .ended_tmux
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if let Some(ended) = ended_guard.as_mut()
+                        && ended.navigation_generation == *expected_nav_gen
+                        && scene.navigation_generation.load(Ordering::Acquire) == *expected_nav_gen
+                    {
+                        ended.phase = EndedTmuxPhase::Idle;
+                        ended.required_listing_epoch = needed;
+                        ended.state = Some(SavedTmuxWindowRestore::Checking);
+                        publish_ended_window_state(scene, ended);
+                    }
+                }
+                let weak_scene = Arc::downgrade(lead_scene);
+                let weak_runtime = Arc::downgrade(&lead_scene.runtime);
+                if let Some(refresh_scene) = surviving_scene(&weak_scene, &weak_runtime) {
+                    refresh_saved_for_host(&refresh_scene, host_id);
+                }
+            } else {
+                let problems = report.problems();
+                let message = if problems.is_empty() {
+                    "Could not restore saved session.".to_owned()
+                } else {
+                    problems.join("\n")
+                };
+                coordinator.record_failed_window_restore(
+                    host_id,
+                    &entry.id,
+                    entry.saved_at,
+                    message.clone(),
+                );
+                for (scene, expected_nav_gen) in windows {
+                    mark_ended_window_failed(scene, *expected_nav_gen, message.clone());
+                }
+                let weak_scene = Arc::downgrade(lead_scene);
+                let weak_runtime = Arc::downgrade(&lead_scene.runtime);
+                if let Some(refresh_scene) = surviving_scene(&weak_scene, &weak_runtime) {
+                    refresh_saved_for_host(&refresh_scene, host_id);
+                }
+            }
+        }
+        Err(message) => {
+            coordinator.record_failed_window_restore(
+                host_id,
+                &entry.id,
+                entry.saved_at,
+                message.clone(),
+            );
+            for (scene, expected_nav_gen) in windows {
+                mark_ended_window_failed(scene, *expected_nav_gen, message.clone());
+            }
+            let weak_scene = Arc::downgrade(lead_scene);
+            let weak_runtime = Arc::downgrade(&lead_scene.runtime);
+            if let Some(refresh_scene) = surviving_scene(&weak_scene, &weak_runtime) {
+                refresh_saved_for_host(&refresh_scene, host_id);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+fn finish_window_restore_success(
+    workspace: &Workspace,
+    target: &SavedTarget,
+    host_id: &str,
+    expected_nav_gen: u64,
+    entry: &SavedTmuxSession,
+    problems: &[String],
+) {
+    let next_discovery_gen = next_discovery_generation(&workspace.scene.runtime, host_id);
+    finish_window_restore_success_group(
+        target,
+        host_id,
+        entry,
+        &[(Arc::clone(&workspace.scene), expected_nav_gen)],
+        problems,
+        next_discovery_gen,
+    );
+}
+
+fn capture_attaching_recovery(scene: &Scene, expected_nav_gen: u64) -> Option<EndedTmuxWindow> {
+    let ended_guard = scene
+        .ended_tmux
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    ended_guard
+        .as_ref()
+        .filter(|ended| {
+            ended.navigation_generation == expected_nav_gen
+                && ended.phase != EndedTmuxPhase::Attaching
+        })
+        .cloned()
+}
+
+fn install_attaching_recovery(scene: &Scene, mut recovery: EndedTmuxWindow, nav_gen: u64) {
+    recovery.navigation_generation = nav_gen;
+    recovery.confirmed_ended = true;
+    recovery.phase = EndedTmuxPhase::Attaching;
+    *scene
+        .ended_tmux
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(recovery);
+}
+
+fn attach_returned_ended_tmux(
+    scene: &Arc<Scene>,
+    expected_nav_gen: u64,
+    host_id: &str,
+    endpoint: &str,
+    session_name: &str,
+) {
+    let selection = SessionSelection::new(host_id, endpoint, session_name);
+    let workspace = Workspace {
+        scene: Arc::clone(scene),
+    };
+    if is_local_host_id(host_id) {
+        let Ok(_navigation) = lock_live_navigation(scene) else {
+            return;
+        };
+        if scene.navigation_generation.load(Ordering::Acquire) != expected_nav_gen
+            || scene
+                .worker
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .active()
+                .is_some()
+        {
+            return;
+        }
+        let Some(recovery) = capture_attaching_recovery(scene, expected_nav_gen) else {
+            return;
+        };
+        let request = match crate::capture_attach_request(scene, &selection) {
+            Ok(request) => request,
+            Err(error) => {
+                mark_ended_window_failed(scene, expected_nav_gen, error.to_string());
+                return;
+            }
+        };
+        let navigation_generation = workspace.begin_navigation();
+        // Keep recovery tracking attached to this navigation generation until
+        // publication succeeds or explicit user navigation clears it, so
+        // validation/start/async attach failures still offer Retry Restore.
+        install_attaching_recovery(scene, recovery, navigation_generation);
+        if let Err(error) = workspace.start_attachment(request, None, navigation_generation) {
+            recover_failed_ended_window_attach(scene, navigation_generation, error.to_string());
+        }
+    } else {
+        let _publication = scene
+            .runtime
+            .remote_publication
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Ok(_navigation) = lock_live_navigation(scene) else {
+            return;
+        };
+        if scene.navigation_generation.load(Ordering::Acquire) != expected_nav_gen
+            || scene
+                .worker
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .active()
+                .is_some()
+        {
+            return;
+        }
+        let Some(recovery) = capture_attaching_recovery(scene, expected_nav_gen) else {
+            return;
+        };
+        let request =
+            match crate::runtime::capture_remote_tmux_attach_request(&scene.runtime, &selection) {
+                Ok(request) => request,
+                Err(error) => {
+                    mark_ended_window_failed(scene, expected_nav_gen, error.to_string());
+                    return;
+                }
+            };
+        if ended_window_route_mismatch(
+            &recovery,
+            request.snapshot.endpoint(),
+            request.snapshot.route_identity(),
+        ) {
+            let ended_guard = scene
+                .ended_tmux
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if ended_guard
+                .as_ref()
+                .is_some_and(|ended| ended.navigation_generation == expected_nav_gen)
+            {
+                abort_ended_window_for_route_change(scene, ended_guard);
+            }
+            return;
+        }
+        let navigation_generation = workspace.begin_navigation();
+        install_attaching_recovery(scene, recovery, navigation_generation);
+        if let Err(error) = workspace.start_remote_tmux_attachment(request, navigation_generation) {
+            recover_failed_ended_window_attach(scene, navigation_generation, error.to_string());
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1383,15 +3786,26 @@ mod tests {
     #[test]
     fn removing_a_host_cancels_only_its_own_listing() {
         let coordinator = SavedTmuxRestoreCoordinator::new();
-        let studio = coordinator.begin_refresh("ssh:studio").unwrap();
-        let other = coordinator.begin_refresh("ssh:other").unwrap();
+        let (studio, studio_epoch) = coordinator.begin_refresh("ssh:studio").unwrap();
+        let (other, other_epoch) = coordinator.begin_refresh("ssh:other").unwrap();
+        assert!(coordinator.commit_listing_publication("ssh:studio", studio_epoch));
+        assert!(coordinator.commit_listing_publication("ssh:other", other_epoch));
+        let restored_id = session::SessionIdentity::new(500, "$5", 1_700_000_500);
+        coordinator.record_restored_session_name("ssh:studio", "work", 1);
+        coordinator.record_restored_session_name("ssh:other", "work", 1);
+        coordinator.observe_live_sessions("ssh:studio", Some(1), &[("work", &restored_id)]);
+        coordinator.observe_live_sessions("ssh:other", Some(1), &[("work", &restored_id)]);
 
-        coordinator.cancel_listing("ssh:studio");
+        coordinator.clear_host_state("ssh:studio");
 
         assert!(studio.is_cancelled());
         assert!(!other.is_cancelled());
-        // Nothing is listing this host; there is nothing to cancel.
-        coordinator.cancel_listing("local");
+        assert_eq!(coordinator.listing_status("ssh:studio").0, 0);
+        assert_eq!(coordinator.listing_status("ssh:other").0, other_epoch);
+        assert!(!coordinator.was_session_restored("ssh:studio", "work", &restored_id));
+        assert!(coordinator.was_session_restored("ssh:other", "work", &restored_id));
+        // Nothing is listing this host; clearing it is a safe no-op.
+        coordinator.clear_host_state("local");
     }
 
     #[test]
@@ -1539,5 +3953,1826 @@ mod tests {
         let projected = project_restorable(&host, &raw, Some(&coordinator));
         let ids: Vec<&str> = projected.iter().map(|entry| entry.id.as_str()).collect();
         assert_eq!(ids, vec!["new"]);
+    }
+
+    #[test]
+    fn saved_copy_for_window_selects_newest_plain_default_copy_and_respects_kill_fence() {
+        let coordinator = SavedTmuxRestoreCoordinator::new();
+        let raw = vec![
+            saved_entry("old", "work", "default", 100, false, false),
+            saved_entry("new", "work", "default", 250, false, false),
+            saved_entry("wt", "work", "default", 300, true, false),
+            saved_entry("taken", "work", "default", 300, false, true),
+            saved_entry("kwt-sock", "work", "kwt", 300, false, false),
+        ];
+
+        let picked = saved_copy_for_window("local", "work", &raw, &coordinator)
+            .expect("newest plain default copy");
+        assert_eq!(picked.id, "new");
+
+        coordinator.fence_kill("local", "work", None);
+        assert!(saved_copy_for_window("local", "work", &raw, &coordinator).is_none());
+        coordinator.lift_kill_fence("local", "work", None);
+        assert_eq!(
+            saved_copy_for_window("local", "work", &raw, &coordinator)
+                .map(|entry| entry.id)
+                .as_deref(),
+            Some("new")
+        );
+    }
+
+    const TEST_SSH_ROUTE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+    fn install_test_restore_runner(
+        workspace: &Workspace,
+        runner: impl Fn(&str, &[String], bool) -> Result<TmuxRestoreReport, String>
+        + Send
+        + Sync
+        + 'static,
+    ) {
+        *workspace
+            .scene
+            .runtime
+            .saved_tmux_restores
+            .test_restore_runner
+            .lock()
+            .unwrap() = Some(Arc::new(runner));
+    }
+
+    fn remote_saved_sessions_workspace() -> (Workspace, Arc<crate::tests::ManualRefreshRuntime>) {
+        let refresh = Arc::new(crate::tests::ManualRefreshRuntime::default());
+        let bundle =
+            host::KwtBundle::new("a".repeat(40), "b".repeat(64), [1_u8]).expect("valid bundle");
+        let (mut runtime, _) = Workspace::application_runtime(
+            crate::TerminalAppearance::default(),
+            None,
+            Arc::new(crate::SystemLocalDiscovery::new()),
+            refresh.clone(),
+        );
+        runtime.remote_kwt_bundles = vec![(host::RemoteKwtTarget::LinuxAmd64, bundle.clone())];
+        let config = host::RemoteTmuxConfig::new(
+            "ssh:studio",
+            "Studio",
+            host::SshTarget::new("studio.example", None, None).expect("valid target"),
+            "/usr/bin/tmux",
+            None,
+        )
+        .expect("valid remote host")
+        .with_kwt_bundles(vec![(host::RemoteKwtTarget::LinuxAmd64, bundle)]);
+        let host = crate::tests::remote_host_fixture(&config);
+        let snapshot = host::RemoteTmuxSnapshot::test_fixture(
+            "studio.example",
+            TEST_SSH_ROUTE,
+            7,
+            Vec::new(),
+            host::HerdrInventory::Unavailable,
+            host::ZellijInventory::Unavailable,
+        );
+        runtime
+            .remote_hosts
+            .get_mut()
+            .expect("remote hosts")
+            .insert(
+                config.id().to_owned(),
+                crate::RemoteEntry {
+                    reconnect: crate::remote_recovery::retry::Retry::default(),
+                    kwt: crate::remote_kwt::State::default(),
+                    rex_refresh: None,
+                    config: config.clone(),
+                    native_host: Some(host.clone()),
+                    context: Some(crate::RemoteHostContext {
+                        generation: 7,
+                        host,
+                        snapshot,
+                    }),
+                    cancellation: None,
+                    constructive_cancellation: None,
+                    attachment_attempts: Vec::new(),
+                    renames: Vec::new(),
+                    session_recoveries: Vec::new(),
+                    generation: 7,
+                },
+            );
+        runtime.hosts.get_mut().expect("hosts").push(HostItem::ssh(
+            config.id(),
+            config.name(),
+            config.endpoint(),
+            crate::HostConnectionState::Ready,
+            Vec::new(),
+            None,
+        ));
+        let workspace = Workspace {
+            scene: crate::attach_scene(
+                Arc::new(runtime),
+                WorkspaceContent::Shell,
+                Some(config.id().to_owned()),
+                None,
+            ),
+        };
+        (workspace, refresh)
+    }
+
+    fn assert_reopen_blocked_by_check(workspace: &Workspace) {
+        let err = workspace
+            .reopen_ended_tmux_session()
+            .expect_err("Reopen must be refused while saved-session check is pending or failed");
+        assert_eq!(
+            err.to_string(),
+            "Wait for the saved-session check to finish before reopening."
+        );
+    }
+
+    fn required_listing_epoch(workspace: &Workspace) -> u64 {
+        workspace
+            .scene
+            .ended_tmux
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .required_listing_epoch
+    }
+
+    #[test]
+    fn failed_listing_blocks_cached_restore_and_reopen_until_fresh_listing_succeeds() {
+        let (workspace, refresh) = remote_saved_sessions_workspace();
+        workspace.scene.runtime.hosts.write().unwrap()[0].saved_tmux_sessions =
+            vec![saved_entry("cached", "work", "default", 100, false, false)];
+        let coordinator = &workspace.scene.runtime.saved_tmux_restores;
+        let needed_epoch = coordinator.request_fresh_listing_epoch("ssh:studio");
+        seed_ended_window(
+            &workspace,
+            "ssh:studio",
+            "studio.example",
+            "work",
+            SavedTmuxWindowRestore::Checking,
+        );
+        {
+            let mut guard = workspace.scene.ended_tmux.lock().unwrap();
+            let ended = guard.as_mut().unwrap();
+            ended.phase = EndedTmuxPhase::Idle;
+            ended.required_listing_epoch = needed_epoch;
+        }
+
+        // A failed listing must surface Retry Restore and never restore from the
+        // older cached copy already on the host.
+        let (_, failed_epoch) = coordinator.begin_refresh("ssh:studio").unwrap();
+        assert!(coordinator.commit_listing_error(
+            "ssh:studio",
+            failed_epoch,
+            "kwt listing timed out".to_owned()
+        ));
+        assert!(!coordinator.end_refresh_if_current("ssh:studio", failed_epoch));
+        reconcile_ended_windows_after_listing(&workspace.scene.runtime, "ssh:studio");
+        assert!(matches!(
+            workspace.snapshot().content(),
+            WorkspaceContent::SessionEnded {
+                session,
+                saved_restore: Some(SavedTmuxWindowRestore::Failed(message)),
+                ..
+            } if session == "work" && message == "kwt listing timed out"
+        ));
+        assert_reopen_blocked_by_check(&workspace);
+
+        // Retry Restore clears the failure, immediately enters Checking,
+        // advances required_listing_epoch strictly past its prior value, and
+        // refreshes running sessions before requesting a fresh saved listing.
+        let before_retry_epoch = required_listing_epoch(&workspace);
+        workspace.retry_ended_tmux_saved_restore().unwrap();
+        let retry_epoch = required_listing_epoch(&workspace);
+        assert!(retry_epoch > before_retry_epoch);
+        assert!(matches!(
+            workspace.snapshot().content(),
+            WorkspaceContent::SessionEnded {
+                saved_restore: Some(SavedTmuxWindowRestore::Checking),
+                ..
+            }
+        ));
+        assert_eq!(
+            refresh.take_work_names(),
+            vec!["ghosthub-ended-tmux-remote-check"]
+        );
+        assert_reopen_blocked_by_check(&workspace);
+
+        // Fresh running-session discovery confirms the session is still absent
+        // and triggers the fresh saved-copy listing.
+        let min_discovery = workspace
+            .scene
+            .ended_tmux
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .min_discovery_generation;
+        reconcile_ended_windows_after_discovery(
+            &workspace.scene.runtime,
+            "ssh:studio",
+            Some(min_discovery),
+            Some(("studio.example", TEST_SSH_ROUTE)),
+            &[],
+        );
+        assert_eq!(
+            refresh.take_work_names(),
+            vec!["ghosthub-saved-tmux-remote"]
+        );
+        assert_reopen_blocked_by_check(&workspace);
+
+        // An older listing epoch cannot publish or authorize Reopen.
+        assert!(!publish_saved_sessions(
+            &workspace.scene,
+            "ssh:studio",
+            None,
+            before_retry_epoch,
+            Vec::new(),
+        ));
+        assert_reopen_blocked_by_check(&workspace);
+
+        // Once the fresh listing started by Retry Restore succeeds with no
+        // saved copy, Reopen becomes available.
+        let fresh_epoch = retry_epoch + 1;
+        assert!(publish_saved_sessions(
+            &workspace.scene,
+            "ssh:studio",
+            None,
+            fresh_epoch,
+            Vec::new(),
+        ));
+        assert!(!coordinator.end_refresh_if_current("ssh:studio", fresh_epoch));
+        reconcile_ended_windows_after_listing(&workspace.scene.runtime, "ssh:studio");
+        assert!(matches!(
+            workspace.snapshot().content(),
+            WorkspaceContent::SessionEnded {
+                session,
+                saved_restore: None,
+                ..
+            } if session == "work"
+        ));
+    }
+
+    #[test]
+    fn restored_session_ending_before_attach_fails_without_auto_retry() {
+        let host = HostItem::ssh(
+            "local",
+            "Linux",
+            "linux",
+            crate::HostConnectionState::Ready,
+            Vec::new(),
+            None,
+        );
+        let workspace = Workspace::preview(crate::WorkspaceSnapshot::shell(
+            crate::Appearance::default(),
+            vec![host],
+        ));
+        let nav_gen = workspace
+            .scene
+            .navigation_generation
+            .load(Ordering::Acquire);
+        {
+            let ended = EndedTmuxWindow {
+                host_id: "local".to_owned(),
+                endpoint: "Linux".to_owned(),
+                route_identity: None,
+                session: "work".to_owned(),
+                original_identity: session::SessionIdentity::new(100, "$1", 1_700_000_000),
+                navigation_generation: nav_gen,
+                confirmed_ended: true,
+                state: Some(SavedTmuxWindowRestore::Restoring),
+                phase: EndedTmuxPhase::AwaitingRestoredDiscovery,
+                min_discovery_generation: 5,
+                required_listing_epoch: 1,
+            };
+            publish_ended_window_state(&workspace.scene, &ended);
+            *workspace.scene.ended_tmux.lock().unwrap() = Some(ended);
+        }
+
+        // A stale discovery from before the restore completed must not fail the window.
+        reconcile_ended_windows_after_discovery(
+            &workspace.scene.runtime,
+            "local",
+            Some(4),
+            None,
+            &[],
+        );
+        assert!(matches!(
+            workspace.snapshot().content(),
+            WorkspaceContent::SessionEnded {
+                saved_restore: Some(SavedTmuxWindowRestore::Restoring),
+                ..
+            }
+        ));
+
+        // Once a post-restore discovery still does not list the session, fail with Retry Restore.
+        reconcile_ended_windows_after_discovery(
+            &workspace.scene.runtime,
+            "local",
+            Some(5),
+            None,
+            &[],
+        );
+        assert!(matches!(
+            workspace.snapshot().content(),
+            WorkspaceContent::SessionEnded {
+                saved_restore: Some(SavedTmuxWindowRestore::Failed(message)),
+                ..
+            } if message.contains("ended before Ghosthub could attach")
+        ));
+
+        // Subsequent listings must not auto-retry a failed restore on their own.
+        let coordinator = &workspace.scene.runtime.saved_tmux_restores;
+        let (_, epoch) = coordinator.begin_refresh("local").unwrap();
+        assert!(publish_saved_sessions(
+            &workspace.scene,
+            "local",
+            None,
+            epoch,
+            vec![saved_entry("again", "work", "default", 500, false, false)],
+        ));
+        assert!(!coordinator.end_refresh_if_current("local", epoch));
+        reconcile_ended_windows_after_listing(&workspace.scene.runtime, "local");
+        assert!(matches!(
+            workspace.snapshot().content(),
+            WorkspaceContent::SessionEnded {
+                saved_restore: Some(SavedTmuxWindowRestore::Failed(message)),
+                ..
+            } if message == "The restored session ended before Ghosthub could attach."
+        ));
+    }
+
+    fn seed_ended_window(
+        workspace: &Workspace,
+        host_id: &str,
+        endpoint: &str,
+        session: &str,
+        state: SavedTmuxWindowRestore,
+    ) {
+        let nav_gen = workspace
+            .scene
+            .navigation_generation
+            .load(Ordering::Acquire);
+        let route_identity = if is_local_host_id(host_id) {
+            None
+        } else {
+            Some(TEST_SSH_ROUTE.to_owned())
+        };
+        let ended = EndedTmuxWindow {
+            host_id: host_id.to_owned(),
+            endpoint: endpoint.to_owned(),
+            route_identity,
+            session: session.to_owned(),
+            original_identity: session::SessionIdentity::new(100, "$1", 1_700_000_000),
+            navigation_generation: nav_gen,
+            confirmed_ended: true,
+            state: Some(state),
+            phase: EndedTmuxPhase::RestoreInFlight,
+            min_discovery_generation: 0,
+            required_listing_epoch: 1,
+        };
+        publish_ended_window_state(&workspace.scene, &ended);
+        *workspace.scene.ended_tmux.lock().unwrap() = Some(ended);
+    }
+
+    #[test]
+    fn shared_restore_failure_reaches_every_waiting_window_without_duplicating_kwt() {
+        let entered = Arc::new(Barrier::new(2));
+        let release = Arc::new(Barrier::new(2));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let entered_hook = Arc::clone(&entered);
+        let release_hook = Arc::clone(&release);
+        let calls_hook = Arc::clone(&calls);
+        let (first, refresh) = remote_saved_sessions_workspace();
+        install_test_restore_runner(&first, move |_host_id, _ids, _continuing| {
+            calls_hook.fetch_add(1, Ordering::SeqCst);
+            entered_hook.wait();
+            release_hook.wait();
+            Err("pane command missing".to_owned())
+        });
+        let second = first.open_scene();
+        let entry = saved_entry("entry-1", "work", "default", 200, false, false);
+        let coordinator = &first.scene.runtime.saved_tmux_restores;
+        let (_, epoch) = coordinator.begin_refresh("ssh:studio").unwrap();
+        assert!(publish_saved_sessions(
+            &first.scene,
+            "ssh:studio",
+            None,
+            epoch,
+            vec![entry],
+        ));
+        assert!(!coordinator.end_refresh_if_current("ssh:studio", epoch));
+
+        // Window 1 reconciles first, claims ownership, and queues the single kwt restore.
+        seed_ended_window(
+            &first,
+            "ssh:studio",
+            "studio.example",
+            "work",
+            SavedTmuxWindowRestore::Checking,
+        );
+        {
+            let mut guard = first.scene.ended_tmux.lock().unwrap();
+            let ended = guard.as_mut().unwrap();
+            ended.phase = EndedTmuxPhase::Idle;
+            ended.required_listing_epoch = epoch;
+        }
+        let _ = refresh.take_work_names();
+        reconcile_ended_windows_after_listing(&first.scene.runtime, "ssh:studio");
+        assert_eq!(
+            refresh.take_work_names(),
+            vec!["ghosthub-window-saved-tmux-restore"]
+        );
+        let owner_task = refresh
+            .work
+            .lock()
+            .unwrap()
+            .pop_front()
+            .expect("owner restore task");
+
+        // Window 2 joins while the owner's kwt restore is actively running.
+        thread::scope(|scope| {
+            let owner_thread = scope.spawn(owner_task);
+            entered.wait();
+
+            seed_ended_window(
+                &second,
+                "ssh:studio",
+                "studio.example",
+                "work",
+                SavedTmuxWindowRestore::Checking,
+            );
+            {
+                let mut guard = second.scene.ended_tmux.lock().unwrap();
+                let ended = guard.as_mut().unwrap();
+                ended.phase = EndedTmuxPhase::Idle;
+                ended.required_listing_epoch = epoch;
+            }
+            reconcile_ended_windows_after_listing(&first.scene.runtime, "ssh:studio");
+            assert_eq!(
+                refresh.take_work_names(),
+                vec!["ghosthub-window-saved-tmux-restore-join"],
+                "overlapping window must join the in-flight restore instead of running kwt again"
+            );
+            let joiner_task = refresh
+                .work
+                .lock()
+                .unwrap()
+                .pop_front()
+                .expect("joiner restore task");
+            let joiner_thread = scope.spawn(joiner_task);
+
+            release.wait();
+            owner_thread.join().unwrap();
+            joiner_thread.join().unwrap();
+        });
+
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "kwt session restore must run exactly once across overlapping windows"
+        );
+        for workspace in [&first, &second] {
+            assert!(matches!(
+                workspace.snapshot().content(),
+                WorkspaceContent::SessionEnded {
+                    saved_restore: Some(SavedTmuxWindowRestore::Failed(message)),
+                    ..
+                } if message == "pane command missing"
+            ));
+        }
+    }
+
+    #[test]
+    fn output_indicates_tmux_detach_distinguishes_detach_from_exit() {
+        assert!(output_indicates_tmux_detach(
+            "[detached (from session work)]\r\n"
+        ));
+        assert!(output_indicates_tmux_detach("[detached]\r\n"));
+        assert!(output_indicates_tmux_detach(
+            "\x1b[?1049l\x1b[?1l\x1b>[detached (from session work)]\r\n"
+        ));
+        assert!(output_indicates_tmux_detach(
+            "\x1b[?1049l[detached (from session work)]\r\nConnection to studio.example closed.\r\n"
+        ));
+        assert!(output_indicates_tmux_detach(
+            "\x1b[?1049l[detached (from session review)]\r\nShared connection to 127.0.0.1 closed.\r\n"
+        ));
+        // Real tmux status bar on alt-screen with ESC(B charset designation and
+        // no newline before alt-screen exit + [detached] + SSH ControlMaster banner.
+        assert!(output_indicates_tmux_detach(
+            "[review] 0:tmux* \"host\" 15:28 07-Dec-26\x1b(B\x1b[m\x1b[?12l\x1b[?25h\x1b[1;1H\x1b[1;0r\x1b(B\x1b[m\x1b[?1l\x1b>\x1b[H\x1b[2J\x1b[?1049l\x1b[23;0;0t\x1b[?2031l[detached (from session review)]\r\nShared connection to 127.0.0.1 closed.\r\n"
+        ));
+        assert!(!output_indicates_tmux_detach(
+            "[work] 0:tmux* \"host\" 15:28 07-Dec-26\x1b(B\x1b[m\x1b[1;1H\x1b[H\x1b[2J\x1b[?1049l\x1b[?2031l[exited]\r\nShared connection to 127.0.0.1 closed.\r\n"
+        ));
+        assert!(!output_indicates_tmux_detach(
+            "[detached (from session work)]\r\n[exited]\r\nShared connection to 127.0.0.1 closed.\r\n"
+        ));
+        assert!(!output_indicates_tmux_detach(
+            "[detached (from session work)]\r\n[exited]\r\n"
+        ));
+        assert!(!output_indicates_tmux_detach(
+            "[detached (from session work)]\r\n[server exited unexpectedly]\r\nConnection to studio.example closed.\r\n"
+        ));
+        assert!(!output_indicates_tmux_detach("[exited]\r\n"));
+        assert!(!output_indicates_tmux_detach(
+            "[server exited unexpectedly]\r\n"
+        ));
+        assert!(!output_indicates_tmux_detach(""));
+        // ESC followed by multibyte UTF-8, replacement chars, or invalid bytes
+        // must never panic or split UTF-8 code points.
+        assert!(output_indicates_tmux_detach(
+            "\x1bé[detached (from session work)]\r\n"
+        ));
+        assert!(!output_indicates_tmux_detach("\x1bé[exited]\r\n"));
+        assert!(output_indicates_tmux_detach(
+            "\x1b\u{FFFD}[detached (from session work)]\r\n"
+        ));
+        assert_eq!(
+            strip_terminal_escapes_bytes(b"\x1b\xff[detached (from session work)]\r\n").trim(),
+            "[detached (from session work)]"
+        );
+        assert_eq!(
+            strip_terminal_escapes_bytes(b"\x1b[1\xfe\xffm[exited]\r\n").trim(),
+            "[exited]"
+        );
+    }
+
+    #[test]
+    fn stale_listing_cannot_overwrite_newer_saved_entries_or_advance_freshness() {
+        let (workspace, _refresh) = remote_saved_sessions_workspace();
+        let coordinator = &workspace.scene.runtime.saved_tmux_restores;
+
+        let (_, epoch_a) = coordinator.begin_refresh("ssh:studio").unwrap();
+        let needed = coordinator.request_fresh_listing_epoch("ssh:studio");
+        assert!(needed > epoch_a);
+        // Invalidated listing A must not publish or advance completed_listing_epoch.
+        assert!(!publish_saved_sessions(
+            &workspace.scene,
+            "ssh:studio",
+            None,
+            epoch_a,
+            Vec::new(),
+        ));
+        assert_eq!(coordinator.listing_status("ssh:studio").0, 0);
+        assert!(coordinator.end_refresh_if_current("ssh:studio", epoch_a));
+
+        // Fresh listing B succeeds and publishes the saved copy.
+        let (_, epoch_b) = coordinator.begin_refresh("ssh:studio").unwrap();
+        assert!(epoch_b >= needed);
+        assert!(publish_saved_sessions(
+            &workspace.scene,
+            "ssh:studio",
+            None,
+            epoch_b,
+            vec![saved_entry("fresh", "work", "default", 300, false, false)],
+        ));
+        assert!(!coordinator.end_refresh_if_current("ssh:studio", epoch_b));
+        assert_eq!(coordinator.listing_status("ssh:studio").0, epoch_b);
+
+        // Late/older epoch A still cannot overwrite B's entries.
+        assert!(!publish_saved_sessions(
+            &workspace.scene,
+            "ssh:studio",
+            None,
+            epoch_a,
+            Vec::new(),
+        ));
+        assert_eq!(
+            workspace.scene.runtime.hosts.read().unwrap()[0]
+                .saved_tmux_sessions
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn pre_exit_local_discovery_does_not_clear_ended_tmux_recovery() {
+        let host = HostItem::ssh(
+            "local",
+            "Linux",
+            "linux",
+            crate::HostConnectionState::Ready,
+            Vec::new(),
+            None,
+        );
+        let workspace = Workspace::preview(crate::WorkspaceSnapshot::shell(
+            crate::Appearance::default(),
+            vec![host],
+        ));
+        let nav_gen = workspace
+            .scene
+            .navigation_generation
+            .load(Ordering::Acquire);
+        let original_identity = session::SessionIdentity::new(100, "$1", 1_700_000_000);
+        *workspace.scene.ended_tmux.lock().unwrap() = Some(EndedTmuxWindow {
+            host_id: "local".to_owned(),
+            endpoint: "Linux".to_owned(),
+            route_identity: None,
+            session: "work".to_owned(),
+            original_identity: original_identity.clone(),
+            navigation_generation: nav_gen,
+            confirmed_ended: false,
+            state: None,
+            phase: EndedTmuxPhase::Idle,
+            min_discovery_generation: 5,
+            required_listing_epoch: 0,
+        });
+
+        // Pre-exit discovery (generation 4 < 5) seeing the old session must be ignored.
+        reconcile_ended_windows_after_discovery(
+            &workspace.scene.runtime,
+            "local",
+            Some(4),
+            None,
+            &[("work", &original_identity)],
+        );
+        assert!(
+            workspace.scene.ended_tmux.lock().unwrap().is_some(),
+            "older discovery must not clear ended_tmux tracking"
+        );
+
+        // Post-exit discovery (generation 5 >= 5) with the session gone confirms ended.
+        reconcile_ended_windows_after_discovery(
+            &workspace.scene.runtime,
+            "local",
+            Some(5),
+            None,
+            &[],
+        );
+        assert!(matches!(
+            workspace.snapshot().content(),
+            WorkspaceContent::SessionEnded { session, .. } if session == "work"
+        ));
+    }
+
+    #[test]
+    fn interrupted_remote_tmux_ended_starts_fresh_listing_immediately() {
+        let (workspace, refresh) = remote_saved_sessions_workspace();
+        let coordinator = &workspace.scene.runtime.saved_tmux_restores;
+        // Simulate reconnect's initial listing having already finished.
+        let (_, earlier_epoch) = coordinator.begin_refresh("ssh:studio").unwrap();
+        assert!(coordinator.commit_listing_publication("ssh:studio", earlier_epoch));
+        assert!(!coordinator.end_refresh_if_current("ssh:studio", earlier_epoch));
+        let _ = refresh.take_work_names();
+
+        let nav_gen = workspace
+            .scene
+            .navigation_generation
+            .load(Ordering::Acquire);
+        note_interrupted_remote_tmux_ended(
+            &workspace.scene,
+            "ssh:studio",
+            "studio.example",
+            TEST_SSH_ROUTE,
+            "work",
+            session::SessionIdentity::new(100, "$1", 1_700_000_000),
+            nav_gen,
+        );
+
+        assert_eq!(
+            refresh.take_work_names(),
+            vec!["ghosthub-saved-tmux-remote"],
+            "interrupted remote end must immediately start a fresh saved-session listing"
+        );
+        assert!(coordinator.listing_status("ssh:studio").1);
+    }
+
+    #[test]
+    fn failed_attach_and_post_restore_discovery_error_offer_retry_restore_and_refresh_after_nav() {
+        let (first, refresh) = remote_saved_sessions_workspace();
+        let second = first.open_scene();
+        let entry = saved_entry("entry-1", "work", "default", 200, false, false);
+        let target = resolve_saved_target(&first.scene, "ssh:studio").expect("valid target");
+
+        // 1. Validation failure during attach_returned_ended_tmux keeps ended_tmux
+        //    and transitions to Retry Restore rather than dropping to Shell.
+        seed_ended_window(
+            &first,
+            "ssh:studio",
+            "studio.example",
+            "work",
+            SavedTmuxWindowRestore::Restoring,
+        );
+        let first_nav = first.scene.navigation_generation.load(Ordering::Acquire);
+        attach_returned_ended_tmux(
+            &first.scene,
+            first_nav,
+            "ssh:studio",
+            "studio.example",
+            "work",
+        );
+        assert!(matches!(
+            first.snapshot().content(),
+            WorkspaceContent::SessionEnded {
+                saved_restore: Some(SavedTmuxWindowRestore::Failed(_)),
+                ..
+            }
+        ));
+
+        // 2. Async attachment failure recovers an attaching window to Retry Restore
+        //    while ignoring a stale navigation generation.
+        seed_ended_window(
+            &first,
+            "ssh:studio",
+            "studio.example",
+            "work",
+            SavedTmuxWindowRestore::Restoring,
+        );
+        first
+            .scene
+            .ended_tmux
+            .lock()
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .phase = EndedTmuxPhase::Attaching;
+        assert!(!recover_failed_ended_window_attach(
+            &first.scene,
+            first_nav + 1,
+            "stale".to_owned()
+        ));
+        assert!(recover_failed_ended_window_attach(
+            &first.scene,
+            first_nav,
+            "session vanished".to_owned()
+        ));
+        assert!(matches!(
+            first.snapshot().content(),
+            WorkspaceContent::SessionEnded {
+                saved_restore: Some(SavedTmuxWindowRestore::Failed(msg)),
+                ..
+            } if msg == "session vanished"
+        ));
+
+        // 3. When the initiating window navigates away during restore, the
+        //    shared refresh still runs and a post-restore discovery failure
+        //    surfaces Retry Restore on surviving waiting windows.
+        seed_ended_window(
+            &second,
+            "ssh:studio",
+            "studio.example",
+            "work",
+            SavedTmuxWindowRestore::Restoring,
+        );
+        {
+            let mut guard = second.scene.ended_tmux.lock().unwrap();
+            let ended = guard.as_mut().unwrap();
+            ended.phase = EndedTmuxPhase::AwaitingRestoredDiscovery;
+        }
+        // Make recapture_remote_attachment_context fail by advancing the host's
+        // connection generation past the restore target's captured generation.
+        {
+            let mut entries = first.scene.runtime.remote_hosts.lock().unwrap();
+            let entry = entries.get_mut("ssh:studio").unwrap();
+            entry.generation = 99;
+            entry.context.as_mut().unwrap().generation = 99;
+        }
+        let _ = refresh.take_work_names();
+        let stale_nav = first.begin_navigation();
+        assert_ne!(stale_nav, first_nav);
+        finish_window_restore_success(&first, &target, "ssh:studio", first_nav, &entry, &[]);
+        assert_eq!(
+            refresh.take_work_names(),
+            vec!["ghosthub-saved-tmux-remote"],
+            "navigating away must not skip shared host refreshes"
+        );
+        assert!(matches!(
+            second.snapshot().content(),
+            WorkspaceContent::SessionEnded {
+                saved_restore: Some(SavedTmuxWindowRestore::Failed(_)),
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn local_discovery_failure_and_timeout_fail_waiting_windows_and_ignore_superseded() {
+        let host = HostItem::ssh(
+            "local",
+            "Linux",
+            "linux",
+            crate::HostConnectionState::Ready,
+            Vec::new(),
+            None,
+        );
+        let workspace = Workspace::preview(crate::WorkspaceSnapshot::shell(
+            crate::Appearance::default(),
+            vec![host],
+        ));
+        seed_ended_window(
+            &workspace,
+            "local",
+            "Linux",
+            "work",
+            SavedTmuxWindowRestore::Restoring,
+        );
+        {
+            let mut guard = workspace.scene.ended_tmux.lock().unwrap();
+            let ended = guard.as_mut().unwrap();
+            ended.phase = EndedTmuxPhase::AwaitingRestoredDiscovery;
+            ended.min_discovery_generation = 5;
+        }
+        workspace
+            .scene
+            .runtime
+            .refresh_generation
+            .store(5, Ordering::Release);
+
+        // Discovery generation below min_discovery_generation is ignored.
+        reconcile_local_discovery_failure(&workspace.scene, 4, "stale failure");
+        assert!(matches!(
+            workspace.snapshot().content(),
+            WorkspaceContent::SessionEnded {
+                saved_restore: Some(SavedTmuxWindowRestore::Restoring),
+                ..
+            }
+        ));
+
+        // Superseded failure (refresh_generation > discovery_generation) is ignored.
+        workspace
+            .scene
+            .runtime
+            .refresh_generation
+            .store(6, Ordering::Release);
+        reconcile_local_discovery_failure(&workspace.scene, 5, "superseded failure");
+        assert!(matches!(
+            workspace.snapshot().content(),
+            WorkspaceContent::SessionEnded {
+                saved_restore: Some(SavedTmuxWindowRestore::Restoring),
+                ..
+            }
+        ));
+
+        // Current-generation timeout via expire_refresh fails the waiting window.
+        let cancellation = CancellationToken::new();
+        assert!(scene::expire_refresh(&workspace.scene, 6, &cancellation));
+        assert!(matches!(
+            workspace.snapshot().content(),
+            WorkspaceContent::SessionEnded {
+                saved_restore: Some(SavedTmuxWindowRestore::Failed(msg)),
+                ..
+            } if msg.contains("timed out")
+        ));
+    }
+
+    #[test]
+    fn unconfirmed_remote_exit_check_failure_surfaces_retry_and_repeats_discovery() {
+        let (workspace, refresh) = remote_saved_sessions_workspace();
+        let nav_gen = workspace
+            .scene
+            .navigation_generation
+            .load(Ordering::Acquire);
+        let original_identity = session::SessionIdentity::new(100, "$1", 1_700_000_000);
+        // Drop current remote context so spawn_remote_inventory_check fails immediately.
+        let saved_context = workspace
+            .scene
+            .runtime
+            .remote_hosts
+            .lock()
+            .unwrap()
+            .get_mut("ssh:studio")
+            .unwrap()
+            .context
+            .take();
+
+        *workspace.scene.ended_tmux.lock().unwrap() = Some(EndedTmuxWindow {
+            host_id: "ssh:studio".to_owned(),
+            endpoint: "studio.example".to_owned(),
+            route_identity: Some(TEST_SSH_ROUTE.to_owned()),
+            session: "work".to_owned(),
+            original_identity: original_identity.clone(),
+            navigation_generation: nav_gen,
+            confirmed_ended: false,
+            state: None,
+            phase: EndedTmuxPhase::Idle,
+            min_discovery_generation: workspace
+                .scene
+                .runtime
+                .saved_tmux_restores
+                .next_remote_discovery_generation(),
+            required_listing_epoch: 0,
+        });
+        spawn_remote_inventory_check(&workspace.scene, "ssh:studio", nav_gen);
+        assert!(matches!(
+            workspace.snapshot().content(),
+            WorkspaceContent::SessionEnded {
+                saved_restore: Some(SavedTmuxWindowRestore::Failed(msg)),
+                ..
+            } if msg == "The SSH host is not connected."
+        ));
+        assert!(
+            workspace.reopen_ended_tmux_session().is_err(),
+            "Reopen must never be allowed before ending is confirmed"
+        );
+
+        // Reconnect restores context; Retry Restore repeats discovery with
+        // original_identity preserved and confirmed_ended still false.
+        workspace
+            .scene
+            .runtime
+            .remote_hosts
+            .lock()
+            .unwrap()
+            .get_mut("ssh:studio")
+            .unwrap()
+            .context = saved_context;
+        let _ = refresh.take_work_names();
+        workspace.retry_ended_tmux_saved_restore().unwrap();
+        assert_eq!(
+            refresh.take_work_names(),
+            vec!["ghosthub-ended-tmux-remote-check"]
+        );
+        let min_gen = {
+            let guard = workspace.scene.ended_tmux.lock().unwrap();
+            let ended = guard.as_ref().unwrap();
+            assert!(!ended.confirmed_ended);
+            assert_eq!(ended.original_identity, original_identity);
+            ended.min_discovery_generation
+        };
+        assert!(matches!(
+            workspace.snapshot().content(),
+            WorkspaceContent::SessionEnded {
+                saved_restore: Some(SavedTmuxWindowRestore::Checking),
+                ..
+            }
+        ));
+
+        // If fresh discovery shows the original session still live, recovery
+        // clears and the window leaves SessionEnded.
+        reconcile_ended_windows_after_discovery(
+            &workspace.scene.runtime,
+            "ssh:studio",
+            Some(min_gen),
+            Some(("studio.example", TEST_SSH_ROUTE)),
+            &[("work", &original_identity)],
+        );
+        assert!(workspace.scene.ended_tmux.lock().unwrap().is_none());
+        assert!(matches!(
+            workspace.snapshot().content(),
+            WorkspaceContent::Shell
+        ));
+    }
+
+    #[test]
+    fn unconfirmed_attach_keeps_recovery_until_confirmed_and_stale_remote_discovery_is_rejected() {
+        let (workspace, _refresh) = remote_saved_sessions_workspace();
+        let coordinator = &workspace.scene.runtime.saved_tmux_restores;
+        let nav_gen = workspace
+            .scene
+            .navigation_generation
+            .load(Ordering::Acquire);
+        let original_identity = session::SessionIdentity::new(100, "$1", 1_700_000_000);
+
+        // Pre-exit remote discovery started before client exit.
+        let before_exit_gen = coordinator.begin_remote_discovery();
+        let min_gen = coordinator.next_remote_discovery_generation();
+        assert!(min_gen > before_exit_gen);
+
+        *workspace.scene.ended_tmux.lock().unwrap() = Some(EndedTmuxWindow {
+            host_id: "ssh:studio".to_owned(),
+            endpoint: "studio.example".to_owned(),
+            route_identity: Some(TEST_SSH_ROUTE.to_owned()),
+            session: "work".to_owned(),
+            original_identity: original_identity.clone(),
+            navigation_generation: nav_gen,
+            confirmed_ended: false,
+            state: None,
+            phase: EndedTmuxPhase::Idle,
+            min_discovery_generation: min_gen,
+            required_listing_epoch: 0,
+        });
+
+        // Neither an untagged (None) nor a pre-exit remote snapshot clears recovery.
+        reconcile_ended_windows_after_discovery(
+            &workspace.scene.runtime,
+            "ssh:studio",
+            None,
+            Some(("studio.example", TEST_SSH_ROUTE)),
+            &[("work", &original_identity)],
+        );
+        reconcile_ended_windows_after_discovery(
+            &workspace.scene.runtime,
+            "ssh:studio",
+            Some(before_exit_gen),
+            Some(("studio.example", TEST_SSH_ROUTE)),
+            &[("work", &original_identity)],
+        );
+        assert!(workspace.scene.ended_tmux.lock().unwrap().is_some());
+
+        // Post-exit remote discovery is accepted; older discovery is rejected as superseded.
+        let after_exit_gen = coordinator.begin_remote_discovery();
+        assert!(coordinator.accept_remote_discovery("ssh:studio", Some(after_exit_gen)));
+        assert!(!coordinator.accept_remote_discovery("ssh:studio", Some(before_exit_gen)));
+        assert!(coordinator.is_remote_discovery_superseded("ssh:studio", before_exit_gen));
+
+        // Publishing a matching remote worker without an attachment receipt
+        // must keep ended_tmux armed in Attaching until confirm_ended_window_attached.
+        seed_ended_window(
+            &workspace,
+            "ssh:studio",
+            "studio.example",
+            "work",
+            SavedTmuxWindowRestore::Restoring,
+        );
+        workspace
+            .scene
+            .ended_tmux
+            .lock()
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .phase = EndedTmuxPhase::Attaching;
+        let lease = workspace
+            .scene
+            .runtime
+            .remote_hosts
+            .lock()
+            .unwrap()
+            .get("ssh:studio")
+            .unwrap()
+            .context
+            .as_ref()
+            .unwrap()
+            .snapshot
+            .lease()
+            .clone();
+        let worker = test_keepalive_worker("work", original_identity.clone());
+        let published = scene::publish_remote_worker(
+            &workspace.scene,
+            worker,
+            crate::RemotePresentationKey {
+                host_id: "ssh:studio".to_owned(),
+                endpoint: "studio.example".to_owned(),
+                route_identity: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                    .to_owned(),
+                lease_generation: 7,
+                session_identity: crate::RemoteSessionIdentity::Tmux(original_identity),
+            },
+            &SessionSelection::new("ssh:studio", "studio.example", "work"),
+            lease,
+            45,
+            crate::AttachTerm::Xterm256Color,
+            None,
+            None,
+            None,
+        );
+        assert!(published.is_ok(), "publish unconfirmed remote worker");
+        assert!(
+            is_attaching_ended_window(&workspace.scene, nav_gen, "ssh:studio", "work"),
+            "unconfirmed remote worker publication must preserve Attaching recovery"
+        );
+        confirm_ended_window_attached(&workspace.scene, nav_gen);
+        assert!(workspace.scene.ended_tmux.lock().unwrap().is_none());
+        workspace.detach();
+    }
+
+    fn test_keepalive_worker(
+        session_name: &str,
+        identity: session::SessionIdentity,
+    ) -> terminal::TerminalWorker {
+        #[cfg(windows)]
+        let (program, args) = ("cmd.exe", vec!["/d", "/q", "/k"]);
+        #[cfg(not(windows))]
+        let (program, args) = ("/bin/sh", vec!["-c", "sleep 30"]);
+        let plan = session::AttachPlan::attach_only(
+            program,
+            args.into_iter().map(std::ffi::OsString::from).collect(),
+            session_name,
+            identity,
+        );
+        terminal::TerminalWorker::attach(&plan, surface::GridSize::new(40, 4).expect("valid grid"))
+            .expect("spawn test worker")
+    }
+
+    struct FailingRefreshRuntime;
+
+    impl crate::RefreshRuntime for FailingRefreshRuntime {
+        fn spawn(&self, _name: &str, _task: crate::RefreshTask) -> std::io::Result<()> {
+            Err(std::io::Error::other("worker pool unavailable"))
+        }
+
+        fn spawn_after(
+            &self,
+            _name: &str,
+            _delay: Duration,
+            _cancellation: CancellationToken,
+            _task: crate::RefreshTask,
+        ) -> std::io::Result<()> {
+            Err(std::io::Error::other("timer unavailable"))
+        }
+
+        fn start_pump(
+            &self,
+            _name: &str,
+            _interval: Duration,
+            _tick: crate::PumpTask,
+        ) -> std::io::Result<()> {
+            Err(std::io::Error::other("pump unavailable"))
+        }
+    }
+
+    #[test]
+    fn local_retry_after_failed_exit_check_and_unavailable_host_restarts_discovery_without_deadlock()
+     {
+        let refresh = Arc::new(crate::tests::ManualRefreshRuntime::default());
+        let bundle =
+            host::KwtBundle::new("a".repeat(40), "b".repeat(64), [1_u8]).expect("valid bundle");
+        let local_config = host::LocalConfig::configured(None, "/usr/bin/tmux", None)
+            .expect("valid local config")
+            .with_kwt_bundle(bundle);
+        let (mut runtime, _) = Workspace::application_runtime(
+            crate::TerminalAppearance::default(),
+            Some(crate::LocalHostSpec::native(local_config)),
+            Arc::new(crate::SystemLocalDiscovery::new()),
+            refresh.clone(),
+        );
+        runtime.hosts.get_mut().unwrap().push(HostItem::ssh(
+            "local",
+            "Linux",
+            "linux",
+            crate::HostConnectionState::Unavailable,
+            Vec::new(),
+            None,
+        ));
+        let workspace = Workspace {
+            scene: crate::attach_scene(
+                Arc::new(runtime),
+                WorkspaceContent::Shell,
+                Some("local".to_owned()),
+                None,
+            ),
+        };
+        let nav_gen = workspace
+            .scene
+            .navigation_generation
+            .load(Ordering::Acquire);
+
+        // 1. Retrying a failed unconfirmed local exit check must not deadlock
+        //    on the navigation lock and must schedule local discovery.
+        *workspace.scene.ended_tmux.lock().unwrap() = Some(EndedTmuxWindow {
+            host_id: "local".to_owned(),
+            endpoint: "Linux".to_owned(),
+            route_identity: None,
+            session: "work".to_owned(),
+            original_identity: session::SessionIdentity::new(100, "$1", 1_700_000_000),
+            navigation_generation: nav_gen,
+            confirmed_ended: false,
+            state: Some(SavedTmuxWindowRestore::Failed("refresh failed".to_owned())),
+            phase: EndedTmuxPhase::Idle,
+            min_discovery_generation: 1,
+            required_listing_epoch: 0,
+        });
+        workspace.retry_ended_tmux_saved_restore().unwrap();
+        assert!(
+            refresh
+                .take_work_names()
+                .iter()
+                .any(|name| name == "ghosthub-local-discovery"),
+            "retry on unconfirmed local failure must schedule local discovery"
+        );
+
+        // 2. Retrying a confirmed-ended local failure while the local host is
+        //    Unavailable must also schedule local discovery, and once discovery
+        //    completes without the session live, request a fresh saved listing.
+        seed_ended_window(
+            &workspace,
+            "local",
+            "Linux",
+            "work",
+            SavedTmuxWindowRestore::Failed("Local host refresh timed out".to_owned()),
+        );
+        workspace.retry_ended_tmux_saved_restore().unwrap();
+        assert!(
+            refresh
+                .take_work_names()
+                .iter()
+                .any(|name| name == "ghosthub-local-discovery"),
+            "retry while local host is Unavailable must restart local discovery"
+        );
+        let min_gen = workspace
+            .scene
+            .ended_tmux
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .min_discovery_generation;
+        assert!(min_gen > 0);
+        let action =
+            reconcile_scene_after_discovery(&workspace.scene, "local", Some(min_gen), None, &[]);
+        assert!(matches!(action, Some(DiscoveryAction::RefreshSaved { .. })));
+    }
+
+    #[test]
+    fn passive_discovery_leaves_failed_confirmed_ended_window_unchanged() {
+        let (workspace, _refresh) = remote_saved_sessions_workspace();
+        seed_ended_window(
+            &workspace,
+            "ssh:studio",
+            "studio.example",
+            "work",
+            SavedTmuxWindowRestore::Failed("attach failed".to_owned()),
+        );
+        workspace
+            .scene
+            .ended_tmux
+            .lock()
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .phase = EndedTmuxPhase::Idle;
+        let restored_id = session::SessionIdentity::new(200, "$2", 1_700_000_100);
+        let action = reconcile_scene_after_discovery(
+            &workspace.scene,
+            "ssh:studio",
+            Some(1),
+            Some(("studio.example", TEST_SSH_ROUTE)),
+            &[("work", &restored_id)],
+        );
+        assert!(
+            action.is_none(),
+            "passive discovery must not auto-attach a Failed confirmed-ended window"
+        );
+        assert!(matches!(
+            workspace.snapshot().content(),
+            WorkspaceContent::SessionEnded {
+                saved_restore: Some(SavedTmuxWindowRestore::Failed(msg)),
+                ..
+            } if msg == "attach failed"
+        ));
+    }
+
+    #[test]
+    fn listing_spawn_failure_records_error_and_surfaces_retry_restore() {
+        let bundle =
+            host::KwtBundle::new("a".repeat(40), "b".repeat(64), [1_u8]).expect("valid bundle");
+        let (mut runtime, _) = Workspace::application_runtime(
+            crate::TerminalAppearance::default(),
+            None,
+            Arc::new(crate::SystemLocalDiscovery::new()),
+            Arc::new(FailingRefreshRuntime),
+        );
+        runtime.remote_kwt_bundles = vec![(host::RemoteKwtTarget::LinuxAmd64, bundle)];
+        let config = host::RemoteTmuxConfig::new(
+            "ssh:studio",
+            "Studio",
+            host::SshTarget::new("studio.example", None, None).expect("valid target"),
+            "/usr/bin/tmux",
+            None,
+        )
+        .expect("valid remote host");
+        let host = crate::tests::remote_host_fixture(&config);
+        let snapshot = host::RemoteTmuxSnapshot::test_fixture(
+            "studio.example",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            7,
+            Vec::new(),
+            host::HerdrInventory::Unavailable,
+            host::ZellijInventory::Unavailable,
+        );
+        runtime.remote_hosts.get_mut().unwrap().insert(
+            config.id().to_owned(),
+            crate::RemoteEntry {
+                reconnect: crate::remote_recovery::retry::Retry::default(),
+                kwt: crate::remote_kwt::State::default(),
+                rex_refresh: None,
+                config: config.clone(),
+                native_host: Some(host.clone()),
+                context: Some(crate::RemoteHostContext {
+                    generation: 7,
+                    host,
+                    snapshot,
+                }),
+                cancellation: None,
+                constructive_cancellation: None,
+                attachment_attempts: Vec::new(),
+                renames: Vec::new(),
+                session_recoveries: Vec::new(),
+                generation: 7,
+            },
+        );
+        runtime.hosts.get_mut().unwrap().push(HostItem::ssh(
+            config.id(),
+            config.name(),
+            config.endpoint(),
+            crate::HostConnectionState::Ready,
+            Vec::new(),
+            None,
+        ));
+        let workspace = Workspace {
+            scene: crate::attach_scene(
+                Arc::new(runtime),
+                WorkspaceContent::Shell,
+                Some(config.id().to_owned()),
+                None,
+            ),
+        };
+        seed_ended_window(
+            &workspace,
+            "ssh:studio",
+            "studio.example",
+            "work",
+            SavedTmuxWindowRestore::Checking,
+        );
+        workspace
+            .scene
+            .ended_tmux
+            .lock()
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .phase = EndedTmuxPhase::Idle;
+
+        refresh_remote(&workspace.scene, "ssh:studio");
+        assert!(matches!(
+            workspace.snapshot().content(),
+            WorkspaceContent::SessionEnded {
+                saved_restore: Some(SavedTmuxWindowRestore::Failed(msg)),
+                ..
+            } if msg.contains("worker pool unavailable")
+        ));
+    }
+
+    #[test]
+    fn grouped_window_restore_spawns_once_and_shares_failure_with_late_joiner() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_hook = Arc::clone(&calls);
+        let (first, refresh) = remote_saved_sessions_workspace();
+        install_test_restore_runner(&first, move |_host_id, _ids, _continuing| {
+            calls_hook.fetch_add(1, Ordering::SeqCst);
+            Err("kwt restore failed".to_owned())
+        });
+        let second = first.open_scene();
+        let entry = saved_entry("entry-1", "work", "default", 200, false, false);
+        let coordinator = &first.scene.runtime.saved_tmux_restores;
+        let (_, epoch) = coordinator.begin_refresh("ssh:studio").unwrap();
+        assert!(publish_saved_sessions(
+            &first.scene,
+            "ssh:studio",
+            None,
+            epoch,
+            vec![entry.clone()],
+        ));
+        assert!(!coordinator.end_refresh_if_current("ssh:studio", epoch));
+
+        for workspace in [&first, &second] {
+            seed_ended_window(
+                workspace,
+                "ssh:studio",
+                "studio.example",
+                "work",
+                SavedTmuxWindowRestore::Checking,
+            );
+            let mut guard = workspace.scene.ended_tmux.lock().unwrap();
+            let ended = guard.as_mut().unwrap();
+            ended.phase = EndedTmuxPhase::Idle;
+            ended.required_listing_epoch = epoch;
+        }
+        let _ = refresh.take_work_names();
+
+        // Both waiting windows group into ONE restore task and pre-claim the
+        // shared flight before the worker even executes.
+        reconcile_ended_windows_after_listing(&first.scene.runtime, "ssh:studio");
+        assert_eq!(
+            refresh.take_work_names(),
+            vec!["ghosthub-window-saved-tmux-restore"],
+            "two waiting windows for one saved copy must schedule a single restore task"
+        );
+        assert!(
+            coordinator.is_restoring("ssh:studio", "entry-1"),
+            "shared restore flight must be claimed before background work starts"
+        );
+
+        // Execute the actual queued restore task; the injected restore failure
+        // must transition BOTH original windows out of Restoring to Failed and
+        // record the failure atomically when releasing ownership.
+        refresh.run_next_work();
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(!coordinator.is_restoring("ssh:studio", "entry-1"));
+        for workspace in [&first, &second] {
+            assert!(matches!(
+                workspace.snapshot().content(),
+                WorkspaceContent::SessionEnded {
+                    saved_restore: Some(SavedTmuxWindowRestore::Failed(msg)),
+                    ..
+                } if msg == "kwt restore failed"
+            ));
+        }
+
+        let _ = refresh.take_work_names();
+        let _ = coordinator.end_refresh("ssh:studio");
+        // A later background listing with the same saved copy must NOT erase
+        // the recorded failure.
+        let (_, bg_epoch) = coordinator.begin_refresh("ssh:studio").unwrap();
+        assert!(publish_saved_sessions(
+            &first.scene,
+            "ssh:studio",
+            None,
+            bg_epoch,
+            vec![entry],
+        ));
+        assert!(!coordinator.end_refresh_if_current("ssh:studio", bg_epoch));
+
+        let third = first.open_scene();
+        seed_ended_window(
+            &third,
+            "ssh:studio",
+            "studio.example",
+            "work",
+            SavedTmuxWindowRestore::Checking,
+        );
+        {
+            let mut guard = third.scene.ended_tmux.lock().unwrap();
+            let ended = guard.as_mut().unwrap();
+            ended.phase = EndedTmuxPhase::Idle;
+            ended.required_listing_epoch = bg_epoch;
+        }
+        reconcile_ended_windows_after_listing(&first.scene.runtime, "ssh:studio");
+        assert!(
+            refresh.take_work_names().is_empty(),
+            "late-joining window seeing the same failed saved copy must not spawn a duplicate restore"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(matches!(
+            third.snapshot().content(),
+            WorkspaceContent::SessionEnded {
+                saved_restore: Some(SavedTmuxWindowRestore::Failed(msg)),
+                ..
+            } if msg == "kwt restore failed"
+        ));
+    }
+
+    #[test]
+    fn restored_session_identity_rejects_unrelated_replacement_with_same_name() {
+        let coordinator = SavedTmuxRestoreCoordinator::new();
+        let restored_id = session::SessionIdentity::new(200, "$2", 1_700_000_200);
+        let unrelated_id = session::SessionIdentity::new(300, "$3", 1_700_000_300);
+
+        coordinator.record_restored_session_name("local", "work", 5);
+        // A pre-restore discovery (gen 4 < 5) that does not list "work" must
+        // not discard the pending restored name.
+        coordinator.observe_live_sessions("local", Some(4), &[]);
+        assert!(coordinator.has_restored_session_name("local", "work"));
+
+        coordinator.observe_live_sessions("local", Some(5), &[("work", &restored_id)]);
+        assert!(coordinator.was_session_restored("local", "work", &restored_id));
+        assert!(!coordinator.was_session_restored("local", "work", &unrelated_id));
+
+        // Once the restored session is replaced by an unrelated session with
+        // the same name, the old restored identity is evicted.
+        coordinator.observe_live_sessions("local", Some(6), &[("work", &unrelated_id)]);
+        assert!(!coordinator.was_session_restored("local", "work", &unrelated_id));
+        assert!(!coordinator.was_session_restored("local", "work", &restored_id));
+
+        // If a restored session dies before discovery ever sees it, the first
+        // post-restore discovery confirming absence must discard the pending
+        // name so a later unrelated replacement cannot inherit restored status.
+        coordinator.record_restored_session_name("local", "gone", 10);
+        coordinator.observe_live_sessions("local", Some(10), &[]);
+        assert!(!coordinator.has_restored_session_name("local", "gone"));
+        coordinator.observe_live_sessions("local", Some(11), &[("gone", &unrelated_id)]);
+        assert!(!coordinator.was_session_restored("local", "gone", &unrelated_id));
+    }
+
+    fn local_saved_sessions_workspace(
+        sessions: Vec<crate::SessionItem>,
+    ) -> (Workspace, Arc<crate::tests::ManualRefreshRuntime>) {
+        let refresh = Arc::new(crate::tests::ManualRefreshRuntime::default());
+        let bundle =
+            host::KwtBundle::new("a".repeat(40), "b".repeat(64), [1_u8]).expect("valid bundle");
+        let local_config = host::LocalConfig::configured(None, "/usr/bin/tmux", None)
+            .expect("valid local config")
+            .with_kwt_bundle(bundle);
+        let (mut runtime, _) = Workspace::application_runtime(
+            crate::TerminalAppearance::default(),
+            Some(crate::LocalHostSpec::native(local_config.clone())),
+            Arc::new(crate::SystemLocalDiscovery::new()),
+            refresh.clone(),
+        );
+        *runtime.host.get_mut().expect("published host") = Some(crate::Published::new(
+            crate::HostContext {
+                host: host::LocalHost::with_executable(
+                    local_config,
+                    Arc::new(host::StdCommandRunner),
+                    host::LocalExecutable::Native,
+                ),
+                snapshot: host::HostSnapshot::test_fixture("Linux", "boot-id", 1, Vec::new()),
+            },
+            1,
+        ));
+        runtime.hosts.get_mut().expect("hosts").push(HostItem::ssh(
+            "local",
+            "Linux",
+            "Linux",
+            crate::HostConnectionState::Ready,
+            sessions,
+            None,
+        ));
+        let workspace = Workspace {
+            scene: crate::attach_scene(
+                Arc::new(runtime),
+                WorkspaceContent::Shell,
+                Some("local".to_owned()),
+                None,
+            ),
+        };
+        (workspace, refresh)
+    }
+
+    #[test]
+    fn local_retry_waits_for_fresh_discovery_before_listing_reconciles_stale_sessions() {
+        let stale_session = crate::SessionItem::from_discovered(&session::DiscoveredSession::new(
+            "work",
+            session::SessionIdentity::new(100, "$1", 1_700_000_000),
+            0,
+        ));
+        let (workspace, refresh) = local_saved_sessions_workspace(vec![stale_session]);
+        seed_ended_window(
+            &workspace,
+            "local",
+            "Linux",
+            "work",
+            SavedTmuxWindowRestore::Failed("previous restore failed".to_owned()),
+        );
+        workspace.retry_ended_tmux_saved_restore().unwrap();
+        let (min_discovery, required_epoch) = {
+            let guard = workspace.scene.ended_tmux.lock().unwrap();
+            let ended = guard.as_ref().unwrap();
+            (ended.min_discovery_generation, ended.required_listing_epoch)
+        };
+        assert!(min_discovery > 0);
+        let _ = refresh.take_work_names();
+
+        // A saved-copy listing started alongside local refresh finishing BEFORE
+        // running-session discovery must NOT attach using stale "work" inventory
+        // or fail the window.
+        let coordinator = &workspace.scene.runtime.saved_tmux_restores;
+        let listing_epoch = coordinator
+            .state
+            .lock()
+            .unwrap()
+            .refreshes_in_flight
+            .get("local")
+            .expect("refresh_locked starts a local saved-session listing")
+            .started_epoch;
+        assert!(listing_epoch >= required_epoch);
+        assert!(publish_saved_sessions(
+            &workspace.scene,
+            "local",
+            None,
+            listing_epoch,
+            Vec::new(),
+        ));
+        assert!(!coordinator.end_refresh_if_current("local", listing_epoch));
+        reconcile_ended_windows_after_listing(&workspace.scene.runtime, "local");
+        assert!(matches!(
+            workspace.snapshot().content(),
+            WorkspaceContent::SessionEnded {
+                saved_restore: Some(SavedTmuxWindowRestore::Checking),
+                ..
+            }
+        ));
+
+        // Once fresh running-session discovery finishes confirming "work" is
+        // gone, min_discovery_generation clears and a fresh listing proceeds.
+        workspace
+            .scene
+            .runtime
+            .hosts
+            .write()
+            .unwrap()
+            .iter_mut()
+            .find(|host| host.id() == "local")
+            .unwrap()
+            .sessions
+            .clear();
+        reconcile_ended_windows_after_discovery(
+            &workspace.scene.runtime,
+            "local",
+            Some(min_discovery),
+            None,
+            &[],
+        );
+        assert_eq!(
+            workspace
+                .scene
+                .ended_tmux
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .min_discovery_generation,
+            0
+        );
+        assert_eq!(refresh.take_work_names(), vec!["ghosthub-saved-tmux-local"]);
+    }
+
+    fn redirected_remote_snapshot() -> host::RemoteTmuxSnapshot {
+        host::RemoteTmuxSnapshot::test_fixture(
+            "studio.example",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            8,
+            Vec::new(),
+            host::HerdrInventory::Unavailable,
+            host::ZellijInventory::Unavailable,
+        )
+    }
+
+    #[test]
+    fn redirected_ssh_route_aborts_ended_window_discovery_and_listing() {
+        let (workspace, refresh) = remote_saved_sessions_workspace();
+        let redirected_snapshot = redirected_remote_snapshot();
+
+        // 1. Discovery arriving from a redirected SSH route aborts ended-window recovery.
+        seed_ended_window(
+            &workspace,
+            "ssh:studio",
+            "studio.example",
+            "work",
+            SavedTmuxWindowRestore::Checking,
+        );
+        reconcile_remote_discovery(
+            &workspace.scene,
+            "ssh:studio",
+            Some(1),
+            &redirected_snapshot,
+        );
+        assert!(workspace.scene.ended_tmux.lock().unwrap().is_none());
+        assert!(matches!(
+            workspace.snapshot().content(),
+            WorkspaceContent::Shell
+        ));
+        assert!(workspace.drain_events().0.into_iter().any(|event| matches!(
+            event,
+            WorkspaceEvent::Error(msg) if msg == SSH_ROUTE_CHANGED_MESSAGE
+        )));
+
+        // 2. Saved-copy listing must NOT restore a same-named session on the new machine.
+        workspace
+            .scene
+            .runtime
+            .remote_hosts
+            .lock()
+            .unwrap()
+            .get_mut("ssh:studio")
+            .unwrap()
+            .context
+            .as_mut()
+            .unwrap()
+            .snapshot = redirected_snapshot;
+        let coordinator = &workspace.scene.runtime.saved_tmux_restores;
+        let (_, epoch) = coordinator.begin_refresh("ssh:studio").unwrap();
+        let entry = saved_entry("entry-1", "work", "default", 200, false, false);
+        assert!(publish_saved_sessions(
+            &workspace.scene,
+            "ssh:studio",
+            None,
+            epoch,
+            vec![entry],
+        ));
+        assert!(!coordinator.end_refresh_if_current("ssh:studio", epoch));
+        seed_ended_window(
+            &workspace,
+            "ssh:studio",
+            "studio.example",
+            "work",
+            SavedTmuxWindowRestore::Checking,
+        );
+        if let Some(ended) = workspace.scene.ended_tmux.lock().unwrap().as_mut() {
+            ended.phase = EndedTmuxPhase::Idle;
+            ended.required_listing_epoch = epoch;
+        }
+        let _ = refresh.take_work_names();
+        reconcile_ended_windows_after_listing(&workspace.scene.runtime, "ssh:studio");
+        assert!(refresh.take_work_names().is_empty());
+        assert!(workspace.scene.ended_tmux.lock().unwrap().is_none());
+        assert!(matches!(
+            workspace.snapshot().content(),
+            WorkspaceContent::Shell
+        ));
+    }
+
+    #[test]
+    fn redirected_ssh_route_refuses_retry_and_reopen() {
+        let (workspace, _refresh) = remote_saved_sessions_workspace();
+        workspace
+            .scene
+            .runtime
+            .remote_hosts
+            .lock()
+            .unwrap()
+            .get_mut("ssh:studio")
+            .unwrap()
+            .context
+            .as_mut()
+            .unwrap()
+            .snapshot = redirected_remote_snapshot();
+
+        seed_ended_window(
+            &workspace,
+            "ssh:studio",
+            "studio.example",
+            "work",
+            SavedTmuxWindowRestore::Failed("earlier failure".to_owned()),
+        );
+        assert_eq!(
+            workspace
+                .retry_ended_tmux_saved_restore()
+                .expect_err("retry on redirected SSH route must fail")
+                .to_string(),
+            SSH_ROUTE_CHANGED_MESSAGE
+        );
+        assert!(workspace.scene.ended_tmux.lock().unwrap().is_none());
+
+        seed_ended_window(
+            &workspace,
+            "ssh:studio",
+            "studio.example",
+            "work",
+            SavedTmuxWindowRestore::Checking,
+        );
+        workspace
+            .scene
+            .ended_tmux
+            .lock()
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .state = None;
+        assert_eq!(
+            workspace
+                .reopen_ended_tmux_session()
+                .expect_err("reopen on redirected SSH route must fail")
+                .to_string(),
+            SSH_ROUTE_CHANGED_MESSAGE
+        );
+        assert!(workspace.scene.ended_tmux.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn remote_retry_on_disconnected_host_surfaces_actionable_error_without_stalling() {
+        let (workspace, _refresh) = remote_saved_sessions_workspace();
+        seed_ended_window(
+            &workspace,
+            "ssh:studio",
+            "studio.example",
+            "work",
+            SavedTmuxWindowRestore::Failed("previous restore failed".to_owned()),
+        );
+        workspace
+            .scene
+            .runtime
+            .remote_hosts
+            .lock()
+            .unwrap()
+            .get_mut("ssh:studio")
+            .unwrap()
+            .context
+            .take();
+
+        workspace.retry_ended_tmux_saved_restore().unwrap();
+        assert!(matches!(
+            workspace.snapshot().content(),
+            WorkspaceContent::SessionEnded {
+                saved_restore: Some(SavedTmuxWindowRestore::Failed(msg)),
+                ..
+            } if msg == "The SSH host is not connected."
+        ));
+    }
+
+    #[test]
+    fn fail_refresh_spawn_surfaces_error_even_when_fresh_lookup_arrived() {
+        let (workspace, _refresh) = remote_saved_sessions_workspace();
+        let coordinator = &workspace.scene.runtime.saved_tmux_restores;
+        seed_ended_window(
+            &workspace,
+            "ssh:studio",
+            "studio.example",
+            "work",
+            SavedTmuxWindowRestore::Checking,
+        );
+        workspace
+            .scene
+            .ended_tmux
+            .lock()
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .phase = EndedTmuxPhase::Idle;
+
+        let (_, started_epoch) = coordinator.begin_refresh("ssh:studio").unwrap();
+        // A second lookup arrives before spawn fails, setting listing.again = true.
+        let _ = coordinator.request_fresh_listing_epoch("ssh:studio");
+        assert!(coordinator.fail_refresh_spawn(
+            "ssh:studio",
+            started_epoch,
+            "Could not check saved tmux sessions: pool full".to_owned(),
+        ));
+        reconcile_ended_windows_after_listing(&workspace.scene.runtime, "ssh:studio");
+        assert!(matches!(
+            workspace.snapshot().content(),
+            WorkspaceContent::SessionEnded {
+                saved_restore: Some(SavedTmuxWindowRestore::Failed(msg)),
+                ..
+            } if msg.contains("pool full")
+        ));
     }
 }

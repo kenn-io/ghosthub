@@ -107,6 +107,7 @@ pub(crate) struct Scene {
     pub(crate) remote_active: Mutex<Option<RemoteActive>>,
     pub(crate) rex: Mutex<Option<crate::rex::Window>>,
     pub(crate) interrupted_tmux: Mutex<Option<crate::remote_recovery::InterruptedTmux>>,
+    pub(crate) ended_tmux: Mutex<Option<crate::saved_sessions::EndedTmuxWindow>>,
     pub(crate) remote_retained: Mutex<RemoteRetainedPresentations>,
     pub(crate) worker: Mutex<WorkerState<TerminalWorker>>,
     pub(crate) retained_presentations: Mutex<RetainedPresentations<TerminalWorker>>,
@@ -184,6 +185,7 @@ pub(crate) fn attach_scene(
         remote_active: Mutex::new(None),
         rex: Mutex::new(None),
         interrupted_tmux: Mutex::new(None),
+        ended_tmux: Mutex::new(None),
         remote_retained: Mutex::new(RemoteRetainedPresentations::new()),
         worker: Mutex::new(WorkerState::new()),
         retained_presentations: Mutex::new(RetainedPresentations::new()),
@@ -276,6 +278,11 @@ pub(crate) fn begin_scene_navigation(scene: &Scene) -> u64 {
     crate::rex::detach(scene);
     scene
         .interrupted_tmux
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take();
+    scene
+        .ended_tmux
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .take();
@@ -604,11 +611,40 @@ pub(crate) fn request_ssh_prompt(
     result
 }
 
-#[allow(clippy::too_many_lines)]
+fn fail_remote_connection_entry(
+    entry: &mut crate::RemoteEntry,
+    error: &host::RemoteTmuxError,
+) -> (HostDiagnostic, Option<RemoteHostContext>) {
+    if error.retryable_transport() {
+        entry.reconnect.schedule(std::time::Instant::now());
+    } else {
+        entry.reconnect.pause();
+    }
+    entry.session_recoveries.clear();
+    cancel_remote_constructive(entry);
+    cancel_remote_attachment(entry);
+    (
+        HostDiagnostic::new(error.kind(), error.to_string()),
+        entry.context.take(),
+    )
+}
+
+#[cfg(test)]
 pub(crate) fn publish_remote_connection(
     scene: &Arc<Scene>,
     host_id: &str,
     generation: u64,
+    result: Result<(RuntimeRemoteHost, RemoteTmuxSnapshot), host::RemoteTmuxError>,
+) {
+    publish_remote_connection_for_generation(scene, host_id, generation, None, result);
+}
+
+#[allow(clippy::too_many_lines)]
+pub(crate) fn publish_remote_connection_for_generation(
+    scene: &Arc<Scene>,
+    host_id: &str,
+    generation: u64,
+    discovery_generation: Option<u64>,
     result: Result<(RuntimeRemoteHost, RemoteTmuxSnapshot), host::RemoteTmuxError>,
 ) {
     // Scene teardown may acquire publication locks; retain these handles until after unlock.
@@ -634,8 +670,9 @@ pub(crate) fn publish_remote_connection(
         return;
     }
     entry.cancellation = None;
-    match result {
+    let remote_discovery_snapshot = match result {
         Ok((host, snapshot)) => {
+            let discovered = snapshot.clone();
             entry.reconnect.connected();
             let endpoint = snapshot.endpoint().to_owned();
             let route_identity = snapshot.route_identity().to_owned();
@@ -655,6 +692,10 @@ pub(crate) fn publish_remote_connection(
                 host: host.clone(),
                 snapshot: snapshot.clone(),
             });
+            scene
+                .runtime
+                .saved_tmux_restores
+                .accept_remote_discovery(host_id, discovery_generation);
             drop(entries);
             stale_presentations = reconcile_remote_presentations(
                 &scene.runtime,
@@ -667,18 +708,10 @@ pub(crate) fn publish_remote_connection(
             set_remote_host_snapshot(&scene.runtime, host_id, &snapshot);
             retired_t3_host = scene.runtime.t3.note_remote_route(host_id, &route_identity);
             crate::remote_recovery::restore_tmux(&scenes, host_id, generation, &host, &snapshot);
+            discovered
         }
         Err(error) => {
-            if error.retryable_transport() {
-                entry.reconnect.schedule(std::time::Instant::now());
-            } else {
-                entry.reconnect.pause();
-            }
-            let diagnostic = HostDiagnostic::new(error.kind(), error.to_string());
-            entry.session_recoveries.clear();
-            cancel_remote_constructive(entry);
-            cancel_remote_attachment(entry);
-            let stale_context = entry.context.take();
+            let (diagnostic, stale_context) = fail_remote_connection_entry(entry, &error);
             drop(entries);
             set_remote_host_state(
                 &scene.runtime,
@@ -697,7 +730,7 @@ pub(crate) fn publish_remote_connection(
             }
             return;
         }
-    }
+    };
     drop(snapshot_write);
     drop(stale_presentations);
     crate::remote_recovery::restore_pending(&scene.runtime, host_id);
@@ -709,6 +742,12 @@ pub(crate) fn publish_remote_connection(
     crate::remote_kwt::start(scene, host_id);
     crate::rex::refresh(scene, host_id);
     crate::saved_sessions::refresh_remote(scene, host_id);
+    crate::saved_sessions::reconcile_remote_discovery(
+        scene,
+        host_id,
+        discovery_generation,
+        &remote_discovery_snapshot,
+    );
     if let Some((host, snapshot, target)) = pending_reconciliation {
         reconcile_remote_constructive_after_connection(
             scene, host_id, generation, &host, snapshot, &target,
@@ -764,16 +803,18 @@ pub(crate) fn reconcile_remote_constructive_with_backoff<E>(
             clear_pending_remote_constructive(&scene.runtime, host_id, generation, target);
             return;
         }
+        let discovery_generation = scene.runtime.saved_tmux_restores.begin_remote_discovery();
         let Ok(inventory) = refresh(&snapshot, &cancellation) else {
             continue;
         };
-        let Ok(refreshed) = publish_remote_inventory(
+        let Ok(refreshed) = publish_remote_inventory_for_generation(
             scene,
             host_id,
             generation,
             &snapshot,
             &cancellation,
             inventory,
+            Some(discovery_generation),
         ) else {
             // Another same-connection probe may have published first. The
             // next attempt must reconcile against that authoritative snapshot
@@ -4659,7 +4700,11 @@ pub(crate) fn expire_refresh(
     generation: u64,
     cancellation: &CancellationToken,
 ) -> bool {
-    publish_refresh(&scene.runtime, generation, || {
+    let message = format!(
+        "Local host refresh timed out after {} seconds",
+        refresh_budget(generation).as_secs()
+    );
+    let expired = publish_refresh(&scene.runtime, generation, || {
         if scene.runtime.refresh_finished.load(Ordering::Acquire) == generation {
             return;
         }
@@ -4668,15 +4713,12 @@ pub(crate) fn expire_refresh(
             .runtime
             .refresh_finished
             .store(generation, Ordering::Release);
-        set_local_host_unavailable(
-            &scene.runtime,
-            DiagnosticKind::Timeout,
-            format!(
-                "Local host refresh timed out after {} seconds",
-                refresh_budget(generation).as_secs()
-            ),
-        );
-    }) && cancellation.is_cancelled()
+        set_local_host_unavailable(&scene.runtime, DiagnosticKind::Timeout, message.clone());
+    }) && cancellation.is_cancelled();
+    if expired {
+        crate::saved_sessions::reconcile_local_discovery_failure(scene, generation, &message);
+    }
+    expired
 }
 
 pub(crate) fn fail_refresh_start(
@@ -4687,17 +4729,17 @@ pub(crate) fn fail_refresh_start(
     error: &std::io::Error,
 ) {
     cancellation.cancel();
-    publish_refresh(&scene.runtime, generation, || {
+    let message = format!("{context}: {error}");
+    let published = publish_refresh(&scene.runtime, generation, || {
         scene
             .runtime
             .refresh_finished
             .store(generation, Ordering::Release);
-        set_local_host_unavailable(
-            &scene.runtime,
-            DiagnosticKind::Transport,
-            format!("{context}: {error}"),
-        );
+        set_local_host_unavailable(&scene.runtime, DiagnosticKind::Transport, message.clone());
     });
+    if published {
+        crate::saved_sessions::reconcile_local_discovery_failure(scene, generation, &message);
+    }
 }
 
 pub(crate) fn run_create(
@@ -4948,6 +4990,11 @@ pub(crate) fn run_remote_tmux_attach(
             &request.host_id,
             navigation_generation,
             cancellation,
+        )
+        && !crate::saved_sessions::recover_failed_ended_window_attach(
+            scene,
+            navigation_generation,
+            error.to_string(),
         )
     {
         push_operation_event(scene, WorkspaceEvent::Error(error.to_string()));
@@ -6026,7 +6073,27 @@ pub(crate) fn publish_remote_inventory(
     cancellation: &CancellationToken,
     inventory: RemoteSessionInventory,
 ) -> Result<RemoteTmuxSnapshot, WorkspaceError> {
-    let _publication = scene
+    publish_remote_inventory_for_generation(
+        scene,
+        host_id,
+        connection_generation,
+        expected,
+        cancellation,
+        inventory,
+        None,
+    )
+}
+
+pub(crate) fn publish_remote_inventory_for_generation(
+    scene: &Scene,
+    host_id: &str,
+    connection_generation: u64,
+    expected: &RemoteTmuxSnapshot,
+    cancellation: &CancellationToken,
+    inventory: RemoteSessionInventory,
+    discovery_generation: Option<u64>,
+) -> Result<RemoteTmuxSnapshot, WorkspaceError> {
+    let publication = scene
         .runtime
         .remote_publication
         .lock()
@@ -6047,6 +6114,15 @@ pub(crate) fn publish_remote_inventory(
         cancellation,
     };
     validate_remote_publication_fence(entry, &fence)?;
+    if !scene
+        .runtime
+        .saved_tmux_restores
+        .accept_remote_discovery(host_id, discovery_generation)
+    {
+        return Err(WorkspaceError::new(
+            "a newer remote inventory snapshot was already published",
+        ));
+    }
     let context = entry
         .context
         .as_mut()
@@ -6065,6 +6141,13 @@ pub(crate) fn publish_remote_inventory(
     set_remote_host_snapshot(&scene.runtime, host_id, &snapshot);
     drop(snapshot_write);
     drop(stale_presentations);
+    drop(publication);
+    crate::saved_sessions::reconcile_remote_discovery(
+        scene,
+        host_id,
+        discovery_generation,
+        &snapshot,
+    );
     Ok(snapshot)
 }
 
@@ -6763,6 +6846,7 @@ pub(crate) fn run_attach(
                 drop(worker);
                 return;
             }
+            let has_confirmed_client = attached_client.is_some();
             if let Some(active) = attachment.active_mut() {
                 normalize_attached_kwt_target(active, &snapshot, &attached_session);
                 active.request.attached_tmux_client = attached_client;
@@ -6801,9 +6885,33 @@ pub(crate) fn run_attach(
                     .filter(|fallback| fallback_owns_request(scene, fallback, &current_request));
                 attachment.clear_if_current(generation);
                 drop(attachment);
+                let nav_gen = scene.navigation_generation.load(Ordering::Acquire);
+                if crate::saved_sessions::recover_failed_ended_window_attach(
+                    scene,
+                    nav_gen,
+                    error.to_string(),
+                ) {
+                    clear_pending_paste(scene);
+                    return;
+                }
                 publish_attachment_failure(scene, request.inventory_generation, error);
                 restore_attach_fallback(scene, fallback);
                 return;
+            }
+            let current_nav = scene.navigation_generation.load(Ordering::Acquire);
+            if has_confirmed_client
+                || !crate::saved_sessions::is_attaching_ended_window(
+                    scene,
+                    current_nav,
+                    &request.host_id,
+                    &session,
+                )
+            {
+                scene
+                    .ended_tmux
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .take();
             }
             set_terminal_notice(scene, attached_term);
             let presentation_id = next_presentation_id(&scene.runtime);
@@ -6832,17 +6940,51 @@ pub(crate) fn run_attach(
             };
             attachment.clear_if_current(generation);
             drop(attachment);
+            let nav_gen = scene.navigation_generation.load(Ordering::Acquire);
             match error {
                 AttachFreshError::Host(error) => {
-                    publish_attachment_failure(scene, current_request.inventory_generation, error);
+                    if crate::saved_sessions::recover_failed_ended_window_attach(
+                        scene,
+                        nav_gen,
+                        error.to_string(),
+                    ) {
+                        clear_pending_paste(scene);
+                    } else {
+                        publish_attachment_failure(
+                            scene,
+                            current_request.inventory_generation,
+                            error,
+                        );
+                        restore_attach_fallback(scene, fallback);
+                    }
                 }
                 AttachFreshError::SessionChanged { error, snapshot } => {
-                    publish_stale_attachment_failure(scene, &current_request, *snapshot, &error);
+                    if crate::saved_sessions::recover_failed_ended_window_attach(
+                        scene,
+                        nav_gen,
+                        error.to_string(),
+                    ) {
+                        clear_pending_paste(scene);
+                        publish_refresh(
+                            &scene.runtime,
+                            current_request.inventory_generation,
+                            || {
+                                set_attach_inventory(scene, &current_request, *snapshot);
+                            },
+                        );
+                    } else {
+                        publish_stale_attachment_failure(
+                            scene,
+                            &current_request,
+                            *snapshot,
+                            &error,
+                        );
+                        restore_attach_fallback(scene, fallback);
+                    }
                 }
                 // The fenced launch refused a closed scene before spawning.
                 AttachFreshError::SceneClosed => {}
             }
-            restore_attach_fallback(scene, fallback);
         }
     }
 }
@@ -6986,8 +7128,10 @@ pub(crate) fn publish_remote_worker(
     };
     let (worker_generation, previous_worker) = workers.replace(worker);
     reconcile_active_worker_terminal_settings(&scene.runtime, &workers);
+    let current_nav = scene.navigation_generation.load(Ordering::Acquire);
+    let has_confirmed_client = attached_tmux_client.is_some();
     let previous_remote = remote_active.replace(RemoteActive {
-        navigation_generation: scene.navigation_generation.load(Ordering::Acquire),
+        navigation_generation: current_nav,
         connection_generation: fence.map_or(0, |fence| fence.connection_generation),
         key,
         selection: selection.clone(),
@@ -7006,6 +7150,20 @@ pub(crate) fn publish_remote_worker(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .take();
+    if has_confirmed_client
+        || !crate::saved_sessions::is_attaching_ended_window(
+            scene,
+            current_nav,
+            selection.host_id(),
+            selection.session(),
+        )
+    {
+        scene
+            .ended_tmux
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+    }
     clear_pending_paste(scene);
     set_terminal_notice(scene, term);
     set_scene_state(
@@ -9218,7 +9376,8 @@ pub(crate) fn set_inventory_state(runtime: &Runtime, state: &WorkspaceContent) {
                 }
                 WorkspaceContent::Shell
                 | WorkspaceContent::Attaching { .. }
-                | WorkspaceContent::Terminal { .. } => {}
+                | WorkspaceContent::Terminal { .. }
+                | WorkspaceContent::SessionEnded { .. } => {}
             }
             true
         } else {
@@ -9236,6 +9395,7 @@ pub(crate) fn set_inventory_state(runtime: &Runtime, state: &WorkspaceContent) {
                 WorkspaceContent::Shell
                     | WorkspaceContent::Attaching { .. }
                     | WorkspaceContent::Terminal { .. }
+                    | WorkspaceContent::SessionEnded { .. }
             ) {
                 *current = WorkspaceContent::Shell;
             }
@@ -9261,7 +9421,9 @@ pub(crate) fn publish_legacy_inventory_state(runtime: &Runtime, state: &Workspac
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if matches!(
             &*current,
-            WorkspaceContent::Attaching { .. } | WorkspaceContent::Terminal { .. }
+            WorkspaceContent::Attaching { .. }
+                | WorkspaceContent::Terminal { .. }
+                | WorkspaceContent::SessionEnded { .. }
         ) {
             return;
         }

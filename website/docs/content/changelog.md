@@ -783,6 +783,12 @@ from source; not yet packaged as public releases).
 
 ### Added
 
+- When a plain tmux session ends in an open window (for example after a host
+  reboot or server stop), the window checks kwt for a fresh saved copy, shows
+  **Looking for a saved copy…** and **Restoring…**, restores it once across all
+  waiting windows, and reattaches automatically under the new server identity.
+  Listing or restore failures offer **Retry Restore**, and **Reopen** creates a
+  new empty session only after a fresh listing confirms no saved copy exists.
 - Restore tmux sessions kwt saved before a host restarted, on this machine and
   over SSH. Saved sessions appear as dimmed **saved** or **interrupted** rows
   in the sidebar. Click one to restore and open it, or restore every saved
