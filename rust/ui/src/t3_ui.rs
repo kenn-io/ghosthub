@@ -1,0 +1,1833 @@
+use std::collections::{HashMap, HashSet};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread;
+
+use gpui::{
+    Context, FontWeight, KeyDownEvent, MouseButton as GpuiMouseButton, Window, div, prelude::*, px,
+    rgb, rgba,
+};
+use workspace::{
+    BackendLabel, HostConnectionState, HostItem, SidebarPreferences, SidebarT3ThreadVisibility,
+    T3PreparedEndpoint, T3ServerSearchHit, T3ServerSearchResult, T3ThreadFinderItem,
+    T3ThreadFinderSection, T3ThreadSummary, WatchedT3Thread, Workspace, WorkspaceSnapshot,
+    host_key_for_host,
+};
+
+use super::{
+    APP_NAVIGATION_WIDTH, APP_TITLEBAR_HEIGHT, NAVIGATION_HEADER_HEIGHT, RootView,
+    UI_MONOSPACE_FONT, dialog_text, is_paste_shortcut, popup_position, sidebar,
+};
+
+const T3_BACKEND_TINT: u32 = 0x68_b5f6;
+
+enum T3AsyncEvent {
+    SearchCompleted {
+        generation: u64,
+        result: T3ServerSearchResult,
+    },
+    OpenReady {
+        host_key: String,
+        prepared: T3PreparedEndpoint,
+        url: String,
+    },
+    OpenFailed {
+        message: String,
+    },
+    CreateCompleted {
+        host_id: String,
+        result: Result<T3ThreadSummary, String>,
+    },
+    SettleCompleted {
+        result: Result<(), String>,
+    },
+}
+
+pub(super) struct T3UiState {
+    prepared_endpoints: HashMap<String, T3PreparedEndpoint>,
+    tx: Sender<T3AsyncEvent>,
+    rx: Receiver<T3AsyncEvent>,
+    pub(super) finder: Option<T3FinderState>,
+    pub(super) new_thread: Option<T3NewThreadState>,
+    pub(super) action_menu: Option<(T3ThreadActionMenu, gpui::Point<gpui::Pixels>)>,
+    polled_hosts: HashSet<String>,
+    next_search_generation: u64,
+}
+
+impl Default for T3UiState {
+    fn default() -> Self {
+        let (tx, rx) = mpsc::channel();
+        Self {
+            prepared_endpoints: HashMap::new(),
+            tx,
+            rx,
+            finder: None,
+            new_thread: None,
+            action_menu: None,
+            polled_hosts: HashSet::new(),
+            next_search_generation: 1,
+        }
+    }
+}
+
+impl T3UiState {
+    #[must_use]
+    pub(super) fn modal_open(&self) -> bool {
+        self.finder.is_some() || self.new_thread.is_some() || self.action_menu.is_some()
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct T3FinderState {
+    pub(super) query: String,
+    pub(super) selected: usize,
+    pub(super) search_generation: u64,
+    pub(super) searching: bool,
+    pub(super) server_hits: Vec<T3ServerSearchHit>,
+    pub(super) failed_host_names: Vec<String>,
+}
+
+impl T3FinderState {
+    fn push_text(&mut self, text: &str) {
+        for ch in text.chars().filter(|ch| !ch.is_control()) {
+            if self.query.chars().count() >= 120 {
+                break;
+            }
+            self.query.push(ch);
+        }
+        self.selected = 0;
+    }
+
+    fn backspace(&mut self) {
+        self.query.pop();
+        self.selected = 0;
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum NewThreadField {
+    Host,
+    Project,
+    CustomFolder,
+    Title,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct T3NewThreadState {
+    pub(super) host_id: String,
+    /// `None` selects Custom folder; `Some(project_id)` selects an existing T3 project.
+    pub(super) project_id: Option<String>,
+    pub(super) custom_folder: String,
+    pub(super) title: String,
+    pub(super) field: NewThreadField,
+    pub(super) submitting: bool,
+    pub(super) error: Option<String>,
+}
+
+impl T3NewThreadState {
+    pub(super) fn new(host_id: String, default_project_id: Option<String>) -> Self {
+        let field = if default_project_id.is_some() {
+            NewThreadField::Title
+        } else {
+            NewThreadField::CustomFolder
+        };
+        Self {
+            host_id,
+            project_id: default_project_id,
+            custom_folder: String::new(),
+            title: String::new(),
+            field,
+            submitting: false,
+            error: None,
+        }
+    }
+
+    fn uses_custom_folder(&self) -> bool {
+        self.project_id.is_none()
+    }
+
+    pub(super) fn advance_field(&mut self, reverse: bool) {
+        let custom = self.uses_custom_folder();
+        self.field = match (self.field, reverse, custom) {
+            (NewThreadField::Host, false, _)
+            | (NewThreadField::CustomFolder, true, _)
+            | (NewThreadField::Title, true, false) => NewThreadField::Project,
+            (NewThreadField::Host, true, _)
+            | (NewThreadField::Project, false, false)
+            | (NewThreadField::CustomFolder, false, _) => NewThreadField::Title,
+            (NewThreadField::Project, false, true) | (NewThreadField::Title, true, true) => {
+                NewThreadField::CustomFolder
+            }
+            (NewThreadField::Project, true, _) | (NewThreadField::Title, false, _) => {
+                NewThreadField::Host
+            }
+        };
+    }
+
+    fn active_text_mut(&mut self) -> Option<&mut String> {
+        match self.field {
+            NewThreadField::CustomFolder => Some(&mut self.custom_folder),
+            NewThreadField::Title => Some(&mut self.title),
+            NewThreadField::Host | NewThreadField::Project => None,
+        }
+    }
+
+    fn push_text(&mut self, text: &str) {
+        let Some(buf) = self.active_text_mut() else {
+            return;
+        };
+        for ch in text.chars().filter(|ch| !ch.is_control()) {
+            if buf.chars().count() >= 512 {
+                break;
+            }
+            buf.push(ch);
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct T3ThreadActionMenu {
+    pub(super) host_id: String,
+    pub(super) host_key: String,
+    pub(super) thread: T3ThreadSummary,
+    pub(super) is_watched: bool,
+    pub(super) visibility: SidebarT3ThreadVisibility,
+    pub(super) selected_index: usize,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum T3RowMenuAction {
+    OpenInBrowser,
+    Settle,
+    Unwatch,
+}
+
+impl T3ThreadActionMenu {
+    fn actions(&self) -> Vec<(T3RowMenuAction, &'static str)> {
+        let mut items = vec![(T3RowMenuAction::OpenInBrowser, "Open in Browser")];
+        if !self.thread.is_settled && !self.thread.environment_id.trim().is_empty() {
+            items.push((T3RowMenuAction::Settle, "Settle Thread"));
+        }
+        if self.is_watched {
+            items.push((
+                T3RowMenuAction::Unwatch,
+                unwatch_menu_label(self.visibility, &self.thread),
+            ));
+        }
+        items
+    }
+}
+
+#[must_use]
+pub(super) fn t3_status_badge(thread: &T3ThreadSummary) -> Option<(&'static str, u32)> {
+    if thread.is_offline {
+        Some(("Offline", 0x84_8c9a))
+    } else if thread.is_settled {
+        Some(("Settled", 0x84_8c9a))
+    } else if thread.is_snoozed {
+        Some(("Snoozed", 0x84_8c9a))
+    } else if thread.needs_approval {
+        Some(("Needs Input", 0xc0_9be8))
+    } else if thread.is_running {
+        Some(("Working", 0x79_c9a3))
+    } else {
+        None
+    }
+}
+
+#[must_use]
+pub(super) fn unwatch_menu_label(
+    visibility: SidebarT3ThreadVisibility,
+    thread: &T3ThreadSummary,
+) -> &'static str {
+    let remains_listed_as_active =
+        visibility == SidebarT3ThreadVisibility::ActiveAndWatched && thread.is_sidebar_active();
+    if remains_listed_as_active {
+        "Unwatch"
+    } else {
+        "Remove from Sidebar"
+    }
+}
+
+fn finder_section_title(section: T3ThreadFinderSection) -> &'static str {
+    section.title()
+}
+
+fn t3_backend_badge(style: BackendLabel) -> gpui::AnyElement {
+    if style == BackendLabel::Dot {
+        return div()
+            .size(px(6.0))
+            .flex_none()
+            .rounded_full()
+            .bg(rgb(T3_BACKEND_TINT))
+            .into_any_element();
+    }
+    div()
+        .flex_none()
+        .text_size(px(10.0))
+        .font_family(UI_MONOSPACE_FONT)
+        .text_color(rgb(T3_BACKEND_TINT))
+        .px(px(5.0))
+        .py(px(2.0))
+        .rounded(px(4.0))
+        .when(style == BackendLabel::Chip, |el| {
+            el.bg(rgba((T3_BACKEND_TINT << 8) | 0x1f))
+        })
+        .child("t3")
+        .into_any_element()
+}
+
+fn status_pill(label: &'static str, color: u32) -> gpui::Div {
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(3.0))
+        .text_size(px(10.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(color))
+        .child(div().size(px(5.0)).rounded_full().bg(rgb(color)))
+        .child(label)
+}
+
+fn watched_entry_for_thread(host_key: &str, thread: &T3ThreadSummary) -> WatchedT3Thread {
+    WatchedT3Thread::new(
+        host_key,
+        &thread.environment_id,
+        &thread.thread_id,
+        &thread.title,
+        thread.project_name.as_deref(),
+        thread.branch.as_deref(),
+        thread
+            .updated_at
+            .clone()
+            .unwrap_or_else(|| "1970-01-01T00:00:00Z".to_owned()),
+    )
+}
+
+impl RootView {
+    pub(super) fn trigger_host_t3_refresh(&mut self, host_id: &str) {
+        self.t3.polled_hosts.remove(host_id);
+        let workspace = self.workspace.clone();
+        let host_id = host_id.to_owned();
+        let _ = thread::Builder::new()
+            .name("ghosthub-t3-host-refresh".to_owned())
+            .spawn(move || {
+                let _ = workspace.refresh_t3_host(&host_id, true);
+            });
+    }
+
+    pub(super) fn poll_t3_events(&mut self, cx: &mut Context<Self>) -> bool {
+        let mut changed = false;
+
+        // Kick off non-forced T3 discovery once per newly ready host (and clear
+        // disconnected hosts so reconnects re-discover automatically).
+        let snapshot = self.workspace.snapshot();
+        let mut active_host_ids = HashSet::new();
+        for host in snapshot.hosts() {
+            let ready = !host.is_ssh() || host.connection() == HostConnectionState::Ready;
+            if ready {
+                active_host_ids.insert(host.id().to_owned());
+                if self.t3.polled_hosts.insert(host.id().to_owned()) {
+                    let workspace = self.workspace.clone();
+                    let host_id = host.id().to_owned();
+                    let _ = thread::Builder::new()
+                        .name("ghosthub-t3-initial".to_owned())
+                        .spawn(move || {
+                            let _ = workspace.refresh_t3_host(&host_id, false);
+                        });
+                }
+            }
+        }
+        self.t3
+            .polled_hosts
+            .retain(|id| active_host_ids.contains(id));
+
+        while let Ok(event) = self.t3.rx.try_recv() {
+            changed = true;
+            match event {
+                T3AsyncEvent::SearchCompleted { generation, result } => {
+                    if let Some(finder) = &mut self.t3.finder
+                        && finder.search_generation == generation
+                    {
+                        finder.searching = false;
+                        finder.server_hits = result.hits;
+                        finder.failed_host_names = result.failed_host_names;
+                    }
+                }
+                T3AsyncEvent::OpenReady {
+                    host_key,
+                    prepared,
+                    url,
+                } => {
+                    self.t3.prepared_endpoints.insert(host_key, prepared);
+                    self.diagnostic = None;
+                    cx.open_url(&url);
+                }
+                T3AsyncEvent::OpenFailed { message } => {
+                    self.diagnostic = Some(message);
+                }
+                T3AsyncEvent::CreateCompleted { host_id, result } => match result {
+                    Ok(created) => {
+                        self.t3.new_thread = None;
+                        self.diagnostic = None;
+                        self.open_t3_thread_summary(&host_id, &created, cx);
+                    }
+                    Err(message) => {
+                        if let Some(dialog) = &mut self.t3.new_thread {
+                            dialog.submitting = false;
+                            dialog.error = Some(message);
+                        } else {
+                            self.diagnostic = Some(message);
+                        }
+                    }
+                },
+                T3AsyncEvent::SettleCompleted { result } => match result {
+                    Ok(()) => {
+                        self.diagnostic = None;
+                    }
+                    Err(message) => {
+                        self.diagnostic = Some(message);
+                    }
+                },
+            }
+        }
+        changed
+    }
+
+    pub(super) fn toggle_t3_finder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.t3.finder.is_some() {
+            self.t3.finder = None;
+            window.focus(&self.focus);
+            cx.notify();
+            return;
+        }
+        self.open_t3_finder(window, cx);
+    }
+
+    pub(super) fn open_t3_finder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.palette = None;
+        self.sidebar_menu = None;
+        self.session_action_menu = None;
+        self.t3.action_menu = None;
+        self.t3.new_thread = None;
+        self.t3.finder = Some(T3FinderState::default());
+        self.workspace.refresh_all_t3_hosts_async(false);
+        window.focus(&self.t3_finder_focus);
+        cx.notify();
+    }
+
+    fn trigger_t3_finder_search(&mut self) {
+        let Some(finder) = &mut self.t3.finder else {
+            return;
+        };
+        let query = finder.query.trim().to_owned();
+        self.t3.next_search_generation = self.t3.next_search_generation.wrapping_add(1);
+        let generation = self.t3.next_search_generation;
+        finder.search_generation = generation;
+        if query.len() < 2 {
+            finder.searching = false;
+            finder.server_hits.clear();
+            finder.failed_host_names.clear();
+            return;
+        }
+        finder.searching = true;
+        let workspace = self.workspace.clone();
+        let tx = self.t3.tx.clone();
+        let _ = thread::Builder::new()
+            .name("ghosthub-t3-search".to_owned())
+            .spawn(move || {
+                let result = workspace.search_t3_threads(&query, 20);
+                let _ = tx.send(T3AsyncEvent::SearchCompleted { generation, result });
+            });
+    }
+
+    pub(super) fn open_new_t3_thread_dialog(
+        &mut self,
+        preferred_host_id: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let snapshot = self.workspace.snapshot();
+        let target_host = preferred_host_id
+            .and_then(|id| snapshot.hosts().iter().find(|h| h.id() == id))
+            .filter(|h| h.t3_available())
+            .or_else(|| snapshot.hosts().iter().find(|h| h.t3_available()));
+        let Some(host) = target_host else {
+            self.diagnostic = Some("No connected host is running T3 Code.".to_owned());
+            cx.notify();
+            return;
+        };
+        let default_project_id = host.t3_projects().first().map(|p| p.id.clone());
+        self.palette = None;
+        self.sidebar_menu = None;
+        self.session_action_menu = None;
+        self.t3.action_menu = None;
+        self.t3.finder = None;
+        self.t3.new_thread = Some(T3NewThreadState::new(
+            host.id().to_owned(),
+            default_project_id,
+        ));
+        window.focus(&self.t3_new_thread_focus);
+        cx.notify();
+    }
+
+    pub(super) fn open_t3_thread_summary(
+        &mut self,
+        host_id: &str,
+        thread: &T3ThreadSummary,
+        cx: &mut Context<Self>,
+    ) {
+        let snapshot = self.workspace.snapshot();
+        let is_local = snapshot
+            .hosts()
+            .iter()
+            .find(|h| h.id() == host_id)
+            .is_some_and(|h| !h.is_ssh());
+        let host_key = host_key_for_host(is_local, host_id);
+        let _ = self
+            .workspace
+            .watch_t3_thread(watched_entry_for_thread(&host_key, thread));
+        self.launch_t3_thread_in_browser(
+            host_id,
+            &host_key,
+            &thread.environment_id,
+            &thread.thread_id,
+            cx,
+        );
+    }
+
+    pub(super) fn open_t3_thread_by_ids(
+        &mut self,
+        host_id: &str,
+        environment_id: &str,
+        thread_id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let snapshot = self.workspace.snapshot();
+        let host = snapshot.hosts().iter().find(|h| h.id() == host_id);
+        let is_local = host.is_some_and(|h| !h.is_ssh());
+        let host_key = host_key_for_host(is_local, host_id);
+        if let Some(summary) = host.and_then(|h| {
+            h.t3_threads()
+                .iter()
+                .find(|t| t.environment_id == environment_id && t.thread_id == thread_id)
+        }) {
+            let _ = self
+                .workspace
+                .watch_t3_thread(watched_entry_for_thread(&host_key, summary));
+        }
+        self.launch_t3_thread_in_browser(host_id, &host_key, environment_id, thread_id, cx);
+    }
+
+    fn launch_t3_thread_in_browser(
+        &mut self,
+        host_id: &str,
+        host_key: &str,
+        environment_id: &str,
+        thread_id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let workspace = self.workspace.clone();
+        let tx = self.t3.tx.clone();
+        let host_id = host_id.to_owned();
+        let host_key = host_key.to_owned();
+        let environment_id = environment_id.to_owned();
+        let thread_id = thread_id.to_owned();
+        let _ = thread::Builder::new()
+            .name("ghosthub-t3-open".to_owned())
+            .spawn(
+                move || match workspace.prepare_t3_endpoint(&host_id, false, false) {
+                    Ok(prepared) => {
+                        let env = if environment_id.trim().is_empty() {
+                            prepared.environment_id.as_str()
+                        } else {
+                            environment_id.as_str()
+                        };
+                        if let Some(url) =
+                            Workspace::t3_thread_url(prepared.origin.as_str(), env, &thread_id)
+                        {
+                            let _ = tx.send(T3AsyncEvent::OpenReady {
+                                host_key,
+                                prepared,
+                                url,
+                            });
+                        } else {
+                            let _ = tx.send(T3AsyncEvent::OpenFailed {
+                                message: "Could not build T3 Code thread URL.".to_owned(),
+                            });
+                        }
+                    }
+                    Err(error) => {
+                        let _ = tx.send(T3AsyncEvent::OpenFailed {
+                            message: error.to_string(),
+                        });
+                    }
+                },
+            );
+        cx.notify();
+    }
+
+    fn settle_t3_thread_async(
+        &mut self,
+        host_id: &str,
+        environment_id: &str,
+        thread_id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let workspace = self.workspace.clone();
+        let tx = self.t3.tx.clone();
+        let host_id = host_id.to_owned();
+        let environment_id = environment_id.to_owned();
+        let thread_id = thread_id.to_owned();
+        let _ = thread::Builder::new()
+            .name("ghosthub-t3-settle".to_owned())
+            .spawn(move || {
+                let result = workspace
+                    .settle_t3_thread(&host_id, &environment_id, &thread_id)
+                    .map_err(|error| error.to_string());
+                let _ = tx.send(T3AsyncEvent::SettleCompleted { result });
+            });
+        cx.notify();
+    }
+
+    fn submit_new_t3_thread(&mut self, cx: &mut Context<Self>) {
+        let Some(dialog) = &mut self.t3.new_thread else {
+            return;
+        };
+        if dialog.submitting {
+            return;
+        }
+        let host_id = dialog.host_id.clone();
+        let project_id = dialog.project_id.clone();
+        let custom_folder = dialog.custom_folder.trim().to_owned();
+        if project_id.is_none() && custom_folder.is_empty() {
+            dialog.error = Some("Enter a folder path or choose an existing project.".to_owned());
+            cx.notify();
+            return;
+        }
+        let title = {
+            let trimmed = dialog.title.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_owned())
+        };
+        dialog.submitting = true;
+        dialog.error = None;
+
+        let workspace = self.workspace.clone();
+        let tx = self.t3.tx.clone();
+        let _ = thread::Builder::new()
+            .name("ghosthub-t3-create".to_owned())
+            .spawn(move || {
+                let result = workspace
+                    .create_t3_thread(
+                        &host_id,
+                        project_id.as_deref(),
+                        project_id.is_none().then_some(custom_folder.as_str()),
+                        title.as_deref(),
+                    )
+                    .map_err(|error| error.to_string());
+                let _ = tx.send(T3AsyncEvent::CreateCompleted { host_id, result });
+            });
+        cx.notify();
+    }
+
+    /// Compact `T3` button in the sidebar header with unwatched attention badge.
+    pub(super) fn sidebar_t3_button(
+        &self,
+        snapshot: &WorkspaceSnapshot,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        let any_available = snapshot.hosts().iter().any(HostItem::t3_available);
+        let has_watched = !snapshot.t3_watched_threads().is_empty();
+        if !any_available && !has_watched {
+            return None;
+        }
+        let attention = snapshot.unwatched_t3_attention_count();
+        let open = self.t3.finder.is_some();
+        let mut button = div()
+            .id("sidebar-t3-finder")
+            .h(px(24.0))
+            .px(px(7.0))
+            .mr_1()
+            .rounded_md()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(4.0))
+            .cursor_pointer()
+            .text_size(px(11.0))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(rgb(if open { 0xff_ffff } else { T3_BACKEND_TINT }))
+            .bg(rgb(if open { 0x24_527c } else { 0x1d_2330 }))
+            .hover(|style| style.bg(rgb(0x25_2d3d)))
+            .child("T3")
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.toggle_t3_finder(window, cx);
+            }));
+        if attention > 0 {
+            button = button.child(
+                div()
+                    .px(px(4.0))
+                    .py(px(1.0))
+                    .rounded_full()
+                    .bg(rgb(0xc0_9be8))
+                    .text_size(px(9.0))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(rgb(0x11_1318))
+                    .child(attention.to_string()),
+            );
+        }
+        Some(button.into_any_element())
+    }
+
+    /// Renders watched and/or active T3 Code thread rows under a host section.
+    #[allow(clippy::too_many_lines)] // Row click, status pill, backend chip, and action menu share one row.
+    pub(super) fn host_t3_thread_rows(
+        &self,
+        host: &HostItem,
+        snapshot: &WorkspaceSnapshot,
+        sidebar_prefs: &SidebarPreferences,
+        cx: &mut Context<Self>,
+    ) -> Vec<gpui::AnyElement> {
+        let visibility = self.workspace.t3_code_preferences().sidebar_visibility;
+        let watched = snapshot.t3_watched_threads();
+        let threads = host.sidebar_t3_threads(watched, visibility);
+        let host_id = host.id().to_owned();
+        let host_key = host_key_for_host(!host.is_ssh(), host.id());
+        let height = sidebar::row_height(sidebar_prefs);
+
+        threads
+            .into_iter()
+            .map(|thread| {
+                let is_watched = watched.iter().any(|entry| {
+                    entry.host_key == host_key
+                        && entry.environment_id == thread.environment_id
+                        && entry.thread_id == thread.thread_id
+                });
+                let row_id = format!(
+                    "t3-row-{}-{}-{}",
+                    host.id(),
+                    thread.environment_id,
+                    thread.thread_id
+                );
+                let group = format!("t3-group-{row_id}");
+                let open_host_id = host_id.clone();
+                let open_thread = thread.clone();
+                let menu_host_id = host_id.clone();
+                let menu_host_key = host_key.clone();
+                let menu_thread = thread.clone();
+                let right_click_host_id = host_id.clone();
+                let right_click_host_key = host_key.clone();
+                let right_click_thread = thread.clone();
+
+                let mut body = div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .when(sidebar_prefs.backend_label == BackendLabel::Dot, |el| {
+                        el.child(t3_backend_badge(BackendLabel::Dot))
+                    })
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .truncate()
+                            .text_size(px(13.0))
+                            .text_color(rgb(if thread.is_settled {
+                                0x84_8c9a
+                            } else {
+                                0xd4_dae4
+                            }))
+                            .child(thread.title.clone()),
+                    );
+
+                if let Some((label, color)) = t3_status_badge(&thread) {
+                    body = body.child(status_pill(label, color));
+                }
+                if sidebar_prefs.backend_label != BackendLabel::Dot {
+                    body = body.child(t3_backend_badge(sidebar_prefs.backend_label));
+                }
+
+                let mut hint = format!("T3 · {}", thread.title);
+                if let Some(project) = &thread.project_name {
+                    hint.push_str(" · ");
+                    hint.push_str(project);
+                }
+                if let Some(branch) = &thread.branch {
+                    hint.push_str(" (");
+                    hint.push_str(branch);
+                    hint.push(')');
+                }
+
+                div()
+                    .id(gpui::SharedString::from(row_id.clone()))
+                    .group(gpui::SharedString::from(group.clone()))
+                    .relative()
+                    .h(px(height))
+                    .px_3()
+                    .mx_1()
+                    .rounded_md()
+                    .flex()
+                    .items_center()
+                    .cursor_pointer()
+                    .hover(|style| style.bg(rgb(0x1f_242e)))
+                    .tooltip(move |_, cx| sidebar::tooltip(hint.clone(), cx))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.t3.action_menu = None;
+                        this.open_t3_thread_summary(&open_host_id, &open_thread, cx);
+                    }))
+                    .on_mouse_down(
+                        GpuiMouseButton::Right,
+                        cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
+                            this.open_t3_thread_action_menu(
+                                T3ThreadActionMenu {
+                                    host_id: right_click_host_id.clone(),
+                                    host_key: right_click_host_key.clone(),
+                                    thread: right_click_thread.clone(),
+                                    is_watched,
+                                    visibility,
+                                    selected_index: 0,
+                                },
+                                event.position,
+                                window,
+                                cx,
+                            );
+                            cx.stop_propagation();
+                        }),
+                    )
+                    .child(body.pr(px(14.0)))
+                    .child(
+                        div()
+                            .id(gpui::SharedString::from(format!("t3-menu-{row_id}")))
+                            .absolute()
+                            .right(px(4.0))
+                            .size(px(20.0))
+                            .rounded_sm()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_xs()
+                            .text_color(rgb(0x8f_96a3))
+                            .opacity(0.0)
+                            .group_hover(gpui::SharedString::from(group), |style| {
+                                style.opacity(1.0)
+                            })
+                            .hover(|style| style.bg(rgb(0x2d_3442)).text_color(rgb(0xe1_e5ec)))
+                            .child("⋯")
+                            .on_click(cx.listener(
+                                move |this, event: &gpui::ClickEvent, window, cx| {
+                                    this.open_t3_thread_action_menu(
+                                        T3ThreadActionMenu {
+                                            host_id: menu_host_id.clone(),
+                                            host_key: menu_host_key.clone(),
+                                            thread: menu_thread.clone(),
+                                            is_watched,
+                                            visibility,
+                                            selected_index: 0,
+                                        },
+                                        event.position(),
+                                        window,
+                                        cx,
+                                    );
+                                    cx.stop_propagation();
+                                },
+                            )),
+                    )
+                    .into_any_element()
+            })
+            .collect()
+    }
+
+    fn open_t3_thread_action_menu(
+        &mut self,
+        menu: T3ThreadActionMenu,
+        point: gpui::Point<gpui::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.sidebar_menu = None;
+        self.session_action_menu = None;
+        self.t3.action_menu = Some((menu, point));
+        window.focus(&self.t3_menu_focus);
+        cx.notify();
+    }
+
+    fn execute_t3_row_menu_action(
+        &mut self,
+        action: T3RowMenuAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((menu, _)) = self.t3.action_menu.take() else {
+            return;
+        };
+        match action {
+            T3RowMenuAction::OpenInBrowser => {
+                self.open_t3_thread_summary(&menu.host_id, &menu.thread, cx);
+            }
+            T3RowMenuAction::Settle => {
+                self.settle_t3_thread_async(
+                    &menu.host_id,
+                    &menu.thread.environment_id,
+                    &menu.thread.thread_id,
+                    cx,
+                );
+            }
+            T3RowMenuAction::Unwatch => {
+                let _ = self.workspace.unwatch_t3_thread(
+                    &menu.host_key,
+                    &menu.thread.environment_id,
+                    &menu.thread.thread_id,
+                );
+            }
+        }
+        window.focus(&self.focus);
+        cx.notify();
+    }
+
+    pub(super) fn t3_thread_action_menu_overlay(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        let (menu, point) = self.t3.action_menu.as_ref()?;
+        let actions = menu.actions();
+        let count = actions.len();
+        let (left, top) = popup_position(
+            point.x.into(),
+            point.y.into(),
+            window.bounds().size.width.into(),
+            window.bounds().size.height.into(),
+            200.0,
+            8.0 + 30.0 * f32::from(u16::try_from(count).unwrap_or(3)),
+        );
+        let mut container = div()
+            .id("t3-thread-action-menu")
+            .track_focus(&self.t3_menu_focus)
+            .absolute()
+            .left(px(left))
+            .top(px(top))
+            .w(px(200.0))
+            .p_1()
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(0x36_3c48))
+            .bg(rgb(0x1b_1f27))
+            .shadow_lg()
+            .on_mouse_down(GpuiMouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                match event.keystroke.key.as_str() {
+                    "escape" => {
+                        this.t3.action_menu = None;
+                        window.focus(&this.focus);
+                    }
+                    "up" => {
+                        if let Some((menu, _)) = &mut this.t3.action_menu {
+                            menu.selected_index = (menu.selected_index + count - 1) % count;
+                        }
+                    }
+                    "down" | "tab" => {
+                        if let Some((menu, _)) = &mut this.t3.action_menu {
+                            menu.selected_index = (menu.selected_index + 1) % count;
+                        }
+                    }
+                    "enter" | "space" => {
+                        if let Some((menu, _)) = &this.t3.action_menu
+                            && let Some((action, _)) =
+                                menu.actions().get(menu.selected_index).copied()
+                        {
+                            this.execute_t3_row_menu_action(action, window, cx);
+                        }
+                    }
+                    _ => {}
+                }
+                cx.stop_propagation();
+                cx.notify();
+            }));
+
+        for (index, (action, label)) in actions.into_iter().enumerate() {
+            container = container.child(
+                div()
+                    .id(("t3-row-action", index))
+                    .h(px(30.0))
+                    .px_2()
+                    .rounded_sm()
+                    .flex()
+                    .items_center()
+                    .text_sm()
+                    .text_color(rgb(0xd4_dae4))
+                    .cursor_pointer()
+                    .when(index == menu.selected_index, |el| el.bg(rgb(0x29_3342)))
+                    .hover(|el| el.bg(rgb(0x29_3342)))
+                    .child(label)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.execute_t3_row_menu_action(action, window, cx);
+                    })),
+            );
+        }
+
+        Some(
+            div()
+                .occlude()
+                .absolute()
+                .inset_0()
+                .on_mouse_down(
+                    GpuiMouseButton::Left,
+                    cx.listener(|this, _, window, cx| {
+                        this.t3.action_menu = None;
+                        window.focus(&this.focus);
+                        cx.notify();
+                    }),
+                )
+                .child(container)
+                .into_any_element(),
+        )
+    }
+
+    #[allow(clippy::too_many_lines)] // Compact Finder modal keeps search bar, grouped results, and keyboard actions together.
+    pub(super) fn t3_finder_overlay(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        let finder = self.t3.finder.as_ref()?;
+        let snapshot = self.workspace.snapshot();
+        let items = self
+            .workspace
+            .t3_finder_items(&finder.query, &finder.server_hits);
+        let item_count = items.len();
+        let selected = finder.selected.min(item_count.saturating_sub(1));
+        let any_t3_available = snapshot.hosts().iter().any(HostItem::t3_available);
+
+        let left = (APP_NAVIGATION_WIDTH + 12.0)
+            .min((f32::from(window.bounds().size.width) - 480.0).max(16.0));
+        let top = APP_TITLEBAR_HEIGHT + NAVIGATION_HEADER_HEIGHT + 8.0;
+
+        let mut list = div()
+            .id("t3-finder-results")
+            .flex_1()
+            .min_h_0()
+            .max_h(px(380.0))
+            .overflow_y_scroll()
+            .p_2()
+            .flex()
+            .flex_col()
+            .gap_1();
+
+        if items.is_empty() {
+            let empty_text = if finder.searching {
+                "Searching…"
+            } else if !finder.query.trim().is_empty() {
+                "No matching threads"
+            } else if any_t3_available {
+                "No threads yet"
+            } else {
+                "No T3 Code servers found"
+            };
+            list = list.child(
+                div()
+                    .px_3()
+                    .py_4()
+                    .text_sm()
+                    .text_color(rgb(0x84_8c9a))
+                    .child(empty_text),
+            );
+        } else {
+            let mut last_section: Option<T3ThreadFinderSection> = None;
+            for (index, item) in items.iter().enumerate() {
+                if last_section != Some(item.section) {
+                    last_section = Some(item.section);
+                    list = list.child(
+                        div()
+                            .px_2()
+                            .pt_2()
+                            .pb_1()
+                            .text_size(px(10.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(0x7c_8594))
+                            .child(finder_section_title(item.section)),
+                    );
+                }
+                let is_selected = index == selected;
+                let item_clone = item.clone();
+                let mut header = div().flex().items_center().gap_2().child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_sm()
+                        .text_color(rgb(0xe1_e5ec))
+                        .child(item.thread.title.clone()),
+                );
+                if let Some((badge, color)) = t3_status_badge(&item.thread) {
+                    header = header.child(status_pill(badge, color));
+                }
+                header = header.child(
+                    div()
+                        .flex_none()
+                        .px(px(5.0))
+                        .py(px(1.0))
+                        .rounded(px(4.0))
+                        .bg(rgb(0x23_2936))
+                        .text_size(px(10.0))
+                        .text_color(rgb(0x9b_a4b3))
+                        .child(item.host_name.clone()),
+                );
+
+                let mut subtitle_parts = Vec::new();
+                if let Some(project) = &item.thread.project_name {
+                    subtitle_parts.push(project.clone());
+                }
+                if let Some(branch) = &item.thread.branch {
+                    subtitle_parts.push(branch.clone());
+                }
+                let subtitle = subtitle_parts.join(" · ");
+
+                let mut row = div()
+                    .id(("t3-finder-item", index))
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .cursor_pointer()
+                    .when(is_selected, |el| el.bg(rgb(0x24_364d)))
+                    .when(!is_selected, |el| el.hover(|el| el.bg(rgb(0x22_2834))))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_finder_item(&item_clone, window, cx);
+                    }))
+                    .child(header);
+                if !subtitle.is_empty() {
+                    row = row.child(
+                        div()
+                            .truncate()
+                            .text_xs()
+                            .text_color(rgb(0x84_8c9a))
+                            .child(subtitle),
+                    );
+                }
+                if let Some(snippet) = &item.match_snippet {
+                    row = row.child(
+                        div()
+                            .truncate()
+                            .text_xs()
+                            .text_color(rgb(0x9b_b3cf))
+                            .child(snippet.clone()),
+                    );
+                }
+                list = list.child(row);
+            }
+        }
+
+        let query_display = if finder.query.is_empty() {
+            "Search threads by title or message…".to_owned()
+        } else {
+            format!("{}▏", finder.query)
+        };
+
+        let mut panel = div()
+            .id("t3-thread-finder")
+            .track_focus(&self.t3_finder_focus)
+            .absolute()
+            .left(px(left))
+            .top(px(top))
+            .w(px(460.0))
+            .max_h(px(490.0))
+            .rounded_lg()
+            .border_1()
+            .border_color(rgb(0x36_3c48))
+            .bg(rgb(0x18_1c24))
+            .shadow_lg()
+            .flex()
+            .flex_col()
+            .on_mouse_down(GpuiMouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                this.handle_t3_finder_key(event, window, cx);
+            }))
+            .child(
+                div()
+                    .px_3()
+                    .py_2()
+                    .border_b_1()
+                    .border_color(rgb(0x26_2c38))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(rgb(0x4a_8fcf))
+                            .bg(rgb(0x10_1319))
+                            .text_sm()
+                            .text_color(rgb(if finder.query.is_empty() {
+                                0x72_7986
+                            } else {
+                                0xe1_e5ec
+                            }))
+                            .child(query_display),
+                    )
+                    .child(
+                        div()
+                            .id("t3-finder-refresh")
+                            .px_2()
+                            .py_1()
+                            .rounded_sm()
+                            .border_1()
+                            .border_color(rgb(0x36_3c48))
+                            .text_xs()
+                            .text_color(rgb(0xd4_dae4))
+                            .cursor_pointer()
+                            .hover(|el| el.bg(rgb(0x26_2d3a)))
+                            .child("Refresh")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.workspace.refresh_all_t3_hosts_async(true);
+                                this.trigger_t3_finder_search();
+                                cx.notify();
+                            })),
+                    )
+                    .when(any_t3_available, |el| {
+                        el.child(
+                            div()
+                                .id("t3-finder-new")
+                                .px_2()
+                                .py_1()
+                                .rounded_sm()
+                                .bg(rgb(0x24_527c))
+                                .text_xs()
+                                .text_color(rgb(0xff_ffff))
+                                .cursor_pointer()
+                                .hover(|el| el.bg(rgb(0x2d_6496)))
+                                .child("+ New")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_new_t3_thread_dialog(None, window, cx);
+                                })),
+                        )
+                    }),
+            )
+            .child(list);
+
+        if !finder.failed_host_names.is_empty() {
+            panel = panel.child(
+                div()
+                    .px_3()
+                    .py_1()
+                    .border_t_1()
+                    .border_color(rgb(0x26_2c38))
+                    .text_xs()
+                    .text_color(rgb(0xd0_9a60))
+                    .child(format!(
+                        "Search unavailable on: {}",
+                        finder.failed_host_names.join(", ")
+                    )),
+            );
+        }
+
+        Some(
+            div()
+                .occlude()
+                .absolute()
+                .inset_0()
+                .on_mouse_down(
+                    GpuiMouseButton::Left,
+                    cx.listener(|this, _, window, cx| {
+                        this.t3.finder = None;
+                        window.focus(&this.focus);
+                        cx.notify();
+                    }),
+                )
+                .child(panel)
+                .into_any_element(),
+        )
+    }
+
+    fn open_finder_item(
+        &mut self,
+        item: &T3ThreadFinderItem,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.t3.finder = None;
+        window.focus(&self.focus);
+        self.open_t3_thread_summary(&item.host_id, &item.thread, cx);
+    }
+
+    fn handle_t3_finder_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = event.keystroke.key.to_ascii_lowercase();
+        let paste = is_paste_shortcut(&event.keystroke)
+            .then(|| cx.read_from_clipboard().and_then(|item| item.text()))
+            .flatten();
+        let query_before = self
+            .t3
+            .finder
+            .as_ref()
+            .map(|f| f.query.clone())
+            .unwrap_or_default();
+        let items = self.t3.finder.as_ref().map_or_else(Vec::new, |finder| {
+            self.workspace
+                .t3_finder_items(&finder.query, &finder.server_hits)
+        });
+        let count = items.len();
+
+        match key.as_str() {
+            "escape" => {
+                self.t3.finder = None;
+                window.focus(&self.focus);
+            }
+            "up" if count > 0 => {
+                if let Some(finder) = &mut self.t3.finder {
+                    finder.selected = (finder.selected.min(count - 1) + count - 1) % count;
+                }
+            }
+            "down" if count > 0 => {
+                if let Some(finder) = &mut self.t3.finder {
+                    finder.selected = (finder.selected.min(count - 1) + 1) % count;
+                }
+            }
+            "enter" if !event.is_held => {
+                if let Some(finder) = &self.t3.finder
+                    && let Some(item) = items.get(finder.selected.min(count.saturating_sub(1)))
+                {
+                    let chosen = item.clone();
+                    self.open_finder_item(&chosen, window, cx);
+                }
+            }
+            "backspace" => {
+                if let Some(finder) = &mut self.t3.finder {
+                    finder.backspace();
+                }
+            }
+            _ if is_paste_shortcut(&event.keystroke) => {
+                if !event.is_held
+                    && let Some(text) = paste
+                    && let Some(finder) = &mut self.t3.finder
+                {
+                    finder.push_text(&text);
+                }
+            }
+            _ => {
+                if let Some(text) = dialog_text(&event.keystroke)
+                    && let Some(finder) = &mut self.t3.finder
+                {
+                    finder.push_text(text);
+                }
+            }
+        }
+
+        if let Some(finder) = &self.t3.finder
+            && finder.query != query_before
+        {
+            self.trigger_t3_finder_search();
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    #[allow(clippy::too_many_lines)] // Dialog fields and actions stay in visual order.
+    pub(super) fn t3_new_thread_overlay(
+        &self,
+        _window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        let dialog = self.t3.new_thread.as_ref()?;
+        let snapshot = self.workspace.snapshot();
+        let available_hosts: Vec<&HostItem> = snapshot
+            .hosts()
+            .iter()
+            .filter(|h| h.t3_available())
+            .collect();
+        let current_host = available_hosts
+            .iter()
+            .copied()
+            .find(|h| h.id() == dialog.host_id)
+            .or_else(|| available_hosts.first().copied());
+        let host_label = current_host.map_or("Unavailable", HostItem::name);
+        let projects = current_host.map_or(&[][..], HostItem::t3_projects);
+        let project_label = dialog
+            .project_id
+            .as_deref()
+            .and_then(|pid| projects.iter().find(|p| p.id == pid))
+            .map_or("Custom folder…".to_owned(), |p| {
+                format!("{} ({})", p.title, p.workspace_root)
+            });
+
+        let border_for = |field: NewThreadField| {
+            rgb(if dialog.field == field {
+                0x4a_8fcf
+            } else {
+                0x36_3c48
+            })
+        };
+
+        let mut form = div()
+            .id("t3-new-thread-dialog")
+            .track_focus(&self.t3_new_thread_focus)
+            .w(px(440.0))
+            .p_5()
+            .rounded_lg()
+            .border_1()
+            .border_color(rgb(0x36_3c48))
+            .bg(rgb(0x18_1c24))
+            .shadow_lg()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .on_mouse_down(GpuiMouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                this.handle_new_t3_thread_key(event, window, cx);
+            }))
+            .child(
+                div()
+                    .text_base()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(0xe1_e5ec))
+                    .child("New T3 Thread"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(div().text_xs().text_color(rgb(0x9b_a4b3)).child("Host"))
+                    .child(
+                        div()
+                            .id("t3-new-host")
+                            .px_3()
+                            .py_2()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(border_for(NewThreadField::Host))
+                            .bg(rgb(0x10_1319))
+                            .text_sm()
+                            .text_color(rgb(0xe1_e5ec))
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .child(div().flex_1().child(host_label.to_owned()))
+                            .when(available_hosts.len() > 1, |el| {
+                                el.child(div().text_xs().text_color(rgb(0x84_8c9a)).child("⇄"))
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.cycle_new_t3_thread_host(false);
+                                if let Some(d) = &mut this.t3.new_thread {
+                                    d.field = NewThreadField::Host;
+                                }
+                                window.focus(&this.t3_new_thread_focus);
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(div().text_xs().text_color(rgb(0x9b_a4b3)).child("Project"))
+                    .child(
+                        div()
+                            .id("t3-new-project")
+                            .px_3()
+                            .py_2()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(border_for(NewThreadField::Project))
+                            .bg(rgb(0x10_1319))
+                            .text_sm()
+                            .text_color(rgb(0xe1_e5ec))
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .child(div().flex_1().truncate().child(project_label))
+                            .child(div().text_xs().text_color(rgb(0x84_8c9a)).child("⇄"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.cycle_new_t3_thread_project(false);
+                                if let Some(d) = &mut this.t3.new_thread {
+                                    d.field = NewThreadField::Project;
+                                }
+                                window.focus(&this.t3_new_thread_focus);
+                                cx.notify();
+                            })),
+                    ),
+            );
+
+        if dialog.uses_custom_folder() {
+            let folder_display = if dialog.custom_folder.is_empty() {
+                if dialog.field == NewThreadField::CustomFolder {
+                    "▏".to_owned()
+                } else {
+                    "/path/to/workspace".to_owned()
+                }
+            } else if dialog.field == NewThreadField::CustomFolder {
+                format!("{}▏", dialog.custom_folder)
+            } else {
+                dialog.custom_folder.clone()
+            };
+            form = form.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(0x9b_a4b3))
+                            .child("Folder path"),
+                    )
+                    .child(
+                        div()
+                            .id("t3-new-folder")
+                            .px_3()
+                            .py_2()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(border_for(NewThreadField::CustomFolder))
+                            .bg(rgb(0x10_1319))
+                            .font_family(UI_MONOSPACE_FONT)
+                            .text_sm()
+                            .text_color(rgb(
+                                if dialog.custom_folder.is_empty()
+                                    && dialog.field != NewThreadField::CustomFolder
+                                {
+                                    0x72_7986
+                                } else {
+                                    0xe1_e5ec
+                                },
+                            ))
+                            .cursor_text()
+                            .child(folder_display)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                if let Some(d) = &mut this.t3.new_thread {
+                                    d.field = NewThreadField::CustomFolder;
+                                }
+                                window.focus(&this.t3_new_thread_focus);
+                                cx.notify();
+                            })),
+                    ),
+            );
+        }
+
+        let title_display = if dialog.title.is_empty() {
+            if dialog.field == NewThreadField::Title {
+                "▏".to_owned()
+            } else {
+                "Optional title".to_owned()
+            }
+        } else if dialog.field == NewThreadField::Title {
+            format!("{}▏", dialog.title)
+        } else {
+            dialog.title.clone()
+        };
+
+        form = form
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(div().text_xs().text_color(rgb(0x9b_a4b3)).child("Title"))
+                    .child(
+                        div()
+                            .id("t3-new-title")
+                            .px_3()
+                            .py_2()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(border_for(NewThreadField::Title))
+                            .bg(rgb(0x10_1319))
+                            .text_sm()
+                            .text_color(rgb(
+                                if dialog.title.is_empty() && dialog.field != NewThreadField::Title
+                                {
+                                    0x72_7986
+                                } else {
+                                    0xe1_e5ec
+                                },
+                            ))
+                            .cursor_text()
+                            .child(title_display)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                if let Some(d) = &mut this.t3.new_thread {
+                                    d.field = NewThreadField::Title;
+                                }
+                                window.focus(&this.t3_new_thread_focus);
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .when_some(dialog.error.as_ref(), |el, error| {
+                el.child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(0xd0_7070))
+                        .child(error.clone()),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap_2()
+                    .pt_2()
+                    .child(
+                        div()
+                            .id("t3-new-cancel")
+                            .px_3()
+                            .py_1()
+                            .rounded_sm()
+                            .border_1()
+                            .border_color(rgb(0x36_3c48))
+                            .text_sm()
+                            .text_color(rgb(0xd4_dae4))
+                            .cursor_pointer()
+                            .hover(|el| el.bg(rgb(0x26_2d3a)))
+                            .child("Cancel")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.t3.new_thread = None;
+                                window.focus(&this.focus);
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id("t3-new-submit")
+                            .px_3()
+                            .py_1()
+                            .rounded_sm()
+                            .bg(rgb(0x24_527c))
+                            .text_sm()
+                            .text_color(rgb(0xff_ffff))
+                            .cursor_pointer()
+                            .hover(|el| el.bg(rgb(0x2d_6496)))
+                            .child(if dialog.submitting {
+                                "Creating…"
+                            } else {
+                                "Create Thread"
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.submit_new_t3_thread(cx);
+                            })),
+                    ),
+            );
+
+        Some(
+            div()
+                .occlude()
+                .absolute()
+                .inset_0()
+                .bg(rgba(0x0000_0070))
+                .flex()
+                .items_center()
+                .justify_center()
+                .on_mouse_down(
+                    GpuiMouseButton::Left,
+                    cx.listener(|this, _, window, cx| {
+                        this.t3.new_thread = None;
+                        window.focus(&this.focus);
+                        cx.notify();
+                    }),
+                )
+                .child(form)
+                .into_any_element(),
+        )
+    }
+
+    fn cycle_new_t3_thread_host(&mut self, reverse: bool) {
+        let snapshot = self.workspace.snapshot();
+        let hosts: Vec<&HostItem> = snapshot
+            .hosts()
+            .iter()
+            .filter(|h| h.t3_available())
+            .collect();
+        if hosts.len() <= 1 {
+            return;
+        }
+        let Some(dialog) = &mut self.t3.new_thread else {
+            return;
+        };
+        let idx = hosts
+            .iter()
+            .position(|h| h.id() == dialog.host_id)
+            .unwrap_or(0);
+        let next = (idx + if reverse { hosts.len() - 1 } else { 1 }) % hosts.len();
+        let host = hosts[next];
+        host.id().clone_into(&mut dialog.host_id);
+        dialog.project_id = host.t3_projects().first().map(|p| p.id.clone());
+        dialog.error = None;
+    }
+
+    fn cycle_new_t3_thread_project(&mut self, reverse: bool) {
+        let snapshot = self.workspace.snapshot();
+        let Some(dialog) = &mut self.t3.new_thread else {
+            return;
+        };
+        let projects = snapshot
+            .hosts()
+            .iter()
+            .find(|h| h.id() == dialog.host_id)
+            .map_or(&[][..], HostItem::t3_projects);
+        let mut choices: Vec<Option<String>> =
+            projects.iter().map(|p| Some(p.id.clone())).collect();
+        choices.push(None); // Custom folder
+        let idx = choices
+            .iter()
+            .position(|c| *c == dialog.project_id)
+            .unwrap_or(0);
+        let next = (idx + if reverse { choices.len() - 1 } else { 1 }) % choices.len();
+        dialog.project_id.clone_from(&choices[next]);
+        dialog.error = None;
+    }
+
+    fn handle_new_t3_thread_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = event.keystroke.key.to_ascii_lowercase();
+        let paste = is_paste_shortcut(&event.keystroke)
+            .then(|| cx.read_from_clipboard().and_then(|item| item.text()))
+            .flatten();
+        let field = self.t3.new_thread.as_ref().map(|d| d.field);
+
+        match key.as_str() {
+            "escape" => {
+                self.t3.new_thread = None;
+                window.focus(&self.focus);
+            }
+            "tab" => {
+                if let Some(dialog) = &mut self.t3.new_thread {
+                    dialog.advance_field(event.keystroke.modifiers.shift);
+                }
+            }
+            "enter" if !event.is_held => {
+                self.submit_new_t3_thread(cx);
+            }
+            "left" | "right" | "space" if field == Some(NewThreadField::Host) => {
+                self.cycle_new_t3_thread_host(key == "left");
+            }
+            "left" | "right" | "space" if field == Some(NewThreadField::Project) => {
+                self.cycle_new_t3_thread_project(key == "left");
+            }
+            "backspace" => {
+                if let Some(dialog) = &mut self.t3.new_thread
+                    && let Some(buf) = dialog.active_text_mut()
+                {
+                    buf.pop();
+                }
+            }
+            _ if is_paste_shortcut(&event.keystroke) => {
+                if !event.is_held
+                    && let Some(text) = paste
+                    && let Some(dialog) = &mut self.t3.new_thread
+                {
+                    dialog.push_text(&text);
+                }
+            }
+            _ => {
+                if let Some(text) = dialog_text(&event.keystroke)
+                    && let Some(dialog) = &mut self.t3.new_thread
+                {
+                    dialog.push_text(text);
+                }
+            }
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_thread(is_running: bool, is_settled: bool) -> T3ThreadSummary {
+        T3ThreadSummary {
+            environment_id: "env-1".to_owned(),
+            thread_id: "thr-1".to_owned(),
+            title: "Build UI".to_owned(),
+            project_name: Some("demo".to_owned()),
+            server_origin: "http://127.0.0.1:41234".to_owned(),
+            is_pinned: false,
+            is_settled,
+            is_snoozed: false,
+            is_running,
+            needs_approval: false,
+            pull_request_count: 0,
+            branch: Some("main".to_owned()),
+            updated_at: Some("2026-12-06T12:00:00Z".to_owned()),
+            is_imported: false,
+            is_offline: false,
+        }
+    }
+
+    #[test]
+    fn unwatch_label_distinguishes_active_and_watched_from_watched_only() {
+        let running = sample_thread(true, false);
+        assert_eq!(
+            unwatch_menu_label(SidebarT3ThreadVisibility::WatchedOnly, &running),
+            "Remove from Sidebar"
+        );
+        assert_eq!(
+            unwatch_menu_label(SidebarT3ThreadVisibility::ActiveAndWatched, &running),
+            "Unwatch"
+        );
+
+        let settled = sample_thread(false, true);
+        assert_eq!(
+            unwatch_menu_label(SidebarT3ThreadVisibility::ActiveAndWatched, &settled),
+            "Remove from Sidebar"
+        );
+    }
+
+    #[test]
+    fn new_thread_dialog_tab_order_skips_custom_folder_when_project_is_selected() {
+        let mut with_project = T3NewThreadState::new("local".to_owned(), Some("proj-1".to_owned()));
+        assert_eq!(with_project.field, NewThreadField::Title);
+        with_project.advance_field(false);
+        assert_eq!(with_project.field, NewThreadField::Host);
+        with_project.advance_field(false);
+        assert_eq!(with_project.field, NewThreadField::Project);
+        with_project.advance_field(false);
+        assert_eq!(with_project.field, NewThreadField::Title);
+
+        let mut custom = T3NewThreadState::new("local".to_owned(), None);
+        assert_eq!(custom.field, NewThreadField::CustomFolder);
+        custom.advance_field(false);
+        assert_eq!(custom.field, NewThreadField::Title);
+        custom.advance_field(true);
+        assert_eq!(custom.field, NewThreadField::CustomFolder);
+    }
+
+    #[test]
+    fn row_action_menu_omits_settle_for_already_settled_threads() {
+        let active_menu = T3ThreadActionMenu {
+            host_id: "local".to_owned(),
+            host_key: "local".to_owned(),
+            thread: sample_thread(true, false),
+            is_watched: true,
+            visibility: SidebarT3ThreadVisibility::WatchedOnly,
+            selected_index: 0,
+        };
+        assert_eq!(active_menu.actions().len(), 3);
+
+        let settled_menu = T3ThreadActionMenu {
+            host_id: "local".to_owned(),
+            host_key: "local".to_owned(),
+            thread: sample_thread(false, true),
+            is_watched: false,
+            visibility: SidebarT3ThreadVisibility::WatchedOnly,
+            selected_index: 0,
+        };
+        assert_eq!(settled_menu.actions().len(), 1);
+    }
+}

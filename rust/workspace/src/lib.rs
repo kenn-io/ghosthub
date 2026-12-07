@@ -62,6 +62,7 @@ pub use model::t3::{
     T3HostCatalog, T3ModelSelection, T3NavigationAction, T3ProjectSummary, T3ServerSearchHit,
     T3ServerSearchResult, T3ThreadFinderItem, T3ThreadFinderModel, T3ThreadFinderSection,
     T3ThreadNavigationPolicy, T3ThreadSelection, T3ThreadSummary, WatchedT3Thread,
+    host_key_for_host,
 };
 pub use rex::{RexDivider, RexPaneSnapshot, RexRect, RexWindowSnapshot};
 mod remote_recovery;
