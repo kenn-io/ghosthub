@@ -311,6 +311,66 @@ def test_patch_term_program_env_sets_ghosthub_identity(tmp_path: Path) -> None:
     )
 
 
+def test_patch_mirrored_transitive_deps_pins_aro_and_zigimg_mirrors(
+    tmp_path: Path,
+) -> None:
+    manifest = tmp_path / "build.zig.zon"
+    manifest.write_text(
+        """.{
+    .name = .ghostty,
+    .dependencies = .{
+        .translate_c = .{ .path = "./pkg/translate-c" },
+
+        .vaxis = .{
+            // rockorager/libvaxis
+            .url = "https://deps.files.ghostty.org/vaxis-6fd944a27fb3d6f596e981076381a3131f2448b4.tar.gz",
+            .hash = "vaxis-0.6.0-BWNV_MafDAAEzkVUvrW9NFUqnnMUoeHqrs2mecnD6D7w",
+            .lazy = true,
+        },
+    },
+}
+"""
+    )
+
+    bootstrap.patch_mirrored_transitive_deps(manifest)
+    patched = manifest.read_text()
+    bootstrap.patch_mirrored_transitive_deps(manifest)
+
+    assert manifest.read_text() == patched
+    assert patched.count(".aro = .{") == 1
+    assert (
+        '.url = "https://deps.files.ghostty.org/aro-d0c8c4d9c55daa7ef6e40cf0f630a5b5e900989b.tar.gz",'
+        in patched
+    )
+    assert (
+        '.hash = "aro-0.0.0-JSD1QtuBNwCASyBtNF3pqTl_W3oAJQGEVyFAtrBSE_Pa",'
+        in patched
+    )
+    assert patched.count(".zigimg = .{") == 1
+    assert (
+        '.url = "https://deps.files.ghostty.org/zigimg-c701c9f99779d7ddf594dcc6da8f858fd277d61f.tar.gz",'
+        in patched
+    )
+    assert (
+        '.hash = "zigimg-0.1.0-8_eo2ri_FwBqF5UYiggLz4IGjHJO_n9-B6gT9Ayqg8G4",'
+        in patched
+    )
+    # Neither mirror entry may be lazy, or Zig falls back to the transitive git URL.
+    assert patched.count(".lazy = true,") == 1
+
+
+def test_patch_mirrored_transitive_deps_rejects_unrecognized_manifest(
+    tmp_path: Path,
+) -> None:
+    manifest = tmp_path / "build.zig.zon"
+    manifest.write_text(".{ .name = .ghostty, .dependencies = .{} }\n")
+
+    with pytest.raises(
+        bootstrap.BootstrapError, match="mirrored aro transitive dependency"
+    ):
+        bootstrap.patch_mirrored_transitive_deps(manifest)
+
+
 def test_patch_libintl_i18n_guard_skips_static_gettext(tmp_path: Path) -> None:
     path = tmp_path / "SharedDeps.zig"
     path.write_text(

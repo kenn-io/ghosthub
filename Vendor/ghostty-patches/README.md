@@ -26,7 +26,10 @@ environment isolation, quiet macOS login, child process status, output
 injection and child-write callbacks, clipboard classification and OSC 52 write
 origin, raw link text for Command-clicked paths (so Ghosthub resolves a path
 on the session's host instead of libghostty resolving it on this Mac),
-disabled gettext linking, and an Apple Silicon-only XCFramework target.
+disabled gettext linking, mirrored `aro` and `zigimg` dependency entries in
+`build.zig.zon` (routing Ghostty 1.4.0's transitive git fetches through
+`deps.files.ghostty.org`, as upstream Ghostty does after 1.4.0), and an Apple
+Silicon-only XCFramework target.
 Bumping the bootstrap schema invalidates cached artifacts whenever these
 patches change.
 
