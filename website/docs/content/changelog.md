@@ -12,6 +12,13 @@ Windows packages ship.
 
 ## [Unreleased]
 
+### Added
+
+- Copy previewed images to the clipboard directly from Quick Look preview
+  windows with **Command-C**, **Edit → Copy**, or the **Copy Image** title bar
+  button. The copied PNG and TIFF data stays on the clipboard after closing the
+  preview window.
+
 ## [0.15.0] - 2026-12-06
 
 First-class Rex sessions with window tabs and live agent badges, local and

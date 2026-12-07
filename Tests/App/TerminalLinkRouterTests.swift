@@ -3,7 +3,9 @@ import Foundation
 import GhosthubTerminal
 import GhosthubTerminalSupport
 import GhosthubTransport
+import ImageIO
 import Testing
+import UniformTypeIdentifiers
 @testable import GhosthubApp
 
 @MainActor
@@ -270,6 +272,185 @@ struct TerminalFilePreviewPresenterTests {
 
         #expect(controller.errorMessage?.contains("does not exist") == true)
         #expect(controller.previewView == nil)
+        #expect(!controller.canCopyImage)
+        #expect(copyToolbarItem(in: controller) == nil)
+    }
+
+    @Test("an image preview copies PNG and TIFF via Copy and survives window close")
+    func imagePreviewCopiesAndSurvivesClose() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("preview-window-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("files/chart.png")
+        try FileManager.default.createDirectory(
+            at: file.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        let originalPNG = try makeImageData(width: 24, height: 12, type: .png)
+        try originalPNG.write(to: file)
+
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        let presenter = TerminalFilePreviewPresenter(
+            cache: TerminalPreviewCache(root: root.appendingPathComponent("previews")),
+            fetcher: localFetcher(),
+            pasteboard: pasteboard
+        )
+
+        presenter.present(
+            TerminalFileTarget(base: .root, candidates: [file.path]),
+            from: source(.local)
+        )
+        let controller = try #require(presenter.openControllers.first)
+        try await waitUntil { controller.previewView != nil || controller.errorMessage != nil }
+
+        #expect(controller.canCopyImage)
+        let toolbarItem = try #require(copyToolbarItem(in: controller))
+        #expect(controller.validateUserInterfaceItem(toolbarItem))
+        let copyMenuItem = NSMenuItem(
+            title: "Copy",
+            action: #selector(NSText.copy(_:)),
+            keyEquivalent: "c"
+        )
+        #expect(controller.validateUserInterfaceItem(copyMenuItem))
+
+        // Exercise the exact AppKit responder chain used by Edit -> Copy (Cmd-C).
+        let handled = controller.window?.firstResponder?
+            .tryToPerform(#selector(NSText.copy(_:)), with: nil)
+        #expect(handled == true)
+
+        let previewed = try #require(controller.previewFileURL)
+        controller.close()
+
+        // Closing removes the temporary cache file, while the pasteboard keeps
+        // the copied image bytes and no dangling file URL.
+        #expect(!FileManager.default.fileExists(atPath: previewed.deletingLastPathComponent().path))
+        #expect(pasteboard.data(forType: .png) == originalPNG)
+        let tiffData = try #require(pasteboard.data(forType: .tiff))
+        let tiffImage = try #require(NSImage(data: tiffData))
+        #expect(tiffImage.size == NSSize(width: 24, height: 12))
+        #expect(pasteboard.data(forType: .fileURL) == nil)
+    }
+
+    @Test("rotated non-PNG images copy upright as PNG and TIFF without lingering orientation")
+    func rotatedJPEGCopiesUpright() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("preview-rotate-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let jpegURL = root.appendingPathComponent("rotated.jpg")
+        // 16x8 raw pixels tagged with EXIF orientation 6 (90° CW -> 8x16 upright).
+        let jpegData = try makeImageData(
+            width: 16,
+            height: 8,
+            type: .jpeg,
+            orientation: .right
+        )
+        try jpegData.write(to: jpegURL)
+
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        #expect(TerminalPreviewImageClipboard.canCopyImage(at: jpegURL))
+        #expect(TerminalPreviewImageClipboard.copyImage(at: jpegURL, to: pasteboard))
+
+        let copiedPNG = try #require(pasteboard.data(forType: .png))
+        let source = try #require(CGImageSourceCreateWithData(copiedPNG as CFData, nil))
+        let decoded = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        #expect(decoded.width == 8)
+        #expect(decoded.height == 16)
+        let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+        #expect(properties?[kCGImagePropertyOrientation] == nil)
+        #expect(pasteboard.data(forType: .tiff) != nil)
+    }
+
+    @Test("non-image and corrupt files disable Copy Image and leave the pasteboard untouched")
+    func nonImageLeavesPasteboardUntouched() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("preview-nonimage-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let textFile = root.appendingPathComponent("files/notes.txt")
+        let corruptPNG = root.appendingPathComponent("files/corrupt.png")
+        try FileManager.default.createDirectory(
+            at: textFile.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try Data("plain text".utf8).write(to: textFile)
+        try Data("not a png".utf8).write(to: corruptPNG)
+
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        pasteboard.clearContents()
+        pasteboard.setString("keep-me", forType: .string)
+
+        let presenter = TerminalFilePreviewPresenter(
+            cache: TerminalPreviewCache(root: root.appendingPathComponent("previews")),
+            fetcher: localFetcher(),
+            pasteboard: pasteboard
+        )
+
+        for file in [textFile, corruptPNG] {
+            presenter.present(
+                TerminalFileTarget(base: .root, candidates: [file.path]),
+                from: source(.local)
+            )
+            let controller = try #require(presenter.openControllers.last)
+            defer { controller.close() }
+            try await waitUntil { controller.previewView != nil || controller.errorMessage != nil }
+
+            #expect(!controller.canCopyImage)
+            #expect(copyToolbarItem(in: controller) == nil)
+            let copyMenuItem = NSMenuItem(
+                title: "Copy",
+                action: #selector(NSText.copy(_:)),
+                keyEquivalent: "c"
+            )
+            #expect(!controller.validateUserInterfaceItem(copyMenuItem))
+            controller.copy(nil)
+            #expect(pasteboard.string(forType: .string) == "keep-me")
+            #expect(pasteboard.data(forType: .png) == nil)
+        }
+    }
+
+    private func copyToolbarItem(
+        in controller: TerminalFilePreviewWindowController
+    ) -> NSToolbarItem? {
+        controller.window?.toolbar?.items.first {
+            $0.itemIdentifier == TerminalFilePreviewWindowController.copyImageToolbarItemIdentifier
+        }
+    }
+
+    private func makeImageData(
+        width: Int,
+        height: Int,
+        type: UTType,
+        orientation: CGImagePropertyOrientation? = nil
+    ) throws -> Data {
+        let context = try #require(CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        context.setFillColor(red: 0.15, green: 0.45, blue: 0.85, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        let image = try #require(context.makeImage())
+        let data = NSMutableData()
+        let destination = try #require(CGImageDestinationCreateWithData(
+            data,
+            type.identifier as CFString,
+            1,
+            nil
+        ))
+        var properties: [CFString: Any] = [:]
+        if let orientation {
+            properties[kCGImagePropertyOrientation] = orientation.rawValue
+        }
+        CGImageDestinationAddImage(destination, image, properties as CFDictionary)
+        #expect(CGImageDestinationFinalize(destination))
+        return data as Data
     }
 
     private func localFetcher() -> TerminalFilePreviewFetcher {
