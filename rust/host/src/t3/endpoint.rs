@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, SystemTime};
@@ -634,12 +634,14 @@ impl T3HostEndpoint {
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !state.is_current_tunnel_operation(
-                operation_epoch,
-                resolved.tunnel_generation,
-                &destination_key,
-                &route_identity,
-            ) || discovery_sequence < state.last_published_discovery_sequence
+            if cancellation.is_cancelled()
+                || !state.is_current_tunnel_operation(
+                    operation_epoch,
+                    resolved.tunnel_generation,
+                    &destination_key,
+                    &route_identity,
+                )
+                || discovery_sequence < state.last_published_discovery_sequence
             {
                 return T3DiscoveryResult::Failure("Cancelled.".to_owned());
             }
@@ -2715,15 +2717,27 @@ pub struct T3SearchTarget {
     pub host_name: String,
 }
 
+struct DiscoveryFlightState {
+    active_callers: usize,
+    cancelled: bool,
+    finished: bool,
+    result: Option<T3DiscoveryResult>,
+}
+
 struct DiscoveryFlight {
+    sequence: u64,
     destination_key: String,
     route_identity: String,
     forced: bool,
     cancellation: CancellationToken,
-    active_callers: AtomicUsize,
-    finished: AtomicBool,
-    result: Mutex<Option<T3DiscoveryResult>>,
+    state: Mutex<DiscoveryFlightState>,
     ready: Condvar,
+}
+
+enum AttachOutcome {
+    Attached(FlightCallerGuard),
+    CallerCancelled,
+    FlightClosed,
 }
 
 struct FlightCallerGuard {
@@ -2734,98 +2748,138 @@ struct FlightCallerGuard {
 
 impl Drop for FlightCallerGuard {
     fn drop(&mut self) {
-        if !self.released.swap(true, Ordering::AcqRel)
-            && self.flight.active_callers.fetch_sub(1, Ordering::AcqRel) == 1
-            && !self.flight.finished.load(Ordering::Acquire)
-        {
-            self.flight.cancel();
+        if !self.released.swap(true, Ordering::AcqRel) {
+            self.flight.release_caller();
         }
     }
 }
 
 impl DiscoveryFlight {
-    fn new(destination_key: String, route_identity: String, forced: bool) -> Self {
+    fn new(sequence: u64, destination_key: String, route_identity: String, forced: bool) -> Self {
         Self {
+            sequence,
             destination_key,
             route_identity,
             forced,
             cancellation: CancellationToken::new(),
-            active_callers: AtomicUsize::new(0),
-            finished: AtomicBool::new(false),
-            result: Mutex::new(None),
+            state: Mutex::new(DiscoveryFlightState {
+                active_callers: 0,
+                cancelled: false,
+                finished: false,
+                result: None,
+            }),
             ready: Condvar::new(),
         }
     }
 
-    fn attach_caller(
+    fn try_attach_caller(
         self: &Arc<Self>,
         caller_cancellation: &CancellationToken,
-    ) -> Option<FlightCallerGuard> {
-        if caller_cancellation.is_cancelled() || self.finished.load(Ordering::Acquire) {
-            return None;
+    ) -> AttachOutcome {
+        if caller_cancellation.is_cancelled() {
+            return AttachOutcome::CallerCancelled;
         }
-        self.active_callers.fetch_add(1, Ordering::AcqRel);
-        self.ready.notify_all();
+        {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if state.cancelled || state.finished {
+                return AttachOutcome::FlightClosed;
+            }
+            state.active_callers += 1;
+            self.ready.notify_all();
+        }
         let released = Arc::new(AtomicBool::new(false));
         let cancel_flight = Arc::clone(self);
         let cancel_released = Arc::clone(&released);
         let cancel_guard = caller_cancellation.on_cancel(move || {
-            if !cancel_released.swap(true, Ordering::AcqRel)
-                && cancel_flight.active_callers.fetch_sub(1, Ordering::AcqRel) == 1
-                && !cancel_flight.finished.load(Ordering::Acquire)
-            {
-                cancel_flight.cancel();
+            if !cancel_released.swap(true, Ordering::AcqRel) {
+                cancel_flight.release_caller();
             }
         });
         if caller_cancellation.is_cancelled() {
-            return None;
+            if !released.swap(true, Ordering::AcqRel) {
+                self.release_caller();
+            }
+            return AttachOutcome::CallerCancelled;
         }
-        Some(FlightCallerGuard {
+        AttachOutcome::Attached(FlightCallerGuard {
             flight: Arc::clone(self),
             released,
             _cancel_guard: cancel_guard,
         })
     }
 
-    fn cancel(&self) {
-        self.cancellation.cancel();
-        let mut guard = self
-            .result
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if guard.is_none() {
-            *guard = Some(T3DiscoveryResult::Failure("Cancelled.".to_owned()));
+    fn release_caller(&self) {
+        let should_cancel = {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.active_callers = state.active_callers.saturating_sub(1);
+            self.ready.notify_all();
+            if state.active_callers == 0 && !state.finished && !state.cancelled {
+                state.cancelled = true;
+                if state.result.is_none() {
+                    state.result = Some(T3DiscoveryResult::Failure("Cancelled.".to_owned()));
+                }
+                true
+            } else {
+                false
+            }
+        };
+        if should_cancel {
+            self.cancellation.cancel();
         }
-        self.ready.notify_all();
+    }
+
+    fn cancel(&self) {
+        {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.cancelled = true;
+            if state.result.is_none() {
+                state.result = Some(T3DiscoveryResult::Failure("Cancelled.".to_owned()));
+            }
+            self.ready.notify_all();
+        }
+        self.cancellation.cancel();
     }
 
     fn wait(&self, caller_cancellation: &CancellationToken) -> T3DiscoveryResult {
-        let mut guard = self
-            .result
+        let mut state = self
+            .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        while guard.is_none() {
-            if caller_cancellation.is_cancelled() || self.cancellation.is_cancelled() {
+        while state.result.is_none() {
+            if caller_cancellation.is_cancelled()
+                || state.cancelled
+                || self.cancellation.is_cancelled()
+            {
                 return T3DiscoveryResult::Failure("Cancelled.".to_owned());
             }
-            let (next_guard, _) = self
+            let (next_state, _) = self
                 .ready
-                .wait_timeout(guard, Duration::from_millis(100))
+                .wait_timeout(state, Duration::from_millis(100))
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            guard = next_guard;
+            state = next_state;
         }
-        guard
+        state
+            .result
             .clone()
             .unwrap_or_else(|| T3DiscoveryResult::Failure("Cancelled.".to_owned()))
     }
 
     fn finish(&self, outcome: T3DiscoveryResult) {
-        self.finished.store(true, Ordering::Release);
-        let mut guard = self
-            .result
+        let mut state = self
+            .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *guard = Some(outcome);
+        state.finished = true;
+        state.result = Some(outcome);
         self.ready.notify_all();
     }
 }
@@ -2837,6 +2891,7 @@ struct ManagerState {
     discovery_flights: HashMap<String, Arc<DiscoveryFlight>>,
     mutation_version_by_host_key: HashMap<String, u64>,
     retirement_version_by_host_key: HashMap<String, u64>,
+    next_discovery_sequence: u64,
     is_shut_down: bool,
 }
 
@@ -2921,6 +2976,7 @@ impl T3HostEndpointManager {
                 discovery_flights: HashMap::new(),
                 mutation_version_by_host_key: HashMap::new(),
                 retirement_version_by_host_key: HashMap::new(),
+                next_discovery_sequence: 0,
                 is_shut_down: false,
             }),
         }
@@ -2974,7 +3030,6 @@ impl T3HostEndpointManager {
     /// Discovers a host's threads fenced to an optional `expected_lifecycle`
     /// captured via [`Self::host_lifecycle_version`] before resolving the host.
     #[must_use]
-    #[allow(clippy::too_many_lines)]
     pub fn discover_threads_in_lifecycle(
         &self,
         host_key: &str,
@@ -2983,6 +3038,30 @@ impl T3HostEndpointManager {
         expected_lifecycle: Option<u64>,
         cancellation: &CancellationToken,
     ) -> T3DiscoveryResult {
+        self.discover_threads_in_lifecycle_sequenced(
+            host_key,
+            command_host,
+            force_probe,
+            expected_lifecycle,
+            cancellation,
+        )
+        .1
+    }
+
+    /// Discovers a host's threads fenced to an optional `expected_lifecycle`,
+    /// returning the monotonically increasing flight sequence alongside the
+    /// discovery result so workspace publishers can reject out-of-order
+    /// publication while treating coalesced siblings idempotently.
+    #[must_use]
+    #[allow(clippy::too_many_lines)]
+    pub fn discover_threads_in_lifecycle_sequenced(
+        &self,
+        host_key: &str,
+        command_host: &T3CommandHost,
+        force_probe: bool,
+        expected_lifecycle: Option<u64>,
+        cancellation: &CancellationToken,
+    ) -> (u64, T3DiscoveryResult) {
         enum FlightAction {
             Join(Arc<DiscoveryFlight>, FlightCallerGuard),
             Lead(Arc<DiscoveryFlight>, Arc<T3HostEndpoint>, FlightCallerGuard),
@@ -2995,7 +3074,7 @@ impl T3HostEndpointManager {
 
         loop {
             if cancellation.is_cancelled() {
-                return T3DiscoveryResult::Failure("Cancelled.".to_owned());
+                return (0, T3DiscoveryResult::Failure("Cancelled.".to_owned()));
             }
             let (start_version, start_retirement_version, action) = {
                 let mut state = self
@@ -3003,7 +3082,7 @@ impl T3HostEndpointManager {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 if state.is_shut_down {
-                    return T3DiscoveryResult::Failure("Cancelled.".to_owned());
+                    return (0, T3DiscoveryResult::Failure("Cancelled.".to_owned()));
                 }
                 let start_version = state
                     .mutation_version_by_host_key
@@ -3016,61 +3095,71 @@ impl T3HostEndpointManager {
                     .copied()
                     .unwrap_or(0);
                 if expected_lifecycle.is_some_and(|expected| start_retirement_version != expected) {
-                    return T3DiscoveryResult::Failure("Cancelled.".to_owned());
+                    return (0, T3DiscoveryResult::Failure("Cancelled.".to_owned()));
                 }
                 // Coalesce both unforced and overlapping forced refreshes on the
-                // same `(host_key, dest_key, route_id)` so two probes never race
-                // and overwrite newer snapshots; if a forced caller joins an
-                // unforced flight that returned `Unavailable` due to cooldown, it
-                // loops once more to force-probe.
-                if let Some(flight) = state.discovery_flights.get(&key)
+                // same `(host_key, dest_key, route_id)` when an active,
+                // uncancelled flight is already running. If the previous flight
+                // was cancelled or finished before its worker exited, allocate a
+                // fresh flight instead of reusing cancelled work.
+                let join_attempt = if let Some(flight) = state.discovery_flights.get(&key)
                     && flight.destination_key == dest_key
                     && flight.route_identity == route_id
-                    && !flight.finished.load(Ordering::Acquire)
                 {
-                    let Some(caller_guard) = flight.attach_caller(cancellation) else {
-                        return T3DiscoveryResult::Failure("Cancelled.".to_owned());
-                    };
-                    (
-                        start_version,
-                        start_retirement_version,
-                        FlightAction::Join(Arc::clone(flight), caller_guard),
-                    )
+                    match flight.try_attach_caller(cancellation) {
+                        AttachOutcome::Attached(caller_guard) => {
+                            Some(Ok(FlightAction::Join(Arc::clone(flight), caller_guard)))
+                        }
+                        AttachOutcome::CallerCancelled => Some(Err(())),
+                        AttachOutcome::FlightClosed => None,
+                    }
                 } else {
-                    let endpoint = state
-                        .endpoints_by_host_key
-                        .entry(key.clone())
-                        .or_insert_with(|| (self.make_endpoint)(&key))
-                        .clone();
-                    let flight = Arc::new(DiscoveryFlight::new(
-                        dest_key.clone(),
-                        route_id.clone(),
-                        should_force,
-                    ));
-                    let Some(caller_guard) = flight.attach_caller(cancellation) else {
-                        return T3DiscoveryResult::Failure("Cancelled.".to_owned());
-                    };
-                    state
-                        .discovery_flights
-                        .insert(key.clone(), Arc::clone(&flight));
-                    (
-                        start_version,
-                        start_retirement_version,
-                        FlightAction::Lead(flight, endpoint, caller_guard),
-                    )
-                }
+                    None
+                };
+                let action = match join_attempt {
+                    Some(Ok(join_action)) => join_action,
+                    Some(Err(())) => {
+                        return (0, T3DiscoveryResult::Failure("Cancelled.".to_owned()));
+                    }
+                    None => {
+                        let endpoint = state
+                            .endpoints_by_host_key
+                            .entry(key.clone())
+                            .or_insert_with(|| (self.make_endpoint)(&key))
+                            .clone();
+                        state.next_discovery_sequence =
+                            state.next_discovery_sequence.wrapping_add(1).max(1);
+                        let sequence = state.next_discovery_sequence;
+                        let flight = Arc::new(DiscoveryFlight::new(
+                            sequence,
+                            dest_key.clone(),
+                            route_id.clone(),
+                            should_force,
+                        ));
+                        let AttachOutcome::Attached(caller_guard) =
+                            flight.try_attach_caller(cancellation)
+                        else {
+                            return (0, T3DiscoveryResult::Failure("Cancelled.".to_owned()));
+                        };
+                        state
+                            .discovery_flights
+                            .insert(key.clone(), Arc::clone(&flight));
+                        FlightAction::Lead(flight, endpoint, caller_guard)
+                    }
+                };
+                (start_version, start_retirement_version, action)
             };
 
-            let (joined_unforced_flight, result) = match action {
+            let (flight_sequence, joined_unforced_flight, result) = match action {
                 FlightAction::Join(flight, _caller_guard) => {
                     let outcome = flight.wait(cancellation);
-                    (!flight.forced, outcome)
+                    (flight.sequence, !flight.forced, outcome)
                 }
                 FlightAction::Lead(flight, endpoint, _caller_guard) => {
                     if should_force {
                         endpoint.clear_unavailable_cooldown();
                     }
-                    let outcome = if cancellation.is_cancelled() {
+                    let outcome = if flight.cancellation.is_cancelled() {
                         T3DiscoveryResult::Failure("Cancelled.".to_owned())
                     } else {
                         endpoint.discover_threads(command_host, should_force, &flight.cancellation)
@@ -3087,12 +3176,12 @@ impl T3HostEndpointManager {
                     {
                         state.discovery_flights.remove(&key);
                     }
-                    (false, outcome)
+                    (flight.sequence, false, outcome)
                 }
             };
 
             if cancellation.is_cancelled() {
-                return T3DiscoveryResult::Failure("Cancelled.".to_owned());
+                return (0, T3DiscoveryResult::Failure("Cancelled.".to_owned()));
             }
             let (is_shut_down, current_version, current_retirement_version) = {
                 let state = self
@@ -3114,7 +3203,7 @@ impl T3HostEndpointManager {
                 )
             };
             if is_shut_down || current_retirement_version != start_retirement_version {
-                return T3DiscoveryResult::Failure("Cancelled.".to_owned());
+                return (0, T3DiscoveryResult::Failure("Cancelled.".to_owned()));
             }
             if should_force
                 && joined_unforced_flight
@@ -3125,7 +3214,7 @@ impl T3HostEndpointManager {
                 continue;
             }
             if current_version == start_version {
-                return result;
+                return (flight_sequence, result);
             }
             should_force = false;
         }
@@ -3142,14 +3231,14 @@ impl T3HostEndpointManager {
             state.discovery_flights.get(&key).cloned()
         };
         if let Some(flight) = flight {
-            let mut guard = flight
-                .result
+            let mut state = flight
+                .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            while flight.active_callers.load(Ordering::Acquire) < expected && guard.is_none() {
-                guard = flight
+            while state.active_callers < expected && !state.finished && !state.cancelled {
+                state = flight
                     .ready
-                    .wait(guard)
+                    .wait(state)
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
             }
         }
