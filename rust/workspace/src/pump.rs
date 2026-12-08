@@ -667,10 +667,16 @@ impl Workspace {
         let Some((request, generation, fallback)) = attachment else {
             return;
         };
+        let navigation = self
+            .scene
+            .navigation
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let nav_gen = self.scene.navigation_generation.load(Ordering::Acquire);
         let fallback =
             fallback.filter(|fallback| fallback_owns_request(&self.scene, fallback, &request));
         let mut recovered_unconfirmed_attach = false;
+        let should_refresh_local;
         {
             let mut attachment = self
                 .scene
@@ -734,13 +740,23 @@ impl Workspace {
                     self.restore_inventory_state();
                 }
             }
+            should_refresh_local = !retry_term
+                && fallback.is_none()
+                && !detached
+                && !recovered_unconfirmed_attach
+                && crate::saved_sessions::register_local_tmux_client_exited(
+                    &self.scene,
+                    &request,
+                    nav_gen,
+                );
         }
+        drop(navigation);
         if retry_term {
             self.retry_with_xterm(request, generation, emitted);
         } else if fallback.is_some() {
             restore_attach_fallback(&self.scene, fallback);
-        } else if !detached && !recovered_unconfirmed_attach {
-            crate::saved_sessions::note_local_tmux_client_exited(&self.scene, &request, nav_gen);
+        } else if should_refresh_local {
+            crate::saved_sessions::refresh_local_after_tmux_client_exit(&self.scene, nav_gen);
         }
     }
 

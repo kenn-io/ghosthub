@@ -2002,7 +2002,7 @@ impl Workspace {
             )?;
             return self.start_remote_tmux_launch(request, navigation);
         }
-        self.create_local_session_locked(&host_id, &endpoint, name, navigation)
+        self.create_local_session_locked(&host_id, &endpoint, name, false, navigation)
     }
 }
 
@@ -2284,9 +2284,11 @@ pub(crate) fn forget_ended_host(scene: &Scene, host_id: &str) {
     }
 }
 
-/// Record a non-detach local plain tmux client exit and kick off a discovery
-/// refresh to confirm whether the session ended or came back under a new ID.
-pub(crate) fn note_local_tmux_client_exited(
+/// Record a non-detach local plain tmux client exit under the scene's held
+/// navigation lock so concurrent detach or explicit navigation cannot race
+/// with registration. Call [`refresh_local_after_tmux_client_exit`] once the
+/// navigation lock is released.
+pub(crate) fn register_local_tmux_client_exited(
     scene: &Arc<Scene>,
     request: &AttachRequest,
     navigation_generation: u64,
@@ -2317,13 +2319,33 @@ pub(crate) fn note_local_tmux_client_exited(
         min_discovery_generation,
         required_listing_epoch: 0,
     });
+    true
+}
+
+/// Start the local discovery refresh for a local tmux exit registered by
+/// [`register_local_tmux_client_exited`], after the navigation lock has been
+/// released.
+pub(crate) fn refresh_local_after_tmux_client_exit(scene: &Arc<Scene>, navigation_generation: u64) {
+    if scene.closed.load(Ordering::Acquire)
+        || scene.navigation_generation.load(Ordering::Acquire) != navigation_generation
+    {
+        return;
+    }
+    let still_waiting = scene
+        .ended_tmux
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        .is_some_and(|ended| ended.navigation_generation == navigation_generation);
+    if !still_waiting {
+        return;
+    }
     let workspace = Workspace {
         scene: Arc::clone(scene),
     };
     if let Err(error) = workspace.refresh_reanchored() {
         mark_ended_window_failed(scene, navigation_generation, error.to_string());
     }
-    true
 }
 
 /// Record a non-255, non-detach remote plain tmux client exit and kick off a
@@ -2495,10 +2517,9 @@ pub(crate) fn reconcile_local_discovery_failure(
         let awaiting_restore_discovery = ended.state == Some(SavedTmuxWindowRestore::Restoring)
             && ended.phase == EndedTmuxPhase::AwaitingRestoredDiscovery;
         let awaiting_exit_check = !ended.confirmed_ended && ended.phase == EndedTmuxPhase::Idle;
-        let awaiting_retry_discovery = ended.state == Some(SavedTmuxWindowRestore::Checking)
-            && ended.min_discovery_generation > 0
+        let awaiting_checking = ended.state == Some(SavedTmuxWindowRestore::Checking)
             && ended.phase == EndedTmuxPhase::Idle;
-        if awaiting_restore_discovery || awaiting_exit_check || awaiting_retry_discovery {
+        if awaiting_restore_discovery || awaiting_exit_check || awaiting_checking {
             ended.phase = EndedTmuxPhase::Idle;
             ended.state = Some(SavedTmuxWindowRestore::Failed(message.to_owned()));
             publish_ended_window_state(&live_scene, ended);
@@ -3616,13 +3637,14 @@ fn attach_returned_ended_tmux(
         let Some(recovery) = capture_attaching_recovery(scene, expected_nav_gen) else {
             return;
         };
-        let request = match crate::capture_attach_request(scene, &selection) {
-            Ok(request) => request,
-            Err(error) => {
-                mark_ended_window_failed(scene, expected_nav_gen, error.to_string());
-                return;
-            }
-        };
+        let request =
+            match crate::scene::capture_attach_request_with_host_check(scene, &selection, false) {
+                Ok(request) => request,
+                Err(error) => {
+                    mark_ended_window_failed(scene, expected_nav_gen, error.to_string());
+                    return;
+                }
+            };
         let navigation_generation = workspace.begin_navigation();
         // Keep recovery tracking attached to this navigation generation until
         // publication succeeds or explicit user navigation clears it, so
@@ -5554,7 +5576,9 @@ mod tests {
             },
             1,
         ));
-        runtime.hosts.get_mut().expect("hosts").push(HostItem::ssh(
+        let hosts = runtime.hosts.get_mut().expect("hosts");
+        hosts.clear();
+        hosts.push(HostItem::ssh(
             "local",
             "Linux",
             "Linux",
@@ -6161,5 +6185,221 @@ mod tests {
                 .failed_window_restore("ssh:studio", &entry.id, entry.saved_at)
                 .is_none()
         );
+    }
+
+    #[test]
+    fn local_ended_recovery_attach_and_reopen_ignore_other_selected_sidebar_host() {
+        let live_work = session::DiscoveredSession::new(
+            "work",
+            session::SessionIdentity::new(200, "$2", 1_700_000_200),
+            0,
+        );
+        let (workspace, _refresh) =
+            local_saved_sessions_workspace(vec![crate::SessionItem::from_discovered(&live_work)]);
+        // Put the discovered session into the published HostSnapshot too.
+        *workspace.scene.runtime.host.lock().unwrap() = Some(crate::Published::new(
+            crate::HostContext {
+                host: host::LocalHost::with_executable(
+                    host::LocalConfig::configured(None, "/usr/bin/tmux", None).unwrap(),
+                    Arc::new(host::StdCommandRunner),
+                    host::LocalExecutable::Native,
+                ),
+                snapshot: host::HostSnapshot::test_fixture("Linux", "boot-id", 1, vec![live_work]),
+            },
+            1,
+        ));
+        // Select another host in the sidebar (e.g. after connecting an SSH host).
+        *workspace.scene.selected_host.write().unwrap() = Some("ssh:studio".to_owned());
+
+        let selection = SessionSelection::new("local", "Linux", "work");
+        assert_eq!(
+            crate::capture_attach_request(&workspace.scene, &selection)
+                .err()
+                .expect("normal attach still requires selected host")
+                .to_string(),
+            "host is not selected"
+        );
+        assert!(
+            crate::scene::capture_attach_request_with_host_check(
+                &workspace.scene,
+                &selection,
+                false,
+            )
+            .is_ok(),
+            "ended-window recovery attach must not fail when another sidebar host is selected"
+        );
+        // Endpoint mismatch is still rejected even when bypassing sidebar selection.
+        let wrong_endpoint = SessionSelection::new("local", "OtherEndpoint", "work");
+        assert!(
+            crate::scene::capture_attach_request_with_host_check(
+                &workspace.scene,
+                &wrong_endpoint,
+                false,
+            )
+            .is_err()
+        );
+
+        // Reopen also bypasses sidebar selection (reaches the duplicate-name
+        // check instead of failing with "host is not selected").
+        seed_ended_window(
+            &workspace,
+            "local",
+            "Linux",
+            "work",
+            SavedTmuxWindowRestore::Checking,
+        );
+        workspace
+            .scene
+            .ended_tmux
+            .lock()
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .state = None;
+        let reopen_err = workspace
+            .reopen_ended_tmux_session()
+            .expect_err("existing session name rejects create without spawning");
+        assert_ne!(reopen_err.to_string(), "host is not selected");
+        assert!(
+            reopen_err.to_string().contains("already exists"),
+            "unexpected reopen error: {reopen_err}"
+        );
+    }
+
+    #[test]
+    fn rejected_local_attach_from_ended_window_preserves_recovery() {
+        let (workspace, refresh) = local_saved_sessions_workspace(Vec::new());
+        seed_ended_window(
+            &workspace,
+            "local",
+            "Linux",
+            "work",
+            SavedTmuxWindowRestore::Failed("restore failed".to_owned()),
+        );
+        let nav_before = workspace
+            .scene
+            .navigation_generation
+            .load(Ordering::Acquire);
+
+        // Clicking a vanished local session fails validation and must leave
+        // ended_tmux and navigation_generation intact so Retry Restore still works.
+        let vanished = SessionSelection::new("local", "Linux", "vanished");
+        assert!(workspace.attach(&vanished).is_err());
+        assert_eq!(
+            workspace
+                .scene
+                .navigation_generation
+                .load(Ordering::Acquire),
+            nav_before
+        );
+        assert!(workspace.scene.ended_tmux.lock().unwrap().is_some());
+        assert!(matches!(
+            workspace.snapshot().content(),
+            WorkspaceContent::SessionEnded {
+                session,
+                saved_restore: Some(SavedTmuxWindowRestore::Failed(_)),
+                ..
+            } if session == "work"
+        ));
+
+        let _ = refresh.take_work_names();
+        workspace
+            .retry_ended_tmux_saved_restore()
+            .expect("Retry Restore must still work after rejected attach");
+        assert!(
+            refresh
+                .take_work_names()
+                .iter()
+                .any(|name| name == "ghosthub-local-discovery")
+        );
+    }
+
+    #[test]
+    fn detach_during_local_exit_prevents_stale_recovery_registration_and_refresh() {
+        let live_work = session::DiscoveredSession::new(
+            "work",
+            session::SessionIdentity::new(100, "$1", 1_700_000_000),
+            0,
+        );
+        let (workspace, refresh) =
+            local_saved_sessions_workspace(vec![crate::SessionItem::from_discovered(&live_work)]);
+        *workspace.scene.runtime.host.lock().unwrap() = Some(crate::Published::new(
+            crate::HostContext {
+                host: host::LocalHost::with_executable(
+                    host::LocalConfig::configured(None, "/usr/bin/tmux", None).unwrap(),
+                    Arc::new(host::StdCommandRunner),
+                    host::LocalExecutable::Native,
+                ),
+                snapshot: host::HostSnapshot::test_fixture("Linux", "boot-id", 1, vec![live_work]),
+            },
+            1,
+        ));
+        let request = crate::scene::capture_attach_request_with_host_check(
+            &workspace.scene,
+            &SessionSelection::new("local", "Linux", "work"),
+            false,
+        )
+        .expect("valid local attach request");
+        let old_nav = workspace
+            .scene
+            .navigation_generation
+            .load(Ordering::Acquire);
+
+        // Registering under the current nav, then detaching before the unlocked
+        // refresh runs, must clear ended_tmux and skip scheduling a refresh.
+        assert!(register_local_tmux_client_exited(
+            &workspace.scene,
+            &request,
+            old_nav
+        ));
+        workspace.detach();
+        let _ = refresh.take_work_names();
+        refresh_local_after_tmux_client_exit(&workspace.scene, old_nav);
+        assert!(workspace.scene.ended_tmux.lock().unwrap().is_none());
+        assert!(
+            refresh.take_work_names().is_empty(),
+            "stale local exit refresh must be skipped after detach advances navigation"
+        );
+
+        // Attempting to register under the stale navigation generation after
+        // detach must also be rejected.
+        assert!(!register_local_tmux_client_exited(
+            &workspace.scene,
+            &request,
+            old_nav
+        ));
+        assert!(workspace.scene.ended_tmux.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn local_discovery_failure_fails_confirmed_ended_window_during_initial_checking() {
+        let (workspace, _refresh) = local_saved_sessions_workspace(Vec::new());
+        seed_ended_window(
+            &workspace,
+            "local",
+            "Linux",
+            "work",
+            SavedTmuxWindowRestore::Checking,
+        );
+        {
+            let mut guard = workspace.scene.ended_tmux.lock().unwrap();
+            let ended = guard.as_mut().unwrap();
+            ended.phase = EndedTmuxPhase::Idle;
+            ended.min_discovery_generation = 0;
+        }
+        workspace
+            .scene
+            .runtime
+            .refresh_generation
+            .store(3, Ordering::Release);
+
+        reconcile_local_discovery_failure(&workspace.scene, 3, "Local host refresh timed out");
+        assert!(matches!(
+            workspace.snapshot().content(),
+            WorkspaceContent::SessionEnded {
+                saved_restore: Some(SavedTmuxWindowRestore::Failed(msg)),
+                ..
+            } if msg == "Local host refresh timed out"
+        ));
     }
 }

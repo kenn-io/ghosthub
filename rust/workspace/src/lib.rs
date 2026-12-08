@@ -110,13 +110,15 @@ use runtime::{
     set_remote_host_state, set_zellij_inventory, settle_remote_constructive_task, unregister_scene,
     with_current_remote_constructive, zellij_kill_is_current,
 };
+#[cfg(test)]
+use scene::capture_create_request;
 use scene::{
     NavigationFence, Scene, activate_retained_presentation, attach_scene, begin_refresh,
     begin_scene_navigation, bump_scene_revision, cancel_owned_kwt_listing, cancel_pending_paste,
-    capture_attach_request, capture_create_request, capture_herdr_create_request,
-    capture_herdr_lifecycle, capture_herdr_restart_request, capture_kill_request,
-    capture_kwt_removal_authority, capture_kwt_worktree_request, capture_zellij_create_request,
-    clear_pending_paste, clear_terminal_notice, detach_scene_locked, drop_matching_confirmations,
+    capture_attach_request, capture_herdr_create_request, capture_herdr_lifecycle,
+    capture_herdr_restart_request, capture_kill_request, capture_kwt_removal_authority,
+    capture_kwt_worktree_request, capture_zellij_create_request, clear_pending_paste,
+    clear_terminal_notice, detach_scene_locked, drop_matching_confirmations,
     drop_matching_kill_confirmations, expire_refresh, fail_refresh_start, fail_retained_retry,
     failed_attachment_context, fallback_owns_request, finish_kwt_project_mutation,
     finish_kwt_worktree_operation, invalidate_pending_herdr_lifecycle, invalidate_pending_kill,
@@ -6642,8 +6644,8 @@ impl Workspace {
                 "a terminal presentation is already open",
             ));
         }
-        let navigation_generation = self.begin_navigation();
         let (key, request) = self.navigation_target(selection)?;
+        let navigation_generation = self.begin_navigation();
         match request {
             None if self.activate_retained_presentation(&key, None)? => Ok(()),
             None => Err(WorkspaceError::new(
@@ -7321,7 +7323,7 @@ impl Workspace {
                 capture_remote_tmux_create_request(&self.scene.runtime, host_id, endpoint, name)?;
             return self.start_remote_tmux_launch(request, navigation);
         }
-        self.create_local_session_locked(host_id, endpoint, name, navigation)
+        self.create_local_session_locked(host_id, endpoint, name, true, navigation)
     }
 
     pub(crate) fn create_local_session_locked(
@@ -7329,9 +7331,16 @@ impl Workspace {
         host_id: &str,
         endpoint: &str,
         name: SessionName,
+        require_selected_host: bool,
         navigation: scene::NavigationFence<'_>,
     ) -> Result<(), WorkspaceError> {
-        let request = capture_create_request(&self.scene, host_id, endpoint, name)?;
+        let request = scene::capture_create_request_with_host_check(
+            &self.scene,
+            host_id,
+            endpoint,
+            name,
+            require_selected_host,
+        )?;
         let navigation_generation = self.begin_navigation();
         let in_flight_fallback = self.supersede_inflight_attachment()?;
         let visible_previous = self.retain_active_presentation()?;

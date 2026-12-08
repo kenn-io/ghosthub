@@ -1345,23 +1345,33 @@ fn required_kwt_worktree_generation(worktree: &WorktreeItem) -> Result<String, W
     })
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "the runtime/scene split lengthens shared-state paths without adding logic"
-)]
 pub(crate) fn capture_attach_request(
     scene: &Scene,
     selection: &SessionSelection,
 ) -> Result<AttachRequest, WorkspaceError> {
+    capture_attach_request_with_host_check(scene, selection, true)
+}
+
+#[allow(
+    clippy::too_many_lines,
+    reason = "the runtime/scene split lengthens shared-state paths without adding logic"
+)]
+pub(crate) fn capture_attach_request_with_host_check(
+    scene: &Scene,
+    selection: &SessionSelection,
+    require_selected_host: bool,
+) -> Result<AttachRequest, WorkspaceError> {
     if matches!(selection.kind(), SessionKind::Herdr | SessionKind::Zellij) {
         require_host_session_actions(&scene.runtime, selection)?;
     }
-    let selected_host = scene
-        .selected_host
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if selected_host.as_deref() != Some(selection.host_id()) {
-        return Err(WorkspaceError::new("host is not selected"));
+    if require_selected_host {
+        let selected_host = scene
+            .selected_host
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if selected_host.as_deref() != Some(selection.host_id()) {
+            return Err(WorkspaceError::new("host is not selected"));
+        }
     }
     let host = scene
         .runtime
@@ -1926,11 +1936,22 @@ pub(crate) fn capture_herdr_lifecycle(
     })
 }
 
+#[cfg(test)]
 pub(crate) fn capture_create_request(
     scene: &Scene,
     host_id: &str,
     endpoint: &str,
     name: SessionName,
+) -> Result<CreateRequest, WorkspaceError> {
+    capture_create_request_with_host_check(scene, host_id, endpoint, name, true)
+}
+
+pub(crate) fn capture_create_request_with_host_check(
+    scene: &Scene,
+    host_id: &str,
+    endpoint: &str,
+    name: SessionName,
+    require_selected_host: bool,
 ) -> Result<CreateRequest, WorkspaceError> {
     require_local_host_id(host_id)?;
     // The selection guard drops before the host-list read: the global
@@ -1938,7 +1959,7 @@ pub(crate) fn capture_create_request(
     // guard through its selection write), and holding both here in the
     // other order can wedge three threads through the writer-preferring
     // host-list lock.
-    {
+    if require_selected_host {
         let selected_host = scene
             .selected_host
             .read()
