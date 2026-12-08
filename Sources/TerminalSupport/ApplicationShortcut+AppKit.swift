@@ -43,7 +43,10 @@ public extension ApplicationKeyBinding {
     /// Calling that API off the main thread triggers AppKit text-input and
     /// ViewBridge initialization (`NSTextInputContext` / `NSRemoteView`), which
     /// enters HIToolbox and imprints Carbon's main event loop on its first
-    /// caller, breaking later `ViewBridge` (`QLPreviewView`) main-thread checks.
+    /// caller. Because `ViewBridge`'s `deferNSXPCInvocationOntoMainThread` checks
+    /// `GetCurrentEventLoop() == GetMainEventLoop()` before `[NSThread isMainThread]`,
+    /// an off-main first caller breaks later `ViewBridge` (`QLPreviewView`) XPC
+    /// replies and crashes in `IMKClient` (`unexpected thread`).
     @MainActor
     init?(
         appKitModifierFlags: NSEvent.ModifierFlags,

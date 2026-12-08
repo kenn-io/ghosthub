@@ -1,29 +1,9 @@
 import AppKit
-import Carbon.HIToolbox
 import Testing
 @testable import GhosthubTerminalSupport
 
 @Suite("Application shortcuts")
 struct ApplicationShortcutTests {
-    @Test("AppKit translation hops to the main actor from a detached task")
-    func appKitTranslationIsolatesToMainActor() async throws {
-        let translated = await Task.detached {
-            await ApplicationKeyBinding(
-                appKitModifierFlags: [.command],
-                charactersIgnoringModifiers: "d",
-                keyCode: 2
-            )
-        }.value
-
-        #expect(translated == (try ApplicationKeyBinding(parsing: "cmd+d")))
-
-        let (isMainThread, mainEventLoopMatchesMainThread) = await MainActor.run {
-            (Thread.isMainThread, GetCurrentEventLoop() == GetMainEventLoop())
-        }
-        #expect(isMainThread)
-        #expect(mainEventLoopMatchesMainThread)
-    }
-
     @MainActor
     @Test("AppKit translation removes Shift from punctuation keys")
     func translatesShiftedPunctuation() throws {

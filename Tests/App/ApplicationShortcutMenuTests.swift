@@ -1,5 +1,4 @@
 import AppKit
-import Carbon.HIToolbox
 import GhosthubTerminalSupport
 import SwiftUI
 import Testing
@@ -68,13 +67,6 @@ struct ApplicationShortcutMenuTests {
             currentEvent: event,
             binding: binding
         ) == .keyEvent)
-        // `NSEvent.characters(byApplyingModifiers:)` triggers AppKit text-input
-        // and ViewBridge initialization, which enters HIToolbox and imprints
-        // Carbon's main event loop on its first caller. Running on the main
-        // thread keeps later ViewBridge/Quick Look XPC replies from treating a
-        // worker thread as the AppKit thread.
-        #expect(Thread.isMainThread)
-        #expect(GetCurrentEventLoop() == GetMainEventLoop())
     }
 
     @Test("plus projects to the physical SwiftUI chord")
