@@ -4,8 +4,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Context, FontWeight, KeyDownEvent, MouseButton as GpuiMouseButton, Window, div, prelude::*, px,
-    rgb, rgba,
+    Context, FontWeight, KeyDownEvent, KeyUpEvent, MouseButton as GpuiMouseButton, Window, div,
+    prelude::*, px, rgb, rgba,
 };
 use workspace::{
     BackendLabel, HostConnectionState, HostItem, ShortcutAction, SidebarPreferences,
@@ -495,6 +495,18 @@ fn apply_create_completed(
 }
 
 impl RootView {
+    fn forward_terminal_key_up(
+        &mut self,
+        event: &KeyUpEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(id) = super::terminal_presentation_id(self.workspace.snapshot().content()) {
+            self.on_key_up(id, event, window, cx);
+        }
+        cx.stop_propagation();
+    }
+
     pub(super) fn trigger_host_t3_refresh(&mut self, host_id: &str) {
         if host_id == "wsl" {
             return;
@@ -1284,7 +1296,8 @@ impl RootView {
                 }
                 cx.stop_propagation();
                 cx.notify();
-            }));
+            }))
+            .on_key_up(cx.listener(Self::forward_terminal_key_up));
 
         for (index, (action, label)) in actions.into_iter().enumerate() {
             container = container.child(
@@ -1490,6 +1503,7 @@ impl RootView {
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                 this.handle_t3_finder_key(event, window, cx);
             }))
+            .on_key_up(cx.listener(Self::forward_terminal_key_up))
             .child(
                 div()
                     .px_3()
@@ -1752,6 +1766,7 @@ impl RootView {
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 this.handle_new_t3_thread_key(event, window, cx);
             }))
+            .on_key_up(cx.listener(Self::forward_terminal_key_up))
             .child(
                 div()
                     .text_base()

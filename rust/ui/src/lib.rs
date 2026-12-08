@@ -416,7 +416,7 @@ pub struct RootView {
     sidebar_visible: bool,
     collapsed_hosts: HashSet<String>,
     sidebar_menu: Option<(SidebarMenu, gpui::Point<gpui::Pixels>)>,
-    sidebar_menu_index: usize,
+    sidebar_menu_selected: Option<sidebar::menus::SidebarMenuAction>,
     sidebar_menu_focus: FocusHandle,
     sidebar_preview_revision: u64,
     new_session: Option<NewSessionDraft>,
@@ -2050,7 +2050,7 @@ impl RootView {
             sidebar_visible: true,
             collapsed_hosts: HashSet::new(),
             sidebar_menu: None,
-            sidebar_menu_index: 0,
+            sidebar_menu_selected: None,
             sidebar_menu_focus: cx.focus_handle(),
             sidebar_preview_revision: 0,
             new_session: None,
@@ -9904,6 +9904,12 @@ impl Render for RootView {
         if self.restore_focus {
             window.focus(if self.palette.is_some() {
                 &self.palette_focus
+            } else if self.t3.finder.is_some() {
+                &self.t3_finder_focus
+            } else if self.t3.new_thread.is_some() {
+                &self.t3_new_thread_focus
+            } else if self.t3.action_menu.is_some() {
+                &self.t3_menu_focus
             } else {
                 &self.focus
             });
