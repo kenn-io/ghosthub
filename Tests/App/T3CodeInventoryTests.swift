@@ -8464,6 +8464,36 @@ struct T3CodeInventoryTests {
         #expect(model.loadState == .ready)
         let webView = try #require(model.webView)
 
+        @MainActor
+        final class RecordingUIDelegateProxy: NSObject, WKUIDelegate {
+            let upstream: any WKUIDelegate
+            var completedResults: [[URL]?] = []
+
+            init(upstream: any WKUIDelegate) {
+                self.upstream = upstream
+            }
+
+            func webView(
+                _ webView: WKWebView,
+                runOpenPanelWith parameters: WKOpenPanelParameters,
+                initiatedByFrame frame: WKFrameInfo,
+                completionHandler: @escaping @MainActor ([URL]?) -> Void
+            ) {
+                upstream.webView?(
+                    webView,
+                    runOpenPanelWith: parameters,
+                    initiatedByFrame: frame
+                ) { [weak self] urls in
+                    self?.completedResults.append(urls)
+                    completionHandler(urls)
+                }
+            }
+        }
+
+        let upstreamUIDelegate = try #require(webView.uiDelegate)
+        let uiDelegateProxy = RecordingUIDelegateProxy(upstream: upstreamUIDelegate)
+        webView.uiDelegate = uiDelegateProxy
+
         let window = NSWindow(
             contentRect: NSRect(x: -10000, y: -10000, width: 320, height: 200),
             styleMask: [.borderless],
@@ -8519,16 +8549,21 @@ struct T3CodeInventoryTests {
         }
         #expect(panelOpened)
         #expect(cancelCount == 0)
+        #expect(uiDelegateProxy.completedResults.isEmpty)
 
         // Tearing down the view while the open panel is active must cancel the panel
-        // and complete WebKit's callback once with nil.
+        // and complete WebKit's callback immediately with nil before any late panel callback.
         model.shutdown()
         #expect(cancelCount == 1)
+        #expect(uiDelegateProxy.completedResults.count == 1)
+        #expect(uiDelegateProxy.completedResults[0] == nil)
 
         // Simulating AppKit delivering the panel's completion callback after cancel
-        // must be a safe no-op rather than invoking WebKit's completion handler twice.
+        // must be a safe no-op rather than invoking WebKit's completion handler again.
         capturedCompletion?(nil)
         capturedCompletion?([URL(fileURLWithPath: "/tmp/ignored.txt")])
+        #expect(uiDelegateProxy.completedResults.count == 1)
+        #expect(uiDelegateProxy.completedResults[0] == nil)
     }
 
     @Test("Denies file open panels initiated by sandboxed non-same-origin iframes")
