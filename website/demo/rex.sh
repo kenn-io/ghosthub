@@ -87,14 +87,16 @@ demo_populate_rex() {
 demo_stop_rex() {
   local scratch="$1"
   local root="$scratch/rex"
-  local socket pid
+  local socket pid args
   socket="$(demo_rex_socket "$scratch")"
   if [[ -S "$socket" && -x "${GHOSTHUB_DEMO_REX_BINARY:-}" ]]; then
     demo_rex "$scratch" server stop >/dev/null 2>&1 || true
   fi
   if [[ -f "$root/server.pid" ]]; then
     pid="$(cat "$root/server.pid")"
-    if ps -ww -p "$pid" -o args= 2>/dev/null | grep -q -- "--state-dir $root/state"; then
+    args="$(ps -ww -p "$pid" -o args= 2>/dev/null)" || args=''
+    # Compare the whole argument literally, so a look-alike path never matches.
+    if [[ " $args " == *" --state-dir $root/state "* ]]; then
       kill "$pid" 2>/dev/null || true
       for _ in $(seq 1 50); do
         kill -0 "$pid" 2>/dev/null || break

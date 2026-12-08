@@ -663,8 +663,10 @@ def test_demo_kwt_sends_rex_commands_to_the_private_rex_server(tmp_path: Path) -
 
 
 def test_stopping_the_demo_rex_server_leaves_other_rex_servers_running(tmp_path: Path) -> None:
-    root = tmp_path / "rex"
-    root.mkdir()
+    # The "." in the scratch path must match only itself.
+    scratch = tmp_path / "demo.1"
+    root = scratch / "rex"
+    root.mkdir(parents=True)
 
     def start_detached(state_dir: Path) -> int:
         # Detach so launchd reaps the process once it stops, as it does for the
@@ -691,7 +693,7 @@ def test_stopping_the_demo_rex_server_leaves_other_rex_servers_running(tmp_path:
 
     def stop() -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            ["bash", "-c", 'source website/demo/rex.sh && demo_stop_rex "$1"', "stop", str(tmp_path)],
+            ["bash", "-c", 'source website/demo/rex.sh && demo_stop_rex "$1"', "stop", str(scratch)],
             cwd=ROOT,
             env={**os.environ, "GHOSTHUB_DEMO_REX_BINARY": ""},
             text=True,
@@ -700,13 +702,18 @@ def test_stopping_the_demo_rex_server_leaves_other_rex_servers_running(tmp_path:
         )
 
     demo = start_detached(root / "state")
-    other = start_detached(tmp_path / "elsewhere" / "state")
+    # Stale records can name a process the demo did not start, including Rex
+    # servers whose state directories look like the demo's.
+    others = [
+        start_detached(tmp_path / "demoX1" / "rex" / "state"),
+        start_detached(root / "state-old"),
+    ]
     try:
-        # A stale record that names a process the demo did not start.
-        (root / "server.pid").write_text(f"{other}\n")
-        result = stop()
-        assert result.returncode == 0, result.stderr
-        assert running(other)
+        for other in others:
+            (root / "server.pid").write_text(f"{other}\n")
+            result = stop()
+            assert result.returncode == 0, result.stderr
+            assert running(other)
 
         (root / "server.pid").write_text(f"{demo}\n")
         result = stop()
@@ -714,7 +721,7 @@ def test_stopping_the_demo_rex_server_leaves_other_rex_servers_running(tmp_path:
         assert not running(demo)
         assert not (root / "server.pid").exists()
     finally:
-        for pid in (demo, other):
+        for pid in (demo, *others):
             with contextlib.suppress(ProcessLookupError):
                 os.kill(pid, signal.SIGKILL)
 
