@@ -4,6 +4,7 @@ import Testing
 
 @Suite("Application shortcuts")
 struct ApplicationShortcutTests {
+    @MainActor
     @Test("AppKit translation removes Shift from punctuation keys")
     func translatesShiftedPunctuation() throws {
         let nextTab = ApplicationKeyBinding(
@@ -27,6 +28,7 @@ struct ApplicationShortcutTests {
         )
     }
 
+    @MainActor
     @Test("plus normalizes its physical Shift-equals chord")
     func normalizesPlus() throws {
         let configured = try ApplicationKeyBinding(parsing: "cmd+plus")
@@ -186,6 +188,7 @@ struct ApplicationShortcutTests {
         #expect(resolved[.selectSibling1] == binding)
     }
 
+    @MainActor
     @Test(
         "numbered native tab commands never enter the terminal",
         arguments: [

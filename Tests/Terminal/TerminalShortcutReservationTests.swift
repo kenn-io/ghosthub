@@ -4,6 +4,7 @@ import Testing
 @testable import GhosthubTerminal
 
 @Suite("Terminal application-shortcut reservation")
+@MainActor
 struct TerminalShortcutReservationTests {
     @Test("current application commands reach menus from a focused terminal")
     func currentApplicationCommandsAreReserved() {

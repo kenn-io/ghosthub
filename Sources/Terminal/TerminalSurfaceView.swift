@@ -2103,9 +2103,10 @@ extension TerminalSurfaceView {
 }
 
 extension TerminalSurfaceView {
-    /// Pure reservation logic, extracted for testability. Forwards to
-    /// `TerminalApplicationShortcut`.
-    nonisolated static func isReservedApplicationShortcut(
+    /// Reservation logic, extracted for testability. Forwards to
+    /// `TerminalApplicationShortcut` on the main actor because AppKit key-event
+    /// translation initializes ViewBridge/HIToolbox state on its first caller.
+    static func isReservedApplicationShortcut(
         flags: NSEvent.ModifierFlags,
         chars: String?,
         keyCode: UInt16,

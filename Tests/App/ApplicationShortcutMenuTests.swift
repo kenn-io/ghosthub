@@ -4,6 +4,7 @@ import SwiftUI
 import Testing
 @testable import GhosthubApp
 
+@MainActor
 struct ApplicationShortcutMenuTests {
     @Test("menu projections use the resolved registry")
     func menuProjection() throws {
