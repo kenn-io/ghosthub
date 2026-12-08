@@ -198,6 +198,8 @@ An open Rex session shows a tab strip across the top for its windows:
 - Closing the last window leaves the session open with a **New Rex Window**
   button so you can open a fresh window without recreating the session.
 
+![A Rex session open in Ghosthub with window tabs, two side-by-side panes, and an agent badge on its sidebar row.](/docs/assets/guide-rex.png)
+
 Click any pane to focus it. While a pane is focused:
 
 | Action | Shortcut |

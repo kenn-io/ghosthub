@@ -313,6 +313,11 @@ case "${1:-}" in
   open) open_worktree "$@" ;;
   session) saved_sessions "$@" ;;
   rex)
+    rex_socket="$scratch/rex/rex.sock"
+    packaged="$(dirname "$0")/kwt-packaged"
+    if [[ -S "$rex_socket" && -x "$packaged" ]]; then
+      REX_SERVER="unix://$rex_socket" exec "$packaged" "$@"
+    fi
     if [[ "${2:-}" == "ls" && "${3:-}" == "--json" && "$#" -eq 3 ]]; then
       echo '{"status":"not_installed","terminals":[]}'
     else

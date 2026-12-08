@@ -20,6 +20,7 @@ assets=(
   hero-t3.png
   guide-sessions.png
   guide-herdr-core.png
+  guide-rex.png
   guide-rust-remote-zellij-kill.png
   guide-rust-remote-project.png
   guide-rust-remove-project.png
