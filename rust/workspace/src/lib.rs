@@ -7321,6 +7321,16 @@ impl Workspace {
                 capture_remote_tmux_create_request(&self.scene.runtime, host_id, endpoint, name)?;
             return self.start_remote_tmux_launch(request, navigation);
         }
+        self.create_local_session_locked(host_id, endpoint, name, navigation)
+    }
+
+    pub(crate) fn create_local_session_locked(
+        &self,
+        host_id: &str,
+        endpoint: &str,
+        name: SessionName,
+        navigation: scene::NavigationFence<'_>,
+    ) -> Result<(), WorkspaceError> {
         let request = capture_create_request(&self.scene, host_id, endpoint, name)?;
         let navigation_generation = self.begin_navigation();
         let in_flight_fallback = self.supersede_inflight_attachment()?;

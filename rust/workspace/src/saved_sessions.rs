@@ -129,33 +129,36 @@ pub(crate) struct SavedTmuxRestoreCoordinator {
 
 struct RestoreClaimGuard<'a> {
     coordinator: &'a SavedTmuxRestoreCoordinator,
-    keys: Vec<RestoreKey>,
+    host_id: String,
+    entries: Vec<(String, Option<i64>)>,
     flight: Arc<InFlightRestore>,
     completed: bool,
 }
 
+impl RestoreClaimGuard<'_> {
+    fn finish(mut self, report: Result<TmuxRestoreReport, String>) {
+        self.coordinator.complete_restore_claim(
+            &self.host_id,
+            &self.entries,
+            &self.flight,
+            &report,
+        );
+        self.completed = true;
+        self.flight.finish(report);
+    }
+}
+
 impl Drop for RestoreClaimGuard<'_> {
     fn drop(&mut self) {
-        {
-            let mut state = self
-                .coordinator
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            for key in &self.keys {
-                if state
-                    .active
-                    .get(key)
-                    .is_some_and(|existing| Arc::ptr_eq(existing, &self.flight))
-                {
-                    state.active.remove(key);
-                }
-            }
-        }
         if !self.completed {
-            self.flight.finish(Err(
-                "saved tmux session restore ended unexpectedly".to_owned()
-            ));
+            let report = Err("saved tmux session restore ended unexpectedly".to_owned());
+            self.coordinator.complete_restore_claim(
+                &self.host_id,
+                &self.entries,
+                &self.flight,
+                &report,
+            );
+            self.flight.finish(report);
         }
     }
 }
@@ -172,49 +175,10 @@ impl OwnedRestoreClaimGuard {
     /// Atomically record either restored entries or a window-restore failure
     /// and release active restore ownership under one coordinator lock, then
     /// wake any joined windows with the result.
-    fn finish(
-        mut self,
-        report: Result<TmuxRestoreReport, String>,
-        failure_message: Option<String>,
-    ) {
-        let host_id = self.key.0.clone();
-        let entry_id = self.key.1.clone();
-        {
-            let mut state = self
-                .coordinator
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Ok(ok_report) = &report {
-                let mut any = false;
-                for entry in &ok_report.entries {
-                    if entry.id == entry_id
-                        && matches!(entry.outcome.as_str(), "restored" | "partially restored")
-                    {
-                        state.restored.insert((host_id.clone(), entry.id.clone()));
-                        state
-                            .failed_window_restores
-                            .retain(|(h, id, _), _| !(h == &host_id && id == &entry.id));
-                        any = true;
-                    }
-                }
-                if any && let Some(listing) = state.refreshes_in_flight.get_mut(&host_id) {
-                    listing.again = true;
-                }
-            }
-            if let Some(message) = failure_message {
-                state
-                    .failed_window_restores
-                    .insert((host_id, entry_id, self.saved_at), message);
-            }
-            if state
-                .active
-                .get(&self.key)
-                .is_some_and(|existing| Arc::ptr_eq(existing, &self.flight))
-            {
-                state.active.remove(&self.key);
-            }
-        }
+    fn finish(mut self, report: Result<TmuxRestoreReport, String>) {
+        let entries = [(self.key.1.clone(), Some(self.saved_at))];
+        self.coordinator
+            .complete_restore_claim(&self.key.0, &entries, &self.flight, &report);
         self.completed = true;
         self.flight.finish(report);
     }
@@ -223,26 +187,11 @@ impl OwnedRestoreClaimGuard {
 impl Drop for OwnedRestoreClaimGuard {
     fn drop(&mut self) {
         if !self.completed {
-            let message = "saved tmux session restore ended unexpectedly".to_owned();
-            {
-                let mut state = self
-                    .coordinator
-                    .state
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                state.failed_window_restores.insert(
-                    (self.key.0.clone(), self.key.1.clone(), self.saved_at),
-                    message.clone(),
-                );
-                if state
-                    .active
-                    .get(&self.key)
-                    .is_some_and(|existing| Arc::ptr_eq(existing, &self.flight))
-                {
-                    state.active.remove(&self.key);
-                }
-            }
-            self.flight.finish(Err(message));
+            let report = Err("saved tmux session restore ended unexpectedly".to_owned());
+            let entries = [(self.key.1.clone(), Some(self.saved_at))];
+            self.coordinator
+                .complete_restore_claim(&self.key.0, &entries, &self.flight, &report);
+            self.flight.finish(report);
         }
     }
 }
@@ -812,6 +761,7 @@ impl SavedTmuxRestoreCoordinator {
     /// deleting. `on_claim` runs once the new claim is registered (so UI rows
     /// can show `restoring…`) and `run` executes `kwt session restore` for only
     /// the newly claimed IDs outside the lock.
+    #[cfg(test)]
     pub(crate) fn restore(
         &self,
         host_id: &str,
@@ -820,8 +770,24 @@ impl SavedTmuxRestoreCoordinator {
         on_claim: impl FnOnce(),
         run: impl FnOnce(&[String]) -> Result<TmuxRestoreReport, String>,
     ) -> Result<TmuxRestoreReport, String> {
+        let entries: Vec<(String, Option<i64>)> =
+            entry_ids.iter().map(|id| (id.clone(), None)).collect();
+        self.restore_with_timestamps(host_id, &entries, continuing, on_claim, run)
+    }
+
+    /// Restore saved entries on `host_id`, deduplicating overlapping attempts
+    /// and atomically recording per-entry restored or failed state (when
+    /// `saved_at` is supplied) before releasing ownership.
+    fn restore_with_timestamps(
+        &self,
+        host_id: &str,
+        entries_with_ts: &[(String, Option<i64>)],
+        continuing: bool,
+        on_claim: impl FnOnce(),
+        run: impl FnOnce(&[String]) -> Result<TmuxRestoreReport, String>,
+    ) -> Result<TmuxRestoreReport, String> {
         let mut joined: Vec<Arc<InFlightRestore>> = Vec::new();
-        let mut claimed: Vec<String> = Vec::new();
+        let mut claimed: Vec<(String, Option<i64>)> = Vec::new();
         let mut claimed_flight: Option<Arc<InFlightRestore>> = None;
 
         {
@@ -829,7 +795,7 @@ impl SavedTmuxRestoreCoordinator {
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            for entry_id in entry_ids {
+            for (entry_id, saved_at) in entries_with_ts {
                 let key = (host_id.to_owned(), entry_id.clone());
                 if state.dismissing.contains(&key) || state.restored.contains(&key) {
                     continue;
@@ -839,12 +805,12 @@ impl SavedTmuxRestoreCoordinator {
                         joined.push(Arc::clone(existing));
                     }
                 } else {
-                    claimed.push(entry_id.clone());
+                    claimed.push((entry_id.clone(), *saved_at));
                 }
             }
             if !claimed.is_empty() {
                 let flight = Arc::new(InFlightRestore::new(continuing));
-                for entry_id in &claimed {
+                for (entry_id, _) in &claimed {
                     state
                         .active
                         .insert((host_id.to_owned(), entry_id.clone()), Arc::clone(&flight));
@@ -855,27 +821,20 @@ impl SavedTmuxRestoreCoordinator {
 
         if let Some(flight) = claimed_flight {
             on_claim();
-            let keys: Vec<RestoreKey> = claimed
-                .iter()
-                .map(|entry_id| (host_id.to_owned(), entry_id.clone()))
-                .collect();
-            let mut guard = RestoreClaimGuard {
+            let claimed_ids: Vec<String> = claimed.iter().map(|(id, _)| id.clone()).collect();
+            let guard = RestoreClaimGuard {
                 coordinator: self,
-                keys,
+                host_id: host_id.to_owned(),
+                entries: claimed,
                 flight: Arc::clone(&flight),
                 completed: false,
             };
-            let result = run(&claimed);
-            if let Ok(report) = &result {
-                self.mark_restored(host_id, &claimed, report);
-            }
-            guard.completed = true;
-            flight.finish(result);
-            drop(guard);
+            let result = run(&claimed_ids);
+            guard.finish(result);
             joined.push(flight);
         }
 
-        let requested: HashSet<&str> = entry_ids.iter().map(String::as_str).collect();
+        let requested: HashSet<&str> = entries_with_ts.iter().map(|(id, _)| id.as_str()).collect();
         let mut entries = Vec::new();
         for flight in joined {
             let report = flight.wait()?;
@@ -896,29 +855,54 @@ impl SavedTmuxRestoreCoordinator {
 }
 
 impl SavedTmuxRestoreCoordinator {
-    /// Record the entries kwt rebuilt, before their claim is released, so
-    /// their rows never look restorable in between. A listing already
-    /// running predates the restore and must not be published.
-    fn mark_restored(&self, host_id: &str, claimed: &[String], report: &TmuxRestoreReport) {
+    /// Atomically record restored entries and failed saved copies under one
+    /// coordinator lock before releasing active restore ownership, so neither
+    /// a sidebar restore nor a window restore leaves a window where late
+    /// callers can auto-retry a failed copy or see a rebuilt entry as idle.
+    fn complete_restore_claim(
+        &self,
+        host_id: &str,
+        entries: &[(String, Option<i64>)],
+        flight: &Arc<InFlightRestore>,
+        report: &Result<TmuxRestoreReport, String>,
+    ) {
         let mut state = self
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut any = false;
-        for entry in &report.entries {
-            if claimed.contains(&entry.id)
-                && matches!(entry.outcome.as_str(), "restored" | "partially restored")
-            {
+        let mut any_restored = false;
+        for (entry_id, saved_at) in entries {
+            let restored = report.as_ref().ok().is_some_and(|ok_report| {
+                ok_report.entries.iter().any(|entry| {
+                    entry.id == *entry_id
+                        && matches!(entry.outcome.as_str(), "restored" | "partially restored")
+                })
+            });
+            if restored {
                 state
                     .restored
-                    .insert((host_id.to_owned(), entry.id.clone()));
+                    .insert((host_id.to_owned(), entry_id.clone()));
                 state
                     .failed_window_restores
-                    .retain(|(host, id, _), _| !(host == host_id && id == &entry.id));
-                any = true;
+                    .retain(|(host, id, _), _| !(host == host_id && id == entry_id));
+                any_restored = true;
+            } else if let Some(saved_at) = saved_at
+                && let Some(message) = window_restore_failure_message(entry_id, report)
+            {
+                state
+                    .failed_window_restores
+                    .insert((host_id.to_owned(), entry_id.clone(), *saved_at), message);
+            }
+            let key = (host_id.to_owned(), entry_id.clone());
+            if state
+                .active
+                .get(&key)
+                .is_some_and(|existing| Arc::ptr_eq(existing, flight))
+            {
+                state.active.remove(&key);
             }
         }
-        if any && let Some(listing) = state.refreshes_in_flight.get_mut(host_id) {
+        if any_restored && let Some(listing) = state.refreshes_in_flight.get_mut(host_id) {
             listing.again = true;
         }
     }
@@ -1182,25 +1166,146 @@ pub(crate) fn refresh_local(scene: &Arc<Scene>) {
     }
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum RemoteListingConnectionState {
+    Current,
+    ReplacementActive,
+    Disconnected,
+}
+
+fn remote_listing_connection_state(
+    runtime: &crate::runtime::Runtime,
+    host_id: &str,
+    expected_generation: Option<u64>,
+) -> RemoteListingConnectionState {
+    let entries = runtime
+        .remote_hosts
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(entry) = entries.get(host_id) else {
+        return RemoteListingConnectionState::Disconnected;
+    };
+    let live = current_remote_context(entry).is_some();
+    if expected_generation.is_some_and(|generation| entry.generation == generation && live) {
+        return RemoteListingConnectionState::Current;
+    }
+    if live || entry.cancellation.is_some() {
+        RemoteListingConnectionState::ReplacementActive
+    } else {
+        RemoteListingConnectionState::Disconnected
+    }
+}
+
+/// Fail waiting ended-tmux windows on a remote host when its SSH connection
+/// disappears and neither a replacement connection nor a replacement listing is
+/// underway.
+pub(crate) fn reconcile_remote_disconnect(
+    runtime: &Arc<crate::runtime::Runtime>,
+    host_id: &str,
+    message: &str,
+) {
+    if remote_listing_connection_state(runtime, host_id, None)
+        != RemoteListingConnectionState::Disconnected
+        || runtime.saved_tmux_restores.listing_status(host_id).1
+    {
+        return;
+    }
+    for scene in crate::runtime::live_scenes(runtime) {
+        let current_nav = scene.navigation_generation.load(Ordering::Acquire);
+        let mut ended_guard = scene
+            .ended_tmux
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(ended) = ended_guard.as_mut() else {
+            continue;
+        };
+        if ended.host_id != host_id || ended.navigation_generation != current_nav {
+            continue;
+        }
+        let awaiting_check = ended.phase == EndedTmuxPhase::Idle
+            && (ended.state == Some(SavedTmuxWindowRestore::Checking) || !ended.confirmed_ended);
+        let awaiting_restore_discovery = ended.state == Some(SavedTmuxWindowRestore::Restoring)
+            && ended.phase == EndedTmuxPhase::AwaitingRestoredDiscovery;
+        if awaiting_check || awaiting_restore_discovery {
+            ended.phase = EndedTmuxPhase::Idle;
+            ended.state = Some(SavedTmuxWindowRestore::Failed(message.to_owned()));
+            publish_ended_window_state(&scene, ended);
+        }
+    }
+}
+
+fn finish_remote_saved_listing(
+    scene: &Arc<Scene>,
+    host_id: &str,
+    generation: u64,
+    started_epoch: u64,
+    socket_directory: Option<&str>,
+    cancelled: bool,
+    result: Result<Vec<SavedTmuxSession>, host::RemoteTmuxError>,
+) {
+    let restores = &scene.runtime.saved_tmux_restores;
+    let connection_state =
+        remote_listing_connection_state(&scene.runtime, host_id, Some(generation));
+    let committed = match connection_state {
+        RemoteListingConnectionState::Current if !cancelled => match result {
+            Ok(sessions) => {
+                publish_saved_sessions(scene, host_id, socket_directory, started_epoch, sessions)
+            }
+            Err(error) => restores.commit_listing_error(host_id, started_epoch, error.to_string()),
+        },
+        RemoteListingConnectionState::Disconnected => {
+            let message = match result {
+                Err(error) if !cancelled => error.to_string(),
+                _ => "The SSH host is not connected.".to_owned(),
+            };
+            restores.commit_listing_error(host_id, started_epoch, message)
+        }
+        RemoteListingConnectionState::Current | RemoteListingConnectionState::ReplacementActive => {
+            false
+        }
+    };
+    let stale = restores.end_refresh_if_current(host_id, started_epoch);
+    if stale {
+        refresh_remote(scene, host_id);
+    } else if committed {
+        reconcile_ended_windows_after_listing(&scene.runtime, host_id);
+    } else if connection_state == RemoteListingConnectionState::Disconnected {
+        reconcile_remote_disconnect(&scene.runtime, host_id, "The SSH host is not connected.");
+    }
+}
+
 pub(crate) fn refresh_remote(scene: &Arc<Scene>, host_id: &str) {
     if scene.closed.load(Ordering::Acquire) || scene.runtime.remote_kwt_bundles.is_empty() {
         return;
     }
-    let Some((host, snapshot, generation)) = ({
+    let (connection, replacement_active) = {
         let entries = scene
             .runtime
             .remote_hosts
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        entries.get(host_id).and_then(|entry| {
-            let context = current_remote_context(entry)?;
-            Some((
-                context.host.clone(),
-                context.snapshot.clone(),
-                entry.generation,
-            ))
-        })
-    }) else {
+        match entries.get(host_id) {
+            Some(entry) => {
+                if let Some(context) = current_remote_context(entry) {
+                    (
+                        Some((
+                            context.host.clone(),
+                            context.snapshot.clone(),
+                            entry.generation,
+                        )),
+                        false,
+                    )
+                } else {
+                    (None, entry.cancellation.is_some())
+                }
+            }
+            None => (None, false),
+        }
+    };
+    let Some((host, snapshot, generation)) = connection else {
+        if !replacement_active {
+            reconcile_remote_disconnect(&scene.runtime, host_id, "The SSH host is not connected.");
+        }
         return;
     };
     let Some((cancellation, started_epoch)) =
@@ -1224,41 +1329,15 @@ pub(crate) fn refresh_remote(scene: &Arc<Scene>, host_id: &str) {
                 restores.end_refresh_if_current(&task_host_id, started_epoch);
                 return;
             };
-            let committed = if cancellation.is_cancelled() {
-                false
-            } else {
-                let still_current = scene
-                    .runtime
-                    .remote_hosts
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .get(&task_host_id)
-                    .is_some_and(|entry| entry.generation == generation);
-                if still_current {
-                    match result {
-                        Ok(sessions) => publish_saved_sessions(
-                            &scene,
-                            &task_host_id,
-                            socket_directory.as_deref(),
-                            started_epoch,
-                            sessions,
-                        ),
-                        Err(error) => restores.commit_listing_error(
-                            &task_host_id,
-                            started_epoch,
-                            error.to_string(),
-                        ),
-                    }
-                } else {
-                    false
-                }
-            };
-            let stale = restores.end_refresh_if_current(&task_host_id, started_epoch);
-            if stale {
-                refresh_remote(&scene, &task_host_id);
-            } else if committed {
-                reconcile_ended_windows_after_listing(&scene.runtime, &task_host_id);
-            }
+            finish_remote_saved_listing(
+                &scene,
+                &task_host_id,
+                generation,
+                started_epoch,
+                socket_directory.as_deref(),
+                cancellation.is_cancelled(),
+                result,
+            );
         }),
     );
     if let Err(error) = spawn_result
@@ -1639,7 +1718,10 @@ impl Workspace {
         let target = resolve_saved_target(&self.scene, host_id)?;
         let continuing = continuing || self.configured_agents().continue_interrupted_agents;
         let host_id = host_id.to_owned();
-        let ids: Vec<String> = valid_entries.iter().map(|entry| entry.id.clone()).collect();
+        let entries_with_ts: Vec<(String, Option<i64>)> = valid_entries
+            .iter()
+            .map(|entry| (entry.id.clone(), Some(entry.saved_at)))
+            .collect();
         // Asking for one session supersedes an earlier request still
         // running, so only the latest one opens.
         let opening = (valid_entries.len() == 1)
@@ -1658,34 +1740,19 @@ impl Workspace {
                         SavedTarget::Local { endpoint_name, .. }
                         | SavedTarget::Remote { endpoint_name, .. } => endpoint_name.clone(),
                     };
-                    let report = coordinator.restore(
+                    let report = coordinator.restore_with_timestamps(
                         &host_id,
-                        &ids,
+                        &entries_with_ts,
                         continuing,
                         || sync_restoring_flags(&scene, &host_id),
-                        |claimed| match &target {
-                            SavedTarget::Local {
-                                host,
-                                endpoint,
-                                runtime,
-                                ..
-                            } => host
-                                .restore_saved_tmux_sessions(
-                                    endpoint,
-                                    runtime,
-                                    claimed,
-                                    continuing,
-                                    &CancellationToken::new(),
-                                )
-                                .map_err(|error| error.to_string()),
-                            SavedTarget::Remote { host, snapshot, .. } => host
-                                .restore_saved_tmux_sessions(
-                                    snapshot,
-                                    claimed,
-                                    continuing,
-                                    &CancellationToken::new(),
-                                )
-                                .map_err(|error| error.to_string()),
+                        |claimed| {
+                            run_window_saved_restore_target(
+                                coordinator,
+                                &host_id,
+                                &target,
+                                claimed,
+                                continuing,
+                            )
                         },
                     );
                     sync_restoring_flags(&scene, &host_id);
@@ -1865,6 +1932,14 @@ impl Workspace {
     /// Returns an error if the scene is closed, a saved-copy check or restore
     /// is still pending or failed, or session creation fails.
     pub fn reopen_ended_tmux_session(&self) -> Result<(), WorkspaceError> {
+        let _publication = self
+            .scene
+            .runtime
+            .remote_publication
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _snapshot_write = crate::begin_snapshot_write(&self.scene.runtime);
+        let navigation = lock_live_navigation(&self.scene)?;
         let nav_gen = self.scene.navigation_generation.load(Ordering::Acquire);
         let (host_id, endpoint, route_identity, session) = {
             let ended_guard = self
@@ -1890,14 +1965,20 @@ impl Workspace {
                 ended.session.clone(),
             )
         };
-        if !is_local_host_id(&host_id)
-            && let Some((current_endpoint, current_route)) =
+        let name = session::SessionName::parse(&session)
+            .map_err(|error| WorkspaceError::new(error.to_string()))?;
+        if self.is_remote_host(&host_id) {
+            let Some((current_endpoint, current_route)) =
                 current_remote_destination(&self.scene.runtime, &host_id)
-            && route_identity
+            else {
+                return Err(WorkspaceError::new(
+                    "Connect this SSH host before creating a session",
+                ));
+            };
+            if route_identity
                 .as_deref()
                 .is_some_and(|expected| expected != current_route || endpoint != current_endpoint)
-        {
-            if let Ok(_navigation) = lock_live_navigation(&self.scene) {
+            {
                 let mut ended_guard = self
                     .scene
                     .ended_tmux
@@ -1911,10 +1992,17 @@ impl Workspace {
                     drop(ended_guard);
                     crate::restore_scene_inventory_state(&self.scene);
                 }
+                return Err(WorkspaceError::new(SSH_ROUTE_CHANGED_MESSAGE));
             }
-            return Err(WorkspaceError::new(SSH_ROUTE_CHANGED_MESSAGE));
+            let request = crate::runtime::capture_remote_tmux_create_request(
+                &self.scene.runtime,
+                &host_id,
+                &endpoint,
+                name,
+            )?;
+            return self.start_remote_tmux_launch(request, navigation);
         }
-        self.create_session(&host_id, &endpoint, &session)
+        self.create_local_session_locked(&host_id, &endpoint, name, navigation)
     }
 }
 
@@ -3160,8 +3248,7 @@ fn spawn_owned_window_saved_restore(
                 &claimed,
                 continuing,
             );
-            let failure_message = window_restore_failure_message(&task_entry.id, &report);
-            guard.finish(report.clone(), failure_message);
+            guard.finish(report.clone());
             sync_restoring_flags(&spawn_scene, &task_host_id);
             settle_window_saved_restore_group(
                 &target,
@@ -3179,7 +3266,7 @@ fn spawn_owned_window_saved_restore(
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take()
         {
-            guard.finish(Err(message.clone()), Some(message.clone()));
+            guard.finish(Err(message.clone()));
         } else {
             lead_scene
                 .runtime
@@ -3414,14 +3501,12 @@ fn settle_window_saved_restore_group(
                 } else {
                     problems.join("\n")
                 };
-                coordinator.record_failed_window_restore(
-                    host_id,
-                    &entry.id,
-                    entry.saved_at,
-                    message.clone(),
-                );
                 for (scene, expected_nav_gen) in windows {
-                    mark_ended_window_failed(scene, *expected_nav_gen, message.clone());
+                    mark_ended_window_failed_if_restoring(
+                        scene,
+                        *expected_nav_gen,
+                        message.clone(),
+                    );
                 }
                 let weak_scene = Arc::downgrade(lead_scene);
                 let weak_runtime = Arc::downgrade(&lead_scene.runtime);
@@ -3431,14 +3516,8 @@ fn settle_window_saved_restore_group(
             }
         }
         Err(message) => {
-            coordinator.record_failed_window_restore(
-                host_id,
-                &entry.id,
-                entry.saved_at,
-                message.clone(),
-            );
             for (scene, expected_nav_gen) in windows {
-                mark_ended_window_failed(scene, *expected_nav_gen, message.clone());
+                mark_ended_window_failed_if_restoring(scene, *expected_nav_gen, message.clone());
             }
             let weak_scene = Arc::downgrade(lead_scene);
             let weak_runtime = Arc::downgrade(&lead_scene.runtime);
@@ -3446,6 +3525,22 @@ fn settle_window_saved_restore_group(
                 refresh_saved_for_host(&refresh_scene, host_id);
             }
         }
+    }
+}
+
+fn mark_ended_window_failed_if_restoring(scene: &Scene, expected_nav_gen: u64, message: String) {
+    let mut ended_guard = scene
+        .ended_tmux
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(ended) = ended_guard.as_mut()
+        && ended.navigation_generation == expected_nav_gen
+        && scene.navigation_generation.load(Ordering::Acquire) == expected_nav_gen
+        && ended.phase == EndedTmuxPhase::RestoreInFlight
+    {
+        ended.phase = EndedTmuxPhase::Idle;
+        ended.state = Some(SavedTmuxWindowRestore::Failed(message));
+        publish_ended_window_state(scene, ended);
     }
 }
 
@@ -4774,9 +4869,10 @@ mod tests {
             .scene
             .runtime
             .refresh_generation
-            .store(5, Ordering::Release);
+            .store(4, Ordering::Release);
 
-        // Discovery generation below min_discovery_generation is ignored.
+        // Discovery generation below min_discovery_generation is ignored even
+        // when refresh_generation == discovery_generation (not superseded).
         reconcile_local_discovery_failure(&workspace.scene, 4, "stale failure");
         assert!(matches!(
             workspace.snapshot().content(),
@@ -5774,5 +5870,296 @@ mod tests {
                 ..
             } if msg.contains("pool full")
         ));
+    }
+
+    #[test]
+    fn reopen_preserves_ended_window_while_disconnected_and_rejects_redirected_route() {
+        let (workspace, _refresh) = remote_saved_sessions_workspace();
+        seed_ended_window(
+            &workspace,
+            "ssh:studio",
+            "studio.example",
+            "work",
+            SavedTmuxWindowRestore::Checking,
+        );
+        workspace
+            .scene
+            .ended_tmux
+            .lock()
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .state = None;
+
+        // Disconnected SSH host refuses Reopen without discarding ended_tmux so
+        // reconnecting to the original destination still permits Reopen.
+        let saved_context = workspace
+            .scene
+            .runtime
+            .remote_hosts
+            .lock()
+            .unwrap()
+            .get_mut("ssh:studio")
+            .unwrap()
+            .context
+            .take();
+        let err = workspace
+            .reopen_ended_tmux_session()
+            .expect_err("disconnected SSH host must fail Reopen");
+        assert_eq!(
+            err.to_string(),
+            "Connect this SSH host before creating a session"
+        );
+        assert!(
+            workspace.scene.ended_tmux.lock().unwrap().is_some(),
+            "temporary disconnect must preserve ended_tmux for the original destination"
+        );
+
+        // Restoring the original destination keeps the route valid; redirecting it aborts.
+        let mut redirected = saved_context.expect("saved context");
+        redirected.snapshot = redirected_remote_snapshot();
+        workspace
+            .scene
+            .runtime
+            .remote_hosts
+            .lock()
+            .unwrap()
+            .get_mut("ssh:studio")
+            .unwrap()
+            .context = Some(redirected);
+        let err = workspace
+            .reopen_ended_tmux_session()
+            .expect_err("redirected SSH route must abort Reopen");
+        assert_eq!(err.to_string(), SSH_ROUTE_CHANGED_MESSAGE);
+        assert!(workspace.scene.ended_tmux.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn remote_disconnect_fails_checking_window_unless_replacement_connection_is_active() {
+        let (workspace, _refresh) = remote_saved_sessions_workspace();
+        seed_ended_window(
+            &workspace,
+            "ssh:studio",
+            "studio.example",
+            "work",
+            SavedTmuxWindowRestore::Checking,
+        );
+        workspace
+            .scene
+            .ended_tmux
+            .lock()
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .phase = EndedTmuxPhase::Idle;
+
+        // Drop the active context while a replacement connection is underway:
+        // recovery must stay on Checking rather than failing prematurely.
+        {
+            let mut entries = workspace.scene.runtime.remote_hosts.lock().unwrap();
+            let entry = entries.get_mut("ssh:studio").unwrap();
+            entry.context.take();
+            entry.cancellation = Some(CancellationToken::new());
+        }
+        refresh_remote(&workspace.scene, "ssh:studio");
+        assert!(matches!(
+            workspace.snapshot().content(),
+            WorkspaceContent::SessionEnded {
+                saved_restore: Some(SavedTmuxWindowRestore::Checking),
+                ..
+            }
+        ));
+
+        // Once the replacement connection is gone and the host is disconnected,
+        // waiting windows transition to Failed with Retry Restore.
+        workspace
+            .scene
+            .runtime
+            .remote_hosts
+            .lock()
+            .unwrap()
+            .get_mut("ssh:studio")
+            .unwrap()
+            .cancellation = None;
+        refresh_remote(&workspace.scene, "ssh:studio");
+        assert!(matches!(
+            workspace.snapshot().content(),
+            WorkspaceContent::SessionEnded {
+                saved_restore: Some(SavedTmuxWindowRestore::Failed(msg)),
+                ..
+            } if msg == "The SSH host is not connected."
+        ));
+    }
+
+    #[test]
+    fn delayed_shared_restore_joiner_does_not_reinsert_error_cleared_by_retry() {
+        let entered = Arc::new(Barrier::new(2));
+        let release = Arc::new(Barrier::new(2));
+        let entered_hook = Arc::clone(&entered);
+        let release_hook = Arc::clone(&release);
+        let (first, refresh) = remote_saved_sessions_workspace();
+        install_test_restore_runner(&first, move |_host_id, _ids, _continuing| {
+            entered_hook.wait();
+            release_hook.wait();
+            Err("pane command missing".to_owned())
+        });
+        let second = first.open_scene();
+        let entry = saved_entry("entry-1", "work", "default", 200, false, false);
+        let coordinator = &first.scene.runtime.saved_tmux_restores;
+        let (_, epoch) = coordinator.begin_refresh("ssh:studio").unwrap();
+        assert!(publish_saved_sessions(
+            &first.scene,
+            "ssh:studio",
+            None,
+            epoch,
+            vec![entry.clone()],
+        ));
+        assert!(!coordinator.end_refresh_if_current("ssh:studio", epoch));
+
+        seed_ended_window(
+            &first,
+            "ssh:studio",
+            "studio.example",
+            "work",
+            SavedTmuxWindowRestore::Checking,
+        );
+        if let Some(ended) = first.scene.ended_tmux.lock().unwrap().as_mut() {
+            ended.phase = EndedTmuxPhase::Idle;
+            ended.required_listing_epoch = epoch;
+        }
+        let _ = refresh.take_work_names();
+        reconcile_ended_windows_after_listing(&first.scene.runtime, "ssh:studio");
+        let owner_task = refresh.work.lock().unwrap().pop_front().unwrap();
+
+        let joiner_task = thread::scope(|scope| {
+            let owner_thread = scope.spawn(owner_task);
+            entered.wait();
+
+            seed_ended_window(
+                &second,
+                "ssh:studio",
+                "studio.example",
+                "work",
+                SavedTmuxWindowRestore::Checking,
+            );
+            if let Some(ended) = second.scene.ended_tmux.lock().unwrap().as_mut() {
+                ended.phase = EndedTmuxPhase::Idle;
+                ended.required_listing_epoch = epoch;
+            }
+            reconcile_ended_windows_after_listing(&first.scene.runtime, "ssh:studio");
+            let joiner_task = refresh.work.lock().unwrap().pop_front().unwrap();
+
+            // Owner finishes and marks first window Failed while joiner has not
+            // executed yet.
+            release.wait();
+            owner_thread.join().unwrap();
+            joiner_task
+        });
+
+        assert!(
+            coordinator
+                .failed_window_restore("ssh:studio", &entry.id, entry.saved_at)
+                .is_some()
+        );
+        // User clicks Retry Restore on the first window, clearing failed_window_restores.
+        first.retry_ended_tmux_saved_restore().unwrap();
+        assert!(
+            coordinator
+                .failed_window_restore("ssh:studio", &entry.id, entry.saved_at)
+                .is_none()
+        );
+
+        // Delayed joiner now runs; it marks the second window Failed without
+        // writing the old failure back into failed_window_restores.
+        joiner_task();
+        assert!(
+            coordinator
+                .failed_window_restore("ssh:studio", &entry.id, entry.saved_at)
+                .is_none(),
+            "delayed joiner completion must not resurrect a failure cleared by Retry Restore"
+        );
+        assert!(matches!(
+            second.snapshot().content(),
+            WorkspaceContent::SessionEnded {
+                saved_restore: Some(SavedTmuxWindowRestore::Failed(msg)),
+                ..
+            } if msg == "pane command missing"
+        ));
+    }
+
+    #[test]
+    fn failed_sidebar_restore_records_failure_atomically_for_ended_windows() {
+        let (workspace, refresh) = remote_saved_sessions_workspace();
+        let coordinator = &workspace.scene.runtime.saved_tmux_restores;
+        let entry = saved_entry("entry-1", "work", "default", 200, false, false);
+        let (_, epoch) = coordinator.begin_refresh("ssh:studio").unwrap();
+        assert!(publish_saved_sessions(
+            &workspace.scene,
+            "ssh:studio",
+            None,
+            epoch,
+            vec![entry.clone()],
+        ));
+        assert!(!coordinator.end_refresh_if_current("ssh:studio", epoch));
+
+        // Sidebar restore fails for entry-1 (saved_at 200).
+        let err = coordinator
+            .restore_with_timestamps(
+                "ssh:studio",
+                &[(entry.id.clone(), Some(entry.saved_at))],
+                false,
+                || {},
+                |_| Err("sidebar kwt failed".to_owned()),
+            )
+            .expect_err("sidebar restore failure propagates");
+        assert_eq!(err, "sidebar kwt failed");
+
+        // An ended window finishing saved-copy lookup must see the recorded
+        // failure and offer Retry Restore instead of repeating kwt automatically.
+        seed_ended_window(
+            &workspace,
+            "ssh:studio",
+            "studio.example",
+            "work",
+            SavedTmuxWindowRestore::Checking,
+        );
+        if let Some(ended) = workspace.scene.ended_tmux.lock().unwrap().as_mut() {
+            ended.phase = EndedTmuxPhase::Idle;
+            ended.required_listing_epoch = epoch;
+        }
+        let _ = refresh.take_work_names();
+        reconcile_ended_windows_after_listing(&workspace.scene.runtime, "ssh:studio");
+        assert!(
+            refresh.take_work_names().is_empty(),
+            "ended window must not auto-retry a copy whose sidebar restore just failed"
+        );
+        assert!(matches!(
+            workspace.snapshot().content(),
+            WorkspaceContent::SessionEnded {
+                saved_restore: Some(SavedTmuxWindowRestore::Failed(msg)),
+                ..
+            } if msg == "sidebar kwt failed"
+        ));
+
+        // An explicit sidebar retry is still permitted without clearing window state first.
+        let calls = AtomicUsize::new(0);
+        let _ = coordinator.restore_with_timestamps(
+            "ssh:studio",
+            &[(entry.id.clone(), Some(entry.saved_at))],
+            false,
+            || {},
+            |_| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Ok(TmuxRestoreReport {
+                    entries: vec![restored(&entry.id)],
+                })
+            },
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(
+            coordinator
+                .failed_window_restore("ssh:studio", &entry.id, entry.saved_at)
+                .is_none()
+        );
     }
 }

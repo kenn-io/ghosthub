@@ -713,6 +713,7 @@ pub(crate) fn publish_remote_connection_for_generation(
         Err(error) => {
             let (diagnostic, stale_context) = fail_remote_connection_entry(entry, &error);
             drop(entries);
+            let disconnect_message = diagnostic.message().to_owned();
             set_remote_host_state(
                 &scene.runtime,
                 host_id,
@@ -728,6 +729,11 @@ pub(crate) fn publish_remote_connection_for_generation(
             if let Some(released) = released_t3_tunnel {
                 released.finish();
             }
+            crate::saved_sessions::reconcile_remote_disconnect(
+                &scene.runtime,
+                host_id,
+                &disconnect_message,
+            );
             return;
         }
     };
