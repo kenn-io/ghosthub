@@ -89,6 +89,9 @@ struct CoordinatorState {
     /// session on a host, so late-exiting windows only reattach to the actual
     /// restored session rather than an unrelated later session with the same name.
     restored_session_identities: HashMap<String, HashMap<String, session::SessionIdentity>>,
+    /// Highest discovery generation observed by `observe_live_sessions` per host,
+    /// so out-of-order stale discoveries cannot evict newer restored identities.
+    observed_discovery_generation: HashMap<String, u64>,
     /// Monotonic counter used to prove a remote inventory discovery started
     /// after a tmux client exited or after a restore completed.
     next_remote_discovery_generation: u64,
@@ -96,9 +99,22 @@ struct CoordinatorState {
     /// remote snapshots cannot supersede newer ones.
     published_remote_discovery_generation: HashMap<String, u64>,
     /// Failed window-restore results keyed by `(host_id, entry_id, saved_at)`,
-    /// retained across background listings until an explicit Retry Restore or
-    /// a newer saved copy arrives so overlapping/late windows share the error.
-    failed_window_restores: HashMap<FailedRestoreKey, String>,
+    /// retained across background listings until an explicit Retry Restore for
+    /// that session or a newer saved copy arrives so overlapping/late windows
+    /// share the error.
+    failed_window_restores: HashMap<FailedRestoreKey, FailedWindowRestore>,
+}
+
+struct FailedWindowRestore {
+    session: String,
+    message: String,
+}
+
+#[derive(Clone)]
+struct RestoreClaimEntry {
+    entry_id: String,
+    session: String,
+    saved_at: Option<i64>,
 }
 
 struct Listing {
@@ -130,7 +146,7 @@ pub(crate) struct SavedTmuxRestoreCoordinator {
 struct RestoreClaimGuard<'a> {
     coordinator: &'a SavedTmuxRestoreCoordinator,
     host_id: String,
-    entries: Vec<(String, Option<i64>)>,
+    entries: Vec<RestoreClaimEntry>,
     flight: Arc<InFlightRestore>,
     completed: bool,
 }
@@ -166,6 +182,7 @@ impl Drop for RestoreClaimGuard<'_> {
 struct OwnedRestoreClaimGuard {
     coordinator: Arc<SavedTmuxRestoreCoordinator>,
     key: RestoreKey,
+    session: String,
     saved_at: i64,
     flight: Arc<InFlightRestore>,
     completed: bool,
@@ -176,7 +193,11 @@ impl OwnedRestoreClaimGuard {
     /// and release active restore ownership under one coordinator lock, then
     /// wake any joined windows with the result.
     fn finish(mut self, report: Result<TmuxRestoreReport, String>) {
-        let entries = [(self.key.1.clone(), Some(self.saved_at))];
+        let entries = [RestoreClaimEntry {
+            entry_id: self.key.1.clone(),
+            session: self.session.clone(),
+            saved_at: Some(self.saved_at),
+        }];
         self.coordinator
             .complete_restore_claim(&self.key.0, &entries, &self.flight, &report);
         self.completed = true;
@@ -188,7 +209,11 @@ impl Drop for OwnedRestoreClaimGuard {
     fn drop(&mut self) {
         if !self.completed {
             let report = Err("saved tmux session restore ended unexpectedly".to_owned());
-            let entries = [(self.key.1.clone(), Some(self.saved_at))];
+            let entries = [RestoreClaimEntry {
+                entry_id: self.key.1.clone(),
+                session: self.session.clone(),
+                saved_at: Some(self.saved_at),
+            }];
             self.coordinator
                 .complete_restore_claim(&self.key.0, &entries, &self.flight, &report);
             self.flight.finish(report);
@@ -254,6 +279,7 @@ impl SavedTmuxRestoreCoordinator {
         state.last_listing_error.remove(host_id);
         state.pending_restored_session_names.remove(host_id);
         state.restored_session_identities.remove(host_id);
+        state.observed_discovery_generation.remove(host_id);
         state.published_remote_discovery_generation.remove(host_id);
         state
             .failed_window_restores
@@ -264,6 +290,7 @@ impl SavedTmuxRestoreCoordinator {
         &self,
         host_id: &str,
         entry_id: &str,
+        session: &str,
         saved_at: i64,
         message: String,
     ) {
@@ -271,7 +298,13 @@ impl SavedTmuxRestoreCoordinator {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .failed_window_restores
-            .insert((host_id.to_owned(), entry_id.to_owned(), saved_at), message);
+            .insert(
+                (host_id.to_owned(), entry_id.to_owned(), saved_at),
+                FailedWindowRestore {
+                    session: session.to_owned(),
+                    message,
+                },
+            );
     }
 
     fn failed_window_restore(
@@ -285,7 +318,7 @@ impl SavedTmuxRestoreCoordinator {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .failed_window_restores
             .get(&(host_id.to_owned(), entry_id.to_owned(), saved_at))
-            .cloned()
+            .map(|failed| failed.message.clone())
     }
 
     /// Synchronously claim or join a shared window restore BEFORE queuing work
@@ -295,6 +328,7 @@ impl SavedTmuxRestoreCoordinator {
         self: &Arc<Self>,
         host_id: &str,
         entry_id: &str,
+        session: &str,
         saved_at: i64,
         continuing: bool,
     ) -> WindowRestoreClaim {
@@ -312,18 +346,19 @@ impl SavedTmuxRestoreCoordinator {
         if let Some(existing) = state.active.get(&key) {
             return WindowRestoreClaim::Joiner(Arc::clone(existing));
         }
-        if let Some(message) = state
-            .failed_window_restores
-            .get(&(host_id.to_owned(), entry_id.to_owned(), saved_at))
-            .cloned()
+        if let Some(failed) =
+            state
+                .failed_window_restores
+                .get(&(host_id.to_owned(), entry_id.to_owned(), saved_at))
         {
-            return WindowRestoreClaim::Failed(message);
+            return WindowRestoreClaim::Failed(failed.message.clone());
         }
         let flight = Arc::new(InFlightRestore::new(continuing));
         state.active.insert(key.clone(), Arc::clone(&flight));
         WindowRestoreClaim::Owner(OwnedRestoreClaimGuard {
             coordinator: Arc::clone(self),
             key,
+            session: session.to_owned(),
             saved_at,
             flight,
             completed: false,
@@ -427,17 +462,30 @@ impl SavedTmuxRestoreCoordinator {
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(generation) = discovery_generation {
+            if state
+                .observed_discovery_generation
+                .get(host_id)
+                .is_some_and(|seen| generation < *seen)
+            {
+                return;
+            }
+            state
+                .observed_discovery_generation
+                .insert(host_id.to_owned(), generation);
+        }
         let live_map: HashMap<&str, &session::SessionIdentity> =
             live_sessions.iter().copied().collect();
         let mut promoted: Vec<(String, session::SessionIdentity)> = Vec::new();
         if let Some(pending) = state.pending_restored_session_names.get_mut(host_id) {
             pending.retain(|name, min_generation| {
+                if discovery_generation.is_none_or(|generation| generation < *min_generation) {
+                    return true;
+                }
                 if let Some(identity) = live_map.get(name.as_str()) {
                     promoted.push((name.clone(), (*identity).clone()));
-                    false
-                } else {
-                    discovery_generation.is_none_or(|generation| generation < *min_generation)
                 }
+                false
             });
             if pending.is_empty() {
                 state.pending_restored_session_names.remove(host_id);
@@ -606,14 +654,19 @@ impl SavedTmuxRestoreCoordinator {
     }
 
     fn clear_listing_error(&self, host_id: &str) {
-        let mut state = self
-            .state
+        self.state
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.last_listing_error.remove(host_id);
-        state
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .last_listing_error
+            .remove(host_id);
+    }
+
+    fn clear_failed_window_restores_for_session(&self, host_id: &str, session: &str) {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .failed_window_restores
-            .retain(|(host, _, _), _| host != host_id);
+            .retain(|(host, _, _), failed| !(host == host_id && failed.session == session));
     }
 
     pub(crate) fn fence_kill(&self, host_id: &str, session: &str, socket_name: Option<&str>) {
@@ -770,8 +823,14 @@ impl SavedTmuxRestoreCoordinator {
         on_claim: impl FnOnce(),
         run: impl FnOnce(&[String]) -> Result<TmuxRestoreReport, String>,
     ) -> Result<TmuxRestoreReport, String> {
-        let entries: Vec<(String, Option<i64>)> =
-            entry_ids.iter().map(|id| (id.clone(), None)).collect();
+        let entries: Vec<RestoreClaimEntry> = entry_ids
+            .iter()
+            .map(|id| RestoreClaimEntry {
+                entry_id: id.clone(),
+                session: String::new(),
+                saved_at: None,
+            })
+            .collect();
         self.restore_with_timestamps(host_id, &entries, continuing, on_claim, run)
     }
 
@@ -781,13 +840,13 @@ impl SavedTmuxRestoreCoordinator {
     fn restore_with_timestamps(
         &self,
         host_id: &str,
-        entries_with_ts: &[(String, Option<i64>)],
+        entries_with_ts: &[RestoreClaimEntry],
         continuing: bool,
         on_claim: impl FnOnce(),
         run: impl FnOnce(&[String]) -> Result<TmuxRestoreReport, String>,
     ) -> Result<TmuxRestoreReport, String> {
         let mut joined: Vec<Arc<InFlightRestore>> = Vec::new();
-        let mut claimed: Vec<(String, Option<i64>)> = Vec::new();
+        let mut claimed: Vec<RestoreClaimEntry> = Vec::new();
         let mut claimed_flight: Option<Arc<InFlightRestore>> = None;
 
         {
@@ -795,8 +854,8 @@ impl SavedTmuxRestoreCoordinator {
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            for (entry_id, saved_at) in entries_with_ts {
-                let key = (host_id.to_owned(), entry_id.clone());
+            for entry in entries_with_ts {
+                let key = (host_id.to_owned(), entry.entry_id.clone());
                 if state.dismissing.contains(&key) || state.restored.contains(&key) {
                     continue;
                 }
@@ -805,15 +864,16 @@ impl SavedTmuxRestoreCoordinator {
                         joined.push(Arc::clone(existing));
                     }
                 } else {
-                    claimed.push((entry_id.clone(), *saved_at));
+                    claimed.push(entry.clone());
                 }
             }
             if !claimed.is_empty() {
                 let flight = Arc::new(InFlightRestore::new(continuing));
-                for (entry_id, _) in &claimed {
-                    state
-                        .active
-                        .insert((host_id.to_owned(), entry_id.clone()), Arc::clone(&flight));
+                for entry in &claimed {
+                    state.active.insert(
+                        (host_id.to_owned(), entry.entry_id.clone()),
+                        Arc::clone(&flight),
+                    );
                 }
                 claimed_flight = Some(flight);
             }
@@ -821,7 +881,8 @@ impl SavedTmuxRestoreCoordinator {
 
         if let Some(flight) = claimed_flight {
             on_claim();
-            let claimed_ids: Vec<String> = claimed.iter().map(|(id, _)| id.clone()).collect();
+            let claimed_ids: Vec<String> =
+                claimed.iter().map(|entry| entry.entry_id.clone()).collect();
             let guard = RestoreClaimGuard {
                 coordinator: self,
                 host_id: host_id.to_owned(),
@@ -834,7 +895,10 @@ impl SavedTmuxRestoreCoordinator {
             joined.push(flight);
         }
 
-        let requested: HashSet<&str> = entries_with_ts.iter().map(|(id, _)| id.as_str()).collect();
+        let requested: HashSet<&str> = entries_with_ts
+            .iter()
+            .map(|entry| entry.entry_id.as_str())
+            .collect();
         let mut entries = Vec::new();
         for flight in joined {
             let report = flight.wait()?;
@@ -862,7 +926,7 @@ impl SavedTmuxRestoreCoordinator {
     fn complete_restore_claim(
         &self,
         host_id: &str,
-        entries: &[(String, Option<i64>)],
+        entries: &[RestoreClaimEntry],
         flight: &Arc<InFlightRestore>,
         report: &Result<TmuxRestoreReport, String>,
     ) {
@@ -871,29 +935,33 @@ impl SavedTmuxRestoreCoordinator {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut any_restored = false;
-        for (entry_id, saved_at) in entries {
+        for entry in entries {
             let restored = report.as_ref().ok().is_some_and(|ok_report| {
-                ok_report.entries.iter().any(|entry| {
-                    entry.id == *entry_id
-                        && matches!(entry.outcome.as_str(), "restored" | "partially restored")
+                ok_report.entries.iter().any(|item| {
+                    item.id == entry.entry_id
+                        && matches!(item.outcome.as_str(), "restored" | "partially restored")
                 })
             });
             if restored {
                 state
                     .restored
-                    .insert((host_id.to_owned(), entry_id.clone()));
+                    .insert((host_id.to_owned(), entry.entry_id.clone()));
                 state
                     .failed_window_restores
-                    .retain(|(host, id, _), _| !(host == host_id && id == entry_id));
+                    .retain(|(host, id, _), _| !(host == host_id && id == &entry.entry_id));
                 any_restored = true;
-            } else if let Some(saved_at) = saved_at
-                && let Some(message) = window_restore_failure_message(entry_id, report)
+            } else if let Some(saved_at) = entry.saved_at
+                && let Some(message) = window_restore_failure_message(&entry.entry_id, report)
             {
-                state
-                    .failed_window_restores
-                    .insert((host_id.to_owned(), entry_id.clone(), *saved_at), message);
+                state.failed_window_restores.insert(
+                    (host_id.to_owned(), entry.entry_id.clone(), saved_at),
+                    FailedWindowRestore {
+                        session: entry.session.clone(),
+                        message,
+                    },
+                );
             }
-            let key = (host_id.to_owned(), entry_id.clone());
+            let key = (host_id.to_owned(), entry.entry_id.clone());
             if state
                 .active
                 .get(&key)
@@ -1718,9 +1786,13 @@ impl Workspace {
         let target = resolve_saved_target(&self.scene, host_id)?;
         let continuing = continuing || self.configured_agents().continue_interrupted_agents;
         let host_id = host_id.to_owned();
-        let entries_with_ts: Vec<(String, Option<i64>)> = valid_entries
+        let entries_with_ts: Vec<RestoreClaimEntry> = valid_entries
             .iter()
-            .map(|entry| (entry.id.clone(), Some(entry.saved_at)))
+            .map(|entry| RestoreClaimEntry {
+                entry_id: entry.id.clone(),
+                session: entry.session.clone(),
+                saved_at: Some(entry.saved_at),
+            })
             .collect();
         // Asking for one session supersedes an earlier request still
         // running, so only the latest one opens.
@@ -1895,6 +1967,7 @@ impl Workspace {
             let supports_saved = host_supports_saved_sessions(&self.scene.runtime, &host_id);
             let restores = &self.scene.runtime.saved_tmux_restores;
             restores.clear_listing_error(&host_id);
+            restores.clear_failed_window_restores_for_session(&host_id, &ended.session);
             ended.phase = EndedTmuxPhase::Idle;
             // Always refresh running sessions first before attaching,
             // restoring, or offering Reopen so stale membership or an
@@ -3191,7 +3264,13 @@ fn spawn_window_saved_restore_group(
             lead_scene
                 .runtime
                 .saved_tmux_restores
-                .record_failed_window_restore(host_id, &entry.id, entry.saved_at, message.clone());
+                .record_failed_window_restore(
+                    host_id,
+                    &entry.id,
+                    &entry.session,
+                    entry.saved_at,
+                    message.clone(),
+                );
             for (scene, expected_nav_gen) in windows {
                 mark_ended_window_failed(scene, *expected_nav_gen, message.clone());
             }
@@ -3209,7 +3288,13 @@ fn spawn_window_saved_restore_group(
         .configured_agents()
         .continue_interrupted_agents;
     let coordinator = Arc::clone(&lead_scene.runtime.saved_tmux_restores);
-    match coordinator.claim_or_join_window_restore(host_id, &entry.id, entry.saved_at, continuing) {
+    match coordinator.claim_or_join_window_restore(
+        host_id,
+        &entry.id,
+        &entry.session,
+        entry.saved_at,
+        continuing,
+    ) {
         WindowRestoreClaim::Owner(guard) => {
             spawn_owned_window_saved_restore(
                 lead_scene, target, host_id, entry, &windows, continuing, guard,
@@ -3292,7 +3377,13 @@ fn spawn_owned_window_saved_restore(
             lead_scene
                 .runtime
                 .saved_tmux_restores
-                .record_failed_window_restore(host_id, &entry.id, entry.saved_at, message.clone());
+                .record_failed_window_restore(
+                    host_id,
+                    &entry.id,
+                    &entry.session,
+                    entry.saved_at,
+                    message.clone(),
+                );
         }
         sync_restoring_flags(lead_scene, host_id);
         for (scene, expected_nav_gen) in windows {
@@ -6130,7 +6221,11 @@ mod tests {
         let err = coordinator
             .restore_with_timestamps(
                 "ssh:studio",
-                &[(entry.id.clone(), Some(entry.saved_at))],
+                &[RestoreClaimEntry {
+                    entry_id: entry.id.clone(),
+                    session: entry.session.clone(),
+                    saved_at: Some(entry.saved_at),
+                }],
                 false,
                 || {},
                 |_| Err("sidebar kwt failed".to_owned()),
@@ -6169,7 +6264,11 @@ mod tests {
         let calls = AtomicUsize::new(0);
         let _ = coordinator.restore_with_timestamps(
             "ssh:studio",
-            &[(entry.id.clone(), Some(entry.saved_at))],
+            &[RestoreClaimEntry {
+                entry_id: entry.id.clone(),
+                session: entry.session.clone(),
+                saved_at: Some(entry.saved_at),
+            }],
             false,
             || {},
             |_| {
@@ -6401,5 +6500,123 @@ mod tests {
                 ..
             } if msg == "Local host refresh timed out"
         ));
+    }
+
+    #[test]
+    fn retry_restore_clears_failure_only_for_retried_session() {
+        let (work_window, refresh) = remote_saved_sessions_workspace();
+        let other_window = work_window.open_scene();
+        let coordinator = &work_window.scene.runtime.saved_tmux_restores;
+        let work_entry = saved_entry("entry-work", "work", "default", 200, false, false);
+        let other_entry = saved_entry("entry-other", "other", "default", 300, false, false);
+
+        let (_, epoch) = coordinator.begin_refresh("ssh:studio").unwrap();
+        assert!(publish_saved_sessions(
+            &work_window.scene,
+            "ssh:studio",
+            None,
+            epoch,
+            vec![work_entry.clone(), other_entry.clone()],
+        ));
+        assert!(!coordinator.end_refresh_if_current("ssh:studio", epoch));
+
+        coordinator.record_failed_window_restore(
+            "ssh:studio",
+            &work_entry.id,
+            &work_entry.session,
+            work_entry.saved_at,
+            "work failed".to_owned(),
+        );
+        coordinator.record_failed_window_restore(
+            "ssh:studio",
+            &other_entry.id,
+            &other_entry.session,
+            other_entry.saved_at,
+            "other failed".to_owned(),
+        );
+
+        seed_ended_window(
+            &work_window,
+            "ssh:studio",
+            "studio.example",
+            "work",
+            SavedTmuxWindowRestore::Failed("work failed".to_owned()),
+        );
+        seed_ended_window(
+            &other_window,
+            "ssh:studio",
+            "studio.example",
+            "other",
+            SavedTmuxWindowRestore::Checking,
+        );
+        if let Some(ended) = other_window.scene.ended_tmux.lock().unwrap().as_mut() {
+            ended.phase = EndedTmuxPhase::Idle;
+            ended.required_listing_epoch = epoch;
+        }
+
+        // Retrying "work" clears "work"'s failure without clearing "other"'s.
+        work_window.retry_ended_tmux_saved_restore().unwrap();
+        assert!(
+            coordinator
+                .failed_window_restore("ssh:studio", &work_entry.id, work_entry.saved_at)
+                .is_none()
+        );
+        assert_eq!(
+            coordinator
+                .failed_window_restore("ssh:studio", &other_entry.id, other_entry.saved_at)
+                .as_deref(),
+            Some("other failed")
+        );
+
+        // Reconciling the listing for "other" must keep it Failed instead of
+        // spawning an unsolicited duplicate restore.
+        let _ = refresh.take_work_names();
+        reconcile_ended_windows_after_listing(&work_window.scene.runtime, "ssh:studio");
+        assert!(
+            refresh.take_work_names().is_empty(),
+            "unrelated failed session must not auto-retry when another session retries"
+        );
+        assert!(matches!(
+            other_window.snapshot().content(),
+            WorkspaceContent::SessionEnded {
+                saved_restore: Some(SavedTmuxWindowRestore::Failed(msg)),
+                ..
+            } if msg == "other failed"
+        ));
+    }
+
+    #[test]
+    fn observe_live_sessions_ignores_pre_restore_and_out_of_order_discoveries() {
+        let coordinator = SavedTmuxRestoreCoordinator::new();
+        let old_id = session::SessionIdentity::new(100, "$1", 1_700_000_100);
+        let restored_id = session::SessionIdentity::new(200, "$2", 1_700_000_200);
+
+        coordinator.record_restored_session_name("local", "work", 5);
+
+        // A pre-restore discovery (gen 4 < 5) that still lists the old session
+        // must not consume the pending name or bind the old identity.
+        coordinator.observe_live_sessions("local", Some(4), &[("work", &old_id)]);
+        assert!(coordinator.has_restored_session_name("local", "work"));
+        assert!(!coordinator.was_session_restored("local", "work", &old_id));
+
+        // An untagged discovery (None) also must not consume a generation-gated
+        // pending restored name.
+        coordinator.observe_live_sessions("local", None, &[("work", &old_id)]);
+        assert!(coordinator.has_restored_session_name("local", "work"));
+        assert!(!coordinator.was_session_restored("local", "work", &old_id));
+
+        // The post-restore discovery (gen 5 >= 5) binds the actual restored identity.
+        coordinator.observe_live_sessions("local", Some(5), &[("work", &restored_id)]);
+        assert!(coordinator.was_session_restored("local", "work", &restored_id));
+        assert!(!coordinator.was_session_restored("local", "work", &old_id));
+
+        // A late out-of-order older discovery (gen 4 < 5) omitting "work" must
+        // not evict the identity learned from generation 5.
+        coordinator.observe_live_sessions("local", Some(4), &[]);
+        assert!(coordinator.was_session_restored("local", "work", &restored_id));
+
+        // A genuinely newer discovery (gen 6) omitting "work" does evict it.
+        coordinator.observe_live_sessions("local", Some(6), &[]);
+        assert!(!coordinator.was_session_restored("local", "work", &restored_id));
     }
 }
