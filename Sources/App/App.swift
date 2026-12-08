@@ -62,6 +62,7 @@ enum ApplicationShortcutMenuModel {
         }
     }
 
+    @MainActor
     static func invocation(
         currentEvent: NSEvent?,
         binding: ApplicationKeyBinding?

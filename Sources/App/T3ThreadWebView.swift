@@ -186,6 +186,7 @@ enum T3WebViewKeyRoutingPolicy {
             .filter { !textEditingFixedBindings.contains($0) }
     )
 
+    @MainActor
     static func isReservedForGhosthub(
         flags: NSEvent.ModifierFlags,
         chars: String?,

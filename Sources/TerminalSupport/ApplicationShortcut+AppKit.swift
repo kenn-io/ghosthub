@@ -39,6 +39,12 @@ public extension ApplicationShortcutModifiers {
 }
 
 public extension ApplicationKeyBinding {
+    /// Translates an AppKit key event using `NSEvent.characters(byApplyingModifiers:)`.
+    /// Calling that API off the main thread triggers AppKit text-input and
+    /// ViewBridge initialization (`NSTextInputContext` / `NSRemoteView`), which
+    /// enters HIToolbox and imprints Carbon's main event loop on its first
+    /// caller, breaking later `ViewBridge` (`QLPreviewView`) main-thread checks.
+    @MainActor
     init?(
         appKitModifierFlags: NSEvent.ModifierFlags,
         charactersIgnoringModifiers: String?,

@@ -40,6 +40,7 @@ package enum TerminalInputHelpers {
         return ghostty_input_mods_e(mods)
     }
 
+    @MainActor
     package static func ghosttyKeyEvent(
         from event: NSEvent,
         action: ghostty_input_action_e,
@@ -68,6 +69,7 @@ package enum TerminalInputHelpers {
         return keyEvent
     }
 
+    @MainActor
     package static func ghosttyCharacters(
         from event: NSEvent
     ) -> String? {

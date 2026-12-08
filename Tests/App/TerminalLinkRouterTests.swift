@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import Foundation
 import GhosthubTerminal
 import GhosthubTerminalSupport
@@ -220,6 +221,18 @@ struct TerminalFilePreviewPresenterTests {
         url: URL
     ) -> (any TerminalFilePreviewContentView)? {
         StubPreviewView(frame: frame, url: url)
+    }
+
+    @Test("Carbon main event loop stays bound to the main thread before Quick Look previews")
+    func carbonMainEventLoopMatchesMainThread() {
+        // ViewBridge's `deferNSXPCInvocationOntoMainThread` checks
+        // `GetCurrentEventLoop() == GetMainEventLoop()` before checking
+        // `[NSThread isMainThread]`. If an earlier off-main-thread test entered
+        // HIToolbox first, Carbon imprints on that worker thread and
+        // `QLPreviewView`'s `NSRemoteView` XPC replies crash in `IMKClient`
+        // (`unexpected thread`).
+        #expect(Thread.isMainThread)
+        #expect(GetCurrentEventLoop() == GetMainEventLoop())
     }
 
     @Test("a clicked file opens in Quick Look and its copy goes away on close")

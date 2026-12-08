@@ -5,6 +5,7 @@ import AppKit
 /// A reserved shortcut is passed through to the application/menu instead of
 /// being handled by the terminal.
 public enum TerminalApplicationShortcut {
+    @MainActor
     public static func isReserved(
         flags: NSEvent.ModifierFlags,
         chars: String?,
