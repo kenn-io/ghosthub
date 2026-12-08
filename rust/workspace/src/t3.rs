@@ -104,6 +104,7 @@ pub(crate) struct State {
     watchlist: Option<Arc<T3WatchlistStore>>,
     watchlist_sync_lock: Mutex<()>,
     browser_exposed_leases: Mutex<HashMap<String, T3ViewLease>>,
+    discovery_generation: std::sync::atomic::AtomicU64,
     inner: Mutex<T3HostsState>,
 }
 
@@ -115,6 +116,7 @@ impl State {
             watchlist: None,
             watchlist_sync_lock: Mutex::new(()),
             browser_exposed_leases: Mutex::new(HashMap::new()),
+            discovery_generation: std::sync::atomic::AtomicU64::new(0),
             inner: Mutex::new(T3HostsState::default()),
         }
     }
@@ -127,6 +129,7 @@ impl State {
             watchlist: Some(Arc::new(T3WatchlistStore::in_state_root(root))),
             watchlist_sync_lock: Mutex::new(()),
             browser_exposed_leases: Mutex::new(HashMap::new()),
+            discovery_generation: std::sync::atomic::AtomicU64::new(0),
             inner: Mutex::new(T3HostsState::default()),
         }
     }
@@ -141,8 +144,14 @@ impl State {
             watchlist: Some(watchlist),
             watchlist_sync_lock: Mutex::new(()),
             browser_exposed_leases: Mutex::new(HashMap::new()),
+            discovery_generation: std::sync::atomic::AtomicU64::new(0),
             inner: Mutex::new(T3HostsState::default()),
         }
+    }
+
+    #[must_use]
+    pub(crate) fn discovery_generation(&self) -> u64 {
+        self.discovery_generation.load(Ordering::Acquire)
     }
 
     pub(crate) fn retain_browser_exposed_lease(&self, lease: T3ViewLease) {
@@ -342,27 +351,35 @@ impl State {
                 .insert(host_id.to_owned(), discovery_sequence);
             sync_watchlist
         };
-        if should_sync_watchlist && let Some(watchlist) = &self.watchlist {
-            let _sync = self
-                .watchlist_sync_lock
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let latest_threads = {
-                let inner = self
-                    .inner
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                inner
-                    .hosts
-                    .get(host_id)
-                    .filter(|host| host.available)
-                    .map(|host| host.threads.clone())
-            };
-            if let Some(threads) = latest_threads {
-                let _ = watchlist.refresh_metadata(host_key, &threads);
-            }
+        if should_sync_watchlist {
+            self.discovery_generation.fetch_add(1, Ordering::Release);
+            self.sync_watchlist_metadata_from_latest(host_id, host_key);
         }
         DiscoveryPublishOutcome::Published
+    }
+
+    fn sync_watchlist_metadata_from_latest(&self, host_id: &str, host_key: &str) {
+        let Some(watchlist) = &self.watchlist else {
+            return;
+        };
+        let _sync = self
+            .watchlist_sync_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let latest_threads = {
+            let inner = self
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            inner
+                .hosts
+                .get(host_id)
+                .filter(|host| host.available)
+                .map(|host| host.threads.clone())
+        };
+        if let Some(threads) = latest_threads {
+            let _ = watchlist.refresh_metadata(host_key, &threads);
+        }
     }
 
     pub(crate) fn mark_thread_settled(&self, host_id: &str, environment_id: &str, thread_id: &str) {
@@ -966,6 +983,13 @@ impl Workspace {
         }
         self.scene.runtime.revision.fetch_add(1, Ordering::Release);
         Ok(created)
+    }
+
+    /// Monotonic counter incremented whenever a host publishes a fresh
+    /// `Available` T3 discovery snapshot.
+    #[must_use]
+    pub fn t3_discovery_generation(&self) -> u64 {
+        self.scene.runtime.t3.discovery_generation()
     }
 
     /// Spawns a non-blocking background refresh of T3 Code inventory across the

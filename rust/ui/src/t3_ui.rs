@@ -129,7 +129,7 @@ pub(super) struct T3FinderState {
     pub(super) pending_search_at: Option<Instant>,
     pub(super) server_hits: Vec<T3ServerSearchHit>,
     pub(super) failed_host_names: Vec<String>,
-    pub(super) observed_available_hosts: HashSet<String>,
+    pub(super) observed_discovery_generation: u64,
 }
 
 impl T3FinderState {
@@ -165,15 +165,13 @@ impl T3FinderState {
         }
     }
 
-    /// Records the currently available T3 hosts and returns `true` when at
-    /// least one previously unavailable host became available while an active
-    /// query (>= 2 chars) is not already waiting on a debounced search.
-    fn note_available_hosts(&mut self, current_available: HashSet<String>) -> bool {
-        let host_became_available = current_available
-            .iter()
-            .any(|id| !self.observed_available_hosts.contains(id));
-        self.observed_available_hosts = current_available;
-        host_became_available && self.query.trim().len() >= 2 && self.pending_search_at.is_none()
+    /// Records the workspace's latest successful T3 discovery publication
+    /// generation and returns `true` when discovery completed since the last
+    /// check while an active query (>= 2 chars) is not already debouncing.
+    fn note_discovery_generation(&mut self, current_generation: u64) -> bool {
+        let advanced = current_generation != self.observed_discovery_generation;
+        self.observed_discovery_generation = current_generation;
+        advanced && self.query.trim().len() >= 2 && self.pending_search_at.is_none()
     }
 
     fn selected_index(&self, items: &[T3ThreadFinderItem]) -> usize {
@@ -376,12 +374,12 @@ pub(super) fn t3_row_title_color(thread: &T3ThreadSummary) -> u32 {
 pub(super) fn t3_status_badge(thread: &T3ThreadSummary) -> Option<(&'static str, u32)> {
     if thread.is_offline {
         Some(("Offline", 0x84_8c9a))
+    } else if thread.needs_approval {
+        Some(("Needs Input", 0xc0_9be8))
     } else if thread.is_settled {
         Some(("Settled", 0x84_8c9a))
     } else if thread.is_snoozed {
         Some(("Snoozed", 0x84_8c9a))
-    } else if thread.needs_approval {
-        Some(("Needs Input", 0xc0_9be8))
     } else if thread.is_running {
         Some(("Working", 0x79_c9a3))
     } else {
@@ -536,13 +534,9 @@ impl RootView {
         // disconnect or endpoint replacement.
         let snapshot = self.workspace.snapshot();
         let mut active_host_ids = HashSet::new();
-        let mut available_t3_hosts = HashSet::new();
         for host in snapshot.hosts() {
             if host.id() == "wsl" {
                 continue;
-            }
-            if host.t3_available() {
-                available_t3_hosts.insert(host.id().to_owned());
             }
             let ready = !host.is_ssh() || host.connection() == HostConnectionState::Ready;
             if ready {
@@ -571,11 +565,12 @@ impl RootView {
             }
         }
 
+        let discovery_gen = self.workspace.t3_discovery_generation();
         let rerun_finder_search = self
             .t3
             .finder
             .as_mut()
-            .is_some_and(|finder| finder.note_available_hosts(available_t3_hosts));
+            .is_some_and(|finder| finder.note_discovery_generation(discovery_gen));
         if rerun_finder_search {
             self.schedule_t3_finder_search(true);
             changed = true;
@@ -656,6 +651,7 @@ impl RootView {
                     if clear_diag {
                         self.diagnostic = None;
                     }
+                    self.restore_focus = true;
                     if let Some(thread) = created {
                         self.open_t3_thread_summary(&host_id, &thread, cx);
                     }
@@ -674,6 +670,21 @@ impl RootView {
         }
     }
 
+    fn competing_modal_open(&self) -> bool {
+        self.rex_close.is_some()
+            || self.new_session.is_some()
+            || self.project_dialog.is_some()
+            || self.settings_dialog.is_some()
+            || self.renaming_session.is_some()
+            || !self.ssh_prompts.is_empty()
+            || self.saved_tmux_dismiss.is_some()
+            || super::terminal_presentation_id(self.workspace.snapshot().content())
+                .and_then(|id| self.workspace.pending_paste_id(id))
+                .is_some()
+            || self.workspace.session_kill_confirmation().is_some()
+            || self.workspace.herdr_lifecycle_confirmation().is_some()
+    }
+
     pub(super) fn toggle_t3_finder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.t3.finder.is_some() {
             self.t3.finder = None;
@@ -685,21 +696,17 @@ impl RootView {
     }
 
     pub(super) fn open_t3_finder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.competing_modal_open() {
+            return;
+        }
         self.palette = None;
         self.sidebar_menu = None;
         self.session_action_menu = None;
         self.t3.action_menu = None;
         self.t3.new_thread = None;
-        let snapshot = self.workspace.snapshot();
-        let observed_available_hosts: HashSet<String> = snapshot
-            .hosts()
-            .iter()
-            .filter(|h| h.id() != "wsl" && h.t3_available())
-            .map(|h| h.id().to_owned())
-            .collect();
         let initial_items = self.workspace.t3_finder_items("", &[]);
         let mut finder = T3FinderState {
-            observed_available_hosts,
+            observed_discovery_generation: self.workspace.t3_discovery_generation(),
             ..T3FinderState::default()
         };
         finder.pin_selection(&initial_items);
@@ -739,6 +746,9 @@ impl RootView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.competing_modal_open() {
+            return;
+        }
         let snapshot = self.workspace.snapshot();
         let target_host = preferred_host_id
             .and_then(|id| snapshot.hosts().iter().find(|h| h.id() == id))
@@ -2338,26 +2348,52 @@ mod tests {
     }
 
     #[test]
-    fn finder_reruns_search_when_newly_available_host_appears() {
-        let mut finder = T3FinderState::default();
+    fn finder_reruns_search_when_discovery_generation_advances() {
+        let mut finder = T3FinderState {
+            observed_discovery_generation: 1,
+            ..T3FinderState::default()
+        };
         finder.push_text("oauth");
         let t0 = Instant::now();
-        // Still waiting on debounce -> newly available host does not bypass debounce.
+        // Still waiting on debounce -> discovery completion does not bypass debounce.
         assert_eq!(finder.schedule_search(1, t0, false), None);
-        let mut avail = HashSet::new();
-        avail.insert("local".to_owned());
-        assert!(!finder.note_available_hosts(avail.clone()));
+        assert!(!finder.note_discovery_generation(2));
 
-        // Once the debounced search has been dispatched, a second host coming online
+        // Once the debounced search has been dispatched, any subsequent
+        // successful discovery publication (including same-route SSH reconnect)
         // triggers an immediate rerun of the active query.
         assert_eq!(
             finder.take_due_search(t0 + T3_FINDER_SEARCH_DEBOUNCE),
             Some((1, "oauth".to_owned()))
         );
-        avail.insert("remote-1".to_owned());
-        assert!(finder.note_available_hosts(avail.clone()));
-        // Repeating the same available set does not retrigger.
-        assert!(!finder.note_available_hosts(avail));
+        assert!(finder.note_discovery_generation(3));
+        // Repeating the same generation does not retrigger.
+        assert!(!finder.note_discovery_generation(3));
+    }
+
+    #[test]
+    fn status_badge_prioritizes_needs_input_over_snoozed_and_settled_when_online() {
+        let mut snoozed_approval = sample_thread(false, false);
+        snoozed_approval.is_snoozed = true;
+        snoozed_approval.needs_approval = true;
+        assert_eq!(
+            t3_status_badge(&snoozed_approval).map(|(label, _)| label),
+            Some("Needs Input")
+        );
+
+        let mut settled_approval = sample_thread(false, true);
+        settled_approval.needs_approval = true;
+        assert_eq!(
+            t3_status_badge(&settled_approval).map(|(label, _)| label),
+            Some("Needs Input")
+        );
+
+        let mut offline_approval = snoozed_approval;
+        offline_approval.is_offline = true;
+        assert_eq!(
+            t3_status_badge(&offline_approval).map(|(label, _)| label),
+            Some("Offline")
+        );
     }
 
     #[test]
