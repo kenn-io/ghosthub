@@ -378,6 +378,11 @@ independent T3 Code backend (one `T3CodeHostEndpoint` per durable `hostKey`).
   main menu instead of being consumed by T3 Code's JavaScript keydown handlers,
   while standard editing (`Cmd-C/V/X/A/Z`) and T3-native shortcuts (`Cmd-D`,
   `Cmd-J`, `Cmd-K`, `Cmd-F`, `Cmd-Enter`) stay inside the webview.
+- **File open panels:** `WKUIDelegate.webView(_:runOpenPanelWith:initiatedByFrame:completionHandler:)`
+  presents an `NSOpenPanel` sheet for same-origin `<input type="file">` controls
+  (matching `allowsMultipleSelection` and `allowsDirectories`), rejects
+  non-same-origin frames, and cancels any open sheet on webview teardown so
+  WebKit's completion handler runs once.
 
 ## Native Herdr attachment
 

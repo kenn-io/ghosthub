@@ -5,6 +5,20 @@ import ImageIO
 import Quartz
 import UniformTypeIdentifiers
 
+@MainActor
+protocol TerminalFilePreviewContentView: NSView {
+    var previewFileURL: URL? { get }
+    func closePreview()
+}
+
+extension QLPreviewView: TerminalFilePreviewContentView {
+    var previewFileURL: URL? { previewItem?.previewItemURL }
+
+    func closePreview() {
+        close()
+    }
+}
+
 /// Opens one Quick Look window per previewed file and owns its private copy
 /// until the window closes.
 @MainActor
@@ -14,17 +28,21 @@ final class TerminalFilePreviewPresenter {
     private let cache: TerminalPreviewCache
     private let fetcher: TerminalFilePreviewFetcher
     private let pasteboard: NSPasteboard
+    private let makePreviewView: TerminalFilePreviewWindowController.PreviewViewFactory
     private var windows: [UUID: TerminalFilePreviewWindowController] = [:]
     private var swept = false
 
     init(
         cache: TerminalPreviewCache = TerminalPreviewCache(),
         fetcher: TerminalFilePreviewFetcher = TerminalFilePreviewFetcher(),
-        pasteboard: NSPasteboard = .general
+        pasteboard: NSPasteboard = .general,
+        makePreviewView: @escaping TerminalFilePreviewWindowController.PreviewViewFactory
+            = TerminalFilePreviewWindowController.defaultPreviewView
     ) {
         self.cache = cache
         self.fetcher = fetcher
         self.pasteboard = pasteboard
+        self.makePreviewView = makePreviewView
     }
 
     var openControllers: [TerminalFilePreviewWindowController] { Array(windows.values) }
@@ -40,7 +58,8 @@ final class TerminalFilePreviewPresenter {
         let controller = TerminalFilePreviewWindowController(
             title: (target.displayPath as NSString).lastPathComponent,
             subtitle: "\(source.hostName): \(target.displayPath)",
-            pasteboard: pasteboard
+            pasteboard: pasteboard,
+            makePreviewView: makePreviewView
         )
         windows[key] = controller
         controller.showWindow(nil)
@@ -323,13 +342,28 @@ final class TerminalFilePreviewWindowController:
         accessibilityDescription: "Copied"
     )
 
+    typealias PreviewViewFactory = @MainActor (NSRect, URL) -> (any TerminalFilePreviewContentView)?
+
+    static func defaultPreviewView(
+        frame: NSRect,
+        url: URL
+    ) -> (any TerminalFilePreviewContentView)? {
+        guard let view = QLPreviewView(frame: frame, style: .normal) else {
+            return nil
+        }
+        view.autostarts = true
+        view.previewItem = url as NSURL
+        return view
+    }
+
     var onClose: (() -> Void)?
-    private(set) var previewView: QLPreviewView?
+    private(set) var previewView: (any TerminalFilePreviewContentView)?
     private(set) var previewFileURL: URL?
     private(set) var canCopyImage = false
     private(set) var errorMessage: String?
     private let pasteboard: NSPasteboard
     private let prepareImage: @Sendable (Data) async -> TerminalPreviewImageClipboard.PreparedImage?
+    private let makePreviewView: PreviewViewFactory
     private let container = NSView()
     private weak var copyToolbarItem: NSToolbarItem?
     private var lastCopyTask: Task<Bool, Never>?
@@ -342,10 +376,13 @@ final class TerminalFilePreviewWindowController:
         prepareImage: @escaping @Sendable (Data) async -> TerminalPreviewImageClipboard
             .PreparedImage? = { data in
                 TerminalPreviewImageClipboard.prepareImage(from: data)
-            }
+            },
+        makePreviewView: @escaping PreviewViewFactory = TerminalFilePreviewWindowController
+            .defaultPreviewView
     ) {
         self.pasteboard = pasteboard
         self.prepareImage = prepareImage
+        self.makePreviewView = makePreviewView
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 760, height: 560),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
@@ -375,12 +412,10 @@ final class TerminalFilePreviewWindowController:
     }
 
     func showFile(_ url: URL) {
-        guard let view = QLPreviewView(frame: container.bounds, style: .normal) else {
+        guard let view = makePreviewView(container.bounds, url) else {
             showError("Quick Look cannot show this file.")
             return
         }
-        view.autostarts = true
-        view.previewItem = url as NSURL
         errorMessage = nil
         previewFileURL = url
         updateCopyImageAvailability(TerminalPreviewImageClipboard.canCopyImage(at: url))
@@ -511,7 +546,7 @@ final class TerminalFilePreviewWindowController:
     }
 
     private func replaceContent(with view: NSView, centered: Bool = false) {
-        previewView?.close()
+        previewView?.closePreview()
         previewView = nil
         container.subviews.forEach { $0.removeFromSuperview() }
         view.translatesAutoresizingMaskIntoConstraints = false
@@ -540,7 +575,7 @@ final class TerminalFilePreviewWindowController:
         copyFeedbackTask = nil
         previewFileURL = nil
         canCopyImage = false
-        previewView?.close()
+        previewView?.closePreview()
         previewView = nil
         let onClose = onClose
         self.onClose = nil

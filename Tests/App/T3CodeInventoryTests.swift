@@ -8145,6 +8145,550 @@ struct T3CodeInventoryTests {
         await windowOne.shutdown()
         await windowTwo.shutdown()
     }
+
+    @Test("Restricts WebKit open-panel requests to the active T3 server origin")
+    func openPanelPolicyOriginChecks() {
+        let origin = URL(string: "http://127.0.0.1:41234")!
+        #expect(
+            T3ThreadNavigationPolicy.allowsOpenPanel(
+                securityOriginScheme: "http",
+                securityOriginHost: "127.0.0.1",
+                securityOriginPort: 41234,
+                serverOrigin: origin
+            )
+        )
+        // Cross-origin, other loopback port, scheme mismatch, opaque sandboxed origin,
+        // and nil server origin must fail closed.
+        #expect(
+            !T3ThreadNavigationPolicy.allowsOpenPanel(
+                securityOriginScheme: "https",
+                securityOriginHost: "example.com",
+                securityOriginPort: 0,
+                serverOrigin: origin
+            )
+        )
+        #expect(
+            !T3ThreadNavigationPolicy.allowsOpenPanel(
+                securityOriginScheme: "http",
+                securityOriginHost: "127.0.0.1",
+                securityOriginPort: 9999,
+                serverOrigin: origin
+            )
+        )
+        #expect(
+            !T3ThreadNavigationPolicy.allowsOpenPanel(
+                securityOriginScheme: "https",
+                securityOriginHost: "127.0.0.1",
+                securityOriginPort: 41234,
+                serverOrigin: origin
+            )
+        )
+        #expect(
+            !T3ThreadNavigationPolicy.allowsOpenPanel(
+                securityOriginScheme: "",
+                securityOriginHost: "",
+                securityOriginPort: 0,
+                serverOrigin: origin
+            )
+        )
+        #expect(
+            !T3ThreadNavigationPolicy.allowsOpenPanel(
+                securityOriginScheme: "http",
+                securityOriginHost: "127.0.0.1",
+                securityOriginPort: 41234,
+                serverOrigin: nil
+            )
+        )
+
+        // IPv6 loopback origins match with or without brackets, and default ports match port 0.
+        let ipv6Origin = URL(string: "http://[::1]:3773")!
+        #expect(
+            T3ThreadNavigationPolicy.allowsOpenPanel(
+                securityOriginScheme: "http",
+                securityOriginHost: "::1",
+                securityOriginPort: 3773,
+                serverOrigin: ipv6Origin
+            )
+        )
+        #expect(
+            T3ThreadNavigationPolicy.allowsOpenPanel(
+                securityOriginScheme: "http",
+                securityOriginHost: "[::1]",
+                securityOriginPort: 3773,
+                serverOrigin: ipv6Origin
+            )
+        )
+        #expect(
+            T3ThreadNavigationPolicy.allowsOpenPanel(
+                securityOriginScheme: "http",
+                securityOriginHost: "127.0.0.1",
+                securityOriginPort: 0,
+                serverOrigin: URL(string: "http://127.0.0.1")!
+            )
+        )
+    }
+
+    @Test("Configures open-panel selection flags from WebKit open-panel parameters")
+    @MainActor
+    func openPanelConfigurationMapsParameters() {
+        final class StubOpenPanel: T3OpenPanelConfiguring {
+            var canChooseFiles = false
+            var canChooseDirectories = true
+            var allowsMultipleSelection = true
+            var canCreateDirectories = true
+        }
+
+        let singleFile = StubOpenPanel()
+        T3ThreadWebViewModel.configureOpenPanel(
+            singleFile,
+            for: T3WebViewOpenPanelRequest(
+                allowsMultipleSelection: false,
+                allowsDirectories: false
+            )
+        )
+        #expect(singleFile.canChooseFiles)
+        #expect(!singleFile.canChooseDirectories)
+        #expect(!singleFile.allowsMultipleSelection)
+        #expect(!singleFile.canCreateDirectories)
+
+        let multiFile = StubOpenPanel()
+        multiFile.allowsMultipleSelection = false
+        T3ThreadWebViewModel.configureOpenPanel(
+            multiFile,
+            for: T3WebViewOpenPanelRequest(
+                allowsMultipleSelection: true,
+                allowsDirectories: false
+            )
+        )
+        #expect(multiFile.canChooseFiles)
+        #expect(!multiFile.canChooseDirectories)
+        #expect(multiFile.allowsMultipleSelection)
+        #expect(!multiFile.canCreateDirectories)
+
+        let directoryCapable = StubOpenPanel()
+        directoryCapable.canChooseDirectories = false
+        directoryCapable.allowsMultipleSelection = false
+        T3ThreadWebViewModel.configureOpenPanel(
+            directoryCapable,
+            for: T3WebViewOpenPanelRequest(
+                allowsMultipleSelection: true,
+                allowsDirectories: true
+            )
+        )
+        #expect(directoryCapable.canChooseFiles)
+        #expect(directoryCapable.canChooseDirectories)
+        #expect(directoryCapable.allowsMultipleSelection)
+        #expect(!directoryCapable.canCreateDirectories)
+    }
+
+    @Test("Clicking a hidden file input button invokes the open panel and populates input.files")
+    @MainActor
+    func embeddedFileAttachmentButtonOpensPanelAndPopulatesFiles() async throws {
+        let server = try LocalSPATestServer(mode: .filePickerSPA)
+        defer { server.stop() }
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent(
+                "ghosthub-t3-open-panel-\(UUID().uuidString)",
+                isDirectory: true
+            )
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let alphaURL = tempDir.appendingPathComponent("alpha.txt")
+        let betaURL = tempDir.appendingPathComponent("beta.txt")
+        try Data("hello".utf8).write(to: alphaURL)
+        try Data("world!".utf8).write(to: betaURL)
+
+        var receivedRequests: [T3WebViewOpenPanelRequest] = []
+        var receivedWindow: NSWindow?
+
+        let selection = WorkspaceT3ThreadSelection(
+            hostID: UUID(),
+            environmentID: "env-1",
+            threadID: "thread-1"
+        )
+        let model = T3ThreadWebViewModel(
+            selection: selection,
+            hostKey: "file-picker-test-\(UUID().uuidString)",
+            title: "File picker test",
+            websiteDataStoreProvider: { _ in .nonPersistent() },
+            openPanelPresenter: { request, window, completion in
+                receivedRequests.append(request)
+                receivedWindow = window
+                completion([alphaURL, betaURL])
+                return {}
+            },
+            prepareEndpoint: { _ in
+                T3PreparedWebViewEndpoint(
+                    origin: server.origin,
+                    dataStoreIdentifier: T3CodeHostDataStoreIdentifier.uuid(
+                        forHostKey: "file-picker-test",
+                        routeIdentity: "route-file-picker",
+                        environmentID: "env-1"
+                    ),
+                    environmentID: "env-1"
+                )
+            }
+        )
+        defer { model.shutdown() }
+
+        model.ensureLoaded()
+        let loadDeadline = Date().addingTimeInterval(8)
+        while Date() < loadDeadline, model.loadState != .ready || model.webView == nil {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(model.loadState == .ready)
+        let webView = try #require(model.webView)
+
+        let window = NSWindow(
+            contentRect: NSRect(x: -10000, y: -10000, width: 320, height: 200),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = webView
+        webView.frame = NSRect(x: 0, y: 0, width: 320, height: 200)
+        window.orderBack(nil)
+        defer {
+            window.contentView = nil
+            window.orderOut(nil)
+        }
+
+        // Wait until WebKit lays out the full-bleed attach button, then send
+        // a real left-click mouse event to satisfy WebKit's user-gesture requirement.
+        let layoutDeadline = Date().addingTimeInterval(8)
+        while Date() < layoutDeadline {
+            if let width = try? await webView.evaluateJavaScript(
+                "document.getElementById('attach')?.getBoundingClientRect().width || 0"
+            ) as? Double, width > 0 {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let clickPoint = NSPoint(x: 160, y: 100)
+        let downEvent = try #require(NSEvent.mouseEvent(
+            with: .leftMouseDown,
+            location: clickPoint,
+            modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber,
+            context: nil,
+            eventNumber: 1,
+            clickCount: 1,
+            pressure: 1.0
+        ))
+        let upEvent = try #require(NSEvent.mouseEvent(
+            with: .leftMouseUp,
+            location: clickPoint,
+            modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime + 0.01,
+            windowNumber: window.windowNumber,
+            context: nil,
+            eventNumber: 2,
+            clickCount: 1,
+            pressure: 0.0
+        ))
+        window.sendEvent(downEvent)
+        window.sendEvent(upEvent)
+
+        let pickDeadline = Date().addingTimeInterval(8)
+        var pickedResult: String?
+        while Date() < pickDeadline {
+            if let value = try? await webView.evaluateJavaScript("window.__pickedFiles") as? String,
+               !value.isEmpty {
+                pickedResult = value
+                break
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+
+        #expect(
+            receivedRequests == [
+                T3WebViewOpenPanelRequest(
+                    allowsMultipleSelection: true,
+                    allowsDirectories: false
+                ),
+            ]
+        )
+        #expect(receivedWindow === window)
+        #expect(pickedResult == "alpha.txt:5,beta.txt:6")
+    }
+
+    @Test("Shutting down the webview cancels an open file panel and ignores late completion")
+    @MainActor
+    func shutdownCancelsActiveOpenPanelAndIgnoresLateCompletion() async throws {
+        let server = try LocalSPATestServer(mode: .filePickerSPA)
+        defer { server.stop() }
+
+        var panelOpened = false
+        var cancelCount = 0
+        var capturedCompletion: (@MainActor ([URL]?) -> Void)?
+
+        let selection = WorkspaceT3ThreadSelection(
+            hostID: UUID(),
+            environmentID: "env-1",
+            threadID: "thread-1"
+        )
+        let model = T3ThreadWebViewModel(
+            selection: selection,
+            hostKey: "file-picker-cancel-\(UUID().uuidString)",
+            title: "File picker cancel test",
+            websiteDataStoreProvider: { _ in .nonPersistent() },
+            openPanelPresenter: { _, _, completion in
+                panelOpened = true
+                capturedCompletion = completion
+                return {
+                    cancelCount += 1
+                }
+            },
+            prepareEndpoint: { _ in
+                T3PreparedWebViewEndpoint(
+                    origin: server.origin,
+                    dataStoreIdentifier: T3CodeHostDataStoreIdentifier.uuid(
+                        forHostKey: "file-picker-cancel",
+                        routeIdentity: "route-file-picker-cancel",
+                        environmentID: "env-1"
+                    ),
+                    environmentID: "env-1"
+                )
+            }
+        )
+        defer { model.shutdown() }
+
+        model.ensureLoaded()
+        let loadDeadline = Date().addingTimeInterval(8)
+        while Date() < loadDeadline, model.loadState != .ready || model.webView == nil {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(model.loadState == .ready)
+        let webView = try #require(model.webView)
+
+        @MainActor
+        final class RecordingUIDelegateProxy: NSObject, WKUIDelegate {
+            let upstream: any WKUIDelegate
+            var completedResults: [[URL]?] = []
+
+            init(upstream: any WKUIDelegate) {
+                self.upstream = upstream
+            }
+
+            func webView(
+                _ webView: WKWebView,
+                runOpenPanelWith parameters: WKOpenPanelParameters,
+                initiatedByFrame frame: WKFrameInfo,
+                completionHandler: @escaping @MainActor ([URL]?) -> Void
+            ) {
+                upstream.webView?(
+                    webView,
+                    runOpenPanelWith: parameters,
+                    initiatedByFrame: frame
+                ) { [weak self] urls in
+                    self?.completedResults.append(urls)
+                    completionHandler(urls)
+                }
+            }
+        }
+
+        let upstreamUIDelegate = try #require(webView.uiDelegate)
+        let uiDelegateProxy = RecordingUIDelegateProxy(upstream: upstreamUIDelegate)
+        webView.uiDelegate = uiDelegateProxy
+
+        let window = NSWindow(
+            contentRect: NSRect(x: -10000, y: -10000, width: 320, height: 200),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = webView
+        webView.frame = NSRect(x: 0, y: 0, width: 320, height: 200)
+        window.orderBack(nil)
+        defer {
+            window.contentView = nil
+            window.orderOut(nil)
+        }
+
+        let layoutDeadline = Date().addingTimeInterval(8)
+        while Date() < layoutDeadline {
+            if let width = try? await webView.evaluateJavaScript(
+                "document.getElementById('attach')?.getBoundingClientRect().width || 0"
+            ) as? Double, width > 0 {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let clickPoint = NSPoint(x: 160, y: 100)
+        let downEvent = try #require(NSEvent.mouseEvent(
+            with: .leftMouseDown,
+            location: clickPoint,
+            modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber,
+            context: nil,
+            eventNumber: 1,
+            clickCount: 1,
+            pressure: 1.0
+        ))
+        let upEvent = try #require(NSEvent.mouseEvent(
+            with: .leftMouseUp,
+            location: clickPoint,
+            modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime + 0.01,
+            windowNumber: window.windowNumber,
+            context: nil,
+            eventNumber: 2,
+            clickCount: 1,
+            pressure: 0.0
+        ))
+        window.sendEvent(downEvent)
+        window.sendEvent(upEvent)
+
+        let openDeadline = Date().addingTimeInterval(8)
+        while Date() < openDeadline, !panelOpened {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(panelOpened)
+        #expect(cancelCount == 0)
+        #expect(uiDelegateProxy.completedResults.isEmpty)
+
+        // Tearing down the view while the open panel is active must cancel the panel
+        // and complete WebKit's callback immediately with nil before any late panel callback.
+        model.shutdown()
+        #expect(cancelCount == 1)
+        #expect(uiDelegateProxy.completedResults.count == 1)
+        #expect(uiDelegateProxy.completedResults[0] == nil)
+
+        // Simulating AppKit delivering the panel's completion callback after cancel
+        // must be a safe no-op rather than invoking WebKit's completion handler again.
+        capturedCompletion?(nil)
+        capturedCompletion?([URL(fileURLWithPath: "/tmp/ignored.txt")])
+        #expect(uiDelegateProxy.completedResults.count == 1)
+        #expect(uiDelegateProxy.completedResults[0] == nil)
+    }
+
+    @Test("Denies file open panels initiated by sandboxed non-same-origin iframes")
+    @MainActor
+    func sandboxedIframeFilePickerIsRejected() async throws {
+        let server = try LocalSPATestServer(mode: .sandboxedIframeFilePickerSPA)
+        defer { server.stop() }
+
+        var presenterCalls = 0
+        let selection = WorkspaceT3ThreadSelection(
+            hostID: UUID(),
+            environmentID: "env-1",
+            threadID: "thread-1"
+        )
+        let model = T3ThreadWebViewModel(
+            selection: selection,
+            hostKey: "file-picker-iframe-\(UUID().uuidString)",
+            title: "Sandboxed iframe file picker test",
+            websiteDataStoreProvider: { _ in .nonPersistent() },
+            openPanelPresenter: { _, _, completion in
+                presenterCalls += 1
+                completion(nil)
+                return {}
+            },
+            prepareEndpoint: { _ in
+                T3PreparedWebViewEndpoint(
+                    origin: server.origin,
+                    dataStoreIdentifier: T3CodeHostDataStoreIdentifier.uuid(
+                        forHostKey: "file-picker-iframe",
+                        routeIdentity: "route-file-picker-iframe",
+                        environmentID: "env-1"
+                    ),
+                    environmentID: "env-1"
+                )
+            }
+        )
+        defer { model.shutdown() }
+
+        model.ensureLoaded()
+        let loadDeadline = Date().addingTimeInterval(8)
+        while Date() < loadDeadline, model.loadState != .ready || model.webView == nil {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(model.loadState == .ready)
+        let webView = try #require(model.webView)
+
+        let window = NSWindow(
+            contentRect: NSRect(x: -10000, y: -10000, width: 320, height: 200),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = webView
+        webView.frame = NSRect(x: 0, y: 0, width: 320, height: 200)
+        window.orderBack(nil)
+        defer {
+            window.contentView = nil
+            window.orderOut(nil)
+        }
+
+        let readyDeadline = Date().addingTimeInterval(8)
+        while Date() < readyDeadline {
+            if let ready = try? await webView.evaluateJavaScript("window.__iframeReady === true")
+                as? Bool, ready {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+
+        let clickPoint = NSPoint(x: 160, y: 100)
+        let downEvent = try #require(NSEvent.mouseEvent(
+            with: .leftMouseDown,
+            location: clickPoint,
+            modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber,
+            context: nil,
+            eventNumber: 1,
+            clickCount: 1,
+            pressure: 1.0
+        ))
+        let upEvent = try #require(NSEvent.mouseEvent(
+            with: .leftMouseUp,
+            location: clickPoint,
+            modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime + 0.01,
+            windowNumber: window.windowNumber,
+            context: nil,
+            eventNumber: 2,
+            clickCount: 1,
+            pressure: 0.0
+        ))
+        window.sendEvent(downEvent)
+        window.sendEvent(upEvent)
+
+        // Confirm the iframe's click handler ran and attempted picker.click(),
+        // then wait for the rejected input's cancel event and verify the
+        // presenter was never invoked.
+        let clickDeadline = Date().addingTimeInterval(8)
+        var iframeClicked = false
+        while Date() < clickDeadline {
+            if let clicked = try? await webView.evaluateJavaScript(
+                "window.__iframeClicked === true"
+            ) as? Bool, clicked {
+                iframeClicked = true
+                break
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(iframeClicked)
+
+        let cancelDeadline = Date().addingTimeInterval(4)
+        var iframeCancelled = false
+        while Date() < cancelDeadline {
+            if let cancelled = try? await webView.evaluateJavaScript(
+                "window.__iframeCancelled === true"
+            ) as? Bool, cancelled {
+                iframeCancelled = true
+                break
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(iframeCancelled)
+        #expect(presenterCalls == 0)
+    }
 }
 
 private final class LoadCallCounter: @unchecked Sendable {
@@ -8184,6 +8728,8 @@ private final class LocalSPATestServer: @unchecked Sendable {
         case redirectFirstRequestToPair
         case normalSPA
         case alwaysDelayedRedirectToPair
+        case filePickerSPA
+        case sandboxedIframeFilePickerSPA
     }
 
     let origin: URL
@@ -8311,6 +8857,50 @@ private final class LocalSPATestServer: @unchecked Sendable {
             "<!doctype html><html><body><script>history.replaceState(null,'','/pair');</script></body></html>"
         case .alwaysDelayedRedirectToPair:
             "<!doctype html><html><body><main>booting</main><script>setTimeout(() => history.replaceState(null,'','/pair'), 60);</script></body></html>"
+        case .filePickerSPA:
+            """
+            <!doctype html><html><body style="margin:0">
+            <input id="picker" type="file" multiple style="display:none">
+            <button id="attach" type="button" style="position:fixed;inset:0;width:100vw;height:100vh;"
+              onpointerdown="event.preventDefault()"
+              onclick="document.getElementById('picker').click()">Attach</button>
+            <script>
+            window.__pickedFiles = "";
+            document.getElementById("picker").addEventListener("change", (event) => {
+              const files = Array.from(event.currentTarget.files || []);
+              window.__pickedFiles = files.map((file) => `${file.name}:${file.size}`).join(",");
+            });
+            </script></body></html>
+            """
+        case .sandboxedIframeFilePickerSPA:
+            """
+            <!doctype html><html><body style="margin:0">
+            <script>
+            window.__iframeReady = false;
+            window.__iframeClicked = false;
+            window.__iframeCancelled = false;
+            window.addEventListener("message", (event) => {
+              if (event.data === "ready") window.__iframeReady = true;
+              if (event.data === "clicked") window.__iframeClicked = true;
+              if (event.data === "cancelled") window.__iframeCancelled = true;
+            });
+            </script>
+            <iframe sandbox="allow-scripts" style="position:fixed;inset:0;width:100vw;height:100vh;border:0" srcdoc='
+              <!doctype html><html><body style="margin:0">
+              <input id="picker" type="file" style="display:none">
+              <button id="attach" type="button" style="position:fixed;inset:0;width:100vw;height:100vh;">Attach</button>
+              <script>
+              const picker = document.getElementById("picker");
+              picker.addEventListener("cancel", () => parent.postMessage("cancelled", "*"));
+              document.getElementById("attach").addEventListener("click", () => {
+                parent.postMessage("clicked", "*");
+                picker.click();
+              });
+              parent.postMessage("ready", "*");
+              </script></body></html>
+            '></iframe>
+            </body></html>
+            """
         default:
             """
             <!doctype html><html><head><script>
