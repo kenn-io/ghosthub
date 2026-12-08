@@ -78,9 +78,10 @@ struct CoordinatorState {
     next_listing_epoch: u64,
     /// Highest `started_epoch` of a listing that succeeded for each host.
     completed_listing_epoch: HashMap<String, u64>,
-    /// Error from the latest failed snapshot listing on each host; cleared once
-    /// a listing succeeds or the user explicitly retries.
-    last_listing_error: HashMap<String, String>,
+    /// Error from the latest failed snapshot listing on each host along with
+    /// the listing epoch it applies to; cleared once a listing succeeds or the
+    /// user explicitly retries.
+    last_listing_error: HashMap<String, ListingError>,
     /// Plain tmux session names rebuilt by Ghosthub that have not yet been
     /// observed by discovery to learn their new `SessionIdentity`, keyed by
     /// the minimum post-restore discovery generation that can confirm absence.
@@ -103,6 +104,12 @@ struct CoordinatorState {
     /// that session or a newer saved copy arrives so overlapping/late windows
     /// share the error.
     failed_window_restores: HashMap<FailedRestoreKey, FailedWindowRestore>,
+}
+
+#[derive(Clone)]
+struct ListingError {
+    epoch: u64,
+    message: String,
 }
 
 struct FailedWindowRestore {
@@ -559,7 +566,7 @@ impl SavedTmuxRestoreCoordinator {
         needed
     }
 
-    fn listing_status(&self, host_id: &str) -> (u64, bool, Option<String>) {
+    fn listing_status(&self, host_id: &str) -> (u64, bool, Option<ListingError>) {
         let state = self
             .state
             .lock()
@@ -627,7 +634,13 @@ impl SavedTmuxRestoreCoordinator {
         if cancelled {
             return false;
         }
-        state.last_listing_error.insert(host_id.to_owned(), message);
+        // Cover both `started_epoch` and any fresh-lookup epoch that coalesced
+        // onto this spawn via `listing.again`, without poisoning epochs minted
+        // after this failure is recorded.
+        let epoch = state.next_listing_epoch.max(started_epoch);
+        state
+            .last_listing_error
+            .insert(host_id.to_owned(), ListingError { epoch, message });
         true
     }
 
@@ -649,7 +662,13 @@ impl SavedTmuxRestoreCoordinator {
         if !owns_fresh {
             return false;
         }
-        state.last_listing_error.insert(host_id.to_owned(), message);
+        state.last_listing_error.insert(
+            host_id.to_owned(),
+            ListingError {
+                epoch: started_epoch,
+                message,
+            },
+        );
         true
     }
 
@@ -2899,7 +2918,7 @@ fn reconcile_scene_after_listing(
     scene: &Arc<Scene>,
     host_id: &str,
     completed_epoch: u64,
-    last_error: Option<&str>,
+    last_error: Option<&ListingError>,
     remote_destination: Option<(&str, &str)>,
     saved: &[SavedTmuxSession],
     live_names: &HashSet<String>,
@@ -2935,8 +2954,12 @@ fn reconcile_scene_after_listing(
     {
         return None;
     }
-    if let Some(error) = last_error {
-        ended.state = Some(SavedTmuxWindowRestore::Failed(error.to_owned()));
+    if let Some(error) = last_error
+        && error.epoch >= ended.required_listing_epoch
+        && (completed_epoch < ended.required_listing_epoch
+            || ended.state == Some(SavedTmuxWindowRestore::Checking))
+    {
+        ended.state = Some(SavedTmuxWindowRestore::Failed(error.message.clone()));
         publish_ended_window_state(scene, ended);
         return None;
     }
@@ -3029,7 +3052,7 @@ pub(crate) fn reconcile_ended_windows_after_listing(
                 scene,
                 host_id,
                 completed_epoch,
-                last_error.as_deref(),
+                last_error.as_ref(),
                 remote_destination_ref,
                 &saved,
                 &live_names,
@@ -6286,6 +6309,49 @@ mod tests {
         );
     }
 
+    struct ControlledLocalAttachRunner {
+        entered: Arc<Barrier>,
+        release: Arc<Barrier>,
+        signaled: std::sync::atomic::AtomicBool,
+        invocations: Mutex<Vec<String>>,
+    }
+
+    impl host::CommandRunner for ControlledLocalAttachRunner {
+        fn run(
+            &self,
+            program: &std::ffi::OsStr,
+            args: &[std::ffi::OsString],
+            _cancellation: &CancellationToken,
+            _timeout: std::time::Duration,
+        ) -> std::io::Result<host::CommandOutput> {
+            let mut command = vec![program.to_string_lossy().into_owned()];
+            command.extend(args.iter().map(|arg| arg.to_string_lossy().into_owned()));
+            self.invocations.lock().unwrap().push(command.join(" "));
+            if !self.signaled.swap(true, Ordering::AcqRel) {
+                self.entered.wait();
+                self.release.wait();
+            }
+            Err(std::io::Error::new(
+                std::io::ErrorKind::ConnectionAborted,
+                "controlled attach reached local host",
+            ))
+        }
+    }
+
+    impl ControlledLocalAttachRunner {
+        fn new() -> (Arc<Self>, Arc<Barrier>, Arc<Barrier>) {
+            let entered = Arc::new(Barrier::new(2));
+            let release = Arc::new(Barrier::new(2));
+            let runner = Arc::new(Self {
+                entered: Arc::clone(&entered),
+                release: Arc::clone(&release),
+                signaled: std::sync::atomic::AtomicBool::new(false),
+                invocations: Mutex::new(Vec::new()),
+            });
+            (runner, entered, release)
+        }
+    }
+
     #[test]
     fn local_ended_recovery_attach_and_reopen_ignore_other_selected_sidebar_host() {
         let live_work = session::DiscoveredSession::new(
@@ -6295,19 +6361,18 @@ mod tests {
         );
         let (workspace, _refresh) =
             local_saved_sessions_workspace(vec![crate::SessionItem::from_discovered(&live_work)]);
-        // Put the discovered session into the published HostSnapshot too.
+        let (runner, entered, release) = ControlledLocalAttachRunner::new();
         *workspace.scene.runtime.host.lock().unwrap() = Some(crate::Published::new(
             crate::HostContext {
                 host: host::LocalHost::with_executable(
                     host::LocalConfig::configured(None, "/usr/bin/tmux", None).unwrap(),
-                    Arc::new(host::StdCommandRunner),
+                    Arc::clone(&runner) as crate::SharedCommandRunner,
                     host::LocalExecutable::Native,
                 ),
                 snapshot: host::HostSnapshot::test_fixture("Linux", "boot-id", 1, vec![live_work]),
             },
             1,
         ));
-        // Select another host in the sidebar (e.g. after connecting an SSH host).
         *workspace.scene.selected_host.write().unwrap() = Some("ssh:studio".to_owned());
 
         let selection = SessionSelection::new("local", "Linux", "work");
@@ -6318,16 +6383,6 @@ mod tests {
                 .to_string(),
             "host is not selected"
         );
-        assert!(
-            crate::scene::capture_attach_request_with_host_check(
-                &workspace.scene,
-                &selection,
-                false,
-            )
-            .is_ok(),
-            "ended-window recovery attach must not fail when another sidebar host is selected"
-        );
-        // Endpoint mismatch is still rejected even when bypassing sidebar selection.
         let wrong_endpoint = SessionSelection::new("local", "OtherEndpoint", "work");
         assert!(
             crate::scene::capture_attach_request_with_host_check(
@@ -6338,8 +6393,42 @@ mod tests {
             .is_err()
         );
 
-        // Reopen also bypasses sidebar selection (reaches the duplicate-name
-        // check instead of failing with "host is not selected").
+        seed_ended_window(
+            &workspace,
+            "local",
+            "Linux",
+            "work",
+            SavedTmuxWindowRestore::Restoring,
+        );
+        let nav_gen = workspace
+            .scene
+            .navigation_generation
+            .load(Ordering::Acquire);
+        attach_returned_ended_tmux(&workspace.scene, nav_gen, "local", "Linux", "work");
+        entered.wait();
+        assert!(matches!(
+            workspace.snapshot().content(),
+            WorkspaceContent::Attaching { host_id, endpoint, session, .. }
+                if host_id == "local" && endpoint == "Linux" && session == "work"
+        ));
+        assert_eq!(
+            workspace.scene.selected_host.read().unwrap().as_deref(),
+            Some("ssh:studio"),
+        );
+        assert!(
+            !runner.invocations.lock().unwrap().is_empty(),
+            "recovery attach must invoke the recorded local host's command runner"
+        );
+        release.wait();
+        drop(workspace.scene.runtime.session_operations.lock().unwrap());
+        assert!(matches!(
+            workspace.snapshot().content(),
+            WorkspaceContent::SessionEnded {
+                saved_restore: Some(SavedTmuxWindowRestore::Failed(msg)),
+                ..
+            } if msg.contains("controlled attach reached local host")
+        ));
+
         seed_ended_window(
             &workspace,
             "local",
@@ -6618,5 +6707,111 @@ mod tests {
         // A genuinely newer discovery (gen 6) omitting "work" does evict it.
         coordinator.observe_live_sessions("local", Some(6), &[]);
         assert!(!coordinator.was_session_restored("local", "work", &restored_id));
+    }
+
+    #[test]
+    fn stale_listing_error_does_not_fail_newer_window_check_or_settled_reopen() {
+        let (older_window, refresh) = remote_saved_sessions_workspace();
+        let newer_window = older_window.open_scene();
+        let coordinator = &older_window.scene.runtime.saved_tmux_restores;
+
+        // First listing starts and fails at epoch 1.
+        let (_, failed_epoch) = coordinator.begin_refresh("ssh:studio").unwrap();
+        assert!(coordinator.commit_listing_error(
+            "ssh:studio",
+            failed_epoch,
+            "transient listing timeout".to_owned(),
+        ));
+        assert!(!coordinator.end_refresh_if_current("ssh:studio", failed_epoch));
+
+        // Older window waited on failed_epoch; newer window requested a fresh
+        // listing strictly after failed_epoch.
+        seed_ended_window(
+            &older_window,
+            "ssh:studio",
+            "studio.example",
+            "old-work",
+            SavedTmuxWindowRestore::Checking,
+        );
+        if let Some(ended) = older_window.scene.ended_tmux.lock().unwrap().as_mut() {
+            ended.phase = EndedTmuxPhase::Idle;
+            ended.required_listing_epoch = failed_epoch;
+        }
+        let newer_epoch = coordinator.request_fresh_listing_epoch("ssh:studio");
+        assert!(newer_epoch > failed_epoch);
+        seed_ended_window(
+            &newer_window,
+            "ssh:studio",
+            "studio.example",
+            "new-work",
+            SavedTmuxWindowRestore::Checking,
+        );
+        if let Some(ended) = newer_window.scene.ended_tmux.lock().unwrap().as_mut() {
+            ended.phase = EndedTmuxPhase::Idle;
+            ended.required_listing_epoch = newer_epoch;
+        }
+
+        // Reconciling the old failure marks older_window Failed, leaves
+        // newer_window Checking, and schedules a fresh listing for newer_window.
+        let _ = refresh.take_work_names();
+        reconcile_ended_windows_after_listing(&older_window.scene.runtime, "ssh:studio");
+        assert!(matches!(
+            older_window.snapshot().content(),
+            WorkspaceContent::SessionEnded {
+                saved_restore: Some(SavedTmuxWindowRestore::Failed(msg)),
+                ..
+            } if msg == "transient listing timeout"
+        ));
+        assert!(matches!(
+            newer_window.snapshot().content(),
+            WorkspaceContent::SessionEnded {
+                saved_restore: Some(SavedTmuxWindowRestore::Checking),
+                ..
+            }
+        ));
+        assert_eq!(
+            refresh.take_work_names(),
+            vec!["ghosthub-saved-tmux-remote"]
+        );
+
+        // Once the fresh listing scheduled by reconcile succeeds, newer_window
+        // settles to Reopen instead of remaining stuck on Retry Restore.
+        let fresh_epoch = newer_epoch + 1;
+        assert!(publish_saved_sessions(
+            &newer_window.scene,
+            "ssh:studio",
+            None,
+            fresh_epoch,
+            Vec::new(),
+        ));
+        assert!(!coordinator.end_refresh_if_current("ssh:studio", fresh_epoch));
+        reconcile_ended_windows_after_listing(&older_window.scene.runtime, "ssh:studio");
+        assert!(matches!(
+            newer_window.snapshot().content(),
+            WorkspaceContent::SessionEnded {
+                session,
+                saved_restore: None,
+                ..
+            } if session == "new-work"
+        ));
+
+        // A later unrelated background listing failure must not turn the
+        // already-settled Reopen window into Retry Restore.
+        let (_, later_failed_epoch) = coordinator.begin_refresh("ssh:studio").unwrap();
+        assert!(coordinator.commit_listing_error(
+            "ssh:studio",
+            later_failed_epoch,
+            "later background error".to_owned(),
+        ));
+        assert!(!coordinator.end_refresh_if_current("ssh:studio", later_failed_epoch));
+        reconcile_ended_windows_after_listing(&older_window.scene.runtime, "ssh:studio");
+        assert!(matches!(
+            newer_window.snapshot().content(),
+            WorkspaceContent::SessionEnded {
+                session,
+                saved_restore: None,
+                ..
+            } if session == "new-work"
+        ));
     }
 }
