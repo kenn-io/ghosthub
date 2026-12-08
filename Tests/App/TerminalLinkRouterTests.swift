@@ -196,6 +196,32 @@ struct TerminalPreviewCacheTests {
 @Suite("Terminal file preview window", .serialized)
 @MainActor
 struct TerminalFilePreviewPresenterTests {
+    private final class StubPreviewView: NSView, TerminalFilePreviewContentView {
+        let previewFileURL: URL?
+        private(set) var isClosed = false
+
+        init(frame: NSRect, url: URL) {
+            previewFileURL = url
+            super.init(frame: frame)
+        }
+
+        @available(*, unavailable)
+        required init?(coder _: NSCoder) {
+            fatalError("init(coder:) is unavailable")
+        }
+
+        func closePreview() {
+            isClosed = true
+        }
+    }
+
+    private func stubPreviewView(
+        frame: NSRect,
+        url: URL
+    ) -> (any TerminalFilePreviewContentView)? {
+        StubPreviewView(frame: frame, url: url)
+    }
+
     @Test("a clicked file opens in Quick Look and its copy goes away on close")
     func previewAndClose() async throws {
         let root = FileManager.default.temporaryDirectory
@@ -208,7 +234,11 @@ struct TerminalFilePreviewPresenterTests {
         )
         try Data("hello".utf8).write(to: file)
         let cache = TerminalPreviewCache(root: root.appendingPathComponent("previews"))
-        let presenter = TerminalFilePreviewPresenter(cache: cache, fetcher: localFetcher())
+        let presenter = TerminalFilePreviewPresenter(
+            cache: cache,
+            fetcher: localFetcher(),
+            makePreviewView: stubPreviewView
+        )
         let target = TerminalFileTarget(base: .root, candidates: [file.path])
 
         presenter.present(target, from: source(.local))
@@ -216,12 +246,14 @@ struct TerminalFilePreviewPresenterTests {
         try await waitUntil { controller.previewView != nil || controller.errorMessage != nil }
 
         #expect(controller.errorMessage == nil)
-        let previewed = try #require(controller.previewView?.previewItem?.previewItemURL)
+        let previewView = try #require(controller.previewView as? StubPreviewView)
+        let previewed = try #require(previewView.previewFileURL)
         #expect(try Data(contentsOf: previewed) == Data("hello".utf8))
         #expect(controller.window?.title == "notes.txt")
 
         controller.close()
 
+        #expect(previewView.isClosed)
         #expect(presenter.openControllers.isEmpty)
         #expect(!FileManager.default.fileExists(atPath: previewed.deletingLastPathComponent().path))
     }
@@ -233,7 +265,8 @@ struct TerminalFilePreviewPresenterTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let presenter = TerminalFilePreviewPresenter(
             cache: TerminalPreviewCache(root: root.appendingPathComponent("previews")),
-            fetcher: localFetcher()
+            fetcher: localFetcher(),
+            makePreviewView: stubPreviewView
         )
         let file = root.appendingPathComponent("late.txt")
         let target = TerminalFileTarget(base: .root, candidates: [file.path])
@@ -259,7 +292,8 @@ struct TerminalFilePreviewPresenterTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let presenter = TerminalFilePreviewPresenter(
             cache: TerminalPreviewCache(root: root),
-            fetcher: localFetcher()
+            fetcher: localFetcher(),
+            makePreviewView: stubPreviewView
         )
 
         presenter.present(
@@ -294,7 +328,8 @@ struct TerminalFilePreviewPresenterTests {
         let presenter = TerminalFilePreviewPresenter(
             cache: TerminalPreviewCache(root: root.appendingPathComponent("previews")),
             fetcher: localFetcher(),
-            pasteboard: pasteboard
+            pasteboard: pasteboard,
+            makePreviewView: stubPreviewView
         )
 
         presenter.present(
@@ -355,7 +390,8 @@ struct TerminalFilePreviewPresenterTests {
             prepareImage: { data in
                 await gate.enter(wasMainThread: Self.isOnMainThread())
                 return TerminalPreviewImageClipboard.prepareImage(from: data)
-            }
+            },
+            makePreviewView: stubPreviewView
         )
         defer { controller.close() }
         controller.showFile(file)
@@ -400,7 +436,8 @@ struct TerminalFilePreviewPresenterTests {
             prepareImage: { data in
                 await firstGate.enter(wasMainThread: Self.isOnMainThread())
                 return TerminalPreviewImageClipboard.prepareImage(from: data)
-            }
+            },
+            makePreviewView: stubPreviewView
         )
         let secondController = TerminalFilePreviewWindowController(
             title: "second.png",
@@ -409,7 +446,8 @@ struct TerminalFilePreviewPresenterTests {
             prepareImage: { data in
                 await secondGate.enter(wasMainThread: Self.isOnMainThread())
                 return TerminalPreviewImageClipboard.prepareImage(from: data)
-            }
+            },
+            makePreviewView: stubPreviewView
         )
         defer {
             firstController.close()
@@ -601,7 +639,8 @@ struct TerminalFilePreviewPresenterTests {
         let presenter = TerminalFilePreviewPresenter(
             cache: TerminalPreviewCache(root: root.appendingPathComponent("previews")),
             fetcher: localFetcher(),
-            pasteboard: pasteboard
+            pasteboard: pasteboard,
+            makePreviewView: stubPreviewView
         )
 
         for file in [textFile, corruptPNG] {

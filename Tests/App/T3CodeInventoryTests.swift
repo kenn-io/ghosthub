@@ -8228,10 +8228,19 @@ struct T3CodeInventoryTests {
         )
     }
 
-    @Test("Configures NSOpenPanel selection flags from WebKit open-panel parameters")
+    @Test("Configures open-panel selection flags from WebKit open-panel parameters")
     @MainActor
     func openPanelConfigurationMapsParameters() {
-        let singleFile = T3ThreadWebViewModel.makeOpenPanel(
+        final class StubOpenPanel: T3OpenPanelConfiguring {
+            var canChooseFiles = false
+            var canChooseDirectories = true
+            var allowsMultipleSelection = true
+            var canCreateDirectories = true
+        }
+
+        let singleFile = StubOpenPanel()
+        T3ThreadWebViewModel.configureOpenPanel(
+            singleFile,
             for: T3WebViewOpenPanelRequest(
                 allowsMultipleSelection: false,
                 allowsDirectories: false
@@ -8242,7 +8251,10 @@ struct T3CodeInventoryTests {
         #expect(!singleFile.allowsMultipleSelection)
         #expect(!singleFile.canCreateDirectories)
 
-        let multiFile = T3ThreadWebViewModel.makeOpenPanel(
+        let multiFile = StubOpenPanel()
+        multiFile.allowsMultipleSelection = false
+        T3ThreadWebViewModel.configureOpenPanel(
+            multiFile,
             for: T3WebViewOpenPanelRequest(
                 allowsMultipleSelection: true,
                 allowsDirectories: false
@@ -8253,7 +8265,11 @@ struct T3CodeInventoryTests {
         #expect(multiFile.allowsMultipleSelection)
         #expect(!multiFile.canCreateDirectories)
 
-        let directoryCapable = T3ThreadWebViewModel.makeOpenPanel(
+        let directoryCapable = StubOpenPanel()
+        directoryCapable.canChooseDirectories = false
+        directoryCapable.allowsMultipleSelection = false
+        T3ThreadWebViewModel.configureOpenPanel(
+            directoryCapable,
             for: T3WebViewOpenPanelRequest(
                 allowsMultipleSelection: true,
                 allowsDirectories: true

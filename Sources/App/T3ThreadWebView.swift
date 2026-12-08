@@ -257,6 +257,16 @@ struct T3WebViewOpenPanelRequest: Equatable, Sendable {
     let allowsDirectories: Bool
 }
 
+@MainActor
+protocol T3OpenPanelConfiguring: AnyObject {
+    var canChooseFiles: Bool { get set }
+    var canChooseDirectories: Bool { get set }
+    var allowsMultipleSelection: Bool { get set }
+    var canCreateDirectories: Bool { get set }
+}
+
+extension NSOpenPanel: T3OpenPanelConfiguring {}
+
 /// Hosts a single pinned T3 Code thread inside an isolated WKWebView backed by
 /// that host's dedicated persistent WebKit data store.
 @MainActor
@@ -390,12 +400,19 @@ final class T3ThreadWebViewModel: ObservableObject {
         }
     }
 
-    static func makeOpenPanel(for request: T3WebViewOpenPanelRequest) -> NSOpenPanel {
-        let panel = NSOpenPanel()
+    static func configureOpenPanel(
+        _ panel: any T3OpenPanelConfiguring,
+        for request: T3WebViewOpenPanelRequest
+    ) {
         panel.canChooseFiles = true
         panel.canChooseDirectories = request.allowsDirectories
         panel.allowsMultipleSelection = request.allowsMultipleSelection
         panel.canCreateDirectories = false
+    }
+
+    static func makeOpenPanel(for request: T3WebViewOpenPanelRequest) -> NSOpenPanel {
+        let panel = NSOpenPanel()
+        configureOpenPanel(panel, for: request)
         return panel
     }
 
