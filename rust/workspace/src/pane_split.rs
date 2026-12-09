@@ -23,7 +23,8 @@ struct QueuedPaneSplit {
     direction: PaneSplitDirection,
 }
 
-enum SplitTarget {
+#[derive(Clone)]
+pub(crate) enum SplitTarget {
     LocalTmux {
         host: RuntimeHost,
         endpoint: host::LocalEndpoint,
@@ -156,7 +157,7 @@ impl Workspace {
         )
     }
 
-    fn capture_remote_split_target(
+    pub(crate) fn capture_remote_split_target(
         &self,
         presentation_id: u64,
         session_name: &str,
@@ -247,7 +248,7 @@ impl Workspace {
         Ok(Some(target))
     }
 
-    fn capture_local_split_target(&self) -> Result<SplitTarget, WorkspaceError> {
+    pub(crate) fn capture_local_split_target(&self) -> Result<SplitTarget, WorkspaceError> {
         let attachment = self
             .scene
             .attachment
