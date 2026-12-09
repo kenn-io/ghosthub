@@ -303,6 +303,7 @@ mod tests {
                             request.session.identity().clone(),
                         ),
                     },
+                    session: request.session.name().to_owned(),
                     navigation_generation: scene.navigation_generation.load(Ordering::Acquire),
                 });
             }

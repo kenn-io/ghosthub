@@ -47,6 +47,7 @@ impl Workspace {
 
 pub(crate) struct InterruptedTmux {
     key: crate::RemotePresentationKey,
+    session: String,
     navigation_generation: u64,
 }
 
@@ -102,6 +103,7 @@ pub(crate) fn remember_tmux(scene: &crate::Scene, active: &crate::RemoteActive) 
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(InterruptedTmux {
         key: active.key.clone(),
+        session: active.selection.session().to_owned(),
         navigation_generation: active.navigation_generation,
     });
     retry::schedule(scene, &active.key.host_id);
@@ -202,9 +204,9 @@ pub(crate) fn restore_tmux(
         if diagnostic.is_some() {
             continue;
         }
-        let request = if pending.key.endpoint != snapshot.endpoint()
-            || pending.key.route_identity != snapshot.route_identity()
-        {
+        let route_changed = pending.key.endpoint != snapshot.endpoint()
+            || pending.key.route_identity != snapshot.route_identity();
+        let request = if route_changed {
             Err(WorkspaceError::new(
                 "The SSH route changed. Select a session to open it.",
             ))
@@ -229,6 +231,12 @@ pub(crate) fn restore_tmux(
         };
         let mut pending = interrupted.take().expect("matched interrupted session");
         drop(interrupted);
+        // The host came back without the session, as after a restart: the
+        // window offers the copy kwt saved in place of an error.
+        if request.is_err() && !route_changed && server == host::RemoteTmuxServer::Default {
+            crate::ended_session::show(scene, host_id, &pending.key.endpoint, &pending.session);
+            continue;
+        }
         let workspace = Workspace {
             scene: crate::Arc::clone(scene),
         };

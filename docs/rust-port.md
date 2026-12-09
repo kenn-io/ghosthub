@@ -1807,9 +1807,21 @@ command table and kwt's rules are in
   Ghosthub quits. Kills of protected pull-request sessions
   on SSH hosts skip this.
 
-Not yet ported: a window whose tmux session ended does not look for a saved
-copy and restore it on its own, as the macOS app does. Restore it from its
-saved row.
+- **Ended session:** a window whose plain tmux session on the default server
+  ended keeps showing that session's name with **“name” ended** until the
+  person opens something else. This covers tmux reporting that the session or
+  its server is gone, and an SSH reconnect that finds the session missing. It
+  reads the host's sessions and saved copies again, and offers **Restore saved
+  copy** once the host lists a copy of that name and no longer lists the
+  session. The button runs the same restore as the saved row, so the window
+  opens the restored session. A detach, a session killed from Ghosthub, and
+  worktree, directory, Herdr, Zellij, and Rex sessions return to the host as
+  before.
+
+Not yet ported: the macOS app restores the saved copy on its own, without the
+button, and offers **Reopen** to start a new session with the ended one's
+name. The Rust port leaves both to the person, so a session they ended on
+purpose is not started again.
 
 #### Settings parity inventory
 

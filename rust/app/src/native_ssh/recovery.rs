@@ -354,11 +354,14 @@ fn reconnect_does_not_open_a_replacement_tmux_session() {
     fixture.tmux(&["kill-session", "-t", "=review"]);
     fixture.tmux(&["new-session", "-d", "-s", "review", "/bin/sh"]);
     fixture.workspace.connect_host(&fixture.host_id).unwrap();
-    fixture.wait_for_error("interrupted tmux session is no longer running");
-    assert!(matches!(
-        fixture.workspace.snapshot().content(),
-        WorkspaceContent::Shell
-    ));
+    // The window says its own session ended; it does not move to the
+    // replacement that took the name.
+    fixture.wait(|snapshot| {
+        matches!(
+            snapshot.content(),
+            WorkspaceContent::SessionEnded { session, .. } if session == "review"
+        )
+    });
     assert!(
         fixture
             .tmux(&["list-clients", "-t", "=review", "-F", "#{client_pid}"])

@@ -788,6 +788,10 @@ from source; not yet packaged as public releases).
 
 ### Added
 
+- A window whose tmux session ended now says so and keeps its place. When kwt
+  saved a copy of that session, as after a host restart, the window offers
+  **Restore saved copy**, which restores the session and opens it. Before, the
+  window fell back to the host.
 - Restore tmux sessions kwt saved before a host restarted, on this machine and
   over SSH. Saved sessions appear as dimmed **saved** or **interrupted** rows
   in the sidebar. Click one to restore and open it, or restore every saved

@@ -41,6 +41,7 @@ use terminal::{
 };
 
 mod agent_hooks;
+mod ended_session;
 mod last_session;
 mod window_state;
 pub use last_session::{PendingSessionRestore, RestoreStep};
@@ -1378,6 +1379,14 @@ pub enum WorkspaceContent {
         kind: SessionKind,
         presentation_id: u64,
         surface: Arc<SurfaceStore>,
+    },
+    /// The plain tmux session this window showed ended. The window stays
+    /// here until the person opens something, so it can offer the copy kwt
+    /// saved of that session.
+    SessionEnded {
+        host_id: String,
+        endpoint: String,
+        session: String,
     },
     Error {
         message: String,
@@ -5706,6 +5715,7 @@ impl Workspace {
                 workspace.detach_locked();
             }
             remote_recovery::forget_tmux_host(&scene, id);
+            ended_session::forget_host(&scene, id);
             scene
                 .remote_retained
                 .lock()
@@ -8855,6 +8865,19 @@ impl Workspace {
             |selection| selection == &request.selection,
         );
         self.close_remote_presentations(matches_key);
+        if request
+            .selection
+            .remote_tmux_server()
+            .is_ok_and(|server| server == host::RemoteTmuxServer::Default)
+        {
+            for_each_scene(&self.scene.runtime, |scene| {
+                ended_session::forget_remote_session(
+                    scene,
+                    &request.host_id,
+                    request.session.name(),
+                );
+            });
+        }
     }
 
     fn close_remote_presentations(
@@ -8986,6 +9009,8 @@ impl Workspace {
             .is_some_and(|active| key_matches(&active.request));
         if active_matches {
             self.detach_locked();
+        } else if socket_name.is_none() {
+            ended_session::forget_local_session(&self.scene, endpoint.name(), target_name);
         }
         let changed = self
             .scene

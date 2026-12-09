@@ -1076,3 +1076,64 @@ fn saved_sessions_come_back_after_the_server_stops_unless_killed_or_dismissed() 
     assert!(kwt_offers("keep"));
     assert_eq!(saved_names(), ["keep"]);
 }
+
+#[test]
+#[ignore = "requires a staged pinned Linux KWT helper; run make rust-test-kwt-live"]
+fn a_window_whose_session_ended_with_its_server_restores_the_saved_copy() {
+    let Some(fixture) = isolated_fixture(
+        "a_window_whose_session_ended_with_its_server_restores_the_saved_copy",
+        false,
+    ) else {
+        return;
+    };
+    let showing = |want_terminal: bool| {
+        let snapshot = fixture.workspace.snapshot();
+        match snapshot.content() {
+            WorkspaceContent::Terminal { session, .. } => want_terminal && session == "work",
+            WorkspaceContent::SessionEnded { session, .. } => !want_terminal && session == "work",
+            _ => false,
+        }
+        .then_some(())
+    };
+    fixture.tmux(&["new-session", "-d", "-s", "work", "/bin/sh"]);
+    fixture.tmux(&["new-window", "-t", "=work", "-n", "saved-marker", "/bin/sh"]);
+    fixture.workspace.refresh().unwrap();
+    let work = SessionSelection::new("local", fixture.endpoint(), "work");
+    fixture.wait(|| fixture.workspace.attach(&work).ok());
+    fixture.wait(|| showing(true));
+
+    // kwt saves the running server, then the server stops, as in a restart.
+    fixture.kwt(&["session", "snapshot"]);
+    fixture.tmux(&["kill-server"]);
+    fixture.wait(|| showing(false));
+
+    // The window offers the copy once the host lists it, with no refresh
+    // asked for here.
+    let copy = fixture.wait(|| {
+        fixture.workspace.snapshot().hosts()[0]
+            .restorable_saved_tmux_sessions()
+            .into_iter()
+            .find(|entry| entry.session == "work")
+            .map(|entry| entry.id)
+    });
+    fixture
+        .workspace
+        .restore_saved_tmux_sessions("local", vec![copy], false)
+        .unwrap();
+    let restored = fixture.event(|event| match event {
+        WorkspaceEvent::SavedTmuxSessionRestored { selection, .. } => Some(selection),
+        _ => None,
+    });
+    // The view opens the session as soon as it hears about it.
+    fixture.workspace.attach(&restored).unwrap();
+    fixture.wait(|| showing(true));
+    let windows = fixture
+        .tmux(&["list-windows", "-t", "=work", "-F", "#{window_name}"])
+        .stdout;
+    assert!(
+        String::from_utf8(windows)
+            .unwrap()
+            .lines()
+            .any(|name| name == "saved-marker")
+    );
+}
