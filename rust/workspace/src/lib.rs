@@ -64,6 +64,7 @@ pub use model::t3::{
     T3ThreadNavigationPolicy, T3ThreadSelection, T3ThreadSummary, WatchedT3Thread,
 };
 pub use rex::{RexDivider, RexPaneSnapshot, RexRect, RexWindowSnapshot};
+pub use t3::t3_host_key;
 mod remote_recovery;
 mod remote_workspace;
 mod remote_zellij;

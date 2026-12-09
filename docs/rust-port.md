@@ -35,6 +35,21 @@ rules live in [architecture.md](architecture.md) and
 - **Herdr scope:** Herdr support in the Rust port currently covers the older
   Herdr TUI. The macOS app's `herdr-core` desktop-terminal integration remains
   separate parity work.
+- **T3 Code threads (external-browser viewing):** discovers local and connected
+  SSH T3 Code servers (excluding WSL), lists watched or active-and-watched
+  threads in the sidebar, searches across hosts in the T3 Thread Finder
+  (`Ctrl+Shift+T`), creates and settles threads, and configures sidebar thread
+  visibility in **Settings → T3 Code**. Clicking a local thread prepares
+  Ghosthub's verified loopback proxy and opens the thread URL in the system
+  browser, which pairs with T3 Code on its own; Ghosthub keeps its paired
+  `t3-sessions.json` cookies internal. SSH-host threads are not opened in a
+  browser: desktop browsers send `127.0.0.1` cookies to every loopback port,
+  so another local account's listener could collect the remote T3 session
+  cookie and replay it through Ghosthub's SSH forward. Selecting an SSH-host
+  thread adds it to the sidebar instead; viewing waits for per-host embedded
+  views with isolated cookie stores. Local threads keep T3 Code's own browser
+  cookie exposure; see
+  [T3 Code threads in a system browser](threat-model.md#t3-code-threads-in-a-system-browser-rust-port).
 
 ### Package availability
 

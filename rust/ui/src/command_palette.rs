@@ -26,6 +26,23 @@ enum Action {
     Quit,
     SplitPane(workspace::PaneSplitDirection),
     Rex(u64, rex_window::PaneAction),
+    T3ThreadFinder,
+    NewT3Thread(String),
+    OpenT3Thread {
+        host_id: String,
+        environment_id: String,
+        thread_id: String,
+    },
+    SettleT3Thread {
+        host_id: String,
+        environment_id: String,
+        thread_id: String,
+    },
+    UnwatchT3Thread {
+        host_key: String,
+        environment_id: String,
+        thread_id: String,
+    },
 }
 
 #[derive(Clone)]
@@ -251,6 +268,72 @@ fn append_saved_session_entries(
     });
 }
 
+fn append_t3_entries(
+    rows: &mut Vec<Entry>,
+    snapshot: &workspace::WorkspaceSnapshot,
+    visibility: workspace::SidebarT3ThreadVisibility,
+) {
+    rows.push(Entry {
+        title: "T3 Thread Finder".into(),
+        subtitle: "T3 Code".into(),
+        action: Action::T3ThreadFinder,
+    });
+    let watched = snapshot.t3_watched_threads();
+    for host in snapshot.hosts() {
+        if host.t3_available() {
+            rows.push(Entry {
+                title: format!("New T3 Thread on {}", host.name()),
+                subtitle: format!("T3 Code · {}", host.endpoint()),
+                action: Action::NewT3Thread(host.id().to_owned()),
+            });
+        }
+        let host_key = workspace::t3_host_key(host.id());
+        for thread in host.sidebar_t3_threads(watched, visibility) {
+            let subtitle = match &thread.project_name {
+                Some(project) => format!("{} · T3 · {project}", host.name()),
+                None => format!("{} · T3", host.name()),
+            };
+            let is_watched = watched.iter().any(|entry| {
+                entry.host_key == host_key
+                    && entry.environment_id == thread.environment_id
+                    && entry.thread_id == thread.thread_id
+            });
+            rows.push(Entry {
+                title: thread.title.clone(),
+                subtitle: subtitle.clone(),
+                action: Action::OpenT3Thread {
+                    host_id: host.id().to_owned(),
+                    environment_id: thread.environment_id.clone(),
+                    thread_id: thread.thread_id.clone(),
+                },
+            });
+            if !thread.is_settled && !thread.environment_id.trim().is_empty() {
+                rows.push(Entry {
+                    title: format!("Settle T3 Thread: {}", thread.title),
+                    subtitle: subtitle.clone(),
+                    action: Action::SettleT3Thread {
+                        host_id: host.id().to_owned(),
+                        environment_id: thread.environment_id.clone(),
+                        thread_id: thread.thread_id.clone(),
+                    },
+                });
+            }
+            if is_watched {
+                let label = super::t3_ui::unwatch_menu_label(visibility, &thread);
+                rows.push(Entry {
+                    title: format!("{label}: {}", thread.title),
+                    subtitle,
+                    action: Action::UnwatchT3Thread {
+                        host_key: host_key.clone(),
+                        environment_id: thread.environment_id,
+                        thread_id: thread.thread_id,
+                    },
+                });
+            }
+        }
+    }
+}
+
 fn append_terminal_split_entries(
     rows: &mut Vec<Entry>,
     kind: workspace::SessionKind,
@@ -373,6 +456,11 @@ impl RootView {
             &preferences,
             continue_interrupted_agents,
         );
+        append_t3_entries(
+            &mut rows,
+            &snapshot,
+            self.workspace.t3_code_preferences().sidebar_visibility,
+        );
         if let Some(rex) = snapshot.rex_window() {
             if rex.error.is_none()
                 && let Some(pane) = rex.panes.iter().find(|p| p.focused)
@@ -407,6 +495,7 @@ impl RootView {
             || self.project_dialog.is_some()
             || self.settings_dialog.is_some()
             || self.renaming_session.is_some()
+            || self.t3.modal_open()
             || !self.ssh_prompts.is_empty()
             || self.saved_tmux_dismiss.is_some()
             || terminal_presentation_id(self.workspace.snapshot().content())
@@ -497,6 +586,31 @@ impl RootView {
             Action::SplitPane(direction) => self.trigger_pane_split(*direction, window, cx),
             Action::Rex(presentation, action) => {
                 self.run_rex_action(*presentation, *action, window, cx);
+            }
+            Action::T3ThreadFinder => self.open_t3_finder(window, cx),
+            Action::NewT3Thread(host_id) => {
+                self.open_new_t3_thread_dialog(Some(host_id), window, cx);
+            }
+            Action::OpenT3Thread {
+                host_id,
+                environment_id,
+                thread_id,
+            } => {
+                self.open_t3_thread_by_ids(host_id, environment_id, thread_id, cx);
+            }
+            Action::SettleT3Thread {
+                host_id,
+                environment_id,
+                thread_id,
+            } => {
+                self.settle_t3_thread_async(host_id, environment_id, thread_id, cx);
+            }
+            Action::UnwatchT3Thread {
+                host_key,
+                environment_id,
+                thread_id,
+            } => {
+                self.unwatch_t3_thread_async(host_key, environment_id, thread_id);
             }
         }
     }

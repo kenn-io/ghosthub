@@ -142,6 +142,37 @@ fn command_palette_shortcut_can_be_reassigned_cleared_and_restored() {
 }
 
 #[test]
+fn t3_thread_finder_shortcut_defaults_to_ctrl_shift_t_and_yields_to_saved_bindings() {
+    let mut keyboard = ApplicationConfig::default().keyboard().clone();
+    assert_eq!(
+        keyboard
+            .binding(ShortcutAction::T3ThreadFinder)
+            .unwrap()
+            .config_value(),
+        "ctrl+shift+t"
+    );
+    keyboard
+        .set(ShortcutAction::T3ThreadFinder, Some("alt+t"))
+        .unwrap();
+    assert_eq!(
+        keyboard
+            .binding(ShortcutAction::T3ThreadFinder)
+            .unwrap()
+            .config_value(),
+        "alt+t"
+    );
+    let config =
+        ApplicationConfig::from_toml("[keyboard.shortcuts]\ntoggle-sidebar = 'ctrl+shift+t'")
+            .unwrap();
+    assert!(
+        config
+            .keyboard()
+            .binding(ShortcutAction::T3ThreadFinder)
+            .is_none()
+    );
+}
+
+#[test]
 fn saved_shortcuts_take_priority_over_the_implicit_palette_default() {
     let config =
         ApplicationConfig::from_toml("[keyboard.shortcuts]\ntoggle-sidebar = 'ctrl+shift+p'")
