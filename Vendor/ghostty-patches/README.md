@@ -12,14 +12,21 @@ now normalizes static archives, applies its `libSystem` symbol overrides, and
 exposes direct config-file loading through the C API; Ghosthub validates the
 emitted archive without rebuilding it.
 
-One unmerged upstream fix lives here as a unified diff:
-`surface-teardown-drain.patch`
-([ghostty-org/ghostty#14444](https://github.com/ghostty-org/ghostty/pull/14444)).
-It keeps the app, renderer, and I/O mailboxes drained while a surface joins its
-threads so closing a surface whose child is still writing cannot deadlock the
-main thread. Bootstrap applies listed diffs with `git apply` before its string
-patches. Remove the diff and its `UPSTREAM_SOURCE_PATCHES` entry once the
-pinned Ghostty commit includes that fix.
+Two unmerged upstream fixes live here as unified diffs:
+
+- `surface-teardown-drain.patch`
+  ([ghostty-org/ghostty#14444](https://github.com/ghostty-org/ghostty/pull/14444)):
+  keeps the app, renderer, and I/O mailboxes drained while a surface joins its
+  threads so closing a surface whose child is still writing cannot deadlock the
+  main thread.
+- `display-link-resync.patch`: prevents a lost `CVDisplayLink` restart when the
+  render thread requests `setRunning(true)` while the main thread's
+  `DisplayLink.sync` is stopping an idle link, which could leave an unfocused
+  terminal pane stuck on a stale frame until clicked or refocused.
+
+Bootstrap applies listed diffs with `git apply` before its string patches.
+Remove a diff and its `UPSTREAM_SOURCE_PATCHES` entry once the pinned Ghostty
+commit includes that fix.
 
 The remaining patches cover Ghosthub's bundle and terminal identity, launcher
 environment isolation, quiet macOS login, child process status, output

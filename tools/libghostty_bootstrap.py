@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-GHOSTHUB_BOOTSTRAP_VERSION = 30
+GHOSTHUB_BOOTSTRAP_VERSION = 31
 GHOSTHUB_GHOSTTY_BUNDLE_ID = "com.ghosthub"
 GHOSTHUB_TERM_PROGRAM = "ghosthub"
 SOURCE_FETCH_ATTEMPTS = 3
@@ -25,6 +25,9 @@ UPSTREAM_SOURCE_PATCHES = (
     # ghostty-org/ghostty#14444: keep mailboxes drained while a surface
     # joins its threads, so closing a busy surface cannot freeze the app.
     "surface-teardown-drain.patch",
+    # Prevent a lost CVDisplayLink restart when setRunning(true) races with
+    # an in-flight main-thread stop, leaving unfocused panes on a stale frame.
+    "display-link-resync.patch",
 )
 
 class BootstrapError(RuntimeError):

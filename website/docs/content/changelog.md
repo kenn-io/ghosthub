@@ -21,6 +21,9 @@ Windows packages ship.
 
 ### Fixed
 
+- Unfocused terminal panes on macOS, such as the second pane in a Rex split
+  window, no longer occasionally stay blank on first open until clicked or
+  focused.
 - Embedded T3 Code threads on macOS now open the native file picker when you
   click the composer file attachment button or any same-origin file input.
 
