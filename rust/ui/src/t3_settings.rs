@@ -222,7 +222,7 @@ impl RootView {
 
         #[cfg(windows)]
         {
-            body = body.child(self.settings_t3_appearance_section(
+            body = body.child(Self::settings_t3_appearance_section(
                 preferences.appearance,
                 focused_field,
                 cx,
@@ -248,7 +248,6 @@ impl RootView {
     #[cfg(windows)]
     #[allow(clippy::too_many_lines)]
     fn settings_t3_appearance_section(
-        &self,
         appearance: T3AppearancePreferences,
         focused_field: Option<usize>,
         cx: &mut Context<Self>,

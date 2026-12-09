@@ -10910,7 +10910,7 @@ impl RootView {
         ));
     }
 
-    /// Creates or shows the pending thread view, drains native WebView2 events
+    /// Creates or shows the pending thread view, drains native `WebView2` events
     /// (shortcuts, `/pair` repairs, external links, in-page navigation), and
     /// hides the native child window while any GPUI overlay is open.
     fn sync_t3_view(

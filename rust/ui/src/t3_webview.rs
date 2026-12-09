@@ -211,8 +211,7 @@ impl T3WebViews {
         let load_state = state
             .views
             .get(&active.host_key)
-            .map(|view| &view.lifecycle.load_state)
-            .unwrap_or(&active.status);
+            .map_or(&active.status, |view| &view.lifecycle.load_state);
         Some(match load_state {
             ViewLoadState::Loading => ActiveT3ViewStatus::Loading,
             ViewLoadState::Ready => ActiveT3ViewStatus::Ready,
@@ -300,7 +299,7 @@ impl T3WebViews {
     }
 
     /// Attempts an instant client-side `history.pushState` switch to another
-    /// thread on the same host when its retained WebView2 SPA is already ready
+    /// thread on the same host when its retained `WebView2` SPA is already ready
     /// on the matching environment and origin. Returns `true` if handled.
     pub(crate) fn try_spa_navigate(
         &self,
@@ -342,8 +341,8 @@ impl T3WebViews {
         if view.webview.evaluate_script(&script).is_err() {
             return false;
         }
-        view.lifecycle.environment_id = resolved_env.clone();
-        view.lifecycle.thread_id = thread_id.to_owned();
+        view.lifecycle.environment_id.clone_from(&resolved_env);
+        thread_id.clone_into(&mut view.lifecycle.thread_id);
         let _ = view.webview.set_visible(true);
         let _ = view.webview.focus();
         state.request_generation = state.request_generation.wrapping_add(1);
@@ -461,7 +460,7 @@ impl T3WebViews {
         }
     }
 
-    /// Whether native WebView2 callbacks queued events or changed view state
+    /// Whether native `WebView2` callbacks queued events or changed view state
     /// since the last render.
     pub(crate) fn has_pending_changes(&self) -> bool {
         self.changed.get() || !self.state.borrow().events.is_empty()
@@ -691,7 +690,7 @@ impl T3WebViews {
         host_key: &str,
         is_success: bool,
         error_status: COREWEBVIEW2_WEB_ERROR_STATUS,
-        current_url: Option<String>,
+        current_url: Option<&str>,
     ) {
         let mut state = self.state.borrow_mut();
         let Some(view) = state.views.get_mut(host_key) else {
@@ -732,7 +731,7 @@ impl T3WebViews {
             return;
         }
 
-        if let Some(url) = current_url.as_deref() {
+        if let Some(url) = current_url {
             if url == "about:blank" {
                 return;
             }
@@ -819,7 +818,7 @@ impl T3WebViews {
             &view.lifecycle.environment_id,
         ) && thread_id != view.lifecycle.thread_id
         {
-            view.lifecycle.thread_id = thread_id.clone();
+            view.lifecycle.thread_id.clone_from(&thread_id);
             let event = T3WebViewEvent::InPageThreadNavigated {
                 host_id: view.lifecycle.host_id.clone(),
                 environment_id: view.lifecycle.environment_id.clone(),
@@ -921,7 +920,7 @@ fn webview_theme_for_mode(mode: &str) -> Theme {
 fn webview_source_url(webview: &ICoreWebView2) -> Option<String> {
     let mut pwstr = PWSTR::null();
     // SAFETY: `Source` writes a CoTaskMem-allocated UTF-16 string pointer.
-    unsafe { webview.Source(&mut pwstr) }.ok()?;
+    unsafe { webview.Source(&raw mut pwstr) }.ok()?;
     let url = take_pwstr(pwstr);
     (!url.is_empty()).then_some(url)
 }
@@ -1006,6 +1005,7 @@ fn build_host_view(
     })
 }
 
+#[allow(clippy::too_many_lines)] // Registers WebView2 security, lifecycle, and shortcut callbacks in one place.
 fn attach_webview2_handlers(
     webview: &WebView,
     host_key: &str,
@@ -1045,7 +1045,7 @@ fn attach_webview2_handlers(
                     };
                     let request = args.Request()?;
                     let mut uri_ptr = PWSTR::null();
-                    request.Uri(&mut uri_ptr)?;
+                    request.Uri(&raw mut uri_ptr)?;
                     let uri = take_pwstr(uri_ptr);
                     if !subresource_request_allowed(&uri, &allowed.borrow()) {
                         let response = env.CreateWebResourceResponse(
@@ -1058,7 +1058,7 @@ fn attach_webview2_handlers(
                     }
                     Ok(())
                 })),
-                &mut token,
+                &raw mut token,
             )?;
         }
     }
@@ -1076,10 +1076,10 @@ fn attach_webview2_handlers(
                         return Ok(());
                     };
                     let mut uri_ptr = PWSTR::null();
-                    args.Uri(&mut uri_ptr)?;
+                    args.Uri(&raw mut uri_ptr)?;
                     let uri = take_pwstr(uri_ptr);
                     let mut user_initiated = BOOL::default();
-                    let _ = args.IsUserInitiated(&mut user_initiated);
+                    let _ = args.IsUserInitiated(&raw mut user_initiated);
                     match navigation_decision(
                         &uri,
                         &allowed.borrow(),
@@ -1101,7 +1101,7 @@ fn attach_webview2_handlers(
                     }
                     Ok(())
                 })),
-                &mut token,
+                &raw mut token,
             )?;
         }
     }
@@ -1117,10 +1117,10 @@ fn attach_webview2_handlers(
                         return Ok(());
                     };
                     let mut uri_ptr = PWSTR::null();
-                    args.Uri(&mut uri_ptr)?;
+                    args.Uri(&raw mut uri_ptr)?;
                     let uri = take_pwstr(uri_ptr);
                     let mut user_initiated = BOOL::default();
-                    let _ = args.IsUserInitiated(&mut user_initiated);
+                    let _ = args.IsUserInitiated(&raw mut user_initiated);
                     if navigation_decision(&uri, &allowed.borrow(), false, user_initiated.as_bool())
                         != NavigationDecision::Allow
                     {
@@ -1128,7 +1128,7 @@ fn attach_webview2_handlers(
                     }
                     Ok(())
                 })),
-                &mut token,
+                &raw mut token,
             )?;
         }
     }
@@ -1145,19 +1145,19 @@ fn attach_webview2_handlers(
                         return Ok(());
                     };
                     let mut is_success = BOOL::default();
-                    let _ = args.IsSuccess(&mut is_success);
+                    let _ = args.IsSuccess(&raw mut is_success);
                     let mut status = COREWEBVIEW2_WEB_ERROR_STATUS::default();
-                    let _ = args.WebErrorStatus(&mut status);
+                    let _ = args.WebErrorStatus(&raw mut status);
                     let current_url = sender.as_ref().and_then(webview_source_url);
                     comp_owner.handle_navigation_completed(
                         &key,
                         is_success.as_bool(),
                         status,
-                        current_url,
+                        current_url.as_deref(),
                     );
                     Ok(())
                 })),
-                &mut token,
+                &raw mut token,
             )?;
         }
     }
@@ -1174,7 +1174,7 @@ fn attach_webview2_handlers(
                     src_owner.handle_source_changed(&key, url);
                     Ok(())
                 })),
-                &mut token,
+                &raw mut token,
             )?;
         }
     }
@@ -1189,7 +1189,7 @@ fn attach_webview2_handlers(
                     hist_owner.handle_source_changed(&key, url);
                     Ok(())
                 })),
-                &mut token,
+                &raw mut token,
             )?;
         }
     }
@@ -1206,11 +1206,11 @@ fn attach_webview2_handlers(
                         return Ok(());
                     };
                     let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
-                    let _ = args.ProcessFailedKind(&mut kind);
+                    let _ = args.ProcessFailedKind(&raw mut kind);
                     fail_owner.handle_process_failed(&key, kind);
                     Ok(())
                 })),
-                &mut token,
+                &raw mut token,
             )?;
         }
     }
@@ -1226,14 +1226,14 @@ fn attach_webview2_handlers(
                         return Ok(());
                     };
                     let mut kind = COREWEBVIEW2_KEY_EVENT_KIND::default();
-                    args.KeyEventKind(&mut kind)?;
+                    args.KeyEventKind(&raw mut kind)?;
                     if kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN
                         && kind != COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN
                     {
                         return Ok(());
                     }
                     let mut vk = 0_u32;
-                    args.VirtualKey(&mut vk)?;
+                    args.VirtualKey(&raw mut vk)?;
                     let modifiers = Win32Modifiers {
                         ctrl: GetKeyState(i32::from(VK_CONTROL)) < 0,
                         alt: GetKeyState(i32::from(VK_MENU)) < 0,
@@ -1247,7 +1247,7 @@ fn attach_webview2_handlers(
                     }
                     Ok(())
                 })),
-                &mut token,
+                &raw mut token,
             )?;
         }
     }
