@@ -132,6 +132,7 @@ The Rust app supports these configurable shortcuts:
 | Action | Default |
 | --- | --- |
 | Command Palette | **Ctrl+Shift+P** |
+| T3 Thread Finder | **Ctrl+Shift+T** |
 | Toggle Sidebar | **Ctrl+Shift+B** |
 | Next Session | **Ctrl+Tab** |
 | Previous Session | **Ctrl+Shift+Tab** |

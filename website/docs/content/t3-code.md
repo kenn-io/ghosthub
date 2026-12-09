@@ -6,6 +6,9 @@ icon: lucide/message-square
 # T3 Code
 
 > **macOS (experimental):** Native T3 Code thread hosting is available on macOS.
+> The in-development Windows and Linux app lists, searches, creates, and
+> settles threads, and opens local threads in your browser. See
+> [Windows and Linux](#windows-and-linux).
 
 Ghosthub is not just a terminal—it is a native hub for local and remote
 multiplexers. [T3 Code](https://github.com/pingdotgg/t3code) multiplexes
@@ -194,3 +197,29 @@ reserves your new binding automatically.
   schemes are blocked.
 - Ghosthub never installs T3 Code, starts or stops a T3 server, deletes or
   archives threads, or changes T3 provider credentials or permissions.
+
+## Windows and Linux
+
+The in-development Windows and Linux app finds T3 Code servers on your
+computer and on connected SSH hosts the same way as the Mac app. It pairs
+with each server and lists threads under each host in the sidebar. WSL hosts
+are not checked.
+
+- Press ++ctrl+shift+t++, click **T3** in the sidebar header, or run **T3
+  Thread Finder** from the Command Palette (++ctrl+shift+p++) to search
+  threads on every host. Change the shortcut in
+  [Settings → Keyboard](keyboard-shortcuts.md#windows-and-linux).
+- Choose **New T3 Thread…** from a host's **+** menu, the finder's **+ New**
+  button, or the Command Palette to start a thread in an existing T3 project
+  or a folder path you enter.
+- Open a thread row's **⋯** menu or right-click it to **Settle Thread** or
+  remove it from the sidebar. **Settings → T3 Code** switches the sidebar
+  between **Watched only** and **Active & watched**.
+
+Threads on your own computer open in your default browser, which pairs with
+T3 Code the same way as T3 Code's own web app. Threads on SSH hosts cannot be
+opened yet. Choosing one adds it to the sidebar. Opening them needs a web view
+inside Ghosthub with its own cookie storage: a browser would send the remote
+host's login to any program listening on a `127.0.0.1` port.
+
+![Ghosthub on Linux listing watched T3 Code threads with their status, and the T3 Thread Finder searching across hosts](/docs/assets/guide-rust-t3.png)
