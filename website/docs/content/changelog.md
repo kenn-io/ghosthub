@@ -839,6 +839,12 @@ from source; not yet packaged as public releases).
   `ProxyJump` are not supported yet.
 - Open remote Rex windows over SSH, including over Tailscale. Split, focus,
   zoom, resize, and close panes; detaching leaves your programs running.
+- Embedded **WebView2** T3 Code thread views in the Windows Rust app for both
+  local and SSH-host threads, with per-host isolated cookie profiles,
+  cross-port loopback subresource blocking, instant same-host `pushState`
+  thread switching, live appearance sync from **Settings → T3 Code**, Ghosthub
+  shortcut pass-through, automatic `/pair` recovery, and tunnel reconnect
+  reloads.
 
 ### Fixed
 

@@ -3,6 +3,8 @@
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod t3_webview;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod t3_webview_policy;
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod windows_key;
@@ -439,9 +441,10 @@ pub struct RootView {
     /// A thread view waiting for `render`, which has the native window.
     #[cfg(windows)]
     t3_pending_view: Option<t3_webview::T3ViewLoad>,
-    /// The terminal shown when the T3 view opened; another one hides the view.
+    /// The terminal or Rex window shown when the T3 view opened; changing
+    /// content selection hides the view.
     #[cfg(windows)]
-    t3_view_covers: Option<u64>,
+    t3_view_covers: Option<(Option<u64>, Option<SessionSelection>)>,
     restore_focus: bool,
 }
 
@@ -2153,7 +2156,11 @@ impl RootView {
         cx: &mut Context<Self>,
     ) {
         #[cfg(windows)]
-        self.t3_views.hide();
+        {
+            self.t3_views.hide();
+            self.t3_view_covers = None;
+            self.observed_surface_generation = u64::MAX;
+        }
         if let Err(error) = self.workspace.select_host(selection.host_id()) {
             self.diagnostic = Some(error.to_string());
             cx.notify();
@@ -4177,6 +4184,10 @@ impl RootView {
         if snapshot.revision() != self.observed_revision {
             return true;
         }
+        #[cfg(windows)]
+        if self.t3_views.is_active() {
+            return false;
+        }
         let WorkspaceContent::Terminal { surface, .. } = snapshot.content() else {
             return self.observed_surface_identity.is_some();
         };
@@ -5086,7 +5097,7 @@ impl RootView {
             .selected_host()
             .and_then(|id| hosts.iter().find(|host| host.id() == id));
         #[cfg(windows)]
-        let t3_main = self.t3_views.active_webview().map(t3_webview_element);
+        let t3_main = self.render_t3_view_pane(cx);
         #[cfg(not(windows))]
         let t3_main: Option<gpui::AnyElement> = None;
         let main = if let Some(t3_main) = t3_main {
@@ -9898,6 +9909,8 @@ impl Drop for RootView {
     /// Every way a window closes ends here, the title bar's close button
     /// included. Quitting has already closed the scene, so it is kept.
     fn drop(&mut self) {
+        #[cfg(windows)]
+        self.t3_views.shutdown();
         self.workspace.close_window();
     }
 }
@@ -9924,7 +9937,7 @@ impl Render for RootView {
         }
         self.sync_terminal_font(window, snapshot.appearance());
         #[cfg(windows)]
-        self.sync_t3_view(window, &snapshot);
+        self.sync_t3_view(window, &snapshot, cx);
         if std::mem::take(&mut self.resize_after_open) {
             self.resize_for_window(window);
         }
@@ -10798,35 +10811,211 @@ fn t3_webview_element(webview: std::rc::Rc<wry::WebView>) -> gpui::AnyElement {
 
 #[cfg(windows)]
 impl RootView {
-    /// Creates or shows the pending thread view, and hides the view while a
-    /// GPUI overlay is open or after another terminal takes the content area.
-    fn sync_t3_view(&mut self, window: &mut Window, snapshot: &workspace::WorkspaceSnapshot) {
-        let presentation = terminal_presentation_id(snapshot.content());
+    fn render_t3_view_pane(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let status = self.t3_views.active_status()?;
+        Some(match status {
+            t3_webview::ActiveT3ViewStatus::Ready => {
+                if let Some(webview) = self.t3_views.active_webview() {
+                    t3_webview_element(webview)
+                } else {
+                    Self::t3_loading_pane()
+                }
+            }
+            t3_webview::ActiveT3ViewStatus::Loading => Self::t3_loading_pane(),
+            t3_webview::ActiveT3ViewStatus::Failed {
+                host_id,
+                environment_id,
+                thread_id,
+                message,
+                recoverable,
+            } => div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap_3()
+                .px_8()
+                .bg(rgb(0x11_151d))
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(0xe1_e5ec))
+                        .child("T3 Code unavailable"),
+                )
+                .child(
+                    div()
+                        .max_w(px(460.0))
+                        .text_xs()
+                        .text_color(rgb(0x9b_a4b3))
+                        .child(message),
+                )
+                .when(recoverable, |el| {
+                    el.child(
+                        div()
+                            .id("t3-view-retry")
+                            .px_3()
+                            .py_1()
+                            .rounded_md()
+                            .bg(rgb(0x24_527c))
+                            .hover(|style| style.bg(rgb(0x2d_6598)))
+                            .text_xs()
+                            .text_color(rgb(0xff_ffff))
+                            .cursor_pointer()
+                            .child("Retry")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.reload_t3_thread_view(
+                                    &host_id,
+                                    &environment_id,
+                                    &thread_id,
+                                    true,
+                                    false,
+                                    true,
+                                    cx,
+                                );
+                            })),
+                    )
+                })
+                .into_any_element(),
+        })
+    }
+
+    fn t3_loading_pane() -> gpui::AnyElement {
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(rgb(0x11_151d))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(0x9b_a4b3))
+                    .child("Loading T3 Code thread…"),
+            )
+            .into_any_element()
+    }
+
+    pub(super) fn sync_t3_appearance(&self) {
+        let payload = self.workspace.resolved_t3_appearance_payload("dark");
+        self.t3_views.sync_appearance(&payload);
+    }
+
+    pub(super) fn snapshot_t3_covered_content(&mut self) {
+        let snapshot = self.workspace.snapshot();
+        self.t3_view_covers = Some((
+            terminal_presentation_id(snapshot.content()),
+            snapshot.rex_window().map(|w| w.selection.clone()),
+        ));
+    }
+
+    /// Creates or shows the pending thread view, drains native WebView2 events
+    /// (shortcuts, `/pair` repairs, external links, in-page navigation), and
+    /// hides the native child window while any GPUI overlay is open.
+    fn sync_t3_view(
+        &mut self,
+        window: &mut Window,
+        snapshot: &workspace::WorkspaceSnapshot,
+        cx: &mut Context<Self>,
+    ) {
+        let keyboard = self.workspace.configured_keyboard();
+        self.t3_views.sync_keyboard(&keyboard);
+        self.sync_t3_appearance();
+
+        let (_changed, events) = self.t3_views.drain_events();
+        for event in events {
+            match event {
+                t3_webview::T3WebViewEvent::OpenExternalUrl(url) => {
+                    cx.open_url(&url);
+                }
+                t3_webview::T3WebViewEvent::Shortcut(action) => {
+                    self.dispatch_webview_shortcut(action, window, cx);
+                }
+                t3_webview::T3WebViewEvent::RepairRequested {
+                    host_id,
+                    environment_id,
+                    thread_id,
+                    force_repair,
+                    force_re_pair,
+                } => {
+                    self.reload_t3_thread_view(
+                        &host_id,
+                        &environment_id,
+                        &thread_id,
+                        force_repair,
+                        force_re_pair,
+                        false,
+                        cx,
+                    );
+                }
+                t3_webview::T3WebViewEvent::InPageThreadNavigated {
+                    host_id,
+                    environment_id,
+                    thread_id,
+                } => {
+                    self.handle_in_page_t3_navigation(&host_id, &environment_id, &thread_id);
+                }
+            }
+        }
+
+        let current_covered = (
+            terminal_presentation_id(snapshot.content()),
+            snapshot.rex_window().map(|w| w.selection.clone()),
+        );
         if let Some(load) = self.t3_pending_view.take() {
             let Some(root) = self.workspace.t3_view_profiles_root() else {
-                self.diagnostic = Some("T3 Code views are unavailable.".to_owned());
+                self.t3_views.fail_active(
+                    &load.host_id,
+                    "T3 Code views are unavailable.".to_owned(),
+                    true,
+                );
                 return;
             };
             self.t3_views.request(window, &root, load);
-            self.t3_view_covers = presentation;
+            self.t3_view_covers = Some(current_covered);
             return;
         }
         if !self.t3_views.is_active() {
             return;
         }
-        if presentation != self.t3_view_covers || snapshot.rex_window().is_some() {
+        if self.t3_view_covers.as_ref() != Some(&current_covered) {
             self.t3_views.hide();
+            self.t3_view_covers = None;
+            self.observed_surface_generation = u64::MAX;
             return;
         }
-        let overlay_open = self.palette.is_some()
-            || self.settings_dialog.is_some()
+        let overlay_open = self.competing_modal_open()
+            || self.palette.is_some()
             || self.t3.finder.is_some()
             || self.t3.new_thread.is_some()
             || self.t3.action_menu.is_some()
             || self.sidebar_menu.is_some()
-            || self.session_action_menu.is_some()
-            || !self.ssh_prompts.is_empty();
+            || self.session_action_menu.is_some();
         self.t3_views.set_visible(!overlay_open);
+    }
+
+    fn dispatch_webview_shortcut(
+        &mut self,
+        action: workspace::ShortcutAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use workspace::ShortcutAction;
+        match action {
+            ShortcutAction::CommandPalette => self.open_command_palette(window, cx),
+            ShortcutAction::T3ThreadFinder => self.toggle_t3_finder(window, cx),
+            ShortcutAction::ToggleSidebar => self.toggle_sidebar(window, cx),
+            ShortcutAction::NextSession => self.cycle_session(false, window, cx),
+            ShortcutAction::PreviousSession => self.cycle_session(true, window, cx),
+            ShortcutAction::NewWindow => self.open_new_window(window, cx),
+            ShortcutAction::Quit => self.quit(cx),
+            ShortcutAction::SplitRight
+            | ShortcutAction::SplitDown
+            | ShortcutAction::IncreaseFontSize
+            | ShortcutAction::DecreaseFontSize
+            | ShortcutAction::ResetFontSize => {}
+        }
     }
 }
 

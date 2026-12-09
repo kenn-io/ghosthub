@@ -56,7 +56,8 @@ mod remote_kwt;
 mod rex;
 mod saved_sessions;
 pub use host::t3::{
-    T3DiscoveryResult, T3PreparedEndpoint, T3SessionCookie, T3SessionCookieStore, T3WatchlistStore,
+    T3DiscoveryResult, T3PreparedEndpoint, T3SessionCookie, T3SessionCookieStore, T3ViewLease,
+    T3WatchlistStore,
 };
 pub use model::t3::{
     T3HostCatalog, T3ModelSelection, T3NavigationAction, T3ProjectSummary, T3ServerSearchHit,

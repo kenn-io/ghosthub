@@ -14,9 +14,13 @@ path = "src/lib.rs"
 ghosthub-model.workspace = true
 ghosthub-surface.workspace = true
 ghosthub-workspace.workspace = true
+serde_json.workspace = true
+url.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 gpui = { workspace = true, features = ["windows-manifest"] }
+webview2-com = "=0.39.1"
+windows-core = "=0.62.2"
 windows-sys = { version = "=0.61.2", features = [
     "Win32_Foundation",
     "Win32_UI_Input_KeyboardAndMouse",

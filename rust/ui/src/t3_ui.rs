@@ -32,6 +32,12 @@ enum T3AsyncEvent {
     OpenReady {
         generation: u64,
         host_id: String,
+        #[cfg(windows)]
+        environment_id: String,
+        #[cfg(windows)]
+        thread_id: String,
+        #[cfg(windows)]
+        reset_repair_guards: bool,
         prepared: Box<T3PreparedEndpoint>,
         url: String,
     },
@@ -349,7 +355,9 @@ enum T3RowMenuAction {
 impl T3ThreadActionMenu {
     fn actions(&self) -> Vec<(T3RowMenuAction, &'static str)> {
         let mut items = Vec::new();
-        if self.host_id == "local" {
+        if cfg!(windows) {
+            items.push((T3RowMenuAction::OpenInBrowser, "Open Thread"));
+        } else if self.host_id == "local" {
             items.push((T3RowMenuAction::OpenInBrowser, "Open in Browser"));
         }
         if !self.thread.is_settled && !self.thread.environment_id.trim().is_empty() {
@@ -542,21 +550,18 @@ impl RootView {
 
     pub(super) fn poll_t3_events(&mut self, cx: &mut Context<Self>) -> bool {
         let mut changed = false;
+        let now = Instant::now();
+        let snapshot = self.workspace.snapshot();
         #[cfg(windows)]
         {
-            let (view_changed, error) = self.t3_views.take_change();
-            if let Some(message) = error {
-                self.diagnostic = Some(message);
-            }
-            changed |= view_changed;
+            self.t3_views.reconcile_hosts(snapshot.hosts(), now);
+            changed |= self.t3_views.has_pending_changes();
         }
-        let now = Instant::now();
 
         // Kick off initial and periodic T3 discovery for ready hosts. Any
         // browser-exposed loopback listener leases stay pinned on `Runtime`
         // until application exit so freed ports cannot be hijacked after
         // disconnect or endpoint replacement.
-        let snapshot = self.workspace.snapshot();
         let mut active_host_ids = HashSet::new();
         for host in snapshot.hosts() {
             if host.id() == "wsl" {
@@ -636,6 +641,12 @@ impl RootView {
             T3AsyncEvent::OpenReady {
                 generation,
                 host_id,
+                #[cfg(windows)]
+                environment_id,
+                #[cfg(windows)]
+                thread_id,
+                #[cfg(windows)]
+                reset_repair_guards,
                 prepared,
                 url,
             } => {
@@ -645,8 +656,14 @@ impl RootView {
                     self.diagnostic = None;
                     #[cfg(windows)]
                     {
-                        self.t3_pending_view = Some(embedded_view_load(&host_id, &prepared, url));
-                        self.workspace.retain_t3_browser_lease(*prepared);
+                        self.t3_pending_view = Some(embedded_view_load(
+                            &host_id,
+                            &environment_id,
+                            &thread_id,
+                            *prepared,
+                            url,
+                            reset_repair_guards,
+                        ));
                     }
                     #[cfg(not(windows))]
                     {
@@ -664,6 +681,10 @@ impl RootView {
                     && active_host_ids.contains(&host_id)
                     && message != "Cancelled."
                 {
+                    #[cfg(windows)]
+                    {
+                        self.t3_views.fail_active(&host_id, message.clone(), true);
+                    }
                     self.diagnostic = Some(message);
                 }
             }
@@ -702,7 +723,7 @@ impl RootView {
         }
     }
 
-    fn competing_modal_open(&self) -> bool {
+    pub(super) fn competing_modal_open(&self) -> bool {
         self.rex_close.is_some()
             || self.new_session.is_some()
             || self.project_dialog.is_some()
@@ -850,9 +871,8 @@ impl RootView {
         watch_entry: Option<WatchedT3Thread>,
         cx: &mut Context<Self>,
     ) {
-        self.t3.latest_open_generation = self.t3.latest_open_generation.wrapping_add(1).max(1);
-        let generation = self.t3.latest_open_generation;
         if cfg!(not(windows)) && host_id != "local" {
+            self.t3.latest_open_generation = self.t3.latest_open_generation.wrapping_add(1).max(1);
             // A system browser stores the remote T3 session cookie for
             // `127.0.0.1`, which it then sends to every loopback port, including
             // listeners owned by other local accounts. SSH-host threads wait for
@@ -869,6 +889,128 @@ impl RootView {
             cx.notify();
             return;
         }
+        #[cfg(windows)]
+        {
+            let host_key = t3_host_key(host_id);
+            if self
+                .t3_views
+                .try_spa_navigate(host_id, &host_key, environment_id, thread_id)
+            {
+                self.snapshot_t3_covered_content();
+                self.t3.latest_open_generation =
+                    self.t3.latest_open_generation.wrapping_add(1).max(1);
+                if let Some(entry) = watch_entry {
+                    let workspace = self.workspace.clone();
+                    let _ = thread::Builder::new()
+                        .name("ghosthub-t3-watch".to_owned())
+                        .spawn(move || {
+                            let _ = workspace.watch_t3_thread(entry);
+                        });
+                }
+                self.diagnostic = None;
+                cx.notify();
+                return;
+            }
+        }
+        self.spawn_t3_open(
+            host_id,
+            environment_id,
+            thread_id,
+            watch_entry,
+            false,
+            false,
+            true,
+            cx,
+        );
+    }
+
+    #[cfg(windows)]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn reload_t3_thread_view(
+        &mut self,
+        host_id: &str,
+        environment_id: &str,
+        thread_id: &str,
+        force_repair: bool,
+        force_reauth: bool,
+        reset_repair_guards: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.spawn_t3_open(
+            host_id,
+            environment_id,
+            thread_id,
+            None,
+            force_repair,
+            force_reauth,
+            reset_repair_guards,
+            cx,
+        );
+    }
+
+    #[cfg(windows)]
+    pub(super) fn handle_in_page_t3_navigation(
+        &self,
+        host_id: &str,
+        environment_id: &str,
+        thread_id: &str,
+    ) {
+        let snapshot = self.workspace.snapshot();
+        let host_key = t3_host_key(host_id);
+        let entry = snapshot
+            .hosts()
+            .iter()
+            .find(|h| h.id() == host_id)
+            .and_then(|host| {
+                host.t3_threads()
+                    .iter()
+                    .find(|t| t.environment_id == environment_id && t.thread_id == thread_id)
+            })
+            .map_or_else(
+                || {
+                    WatchedT3Thread::new(
+                        &host_key,
+                        environment_id,
+                        thread_id,
+                        thread_id,
+                        None,
+                        None,
+                        "1970-01-01T00:00:00Z",
+                    )
+                },
+                |summary| watched_entry_for_thread(&host_key, summary),
+            );
+        let workspace = self.workspace.clone();
+        let _ = thread::Builder::new()
+            .name("ghosthub-t3-watch".to_owned())
+            .spawn(move || {
+                let _ = workspace.watch_t3_thread(entry);
+            });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_t3_open(
+        &mut self,
+        host_id: &str,
+        environment_id: &str,
+        thread_id: &str,
+        watch_entry: Option<WatchedT3Thread>,
+        force_repair: bool,
+        force_reauth: bool,
+        reset_repair_guards: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.t3.latest_open_generation = self.t3.latest_open_generation.wrapping_add(1).max(1);
+        let generation = self.t3.latest_open_generation;
+        #[cfg(windows)]
+        {
+            self.snapshot_t3_covered_content();
+            let host_key = t3_host_key(host_id);
+            self.t3_views
+                .begin_loading(host_id, &host_key, environment_id, thread_id);
+        }
+        #[cfg(not(windows))]
+        let _ = reset_repair_guards;
         let workspace = self.workspace.clone();
         let tx = self.t3.tx.clone();
         let host_id = host_id.to_owned();
@@ -880,19 +1022,25 @@ impl RootView {
                 if let Some(entry) = watch_entry {
                     let _ = workspace.watch_t3_thread(entry);
                 }
-                match workspace.prepare_t3_endpoint(&host_id, false, false) {
+                match workspace.prepare_t3_endpoint(&host_id, force_repair, force_reauth) {
                     Ok(prepared) => {
                         let env = if environment_id.trim().is_empty() {
-                            prepared.environment_id.as_str()
+                            prepared.environment_id.clone()
                         } else {
-                            environment_id.as_str()
+                            environment_id.clone()
                         };
                         if let Some(url) =
-                            Workspace::t3_thread_url(prepared.origin.as_str(), env, &thread_id)
+                            Workspace::t3_thread_url(prepared.origin.as_str(), &env, &thread_id)
                         {
                             let _ = tx.send(T3AsyncEvent::OpenReady {
                                 generation,
                                 host_id,
+                                #[cfg(windows)]
+                                environment_id: env,
+                                #[cfg(windows)]
+                                thread_id,
+                                #[cfg(windows)]
+                                reset_repair_guards,
                                 prepared: Box::new(prepared),
                                 url,
                             });
@@ -1087,10 +1235,17 @@ impl RootView {
         let host_id = host.id().to_owned();
         let host_key = t3_host_key(host.id());
         let height = sidebar::row_height(sidebar_prefs);
+        #[cfg(windows)]
+        let active_selection = self.t3_views.active_thread_selection();
+        #[cfg(not(windows))]
+        let active_selection: Option<(String, String, String)> = None;
 
         threads
             .into_iter()
             .map(|thread| {
+                let is_active = active_selection.as_ref().is_some_and(|(h, env, thr)| {
+                    h == &host_id && env == &thread.environment_id && thr == &thread.thread_id
+                });
                 let is_watched = watched.iter().any(|entry| {
                     entry.host_key == host_key
                         && entry.environment_id == thread.environment_id
@@ -1160,7 +1315,10 @@ impl RootView {
                     .flex()
                     .items_center()
                     .cursor_pointer()
-                    .hover(|style| style.bg(rgb(0x1f_242e)))
+                    .when(is_active, |style| style.bg(rgb(0x23_2a38)))
+                    .when(!is_active, |style| {
+                        style.hover(|style| style.bg(rgb(0x1f_242e)))
+                    })
                     .tooltip(move |_, cx| sidebar::tooltip(hint.clone(), cx))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.t3.action_menu = None;
@@ -2193,12 +2351,16 @@ impl RootView {
 }
 
 /// Converts a prepared endpoint into what the Windows thread view loads. The
-/// session cookie goes only into the host's own `WebView2` profile.
+/// session cookie goes only into the host's own `WebView2` profile, and the
+/// embedded view takes ownership of the loopback listener lease.
 #[cfg(windows)]
 fn embedded_view_load(
     host_id: &str,
-    prepared: &workspace::T3PreparedEndpoint,
+    environment_id: &str,
+    thread_id: &str,
+    prepared: workspace::T3PreparedEndpoint,
     url: String,
+    reset_repair_guards: bool,
 ) -> crate::t3_webview::T3ViewLoad {
     let session = &prepared.session_cookie;
     let mut cookie = wry::cookie::Cookie::new(session.name.clone(), session.value.clone());
@@ -2211,11 +2373,17 @@ fn embedded_view_load(
     cookie.set_http_only(session.is_http_only);
     cookie.set_secure(session.is_secure);
     crate::t3_webview::T3ViewLoad {
+        host_id: host_id.to_owned(),
         host_key: workspace::t3_host_key(host_id),
-        data_store_identifier: prepared.data_store_identifier.clone(),
+        environment_id: environment_id.to_owned(),
+        thread_id: thread_id.to_owned(),
+        data_store_identifier: prepared.data_store_identifier,
         origin: prepared.origin.as_str().trim_end_matches('/').to_owned(),
         url,
         cookie,
+        used_fast_path: prepared.used_fast_path,
+        reset_repair_guards,
+        listener_lease: prepared.listener_lease,
     }
 }
 
@@ -2329,10 +2497,21 @@ mod tests {
                 T3RowMenuAction::Unwatch
             ]
         );
-        assert_eq!(
-            actions(&menu_for("devbox")),
-            vec![T3RowMenuAction::Settle, T3RowMenuAction::Unwatch]
-        );
+        if cfg!(windows) {
+            assert_eq!(
+                actions(&menu_for("devbox")),
+                vec![
+                    T3RowMenuAction::OpenInBrowser,
+                    T3RowMenuAction::Settle,
+                    T3RowMenuAction::Unwatch
+                ]
+            );
+        } else {
+            assert_eq!(
+                actions(&menu_for("devbox")),
+                vec![T3RowMenuAction::Settle, T3RowMenuAction::Unwatch]
+            );
+        }
     }
 
     #[test]
