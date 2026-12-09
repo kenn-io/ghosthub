@@ -432,6 +432,32 @@ fn clean_tmux_detach_is_not_reopened_by_host_refresh() {
 
 #[test]
 #[ignore = "requires the isolated SSH fixture; run make rust-test-ssh-live"]
+fn a_session_that_ends_on_a_connected_host_keeps_its_window() {
+    let Some(fixture) = Fixture::isolated(
+        "native_ssh::recovery::a_session_that_ends_on_a_connected_host_keeps_its_window",
+    ) else {
+        return;
+    };
+    fixture.connect();
+    fixture.attach("review", "before-end");
+    fixture.tmux(&["kill-session", "-t", "=review"]);
+    // The connection is fine, so nothing is reported as an error, and the
+    // host is read again without the session.
+    fixture.wait(|snapshot| {
+        matches!(
+            snapshot.content(),
+            WorkspaceContent::SessionEnded { session, .. } if session == "review"
+        ) && snapshot
+            .hosts()
+            .iter()
+            .find(|host| host.id() == fixture.host_id)
+            .is_some_and(|host| !host.sessions().iter().any(|item| item.name() == "review"))
+    });
+    fixture.attach("notes 'one'", "later-navigation");
+}
+
+#[test]
+#[ignore = "requires the isolated SSH fixture; run make rust-test-ssh-live"]
 fn failed_host_reconnect_preserves_the_interrupted_session_for_retry() {
     let Some(fixture) = Fixture::isolated(
         "native_ssh::recovery::failed_host_reconnect_preserves_the_interrupted_session_for_retry",
