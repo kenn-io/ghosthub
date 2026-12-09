@@ -22,6 +22,7 @@ use super::{
 const T3_BACKEND_TINT: u32 = 0x68_b5f6;
 const T3_FINDER_SEARCH_DEBOUNCE: Duration = Duration::from_millis(150);
 const T3_PERIODIC_POLL_INTERVAL: Duration = Duration::from_secs(15);
+const REMOTE_T3_BROWSER_UNSUPPORTED: &str = "Threads on SSH hosts can't be opened here yet.";
 
 enum T3AsyncEvent {
     SearchCompleted {
@@ -347,7 +348,10 @@ enum T3RowMenuAction {
 
 impl T3ThreadActionMenu {
     fn actions(&self) -> Vec<(T3RowMenuAction, &'static str)> {
-        let mut items = vec![(T3RowMenuAction::OpenInBrowser, "Open in Browser")];
+        let mut items = Vec::new();
+        if self.host_id == "local" {
+            items.push((T3RowMenuAction::OpenInBrowser, "Open in Browser"));
+        }
         if !self.thread.is_settled && !self.thread.environment_id.trim().is_empty() {
             items.push((T3RowMenuAction::Settle, "Settle Thread"));
         }
@@ -832,6 +836,23 @@ impl RootView {
     ) {
         self.t3.latest_open_generation = self.t3.latest_open_generation.wrapping_add(1).max(1);
         let generation = self.t3.latest_open_generation;
+        if host_id != "local" {
+            // A system browser stores the remote T3 session cookie for
+            // `127.0.0.1`, which it then sends to every loopback port, including
+            // listeners owned by other local accounts. SSH-host threads wait for
+            // per-host embedded views; selecting one still adds it to the sidebar.
+            if let Some(entry) = watch_entry {
+                let workspace = self.workspace.clone();
+                let _ = thread::Builder::new()
+                    .name("ghosthub-t3-watch".to_owned())
+                    .spawn(move || {
+                        let _ = workspace.watch_t3_thread(entry);
+                    });
+            }
+            self.diagnostic = Some(REMOTE_T3_BROWSER_UNSUPPORTED.to_owned());
+            cx.notify();
+            return;
+        }
         let workspace = self.workspace.clone();
         let tx = self.t3.tx.clone();
         let host_id = host_id.to_owned();
@@ -1198,6 +1219,9 @@ impl RootView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if menu.actions().is_empty() {
+            return;
+        }
         self.sidebar_menu = None;
         self.session_action_menu = None;
         self.t3.action_menu = Some((menu, point));
@@ -2235,6 +2259,37 @@ mod tests {
             selected_index: 0,
         };
         assert_eq!(settled_menu.actions().len(), 1);
+    }
+
+    #[test]
+    fn row_action_menu_offers_browser_open_only_for_local_threads() {
+        let menu_for = |host_id: &str| T3ThreadActionMenu {
+            host_id: host_id.to_owned(),
+            host_key: t3_host_key(host_id),
+            thread: sample_thread(true, false),
+            is_watched: true,
+            visibility: SidebarT3ThreadVisibility::WatchedOnly,
+            selected_index: 0,
+        };
+        let actions = |menu: &T3ThreadActionMenu| -> Vec<T3RowMenuAction> {
+            menu.actions()
+                .into_iter()
+                .map(|(action, _)| action)
+                .collect()
+        };
+
+        assert_eq!(
+            actions(&menu_for("local")),
+            vec![
+                T3RowMenuAction::OpenInBrowser,
+                T3RowMenuAction::Settle,
+                T3RowMenuAction::Unwatch
+            ]
+        );
+        assert_eq!(
+            actions(&menu_for("devbox")),
+            vec![T3RowMenuAction::Settle, T3RowMenuAction::Unwatch]
+        );
     }
 
     #[test]
