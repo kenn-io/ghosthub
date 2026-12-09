@@ -2292,12 +2292,7 @@ impl T3HostEndpoint {
             return Err(T3EndpointError::CliUnavailable);
         }
         if output.status != 0 {
-            let detail = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-            return Err(T3EndpointError::PairingFailed(if detail.is_empty() {
-                format!("exit {}", output.status)
-            } else {
-                detail
-            }));
+            return Err(T3EndpointError::PairingFailed(pair_failure_detail(&output)));
         }
         let stdout = String::from_utf8_lossy(&output.stdout);
         T3RuntimeProbe::parse_pair_token(&stdout).ok_or(T3EndpointError::TokenMissing)
@@ -2619,6 +2614,21 @@ fn default_local_runtime_probe() -> T3RuntimeParseOutcome {
         home.as_deref(),
         is_local_process_alive,
     )
+}
+
+/// Describes a failed `t3 pair`. T3 Code prints its errors to stdout, so
+/// this falls back to stdout's first line when stderr is empty.
+fn pair_failure_detail(output: &CommandOutput) -> String {
+    let first_line = |bytes: &[u8]| {
+        String::from_utf8_lossy(bytes)
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .map(str::to_owned)
+    };
+    first_line(&output.stderr)
+        .or_else(|| first_line(&output.stdout))
+        .unwrap_or_else(|| format!("exit {}", output.status))
 }
 
 fn default_local_pair_runner(

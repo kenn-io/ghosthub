@@ -104,6 +104,9 @@ printf 'GHOSTHUB_T3_RUNTIME_BEGIN\n%s\nGHOSTHUB_T3_RUNTIME_END\n' "$json""#;
     /// Resolves the installed `t3` binary on a POSIX host without requiring it
     /// on `PATH`: first checks T3's versioned runtime directory, then the
     /// running server's `/proc/<pid>/exe` (Linux), then `command -v t3`.
+    /// It runs `t3 pair` from `/` because, inside a linked Git worktree,
+    /// `t3 pair` looks for the server under that worktree instead of the
+    /// T3 Code home, even when `T3CODE_HOME` is set.
     #[must_use]
     pub fn pair_command(runtime: &T3RuntimeState) -> String {
         let safe_version = sanitized_version(runtime.server_version.as_deref()).unwrap_or("");
@@ -128,7 +131,7 @@ if [ -z "$t3_bin" ]; then
   t3_bin="$(command -v t3 2>/dev/null || true)"
 fi
 [ -n "$t3_bin" ] || exit 127
-"$t3_bin" pair --ttl 5m --label ghosthub"#
+cd / && "$t3_bin" pair --ttl 5m --label ghosthub"#
         )
     }
 
