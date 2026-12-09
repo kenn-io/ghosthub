@@ -2,6 +2,9 @@
 
 #[cfg(windows)]
 #[allow(unsafe_code)]
+mod t3_webview;
+#[cfg(windows)]
+#[allow(unsafe_code)]
 mod windows_key;
 
 mod about_settings;
@@ -431,6 +434,14 @@ pub struct RootView {
     t3_finder_focus: FocusHandle,
     t3_new_thread_focus: FocusHandle,
     t3_menu_focus: FocusHandle,
+    #[cfg(windows)]
+    t3_views: t3_webview::T3WebViews,
+    /// A thread view waiting for `render`, which has the native window.
+    #[cfg(windows)]
+    t3_pending_view: Option<t3_webview::T3ViewLoad>,
+    /// The terminal shown when the T3 view opened; another one hides the view.
+    #[cfg(windows)]
+    t3_view_covers: Option<u64>,
     restore_focus: bool,
 }
 
@@ -2065,6 +2076,12 @@ impl RootView {
             t3_finder_focus: cx.focus_handle(),
             t3_new_thread_focus: cx.focus_handle(),
             t3_menu_focus: cx.focus_handle(),
+            #[cfg(windows)]
+            t3_views: t3_webview::T3WebViews::default(),
+            #[cfg(windows)]
+            t3_pending_view: None,
+            #[cfg(windows)]
+            t3_view_covers: None,
             restore_focus: false,
         };
         Self::observe_shortcut_recording(window, cx);
@@ -2135,6 +2152,8 @@ impl RootView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        #[cfg(windows)]
+        self.t3_views.hide();
         if let Err(error) = self.workspace.select_host(selection.host_id()) {
             self.diagnostic = Some(error.to_string());
             cx.notify();
@@ -5066,7 +5085,13 @@ impl RootView {
         let selected = snapshot
             .selected_host()
             .and_then(|id| hosts.iter().find(|host| host.id() == id));
-        let main = if let Some(rex) = snapshot.rex_window() {
+        #[cfg(windows)]
+        let t3_main = self.t3_views.active_webview().map(t3_webview_element);
+        #[cfg(not(windows))]
+        let t3_main: Option<gpui::AnyElement> = None;
+        let main = if let Some(t3_main) = t3_main {
+            t3_main
+        } else if let Some(rex) = snapshot.rex_window() {
             if self.rex_drag.is_none()
                 && let Err(e) = self.workspace.resize_rex_window(
                     self.rex_dimensions.0,
@@ -9898,6 +9923,8 @@ impl Render for RootView {
             }
         }
         self.sync_terminal_font(window, snapshot.appearance());
+        #[cfg(windows)]
+        self.sync_t3_view(window, &snapshot);
         if std::mem::take(&mut self.resize_after_open) {
             self.resize_for_window(window);
         }
@@ -10749,6 +10776,58 @@ fn load_linux_fonts(text: &gpui::TextSystem) {
         Cow::Borrowed(include_bytes!("../fonts/JetBrainsMono-BoldItalic.ttf")),
     ])
     .expect("bundled Linux fonts must load");
+}
+
+/// The content area while a T3 Code thread view is showing. The native
+/// `WebView2` child window covers this element's bounds.
+#[cfg(windows)]
+fn t3_webview_element(webview: std::rc::Rc<wry::WebView>) -> gpui::AnyElement {
+    div()
+        .size_full()
+        .child(
+            gpui::canvas(
+                move |bounds, window, _| {
+                    t3_webview::place(&webview, bounds, window.scale_factor());
+                },
+                |_, (), _, _| {},
+            )
+            .size_full(),
+        )
+        .into_any_element()
+}
+
+#[cfg(windows)]
+impl RootView {
+    /// Creates or shows the pending thread view, and hides the view while a
+    /// GPUI overlay is open or after another terminal takes the content area.
+    fn sync_t3_view(&mut self, window: &mut Window, snapshot: &workspace::WorkspaceSnapshot) {
+        let presentation = terminal_presentation_id(snapshot.content());
+        if let Some(load) = self.t3_pending_view.take() {
+            let Some(root) = self.workspace.t3_view_profiles_root() else {
+                self.diagnostic = Some("T3 Code views are unavailable.".to_owned());
+                return;
+            };
+            self.t3_views.request(window, &root, load);
+            self.t3_view_covers = presentation;
+            return;
+        }
+        if !self.t3_views.is_active() {
+            return;
+        }
+        if presentation != self.t3_view_covers || snapshot.rex_window().is_some() {
+            self.t3_views.hide();
+            return;
+        }
+        let overlay_open = self.palette.is_some()
+            || self.settings_dialog.is_some()
+            || self.t3.finder.is_some()
+            || self.t3.new_thread.is_some()
+            || self.t3.action_menu.is_some()
+            || self.sidebar_menu.is_some()
+            || self.session_action_menu.is_some()
+            || !self.ssh_prompts.is_empty();
+        self.t3_views.set_visible(!overlay_open);
+    }
 }
 
 #[cfg(test)]

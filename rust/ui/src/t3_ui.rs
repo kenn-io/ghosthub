@@ -32,7 +32,7 @@ enum T3AsyncEvent {
     OpenReady {
         generation: u64,
         host_id: String,
-        prepared: T3PreparedEndpoint,
+        prepared: Box<T3PreparedEndpoint>,
         url: String,
     },
     OpenFailed {
@@ -542,6 +542,14 @@ impl RootView {
 
     pub(super) fn poll_t3_events(&mut self, cx: &mut Context<Self>) -> bool {
         let mut changed = false;
+        #[cfg(windows)]
+        {
+            let (view_changed, error) = self.t3_views.take_change();
+            if let Some(message) = error {
+                self.diagnostic = Some(message);
+            }
+            changed |= view_changed;
+        }
         let now = Instant::now();
 
         // Kick off initial and periodic T3 discovery for ready hosts. Any
@@ -634,9 +642,17 @@ impl RootView {
                 if generation == self.t3.latest_open_generation
                     && active_host_ids.contains(&host_id)
                 {
-                    self.workspace.retain_t3_browser_lease(prepared);
                     self.diagnostic = None;
-                    cx.open_url(&url);
+                    #[cfg(windows)]
+                    {
+                        self.t3_pending_view = Some(embedded_view_load(&host_id, &prepared, url));
+                        self.workspace.retain_t3_browser_lease(*prepared);
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        self.workspace.retain_t3_browser_lease(*prepared);
+                        cx.open_url(&url);
+                    }
                 }
             }
             T3AsyncEvent::OpenFailed {
@@ -836,7 +852,7 @@ impl RootView {
     ) {
         self.t3.latest_open_generation = self.t3.latest_open_generation.wrapping_add(1).max(1);
         let generation = self.t3.latest_open_generation;
-        if host_id != "local" {
+        if cfg!(not(windows)) && host_id != "local" {
             // A system browser stores the remote T3 session cookie for
             // `127.0.0.1`, which it then sends to every loopback port, including
             // listeners owned by other local accounts. SSH-host threads wait for
@@ -877,7 +893,7 @@ impl RootView {
                             let _ = tx.send(T3AsyncEvent::OpenReady {
                                 generation,
                                 host_id,
-                                prepared,
+                                prepared: Box::new(prepared),
                                 url,
                             });
                         } else {
@@ -2173,6 +2189,33 @@ impl RootView {
         }
         cx.stop_propagation();
         cx.notify();
+    }
+}
+
+/// Converts a prepared endpoint into what the Windows thread view loads. The
+/// session cookie goes only into the host's own `WebView2` profile.
+#[cfg(windows)]
+fn embedded_view_load(
+    host_id: &str,
+    prepared: &workspace::T3PreparedEndpoint,
+    url: String,
+) -> crate::t3_webview::T3ViewLoad {
+    let session = &prepared.session_cookie;
+    let mut cookie = wry::cookie::Cookie::new(session.name.clone(), session.value.clone());
+    cookie.set_domain(session.domain.clone());
+    cookie.set_path(if session.path.is_empty() {
+        "/".to_owned()
+    } else {
+        session.path.clone()
+    });
+    cookie.set_http_only(session.is_http_only);
+    cookie.set_secure(session.is_secure);
+    crate::t3_webview::T3ViewLoad {
+        host_key: workspace::t3_host_key(host_id),
+        data_store_identifier: prepared.data_store_identifier.clone(),
+        origin: prepared.origin.as_str().trim_end_matches('/').to_owned(),
+        url,
+        cookie,
     }
 }
 
