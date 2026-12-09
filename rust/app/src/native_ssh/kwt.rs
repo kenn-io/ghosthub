@@ -1133,6 +1133,27 @@ pub(super) fn wait_kwt_ready(fixture: &Fixture) {
     });
 }
 
+/// Waits for a settled KWT inventory that satisfies `condition`.
+///
+/// A reconnect publishes `Ready` before it schedules the KWT refresh, and the
+/// host keeps its previous inventory until that refresh lands. In that window
+/// `wait_kwt_ready` already holds against the old inventory, so a test that
+/// changed KWT state on the host must wait for the inventory it expects.
+pub(super) fn wait_kwt_inventory(
+    fixture: &Fixture,
+    condition: impl Fn(&workspace::HostItem) -> bool,
+) {
+    fixture.wait(|snapshot| {
+        snapshot.hosts().iter().any(|host| {
+            host.id() == fixture.host_id
+                && host.kwt_available()
+                && !host.kwt_refreshing()
+                && host.kwt_diagnostic().is_none()
+                && condition(host)
+        })
+    });
+}
+
 fn wait_mutation(fixture: &Fixture) -> Result<(), String> {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
