@@ -355,14 +355,21 @@ fn native_ssh_find_searches_the_remote_pane_and_ends_after_the_window_detaches()
     let in_copy_mode =
         || fixture.tmux(&["display-message", "-p", "-t", "=review:", "#{pane_in_mode}"]) == "1";
 
-    // The marker is in the command that printed it and in its output.
+    // The marker is in the command that printed it and in its output. tmux 3.4
+    // reports that the query matched, and not how often.
+    let counts = !fixture
+        .tmux(&["-V"])
+        .trim_start_matches("tmux ")
+        .starts_with("3.4");
     fixture
         .workspace
         .search_active_pane(*presentation_id, 1, "find-marker".into())
         .unwrap();
     assert_eq!(
         fixture.wait_for_find(1),
-        Ok(workspace::PaneFindResult::Match { total: Some(2) })
+        Ok(workspace::PaneFindResult::Match {
+            total: counts.then_some(2)
+        })
     );
     assert!(in_copy_mode());
     fixture
