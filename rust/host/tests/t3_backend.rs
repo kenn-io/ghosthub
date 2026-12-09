@@ -608,6 +608,54 @@ fn pair_command_finds_token_when_started_inside_a_linked_worktree() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn pair_command_resolves_relative_t3_home_and_relative_path_before_cd_root() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let worktree = temp.path().join("worktree");
+    let rel_bin = worktree.join("rel-bin");
+    let rel_home = worktree.join("rel-home");
+    fs::create_dir_all(&rel_bin).expect("mkdir rel-bin");
+    fs::create_dir_all(&rel_home).expect("mkdir rel-home");
+    fs::write(worktree.join(".git"), "gitdir: /elsewhere\n").expect("write .git");
+
+    let fake_t3 = rel_bin.join("t3");
+    fs::write(
+        &fake_t3,
+        "#!/bin/sh\n\
+         if [ -f .git ]; then echo 'started inside worktree'; exit 1; fi\n\
+         case \"$T3CODE_HOME\" in /*) ;; *) echo \"relative T3CODE_HOME: $T3CODE_HOME\"; exit 2;; esac\n\
+         [ -d \"$T3CODE_HOME\" ] || { echo \"missing T3CODE_HOME: $T3CODE_HOME\"; exit 3; }\n\
+         echo 'Token: relative-resolved-token'\n",
+    )
+    .expect("write fake t3");
+    fs::set_permissions(&fake_t3, fs::Permissions::from_mode(0o755)).expect("chmod");
+
+    let runtime = T3RuntimeState {
+        version: 1,
+        pid: 0,
+        host: None,
+        port: 4100,
+        origin: "http://127.0.0.1:4100".to_owned(),
+        server_version: None,
+    };
+    let output = std::process::Command::new("/bin/sh")
+        .arg("-c")
+        .arg(T3RuntimeProbe::pair_command(&runtime))
+        .current_dir(&worktree)
+        .env("T3CODE_HOME", "./rel-home")
+        .env("PATH", "./rel-bin:/usr/bin:/bin")
+        .output()
+        .expect("run pair command");
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        T3RuntimeProbe::parse_pair_token(&String::from_utf8_lossy(&output.stdout)).as_deref(),
+        Some("relative-resolved-token")
+    );
+}
+
 #[test]
 fn failed_pairing_reports_the_error_t3_prints_to_stdout() {
     let server = MockT3Server::start(Some(2), "env-pair-fail");
