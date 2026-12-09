@@ -10897,12 +10897,12 @@ impl RootView {
             .into_any_element()
     }
 
-    pub(super) fn sync_t3_appearance(&self) {
+    pub(crate) fn sync_t3_appearance(&self) {
         let payload = self.workspace.resolved_t3_appearance_payload("dark");
         self.t3_views.sync_appearance(&payload);
     }
 
-    pub(super) fn snapshot_t3_covered_content(&mut self) {
+    pub(crate) fn snapshot_t3_covered_content(&mut self) {
         let snapshot = self.workspace.snapshot();
         self.t3_view_covers = Some((
             terminal_presentation_id(snapshot.content()),

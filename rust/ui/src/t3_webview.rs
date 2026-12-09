@@ -32,7 +32,7 @@ use webview2_com::{
     AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
     HistoryChangedEventHandler, NavigationCompletedEventHandler, NavigationStartingEventHandler,
     ProcessFailedEventHandler, SourceChangedEventHandler, WebResourceRequestedEventHandler,
-    string_from_pcwstr, take_pwstr,
+    take_pwstr,
 };
 use windows_core::{BOOL, HSTRING, Interface, PWSTR};
 use windows_sys::Win32::Foundation::HWND;
@@ -279,10 +279,11 @@ impl T3WebViews {
     /// Marks the active pane failed when `prepare_t3_endpoint` returns an error.
     pub(crate) fn fail_active(&self, host_id: &str, message: String, recoverable: bool) {
         let mut state = self.state.borrow_mut();
-        if let Some(active) = &mut state.active
+        let State { active, views, .. } = &mut *state;
+        if let Some(active) = active
             && active.host_id == host_id
         {
-            if let Some(view) = state.views.get_mut(&active.host_key) {
+            if let Some(view) = views.get_mut(&active.host_key) {
                 let _ = view.webview.set_visible(false);
                 view.lifecycle.load_in_flight = false;
                 view.lifecycle.load_state = ViewLoadState::Failed {
@@ -744,13 +745,14 @@ impl T3WebViews {
 
         view.lifecycle.on_navigation_succeeded(Instant::now());
         view.release_superseded_leases();
+        let webview = Rc::clone(&view.webview);
         let is_active = state
             .active
             .as_ref()
             .is_some_and(|active| active.host_key == host_key);
         if is_active {
-            let _ = view.webview.set_visible(true);
-            let _ = view.webview.focus();
+            let _ = webview.set_visible(true);
+            let _ = webview.focus();
             if let Some(active) = &mut state.active {
                 active.status = ViewLoadState::Ready;
             }
@@ -938,11 +940,8 @@ fn install_appearance_doc_script(
     let slot = Rc::clone(script_id_slot);
     let handler = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(
         move |error_code, id| {
-            if error_code.is_ok() {
-                let id_str = string_from_pcwstr(&id);
-                if !id_str.is_empty() {
-                    *slot.borrow_mut() = Some(id_str);
-                }
+            if error_code.is_ok() && !id.is_empty() {
+                *slot.borrow_mut() = Some(id);
             }
             Ok(())
         },
