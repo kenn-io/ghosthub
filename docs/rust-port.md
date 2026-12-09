@@ -47,7 +47,9 @@ rules live in [architecture.md](architecture.md) and
   so another local account's listener could collect the remote T3 session
   cookie and replay it through Ghosthub's SSH forward. Selecting an SSH-host
   thread adds it to the sidebar instead; viewing waits for per-host embedded
-  views with isolated cookie stores.
+  views with isolated cookie stores. Local threads keep T3 Code's own browser
+  cookie exposure; see
+  [T3 Code threads in a system browser](threat-model.md#t3-code-threads-in-a-system-browser-rust-port).
 
 ### Package availability
 
