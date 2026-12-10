@@ -46,7 +46,8 @@ pub(crate) const ENVIRONMENT_CHANGED_MESSAGE: &str =
 
 /// Error shown when a second `/pair` redirect arrives before the settle window
 /// passes.
-pub(crate) const SESSION_EXPIRED_MESSAGE: &str = "T3 Code session expired. Retry to pair again.";
+pub(crate) const SESSION_EXPIRED_MESSAGE: &str =
+    "T3 Code session expired. Re-open the thread from the T3 finder to pair again.";
 
 /// Error shown when the host's T3 Code server is no longer running.
 pub(crate) const SERVER_UNAVAILABLE_MESSAGE: &str = "T3 Code server is not running on this host.";
@@ -705,6 +706,7 @@ pub(crate) struct HostViewLifecycle {
     pub(crate) environment_id: String,
     pub(crate) thread_id: String,
     pub(crate) loaded_origin: String,
+    pub(crate) last_observed_available: bool,
     pub(crate) last_observed_discovery_origin: Option<String>,
     pub(crate) load_state: ViewLoadState,
     pub(crate) load_phase: LoadPhase,
@@ -746,6 +748,7 @@ impl HostViewLifecycle {
         host_id: String,
         environment_id: String,
         thread_id: String,
+        observed_available: bool,
         observed_discovery_origin: Option<String>,
     ) -> Self {
         Self {
@@ -753,6 +756,7 @@ impl HostViewLifecycle {
             environment_id,
             thread_id,
             loaded_origin: String::new(),
+            last_observed_available: observed_available,
             last_observed_discovery_origin: observed_discovery_origin
                 .map(|origin| origin.trim_end_matches('/').to_owned()),
             load_state: ViewLoadState::Loading,
@@ -766,12 +770,14 @@ impl HostViewLifecycle {
     }
 
     #[must_use]
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new_loading(
         host_id: String,
         environment_id: String,
         thread_id: String,
         loaded_origin: String,
         used_fast_path: bool,
+        observed_available: bool,
         observed_discovery_origin: Option<String>,
     ) -> Self {
         Self {
@@ -779,6 +785,7 @@ impl HostViewLifecycle {
             environment_id,
             thread_id,
             loaded_origin,
+            last_observed_available: observed_available,
             last_observed_discovery_origin: observed_discovery_origin
                 .map(|origin| origin.trim_end_matches('/').to_owned()),
             load_state: ViewLoadState::Loading,
@@ -813,11 +820,13 @@ impl HostViewLifecycle {
         &mut self,
         environment_id: String,
         thread_id: String,
+        observed_available: bool,
         observed_discovery_origin: Option<String>,
         reset_repair_guards: bool,
     ) {
         self.environment_id = environment_id;
         self.thread_id = thread_id;
+        self.last_observed_available = observed_available;
         if let Some(origin) = observed_discovery_origin {
             self.last_observed_discovery_origin = Some(origin.trim_end_matches('/').to_owned());
         }
@@ -832,6 +841,7 @@ impl HostViewLifecycle {
 
     /// Records the start of a document load for `(environment_id, thread_id)` on
     /// `origin`.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn begin_document_load(
         &mut self,
         environment_id: String,
@@ -839,6 +849,7 @@ impl HostViewLifecycle {
         origin: String,
         used_fast_path: bool,
         reset_repair_guards: bool,
+        observed_available: bool,
         observed_discovery_origin: Option<String>,
     ) {
         if self.loaded_origin != origin {
@@ -847,6 +858,7 @@ impl HostViewLifecycle {
         self.environment_id = environment_id;
         self.thread_id = thread_id;
         self.loaded_origin = origin;
+        self.last_observed_available = observed_available;
         self.last_observed_discovery_origin =
             observed_discovery_origin.map(|discovered| discovered.trim_end_matches('/').to_owned());
         self.load_state = ViewLoadState::Loading;
@@ -944,11 +956,13 @@ impl HostViewLifecycle {
     /// Reconciles this view against the latest discovery snapshot for its host.
     pub(crate) fn reconcile_discovery(
         &mut self,
+        host_connected: bool,
         available: bool,
         discovered_environment_id: Option<&str>,
         discovered_origin: Option<&str>,
     ) -> DiscoveryReconcileAction {
-        if !available {
+        if !host_connected || (!available && self.last_observed_available) {
+            self.last_observed_available = false;
             self.load_phase = LoadPhase::Idle;
             self.repair_settle_deadline = None;
             self.last_observed_discovery_origin = None;
@@ -958,6 +972,18 @@ impl HostViewLifecycle {
                 recoverable: true,
             };
             return DiscoveryReconcileAction::TeardownUnavailable;
+        }
+
+        if !available {
+            // Host is still connected and discovery was already unavailable
+            // before explicit preparation began; preserve in-flight opens and
+            // freshly loaded views until discovery catches up or disconnects.
+            return DiscoveryReconcileAction::NoOp;
+        }
+
+        if !self.last_observed_available {
+            self.last_observed_available = true;
+            self.has_retried_recoverable_failure_for_origin = false;
         }
 
         if let Some(env_id) = discovered_environment_id
@@ -1448,6 +1474,7 @@ if (pinEnv.appendedStyles.length !== 1 || pinEnv.appendedStyles[0].id !== "ghost
             "thr-1".to_owned(),
             ORIGIN.to_owned(),
             true,
+            true,
             Some(ORIGIN.to_owned()),
         );
         assert!(!life.can_spa_navigate("env-1", Some("http://127.0.0.1:41234/env-1/thr-1")));
@@ -1464,7 +1491,7 @@ if (pinEnv.appendedStyles.length !== 1 || pinEnv.appendedStyles[0].id !== "ghost
 
         // Discovery publishing a healthy server retries the recoverable failure once.
         assert_eq!(
-            life.reconcile_discovery(true, Some("env-1"), Some(ORIGIN)),
+            life.reconcile_discovery(true, true, Some("env-1"), Some(ORIGIN)),
             DiscoveryReconcileAction::RetryRecoverableFailure
         );
 
@@ -1492,6 +1519,7 @@ if (pinEnv.appendedStyles.length !== 1 || pinEnv.appendedStyles[0].id !== "ghost
             ORIGIN.to_owned(),
             false,
             false,
+            true,
             Some(ORIGIN.to_owned()),
         );
         life.on_navigation_succeeded(t0 + Duration::from_secs(2));
@@ -1503,7 +1531,7 @@ if (pinEnv.appendedStyles.length !== 1 || pinEnv.appendedStyles[0].id !== "ghost
 
         // Tunnel origin change reloads; environment change tears down.
         assert_eq!(
-            life.reconcile_discovery(true, Some("env-1"), Some("http://127.0.0.1:45555")),
+            life.reconcile_discovery(true, true, Some("env-1"), Some("http://127.0.0.1:45555")),
             DiscoveryReconcileAction::ReloadForOriginChange
         );
         life.begin_document_load(
@@ -1512,16 +1540,17 @@ if (pinEnv.appendedStyles.length !== 1 || pinEnv.appendedStyles[0].id !== "ghost
             "http://127.0.0.1:45555".to_owned(),
             false,
             true,
+            true,
             Some("http://127.0.0.1:45555".to_owned()),
         );
         life.on_navigation_succeeded(t0 + Duration::from_secs(7));
         assert_eq!(
-            life.reconcile_discovery(true, Some("env-2"), Some("http://127.0.0.1:45555")),
+            life.reconcile_discovery(true, true, Some("env-2"), Some("http://127.0.0.1:45555")),
             DiscoveryReconcileAction::TeardownEnvironmentChanged
         );
         // Environment mismatch is non-recoverable and must not auto-retry.
         assert_eq!(
-            life.reconcile_discovery(true, Some("env-2"), Some("http://127.0.0.1:45555")),
+            life.reconcile_discovery(true, true, Some("env-2"), Some("http://127.0.0.1:45555")),
             DiscoveryReconcileAction::TeardownEnvironmentChanged
         );
     }
@@ -1533,6 +1562,7 @@ if (pinEnv.appendedStyles.length !== 1 || pinEnv.appendedStyles[0].id !== "ghost
             "env-1".to_owned(),
             "thr-1".to_owned(),
             ORIGIN.to_owned(),
+            true,
             true,
             Some(ORIGIN.to_owned()),
         );
@@ -1555,6 +1585,7 @@ if (pinEnv.appendedStyles.length !== 1 || pinEnv.appendedStyles[0].id !== "ghost
             ORIGIN.to_owned(),
             false,
             false,
+            true,
             Some(ORIGIN.to_owned()),
         );
         assert_eq!(life.load_phase, LoadPhase::Navigating);
@@ -1583,29 +1614,30 @@ if (pinEnv.appendedStyles.length !== 1 || pinEnv.appendedStyles[0].id !== "ghost
             "thr-1".to_owned(),
             "http://127.0.0.1:42222".to_owned(),
             false,
+            true,
             Some("http://127.0.0.1:41111".to_owned()),
         );
         life.on_navigation_succeeded(t0);
 
         // Repeated discovery ticks with the stale origin must NOT reload.
         assert_eq!(
-            life.reconcile_discovery(true, Some("env-1"), Some("http://127.0.0.1:41111")),
+            life.reconcile_discovery(true, true, Some("env-1"), Some("http://127.0.0.1:41111")),
             DiscoveryReconcileAction::NoOp
         );
         assert_eq!(
-            life.reconcile_discovery(true, Some("env-1"), Some("http://127.0.0.1:41111")),
+            life.reconcile_discovery(true, true, Some("env-1"), Some("http://127.0.0.1:41111")),
             DiscoveryReconcileAction::NoOp
         );
 
         // Discovery catching up to the loaded origin is also a no-op.
         assert_eq!(
-            life.reconcile_discovery(true, Some("env-1"), Some("http://127.0.0.1:42222")),
+            life.reconcile_discovery(true, true, Some("env-1"), Some("http://127.0.0.1:42222")),
             DiscoveryReconcileAction::NoOp
         );
 
         // A genuinely new tunnel origin published later DOES trigger reload.
         assert_eq!(
-            life.reconcile_discovery(true, Some("env-1"), Some("http://127.0.0.1:43333")),
+            life.reconcile_discovery(true, true, Some("env-1"), Some("http://127.0.0.1:43333")),
             DiscoveryReconcileAction::ReloadForOriginChange
         );
     }
@@ -1619,13 +1651,14 @@ if (pinEnv.appendedStyles.length !== 1 || pinEnv.appendedStyles[0].id !== "ghost
             "thr-1".to_owned(),
             ORIGIN.to_owned(),
             false,
+            true,
             Some(ORIGIN.to_owned()),
         );
         life.on_navigation_succeeded(t0);
 
         // Disconnect tears down the native view and marks a recoverable failure.
         assert_eq!(
-            life.reconcile_discovery(false, None, None),
+            life.reconcile_discovery(true, false, None, None),
             DiscoveryReconcileAction::TeardownUnavailable
         );
         assert_eq!(
@@ -1638,11 +1671,78 @@ if (pinEnv.appendedStyles.length !== 1 || pinEnv.appendedStyles[0].id !== "ghost
 
         // Reconnecting on the same origin retries automatically once.
         assert_eq!(
-            life.reconcile_discovery(true, Some("env-1"), Some(ORIGIN)),
+            life.reconcile_discovery(true, true, Some("env-1"), Some(ORIGIN)),
             DiscoveryReconcileAction::RetryRecoverableFailure
         );
         assert_eq!(life.load_state, ViewLoadState::Loading);
         assert_eq!(life.load_phase, LoadPhase::Preparing);
+    }
+
+    #[test]
+    fn lifecycle_preserves_explicit_preparation_across_stale_unavailable_discovery() {
+        let t0 = Instant::now();
+        // Server restarted, but background discovery still reports unavailable.
+        let mut life = HostViewLifecycle::new_preparing(
+            "ssh-a".to_owned(),
+            "env-1".to_owned(),
+            "thr-1".to_owned(),
+            false,
+            None,
+        );
+
+        // Unchanged unavailable discovery while host stays connected must not
+        // cancel explicit preparation or clobber Loading state.
+        assert_eq!(
+            life.reconcile_discovery(true, false, None, None),
+            DiscoveryReconcileAction::NoOp
+        );
+        assert_eq!(life.load_state, ViewLoadState::Loading);
+        assert_eq!(life.load_phase, LoadPhase::Preparing);
+
+        // Freshly loaded view also survives until discovery catches up.
+        life.begin_document_load(
+            "env-1".to_owned(),
+            "thr-1".to_owned(),
+            ORIGIN.to_owned(),
+            false,
+            true,
+            false,
+            None,
+        );
+        assert_eq!(
+            life.reconcile_discovery(true, false, None, None),
+            DiscoveryReconcileAction::NoOp
+        );
+        life.on_navigation_succeeded(t0);
+        assert_eq!(
+            life.reconcile_discovery(true, false, None, None),
+            DiscoveryReconcileAction::NoOp
+        );
+        assert_eq!(life.load_state, ViewLoadState::Ready);
+
+        // Once discovery catches up to available, a later outage tears down.
+        assert_eq!(
+            life.reconcile_discovery(true, true, Some("env-1"), Some(ORIGIN)),
+            DiscoveryReconcileAction::NoOp
+        );
+        assert_eq!(
+            life.reconcile_discovery(true, false, None, None),
+            DiscoveryReconcileAction::TeardownUnavailable
+        );
+
+        // Disconnecting the host itself always tears down immediately even when
+        // discovery was already unavailable before preparation started.
+        let mut disconnected = HostViewLifecycle::new_preparing(
+            "ssh-a".to_owned(),
+            "env-1".to_owned(),
+            "thr-1".to_owned(),
+            false,
+            None,
+        );
+        assert_eq!(
+            disconnected.reconcile_discovery(false, false, None, None),
+            DiscoveryReconcileAction::TeardownUnavailable
+        );
     }
 
     #[test]
@@ -1651,6 +1751,7 @@ if (pinEnv.appendedStyles.length !== 1 || pinEnv.appendedStyles[0].id !== "ghost
             "ssh-a".to_owned(),
             "env-1".to_owned(),
             "thr-1".to_owned(),
+            true,
             Some(ORIGIN.to_owned()),
         );
         assert_eq!(life.load_phase, LoadPhase::Preparing);
@@ -1659,13 +1760,13 @@ if (pinEnv.appendedStyles.length !== 1 || pinEnv.appendedStyles[0].id !== "ghost
 
         // Same unchanged discovery snapshot must not spin in an immediate retry loop.
         assert_eq!(
-            life.reconcile_discovery(true, Some("env-1"), Some(ORIGIN)),
+            life.reconcile_discovery(true, true, Some("env-1"), Some(ORIGIN)),
             DiscoveryReconcileAction::NoOp
         );
 
         // Publishing a new server origin retries automatically.
         assert_eq!(
-            life.reconcile_discovery(true, Some("env-1"), Some("http://127.0.0.1:45555")),
+            life.reconcile_discovery(true, true, Some("env-1"), Some("http://127.0.0.1:45555")),
             DiscoveryReconcileAction::RetryRecoverableFailure
         );
 
@@ -1676,19 +1777,20 @@ if (pinEnv.appendedStyles.length !== 1 || pinEnv.appendedStyles[0].id !== "ghost
             "http://127.0.0.1:45555".to_owned(),
             false,
             true,
+            true,
             Some("http://127.0.0.1:45555".to_owned()),
         );
         life.on_process_failed();
         assert_eq!(
-            life.reconcile_discovery(true, Some("env-1"), Some("http://127.0.0.1:45555")),
+            life.reconcile_discovery(true, true, Some("env-1"), Some("http://127.0.0.1:45555")),
             DiscoveryReconcileAction::NoOp
         );
         assert_eq!(
-            life.reconcile_discovery(false, None, None),
+            life.reconcile_discovery(true, false, None, None),
             DiscoveryReconcileAction::TeardownUnavailable
         );
         assert_eq!(
-            life.reconcile_discovery(true, Some("env-1"), Some("http://127.0.0.1:45555")),
+            life.reconcile_discovery(true, true, Some("env-1"), Some("http://127.0.0.1:45555")),
             DiscoveryReconcileAction::RetryRecoverableFailure
         );
     }

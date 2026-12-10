@@ -39,6 +39,8 @@ enum T3AsyncEvent {
         #[cfg(windows)]
         active_generation: u64,
         #[cfg(windows)]
+        observed_available: bool,
+        #[cfg(windows)]
         observed_discovery_origin: Option<String>,
         #[cfg(windows)]
         reset_repair_guards: bool,
@@ -697,6 +699,8 @@ impl RootView {
                 #[cfg(windows)]
                 active_generation,
                 #[cfg(windows)]
+                observed_available,
+                #[cfg(windows)]
                 observed_discovery_origin,
                 #[cfg(windows)]
                 reset_repair_guards,
@@ -719,10 +723,14 @@ impl RootView {
                             &thread_id,
                             active_generation,
                             *prepared,
+                            observed_available,
                             observed_discovery_origin,
                             url,
                             reset_repair_guards,
                         ));
+                        if !observed_available {
+                            self.trigger_host_t3_refresh(&host_id);
+                        }
                     }
                     #[cfg(not(windows))]
                     {
@@ -941,13 +949,19 @@ impl RootView {
         }
         #[cfg(windows)]
         {
+            // Explicit T3 thread selection supersedes any pending startup,
+            // saved-session, or worktree auto-open without cancelling the
+            // underlying background restoration.
+            self.pending_session_restore = None;
+            self.pending_worktree_navigation = None;
+            self.workspace.invalidate_saved_restore_intent();
+
             let host_key = t3_host_key(host_id);
             if self
                 .t3_views
                 .try_spa_navigate(host_id, &host_key, environment_id, thread_id)
             {
                 self.t3_pending_view = None;
-                self.snapshot_t3_covered_content();
                 self.t3.bump_open_generation();
                 if let Some(entry) = watch_entry {
                     let workspace = self.workspace.clone();
@@ -1052,26 +1066,23 @@ impl RootView {
     ) {
         let generation = self.t3.bump_open_generation();
         #[cfg(windows)]
-        let (active_generation, observed_discovery_origin) = {
+        let (active_generation, observed_available, observed_discovery_origin) = {
             self.t3_pending_view = None;
             let snapshot = self.workspace.snapshot();
-            let observed = snapshot
-                .hosts()
-                .iter()
-                .find(|h| h.id() == host_id)
-                .and_then(HostItem::t3_server_origin)
-                .map(str::to_owned);
-            self.snapshot_t3_covered_content();
+            let host = snapshot.hosts().iter().find(|h| h.id() == host_id);
+            let available = host.is_some_and(HostItem::t3_available);
+            let observed = host.and_then(HostItem::t3_server_origin).map(str::to_owned);
             let host_key = t3_host_key(host_id);
             let active_gen = self.t3_views.begin_loading(
                 host_id,
                 &host_key,
                 environment_id,
                 thread_id,
+                available,
                 observed.clone(),
                 reset_repair_guards,
             );
-            (active_gen, observed)
+            (active_gen, available, observed)
         };
         #[cfg(not(windows))]
         let _ = reset_repair_guards;
@@ -1105,6 +1116,8 @@ impl RootView {
                                 thread_id,
                                 #[cfg(windows)]
                                 active_generation,
+                                #[cfg(windows)]
+                                observed_available,
                                 #[cfg(windows)]
                                 observed_discovery_origin,
                                 #[cfg(windows)]
@@ -2433,6 +2446,7 @@ fn embedded_view_load(
     thread_id: &str,
     expected_active_generation: u64,
     prepared: workspace::T3PreparedEndpoint,
+    observed_available: bool,
     observed_discovery_origin: Option<String>,
     url: String,
     reset_repair_guards: bool,
@@ -2455,6 +2469,7 @@ fn embedded_view_load(
         expected_active_generation,
         data_store_identifier: prepared.data_store_identifier,
         origin: prepared.origin.as_str().trim_end_matches('/').to_owned(),
+        observed_available,
         observed_discovery_origin,
         url,
         cookie,

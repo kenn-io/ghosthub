@@ -444,10 +444,6 @@ pub struct RootView {
     /// A thread view waiting for `render`, which has the native window.
     #[cfg(windows)]
     t3_pending_view: Option<t3_webview::T3ViewLoad>,
-    /// The terminal or Rex window shown when the T3 view opened; changing
-    /// content selection hides the view.
-    #[cfg(windows)]
-    t3_view_covers: Option<(Option<u64>, Option<SessionSelection>)>,
     restore_focus: bool,
 }
 
@@ -2059,8 +2055,6 @@ impl RootView {
             t3_views: t3_webview::T3WebViews::default(),
             #[cfg(windows)]
             t3_pending_view: None,
-            #[cfg(windows)]
-            t3_view_covers: None,
             restore_focus: false,
         };
         Self::observe_shortcut_recording(window, cx);
@@ -3636,6 +3630,8 @@ impl RootView {
             });
         match result {
             Ok(()) => {
+                #[cfg(windows)]
+                self.dismiss_t3_view();
                 self.new_session = None;
                 self.diagnostic = None;
                 self.observed_presentation_id = None;
@@ -3772,6 +3768,8 @@ impl RootView {
             .and_then(|()| self.workspace.restart_herdr_session(selection))
         {
             Ok(()) => {
+                #[cfg(windows)]
+                self.dismiss_t3_view();
                 self.diagnostic = None;
                 self.observed_presentation_id = None;
                 self.clear_terminal_input();
@@ -9982,7 +9980,7 @@ impl Render for RootView {
         }
         self.sync_terminal_font(window, snapshot.appearance());
         #[cfg(windows)]
-        self.sync_t3_view(window, &snapshot, cx);
+        self.sync_t3_view(window, cx);
         if std::mem::take(&mut self.resize_after_open) {
             self.resize_for_window(window);
         }
@@ -10947,44 +10945,20 @@ impl RootView {
         self.t3_views.sync_appearance(&payload);
     }
 
-    pub(crate) fn snapshot_t3_covered_content(&mut self) {
-        let snapshot = self.workspace.snapshot();
-        self.t3_view_covers = Some((
-            terminal_presentation_id(snapshot.content()),
-            snapshot.rex_window().map(|w| w.selection.clone()),
-        ));
-    }
-
     pub(crate) fn dismiss_t3_view(&mut self) {
         self.t3.bump_open_generation();
         self.t3_pending_view = None;
         self.t3_views.hide();
-        self.t3_view_covers = None;
         self.observed_surface_generation = u64::MAX;
     }
 
     /// Creates or shows the pending thread view, drains native `WebView2` events
     /// (shortcuts, `/pair` repairs, external links, in-page navigation), and
     /// hides the native child window while any GPUI overlay is open.
-    fn sync_t3_view(
-        &mut self,
-        window: &mut Window,
-        snapshot: &workspace::WorkspaceSnapshot,
-        cx: &mut Context<Self>,
-    ) {
+    fn sync_t3_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let keyboard = self.workspace.configured_keyboard();
         self.t3_views.sync_keyboard(&keyboard);
         self.sync_t3_appearance();
-
-        let current_covered = (
-            terminal_presentation_id(snapshot.content()),
-            snapshot.rex_window().map(|w| w.selection.clone()),
-        );
-        if (self.t3_views.is_active() || self.t3_pending_view.is_some())
-            && self.t3_view_covers.as_ref() != Some(&current_covered)
-        {
-            self.dismiss_t3_view();
-        }
 
         let (_changed, events) = self.t3_views.drain_events();
         for event in events {
@@ -11042,7 +11016,6 @@ impl RootView {
                 return;
             };
             self.t3_views.request(window, &root, load);
-            self.t3_view_covers = Some(current_covered);
             return;
         }
         if !self.t3_views.is_active() {

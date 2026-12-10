@@ -7891,6 +7891,14 @@ impl Workspace {
         begin_scene_navigation(&self.scene)
     }
 
+    /// Invalidates any pending saved-session auto-open intent while letting the
+    /// underlying restore finish in the background without stealing the view.
+    pub fn invalidate_saved_restore_intent(&self) {
+        self.scene
+            .saved_restore_intent
+            .fetch_add(1, Ordering::AcqRel);
+    }
+
     /// Whether a restored saved session should still open.
     #[must_use]
     pub fn saved_restore_intent_is_current(&self, intent: &SavedRestoreIntent) -> bool {

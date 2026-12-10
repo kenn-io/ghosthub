@@ -41,8 +41,8 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
 use workspace::{
-    HostItem, KeyboardPreferences, ShortcutAction, T3ResolvedAppearancePayload, T3ThreadSummary,
-    T3ViewLease,
+    HostConnectionState, HostItem, KeyboardPreferences, ShortcutAction,
+    T3ResolvedAppearancePayload, T3ThreadSummary, T3ViewLease,
 };
 use wry::dpi::{PhysicalPosition, PhysicalSize};
 use wry::raw_window_handle::{
@@ -118,6 +118,11 @@ struct HostView {
     /// Tracks whether the child HWND is currently visible so focus restores
     /// once when an overlay closes without stealing focus on routine renders.
     is_visible: bool,
+    /// Latest appearance payload already delivered to this view's live document
+    /// (or matching its document-start script for an initial load). Cleared
+    /// whenever appearance changes while the view is still loading so
+    /// `NavigationCompleted` applies the latest settings immediately.
+    applied_appearance: Option<T3ResolvedAppearancePayload>,
     /// Tracks which `WebView2` main-frame navigation belongs to the current
     /// document load and selection.
     nav_tracker: NavigationTracker,
@@ -138,6 +143,21 @@ impl HostView {
             let _ = self.webview.set_visible(visible);
         }
         became_visible
+    }
+
+    fn apply_live_appearance_if_stale(&mut self, latest: Option<&T3ResolvedAppearancePayload>) {
+        let Some(latest) = latest else {
+            return;
+        };
+        if self.applied_appearance.as_ref() == Some(latest) {
+            return;
+        }
+        let _ = self
+            .webview
+            .set_theme(webview_theme_for_mode(&latest.appearance_mode));
+        let live_script = appearance_apply_script(latest, true);
+        let _ = self.webview.evaluate_script(&live_script);
+        self.applied_appearance = Some(latest.clone());
     }
 
     fn release_superseded_leases(&mut self) {
@@ -180,6 +200,7 @@ pub(crate) struct T3ViewLoad {
     pub(crate) expected_active_generation: u64,
     pub(crate) data_store_identifier: String,
     pub(crate) origin: String,
+    pub(crate) observed_available: bool,
     pub(crate) observed_discovery_origin: Option<String>,
     pub(crate) url: String,
     pub(crate) cookie: wry::cookie::Cookie<'static>,
@@ -310,12 +331,14 @@ impl T3WebViews {
     /// thread row, before `prepare_t3_endpoint` completes. Invalidates any
     /// queued or in-flight `WebView2` creation for an older selection and
     /// returns the new `active_generation`.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn begin_loading(
         &self,
         host_id: &str,
         host_key: &str,
         environment_id: &str,
         thread_id: &str,
+        observed_available: bool,
         observed_discovery_origin: Option<String>,
         reset_repair_guards: bool,
     ) -> u64 {
@@ -336,6 +359,7 @@ impl T3WebViews {
                 view.lifecycle.begin_preparing(
                     environment_id.to_owned(),
                     thread_id.to_owned(),
+                    observed_available,
                     observed_discovery_origin,
                     reset_repair_guards,
                 );
@@ -346,6 +370,7 @@ impl T3WebViews {
                         host_id.to_owned(),
                         environment_id.to_owned(),
                         thread_id.to_owned(),
+                        observed_available,
                         observed_discovery_origin,
                     ),
                     None,
@@ -465,7 +490,9 @@ impl T3WebViews {
     }
 
     /// Updates document-start appearance scripts and live-applies T3 appearance
-    /// preferences to every retained host view with zero reload.
+    /// preferences to every retained host view with zero reload. Views still
+    /// loading are marked unapplied so `NavigationCompleted` delivers the
+    /// latest settings as soon as the page finishes loading.
     pub(crate) fn sync_appearance(&self, payload: &T3ResolvedAppearancePayload) {
         let mut state = self.state.borrow_mut();
         if state.appearance.as_ref() == Some(payload) {
@@ -475,7 +502,7 @@ impl T3WebViews {
         let theme = webview_theme_for_mode(&payload.appearance_mode);
         let doc_start_script = appearance_apply_script(payload, false);
         let live_script = appearance_apply_script(payload, true);
-        for view in state.views.values() {
+        for view in state.views.values_mut() {
             let _ = view.webview.set_theme(theme);
             install_appearance_doc_script(
                 &view.webview.webview(),
@@ -484,6 +511,9 @@ impl T3WebViews {
             );
             if view.lifecycle.load_state == ViewLoadState::Ready {
                 let _ = view.webview.evaluate_script(&live_script);
+                view.applied_appearance = Some(payload.clone());
+            } else {
+                view.applied_appearance = None;
             }
         }
     }
@@ -515,13 +545,15 @@ impl T3WebViews {
 
                 let host_id = view.lifecycle.host_id.clone();
                 let host = hosts.iter().find(|h| h.id() == host_id);
+                let host_connected = host
+                    .is_some_and(|h| !h.is_ssh() || h.connection() == HostConnectionState::Ready);
                 let available = host.is_some_and(HostItem::t3_available);
                 let env_id = host.and_then(HostItem::t3_environment_id);
                 let origin = host.and_then(HostItem::t3_server_origin);
 
-                let action = view
-                    .lifecycle
-                    .reconcile_discovery(available, env_id, origin);
+                let action =
+                    view.lifecycle
+                        .reconcile_discovery(host_connected, available, env_id, origin);
                 match action {
                     DiscoveryReconcileAction::NoOp => {}
                     DiscoveryReconcileAction::TeardownUnavailable
@@ -588,13 +620,16 @@ impl T3WebViews {
             return;
         }
         let host = hosts.iter().find(|h| h.id() == active.host_id);
+        let host_connected =
+            host.is_some_and(|h| !h.is_ssh() || h.connection() == HostConnectionState::Ready);
         let available = host.is_some_and(HostItem::t3_available);
         let env_id = host.and_then(HostItem::t3_environment_id);
         let origin = host.and_then(HostItem::t3_server_origin);
         let previous_state = active.lifecycle.load_state.clone();
-        let action = active
-            .lifecycle
-            .reconcile_discovery(available, env_id, origin);
+        let action =
+            active
+                .lifecycle
+                .reconcile_discovery(host_connected, available, env_id, origin);
         match action {
             DiscoveryReconcileAction::NoOp => {}
             DiscoveryReconcileAction::TeardownUnavailable
@@ -845,15 +880,27 @@ impl T3WebViews {
                     keyboard,
                     self.clone(),
                 ) {
-                    Ok(view) => {
+                    Ok(mut view) => {
                         if !is_request_current(&self.state.borrow(), req_gen, &load) {
                             self.retire_view(view, false);
                             continue;
                         }
-                        self.state
-                            .borrow_mut()
-                            .views
-                            .insert(load.host_key.clone(), view);
+                        let mut state = self.state.borrow_mut();
+                        if let Some(latest) = state.appearance.as_ref()
+                            && view.applied_appearance.as_ref() != Some(latest)
+                        {
+                            let _ = view
+                                .webview
+                                .set_theme(webview_theme_for_mode(&latest.appearance_mode));
+                            let doc_start_script = appearance_apply_script(latest, false);
+                            install_appearance_doc_script(
+                                &view.webview.webview(),
+                                &view.appearance_script_id,
+                                &doc_start_script,
+                            );
+                            view.applied_appearance = None;
+                        }
+                        state.views.insert(load.host_key.clone(), view);
                     }
                     Err(message) => {
                         if is_request_current(&self.state.borrow(), req_gen, &load) {
@@ -905,6 +952,7 @@ impl T3WebViews {
                 load.origin.clone(),
                 load.used_fast_path,
                 load.reset_repair_guards,
+                load.observed_available,
                 load.observed_discovery_origin,
             );
             let lifecycle = view.lifecycle.clone();
@@ -986,6 +1034,7 @@ impl T3WebViews {
                 .filter(|active| active.host_key == host_key)
                 .map(|active| active.active_generation);
             let overlay_hidden = state.overlay_hidden;
+            let latest_appearance = state.appearance.clone();
             let Some(view) = state.views.get_mut(host_key) else {
                 return;
             };
@@ -1010,6 +1059,7 @@ impl T3WebViews {
 
                 view.lifecycle.on_navigation_succeeded(Instant::now());
                 view.release_superseded_leases();
+                view.apply_live_appearance_if_stale(latest_appearance.as_ref());
                 let lifecycle = view.lifecycle.clone();
                 if active_generation.is_some() {
                     if !overlay_hidden {
@@ -1446,6 +1496,7 @@ fn build_host_view(
         load.thread_id.clone(),
         load.origin.clone(),
         load.used_fast_path,
+        load.observed_available,
         load.observed_discovery_origin.clone(),
     );
 
@@ -1458,6 +1509,7 @@ fn build_host_view(
         appearance_script_id,
         held_leases: Vec::new(),
         is_visible: false,
+        applied_appearance: appearance.cloned(),
         nav_tracker: NavigationTracker::default(),
         lifecycle,
     })
@@ -1554,12 +1606,13 @@ fn attach_webview2_handlers(
                     let _ = args.NavigationId(&raw mut nav_id);
                     let mut user_initiated = BOOL::default();
                     let _ = args.IsUserInitiated(&raw mut user_initiated);
-                    match navigation_decision(
-                        &uri,
-                        &allowed.borrow(),
-                        true,
-                        user_initiated.as_bool(),
-                    ) {
+                    // Drop the `origin` RefCell borrow before dispatching any
+                    // action that may retire the view and mutate `origin`.
+                    let decision = {
+                        let allowed_origin = allowed.borrow();
+                        navigation_decision(&uri, &allowed_origin, true, user_initiated.as_bool())
+                    };
+                    match decision {
                         NavigationDecision::Allow => {
                             if uri != "about:blank" {
                                 nav_owner.note_navigation_starting(&key, nav_id, &uri);
@@ -1606,9 +1659,11 @@ fn attach_webview2_handlers(
                     }
                     let mut user_initiated = BOOL::default();
                     let _ = args.IsUserInitiated(&raw mut user_initiated);
-                    if navigation_decision(&uri, &allowed.borrow(), false, user_initiated.as_bool())
-                        != NavigationDecision::Allow
-                    {
+                    let decision = {
+                        let allowed_origin = allowed.borrow();
+                        navigation_decision(&uri, &allowed_origin, false, user_initiated.as_bool())
+                    };
+                    if decision != NavigationDecision::Allow {
                         args.SetCancel(true)?;
                     }
                     Ok(())
@@ -1749,7 +1804,11 @@ fn attach_webview2_handlers(
                         win: GetKeyState(i32::from(VK_LWIN)) < 0
                             || GetKeyState(i32::from(VK_RWIN)) < 0,
                     };
-                    if let Some(action) = match_win32_shortcut(vk, modifiers, &keyboard.borrow()) {
+                    let action = {
+                        let prefs = keyboard.borrow();
+                        match_win32_shortcut(vk, modifiers, &prefs)
+                    };
+                    if let Some(action) = action {
                         args.SetHandled(true)?;
                         key_owner.push_event(T3WebViewEvent::Shortcut(action));
                     }
