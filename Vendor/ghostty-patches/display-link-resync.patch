@@ -1,0 +1,26 @@
+diff --git a/src/renderer/DisplayLink.zig b/src/renderer/DisplayLink.zig
+index a8da318..36db703 100644
+--- a/src/renderer/DisplayLink.zig
++++ b/src/renderer/DisplayLink.zig
+@@ -168,9 +168,10 @@ pub fn isRunning(self: *DisplayLink) bool {
+ /// writer of the requested state, so no compare-and-swap is needed.
+ pub fn setRunning(self: *DisplayLink, running: bool) void {
+     var requested = self.requested.load(.seq_cst);
++    const changed = requested.running != running;
+     requested.running = running;
+     self.requested.store(requested, .seq_cst);
+-    if (running != self.link.isRunning()) self.queueSync();
++    if (changed or running != self.link.isRunning()) self.queueSync();
+ }
+ 
+ /// Request that the link be bound to the given CGDirectDisplayID, so
+@@ -253,4 +254,9 @@ fn sync(self: *DisplayLink) void {
+             log.warn("error stopping display link err={}", .{err});
+         };
+     }
++
++    // If the owner changed its request while we were applying the previous
++    // one (for example, asking to start again while CoreVideo was stopping
++    // the link), queue another sync so the newer request is never lost.
++    if (self.requested.load(.seq_cst) != requested) self.queueSync();
+ }
