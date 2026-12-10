@@ -417,6 +417,7 @@ impl RootView {
                     }),
                 )
                 .on_key_down(cx.listener(Self::on_pane_find_key_down))
+                .on_key_up(cx.listener(Self::forward_terminal_key_up))
                 .child(
                     div()
                         .id("terminal-find-field")

@@ -4324,6 +4324,21 @@ impl RootView {
         }
     }
 
+    /// Passes a key release from an overlay that has keyboard focus to the
+    /// terminal, so a key pressed there before the overlay opened does not
+    /// stay recorded as held.
+    fn forward_terminal_key_up(
+        &mut self,
+        event: &KeyUpEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(id) = terminal_presentation_id(self.workspace.snapshot().content()) {
+            self.on_key_up(id, event, window, cx);
+        }
+        cx.stop_propagation();
+    }
+
     fn terminal_link_at(&self, presentation_id: u64, cell: (usize, usize)) -> Option<String> {
         let snapshot = self.workspace.snapshot();
         if terminal_presentation_id(snapshot.content()) != Some(presentation_id) {

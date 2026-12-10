@@ -4,8 +4,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Context, FontWeight, KeyDownEvent, KeyUpEvent, MouseButton as GpuiMouseButton, Window, div,
-    prelude::*, px, rgb, rgba,
+    Context, FontWeight, KeyDownEvent, MouseButton as GpuiMouseButton, Window, div, prelude::*, px,
+    rgb, rgba,
 };
 use workspace::{
     BackendLabel, HostConnectionState, HostItem, ShortcutAction, SidebarPreferences,
@@ -499,18 +499,6 @@ fn apply_create_completed(
 }
 
 impl RootView {
-    fn forward_terminal_key_up(
-        &mut self,
-        event: &KeyUpEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(id) = super::terminal_presentation_id(self.workspace.snapshot().content()) {
-            self.on_key_up(id, event, window, cx);
-        }
-        cx.stop_propagation();
-    }
-
     pub(super) fn trigger_host_t3_refresh(&mut self, host_id: &str) {
         if host_id == "wsl" {
             return;
