@@ -225,6 +225,7 @@ impl Workspace {
         let mut exited_worker_generation = None;
         let mut exit_error = None;
         let mut retry_term = false;
+        let mut session_ended = false;
         let mut processed = 0;
         for _ in 0..ACTIVE_EVENT_BUDGET {
             let Some((event, source_worker_generation, client_confirmed_live)) =
@@ -283,12 +284,14 @@ impl Workspace {
                 }
                 Ok(Some(TerminalEvent::Exited { code, output_tail })) => {
                     processed += 1;
+                    session_ended = crate::ended_session::tmux_session_ended(&output_tail);
                     let Some((request, term, generation, fallback)) =
                         self.attachment_for_worker(source_worker_generation)
                     else {
                         if self.handle_remote_terminal_exit(
                             source_worker_generation,
                             code == 255,
+                            session_ended,
                             self.classify_active_remote_terminal_exit(
                                 source_worker_generation,
                                 code,
@@ -323,6 +326,7 @@ impl Workspace {
                         if self.handle_remote_terminal_exit(
                             source_worker_generation,
                             false,
+                            false,
                             Some(error.to_string()),
                             &mut emitted,
                         ) {
@@ -343,6 +347,7 @@ impl Workspace {
                 exited_attachment,
                 worker_generation,
                 retry_term,
+                session_ended,
                 exit_error,
                 &mut emitted,
             );
@@ -394,6 +399,7 @@ impl Workspace {
         &self,
         worker_generation: u64,
         transport_lost: bool,
+        session_ended: bool,
         error: Option<String>,
         emitted: &mut Vec<WorkspaceEvent>,
     ) -> bool {
@@ -444,8 +450,25 @@ impl Workspace {
         }
         clear_pending_paste(&self.scene);
         clear_terminal_notice(&self.scene);
-        self.restore_inventory_state();
-        if let Some(error) = error {
+        let ended = session_ended
+            && !transport_lost
+            && matches!(
+                active.key.session_identity,
+                crate::RemoteSessionIdentity::Tmux(_)
+            );
+        if ended {
+            crate::ended_session::show(
+                &self.scene,
+                &active.key.host_id,
+                &active.key.endpoint,
+                active.selection.session(),
+            );
+        } else {
+            self.restore_inventory_state();
+        }
+        // tmux stops its client with a failing status when its server
+        // stops; the window already says the session ended.
+        if let Some(error) = error.filter(|_| !ended) {
             emitted.push(if recoverable {
                 WorkspaceEvent::RemoteSessionInterrupted(error)
             } else {
@@ -455,6 +478,8 @@ impl Workspace {
         drop(navigation);
         if recoverable {
             crate::remote_recovery::restore_after_tmux_exit(&self.scene, &active);
+        } else if ended {
+            crate::ended_session::refresh_host(&self.scene, &active.key.host_id);
         }
         true
     }
@@ -622,6 +647,7 @@ impl Workspace {
         attachment: Option<(AttachRequest, u64, Option<FallbackAuthority>)>,
         worker_generation: u64,
         retry_term: bool,
+        session_ended: bool,
         exit_error: Option<String>,
         emitted: &mut Vec<WorkspaceEvent>,
     ) {
@@ -630,6 +656,12 @@ impl Workspace {
         };
         let fallback =
             fallback.filter(|fallback| fallback_owns_request(&self.scene, fallback, &request));
+        // A session that ended before its attachment replaced the previous
+        // one gives the window back to that one.
+        let ended = session_ended
+            && !retry_term
+            && fallback.is_none()
+            && matches!(request.target, crate::AttachTarget::Tmux(_));
         {
             let mut attachment = self
                 .scene
@@ -655,7 +687,9 @@ impl Workspace {
             // whether a TERM retry relaunches the presentation — the dead
             // incarnation's authority ended with its process.
             purge_queued_clipboard_writes(&self.scene);
-            if let Some(error) = exit_error {
+            // tmux stops its client with a failing status when its server
+            // stops; the window already says the session ended.
+            if let Some(error) = exit_error.filter(|_| !ended) {
                 emitted.push(WorkspaceEvent::Error(error));
             }
             if retry_term {
@@ -669,11 +703,22 @@ impl Workspace {
             } else {
                 clear_pending_paste(&self.scene);
                 clear_terminal_notice(&self.scene);
-                self.restore_inventory_state();
+                if ended {
+                    crate::ended_session::show(
+                        &self.scene,
+                        &request.host_id,
+                        request.endpoint.name(),
+                        &request.name,
+                    );
+                } else {
+                    self.restore_inventory_state();
+                }
             }
         }
         if retry_term {
             self.retry_with_xterm(request, generation, emitted);
+        } else if ended {
+            crate::ended_session::refresh_host(&self.scene, &request.host_id);
         } else {
             restore_attach_fallback(&self.scene, fallback);
         }

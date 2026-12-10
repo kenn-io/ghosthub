@@ -9221,7 +9221,8 @@ pub(crate) fn set_inventory_state(runtime: &Runtime, state: &WorkspaceContent) {
                 }
                 WorkspaceContent::Shell
                 | WorkspaceContent::Attaching { .. }
-                | WorkspaceContent::Terminal { .. } => {}
+                | WorkspaceContent::Terminal { .. }
+                | WorkspaceContent::SessionEnded { .. } => {}
             }
             true
         } else {
@@ -9239,6 +9240,7 @@ pub(crate) fn set_inventory_state(runtime: &Runtime, state: &WorkspaceContent) {
                 WorkspaceContent::Shell
                     | WorkspaceContent::Attaching { .. }
                     | WorkspaceContent::Terminal { .. }
+                    | WorkspaceContent::SessionEnded { .. }
             ) {
                 *current = WorkspaceContent::Shell;
             }
@@ -9264,7 +9266,9 @@ pub(crate) fn publish_legacy_inventory_state(runtime: &Runtime, state: &Workspac
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if matches!(
             &*current,
-            WorkspaceContent::Attaching { .. } | WorkspaceContent::Terminal { .. }
+            WorkspaceContent::Attaching { .. }
+                | WorkspaceContent::Terminal { .. }
+                | WorkspaceContent::SessionEnded { .. }
         ) {
             return;
         }

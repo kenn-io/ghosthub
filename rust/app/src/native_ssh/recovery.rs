@@ -354,11 +354,14 @@ fn reconnect_does_not_open_a_replacement_tmux_session() {
     fixture.tmux(&["kill-session", "-t", "=review"]);
     fixture.tmux(&["new-session", "-d", "-s", "review", "/bin/sh"]);
     fixture.workspace.connect_host(&fixture.host_id).unwrap();
-    fixture.wait_for_error("interrupted tmux session is no longer running");
-    assert!(matches!(
-        fixture.workspace.snapshot().content(),
-        WorkspaceContent::Shell
-    ));
+    // The window says its own session ended; it does not move to the
+    // replacement that took the name.
+    fixture.wait(|snapshot| {
+        matches!(
+            snapshot.content(),
+            WorkspaceContent::SessionEnded { session, .. } if session == "review"
+        )
+    });
     assert!(
         fixture
             .tmux(&["list-clients", "-t", "=review", "-F", "#{client_pid}"])
@@ -424,6 +427,32 @@ fn clean_tmux_detach_is_not_reopened_by_host_refresh() {
             .tmux(&["list-clients", "-t", "=review", "-F", "#{client_pid}"])
             .is_empty()
     );
+    fixture.attach("notes 'one'", "later-navigation");
+}
+
+#[test]
+#[ignore = "requires the isolated SSH fixture; run make rust-test-ssh-live"]
+fn a_session_that_ends_on_a_connected_host_keeps_its_window() {
+    let Some(fixture) = Fixture::isolated(
+        "native_ssh::recovery::a_session_that_ends_on_a_connected_host_keeps_its_window",
+    ) else {
+        return;
+    };
+    fixture.connect();
+    fixture.attach("review", "before-end");
+    fixture.tmux(&["kill-session", "-t", "=review"]);
+    // The connection is fine, so nothing is reported as an error, and the
+    // host is read again without the session.
+    fixture.wait(|snapshot| {
+        matches!(
+            snapshot.content(),
+            WorkspaceContent::SessionEnded { session, .. } if session == "review"
+        ) && snapshot
+            .hosts()
+            .iter()
+            .find(|host| host.id() == fixture.host_id)
+            .is_some_and(|host| !host.sessions().iter().any(|item| item.name() == "review"))
+    });
     fixture.attach("notes 'one'", "later-navigation");
 }
 

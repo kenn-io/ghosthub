@@ -1025,6 +1025,9 @@ fn workspace_diagnostic(workspace: &Workspace) -> String {
         WorkspaceContent::Terminal {
             endpoint, session, ..
         } => format!("attached to {session} in {endpoint}"),
+        WorkspaceContent::SessionEnded {
+            endpoint, session, ..
+        } => format!("{session} ended in {endpoint}"),
         WorkspaceContent::Error { message } => format!("error: {message}"),
     };
     snapshot

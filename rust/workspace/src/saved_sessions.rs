@@ -909,7 +909,7 @@ fn begin_restore_intent(scene: &Scene) -> crate::SavedRestoreIntent {
 /// Publish a fresh session list for the connection the restore ran on.
 /// Another restore or a background reconciliation can publish in between,
 /// which rejects this read; read again against the list it published.
-fn refresh_remote_inventory(
+pub(crate) fn refresh_remote_inventory(
     scene: &Scene,
     host_id: &str,
     connection_generation: u64,

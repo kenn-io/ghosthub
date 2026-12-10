@@ -544,7 +544,9 @@ server stops, those saved sessions appear in the host's session list as dimmed
 - A window that was showing a session when its host rebooted restores that
   session and reattaches on its own once the host is back. It shows
   **Restoring…** meanwhile, and if the restore fails, it shows why with
-  **Retry Restore**.
+  **Retry Restore**. The Rust development build for Linux and Windows does not
+  restore on its own: the window says the session ended and offers **Restore
+  saved copy**.
 - Click a saved row to restore that session and attach to it. The row shows
   **restoring…** while agents start, which can take a few seconds.
 - To restore every saved session on a host at once, open the host's **+** menu

@@ -5103,6 +5103,9 @@ impl RootView {
             WorkspaceContent::Attaching {
                 endpoint, session, ..
             } => centered(format!("Attaching to {endpoint} · {session}…")),
+            WorkspaceContent::SessionEnded {
+                host_id, session, ..
+            } => Self::session_ended_element(snapshot.hosts(), host_id, session, cx),
             WorkspaceContent::Ready { endpoint, sessions } => {
                 Self::ready_element(endpoint, sessions, None, cx)
             }
@@ -5164,6 +5167,9 @@ impl RootView {
                 WorkspaceContent::Attaching {
                     endpoint, session, ..
                 } => centered(format!("Attaching to {endpoint} · {session}…")),
+                WorkspaceContent::SessionEnded {
+                    host_id, session, ..
+                } => Self::session_ended_element(hosts, host_id, session, cx),
                 WorkspaceContent::Loading => centered("Starting WSL and discovering sessions…"),
                 WorkspaceContent::Error { message } => centered(message.clone()),
                 WorkspaceContent::Shell | WorkspaceContent::Ready { .. } => selected.map_or_else(
@@ -9251,6 +9257,59 @@ impl RootView {
             )
     }
 
+    /// A window whose tmux session ended. It offers the copy kwt saved of
+    /// that session once the host lists one and no longer lists the session.
+    fn session_ended_element(
+        hosts: &[HostItem],
+        host_id: &str,
+        session: &str,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let copy = hosts
+            .iter()
+            .find(|host| host.id() == host_id)
+            .and_then(|host| {
+                host.restorable_saved_tmux_sessions()
+                    .into_iter()
+                    .find(|entry| entry.session == session)
+            });
+        let mut element = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .items_center()
+            .justify_center()
+            .text_color(rgb(0xb7_bc_c6))
+            .child(format!("“{session}” ended"));
+        if let Some(copy) = copy {
+            let button = div()
+                .id("restore-ended-session")
+                .px_3()
+                .py_1()
+                .rounded_md()
+                .bg(rgb(0x2a_2f_3a));
+            element = element.child(if copy.is_restoring {
+                button.child("Restoring…")
+            } else {
+                let host_id = host_id.to_owned();
+                button
+                    .cursor_pointer()
+                    .text_color(rgb(0xee_f0_f4))
+                    .child("Restore saved copy")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.restore_saved_tmux_sessions(
+                            &host_id,
+                            vec![copy.id.clone()],
+                            false,
+                            cx,
+                        );
+                    }))
+            });
+        }
+        element.into_any_element()
+    }
+
     fn host_landing_element(host: &HostItem, cx: &mut Context<Self>) -> gpui::AnyElement {
         if host.connection() == HostConnectionState::Ready {
             return centered(host_landing_text(host));
@@ -9621,6 +9680,7 @@ fn active_session_selection(content: &WorkspaceContent) -> Option<SessionSelecti
         WorkspaceContent::Shell
         | WorkspaceContent::Loading
         | WorkspaceContent::Ready { .. }
+        | WorkspaceContent::SessionEnded { .. }
         | WorkspaceContent::Error { .. } => None,
     }
 }
@@ -9870,6 +9930,9 @@ fn workspace_window_title(content: &WorkspaceContent) -> String {
             endpoint, session, ..
         }
         | WorkspaceContent::Terminal {
+            endpoint, session, ..
+        }
+        | WorkspaceContent::SessionEnded {
             endpoint, session, ..
         } => format!("{session} — {endpoint} — {WINDOW_TITLE}"),
         WorkspaceContent::Ready { endpoint, .. } => format!("{endpoint} — {WINDOW_TITLE}"),

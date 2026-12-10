@@ -285,9 +285,9 @@ impl Fixture {
 
 #[test]
 #[ignore = "requires the bundled Linux KWT helper, OpenSSH server, and Bubblewrap; run make rust-test-ssh-live"]
-fn native_ssh_server_exit_reports_a_summary_and_allows_reconnection() {
+fn native_ssh_server_exit_says_the_session_ended_and_allows_reconnection() {
     let Some(fixture) = Fixture::isolated(
-        "native_ssh::native_ssh_server_exit_reports_a_summary_and_allows_reconnection",
+        "native_ssh::native_ssh_server_exit_says_the_session_ended_and_allows_reconnection",
     ) else {
         return;
     };
@@ -295,30 +295,14 @@ fn native_ssh_server_exit_reports_a_summary_and_allows_reconnection() {
     fixture.attach("review", "before-exit");
     fixture.stop_tmux_server();
 
-    let deadline = Instant::now() + Duration::from_secs(30);
-    let diagnostic = loop {
-        let messages: Vec<_> = fixture
-            .workspace
-            .drain_events()
-            .0
-            .into_iter()
-            .filter_map(|event| match event {
-                WorkspaceEvent::Error(message) => Some(message),
-                _ => None,
-            })
-            .collect();
-        if !messages.is_empty() {
-            assert_eq!(messages.len(), 1, "{messages:?}");
-            break messages.into_iter().next().unwrap();
-        }
-        assert!(Instant::now() < deadline, "missing remote exit diagnostic");
-        thread::sleep(Duration::from_millis(20));
-    };
-    assert_eq!(diagnostic, "Remote session client exited with status 1");
-    assert!(matches!(
-        fixture.workspace.snapshot().content(),
-        WorkspaceContent::Shell
-    ));
+    // tmux stops its client with status 1 here. The window names the
+    // session that ended, and the waits below fail on any error reported.
+    fixture.wait(|snapshot| {
+        matches!(
+            snapshot.content(),
+            WorkspaceContent::SessionEnded { session, .. } if session == "review"
+        )
+    });
 
     fixture.tmux(&[
         "-f",

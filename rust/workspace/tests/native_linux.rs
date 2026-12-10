@@ -725,6 +725,60 @@ fn native_sessions_attach_resize_create_and_survive_detach_and_close() {
 }
 
 #[test]
+fn a_window_says_its_session_ended_but_not_that_it_was_detached() {
+    let Some(fixture) = Fixture::new(
+        "a_window_says_its_session_ended_but_not_that_it_was_detached",
+        "C",
+    ) else {
+        return;
+    };
+    let listed = |name: &str| {
+        fixture.workspace.snapshot().hosts()[0]
+            .sessions()
+            .iter()
+            .any(|session| session.name() == name)
+    };
+    let back_at_the_host = || {
+        matches!(
+            fixture.workspace.snapshot().content(),
+            WorkspaceContent::Shell | WorkspaceContent::Ready { .. }
+        )
+    };
+    // Ended from outside Ghosthub, as when its last shell exits.
+    fixture
+        .workspace
+        .attach(&fixture.selection("work"))
+        .expect("attach work");
+    fixture.wait_terminal("work");
+    fixture.shell_probe("ready");
+    fixture.run(&["kill-session", "-t", "=work"]);
+    fixture.wait(|| {
+        matches!(
+            fixture.workspace.snapshot().content(),
+            WorkspaceContent::SessionEnded { session, .. } if session == "work"
+        )
+    });
+    fixture.wait(|| !listed("work"));
+
+    // Opening another session replaces the notice. Detaching leaves that
+    // session running, so nothing ended.
+    fixture
+        .workspace
+        .attach(&fixture.selection("keep"))
+        .expect("attach keep");
+    fixture.wait_terminal("keep");
+    fixture.shell_probe("ready");
+    fixture.run(&["detach-client", "-s", "=keep"]);
+    fixture.wait(back_at_the_host);
+    assert!(
+        fixture
+            .command(&["has-session", "-t", "=keep"])
+            .status
+            .success()
+    );
+}
+
+#[test]
 fn native_kill_confirmation_preserves_cancelled_and_replaced_sessions() {
     let Some(fixture) = Fixture::new(
         "native_kill_confirmation_preserves_cancelled_and_replaced_sessions",
