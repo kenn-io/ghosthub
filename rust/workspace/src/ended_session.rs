@@ -101,17 +101,27 @@ pub(crate) fn forget_local_session(scene: &Scene, endpoint: &str, session: &str)
 }
 
 fn forget(scene: &Scene, matches: impl Fn(&str, &str, &str) -> bool) {
-    let showing = matches!(
-        &*scene
-            .state
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    let inventory = scene
+        .runtime
+        .inventory_state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    // Checked and replaced under one lock, so a view opened meanwhile stays.
+    let mut state = scene
+        .state
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !matches!(
+        &*state,
         WorkspaceContent::SessionEnded { host_id, endpoint, session }
             if matches(host_id, endpoint, session)
-    );
-    if showing {
-        scene::restore_scene_inventory_state(scene);
+    ) {
+        return;
     }
+    *state = inventory;
+    drop(state);
+    scene::bump_scene_revision(scene);
 }
 
 #[cfg(test)]
