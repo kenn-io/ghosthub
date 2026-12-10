@@ -1991,36 +1991,7 @@ impl RootView {
         cx: &mut Context<Self>,
     ) -> Self {
         Self::start_ui_polling(cx);
-
-        cx.observe_window_bounds(window, |view, window, cx| {
-            view.resize_for_window(window);
-            if let Some(frame) =
-                window_frame::frame_to_save(window.window_bounds(), window.is_fullscreen())
-            {
-                view.workspace.record_window_frame(frame);
-            }
-            cx.notify();
-        })
-        .detach();
-
-        cx.observe_window_activation(window, |view, window, _cx| {
-            view.workspace
-                .set_inventory_polling_enabled(window.is_window_active());
-        })
-        .detach();
-
-        cx.on_next_frame(window, |view, window, cx| {
-            view.workspace
-                .set_inventory_polling_enabled(window.is_window_active());
-            if let Err(error) = view.workspace.connect_enabled_hosts() {
-                view.diagnostic = Some(error.to_string());
-            }
-            if let Err(error) = view.workspace.start_inventory_cadence() {
-                view.diagnostic = Some(error.to_string());
-            }
-            view.workspace.maybe_start_startup_update_check();
-            cx.notify();
-        });
+        Self::attach_window_observers(window, cx);
 
         let appearance = workspace.snapshot().appearance().clone();
         let terminal_metrics = measure_terminal_metrics(window, &appearance);
@@ -2096,6 +2067,38 @@ impl RootView {
         view.resize_for_window(window);
         window.focus(&view.focus);
         view
+    }
+
+    fn attach_window_observers(window: &mut Window, cx: &mut Context<Self>) {
+        cx.observe_window_bounds(window, |view, window, cx| {
+            view.resize_for_window(window);
+            if let Some(frame) =
+                window_frame::frame_to_save(window.window_bounds(), window.is_fullscreen())
+            {
+                view.workspace.record_window_frame(frame);
+            }
+            cx.notify();
+        })
+        .detach();
+
+        cx.observe_window_activation(window, |view, window, _cx| {
+            view.workspace
+                .set_inventory_polling_enabled(window.is_window_active());
+        })
+        .detach();
+
+        cx.on_next_frame(window, |view, window, cx| {
+            view.workspace
+                .set_inventory_polling_enabled(window.is_window_active());
+            if let Err(error) = view.workspace.connect_enabled_hosts() {
+                view.diagnostic = Some(error.to_string());
+            }
+            if let Err(error) = view.workspace.start_inventory_cadence() {
+                view.diagnostic = Some(error.to_string());
+            }
+            view.workspace.maybe_start_startup_update_check();
+            cx.notify();
+        });
     }
 
     fn start_ui_polling(cx: &mut Context<Self>) {
@@ -11072,6 +11075,7 @@ impl RootView {
             ShortcutAction::Quit => self.quit(cx),
             ShortcutAction::SplitRight
             | ShortcutAction::SplitDown
+            | ShortcutAction::Find
             | ShortcutAction::IncreaseFontSize
             | ShortcutAction::DecreaseFontSize
             | ShortcutAction::ResetFontSize => {}
