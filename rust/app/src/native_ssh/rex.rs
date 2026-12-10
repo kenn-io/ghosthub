@@ -106,9 +106,9 @@ fn wait_ui(fixture: &Fixture, description: &str, mut ready: impl FnMut() -> bool
     }
 }
 
-fn gui_view(fixture: &Fixture, window: &str) -> serde_json::Value {
+fn gui_view(fixture: &Fixture, session: &str) -> serde_json::Value {
     let output = Command::new(&fixture.kwt)
-        .args(["rex", "control", window])
+        .args(["rex", "control", "--session", session])
         .stdin(std::process::Stdio::null())
         .output()
         .unwrap();
@@ -154,12 +154,12 @@ fn desktop_routes_keyboard_to_the_focused_rex_pane() {
             "/bin/sh",
         ],
     );
-    let window = created["initial_windows"][0]["window_id"].as_str().unwrap();
+    let session = created["session_id"].as_str().unwrap();
     let original = created["initial_windows"][0]["block_ids"][0]
         .as_str()
         .unwrap();
     fixture.connect();
-    fixture.wait(|s| s.hosts().iter().any(|h| !h.rex_windows().is_empty()));
+    fixture.wait(|s| s.hosts().iter().any(|h| !h.rex_sessions().is_empty()));
     std::fs::create_dir_all("/tmp/.X11-unix").unwrap();
     std::fs::set_permissions("/tmp/.X11-unix", std::fs::Permissions::from_mode(0o1777)).unwrap();
     let xvfb_log = std::fs::File::create(fixture.root.join("xvfb-ui.log")).unwrap();
@@ -215,13 +215,13 @@ fn desktop_routes_keyboard_to_the_focused_rex_pane() {
     ui_palette("Connect Studio");
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
-        ui_palette("Work rex");
-        if ui(&["getwindowname", &app_window]).contains("Work") {
+        ui_palette("Studio rex");
+        if ui(&["getwindowname", &app_window]).contains("Studio") {
             break;
         }
         assert!(
             Instant::now() < deadline,
-            "Rex window was not offered by the palette"
+            "Rex session was not offered by the palette"
         );
     }
     wait_ui(&fixture, "first pane did not accept input", || {
@@ -230,7 +230,8 @@ fn desktop_routes_keyboard_to_the_focused_rex_pane() {
     });
     ui_key("ctrl+shift+d");
     wait_ui(&fixture, "Split Right did not reach Rex", || {
-        gui_view(&fixture, window)["view"]["windows"][0]["layers"][0]["layout"]["split"].is_object()
+        gui_view(&fixture, session)["view"]["windows"][0]["layers"][0]["layout"]["split"]
+            .is_object()
     });
     wait_ui(&fixture, "second pane did not accept input", || {
         ui_retry_probe("rex_pane=two; printf '%s' \"$rex_pane\" > /tmp/rex-gui-second");
@@ -238,7 +239,7 @@ fn desktop_routes_keyboard_to_the_focused_rex_pane() {
     });
     ui_key("ctrl+alt+Left");
     wait_ui(&fixture, "left pane did not take focus", || {
-        gui_view(&fixture, window)["view"]["windows"][0]["focused_block_id"] == original
+        gui_view(&fixture, session)["view"]["windows"][0]["focused_block_id"] == original
     });
     ui_probe("printf '%s' \"$rex_pane\" > /tmp/rex-gui-left");
     wait_ui(&fixture, "typing after pane focus was lost", || {
@@ -251,11 +252,11 @@ fn desktop_routes_keyboard_to_the_focused_rex_pane() {
     });
     ui_key("ctrl+shift+Return");
     wait_ui(&fixture, "Zoom did not reach Rex", || {
-        gui_view(&fixture, window)["view"]["windows"][0]["zoomed_block_id"].is_string()
+        gui_view(&fixture, session)["view"]["windows"][0]["zoomed_block_id"].is_string()
     });
     ui_key("ctrl+shift+Return");
     wait_ui(&fixture, "Zoom did not restore the layout", || {
-        gui_view(&fixture, window)["view"]["windows"][0]["zoomed_block_id"].is_null()
+        gui_view(&fixture, session)["view"]["windows"][0]["zoomed_block_id"].is_null()
     });
     ui_palette("review tmux");
     wait_ui(&fixture, "tmux client did not attach", || {
@@ -270,7 +271,7 @@ fn desktop_routes_keyboard_to_the_focused_rex_pane() {
         ui_retry_probe("tmux display-message -p -t \"$TMUX_PANE\" '#S' > /tmp/rex-gui-tmux");
         std::fs::read_to_string("/tmp/rex-gui-tmux").is_ok_and(|s| s == "review\n")
     });
-    ui_palette("Work rex");
+    ui_palette("Studio rex");
     wait_ui(
         &fixture,
         "Rex programs did not survive switching away",
@@ -283,7 +284,7 @@ fn desktop_routes_keyboard_to_the_focused_rex_pane() {
     ui_palette("Close Pane");
     ui_key("Return");
     assert!(
-        gui_view(&fixture, window)["view"]["windows"][0]["layers"][0]["layout"]["split"]
+        gui_view(&fixture, session)["view"]["windows"][0]["layers"][0]["layout"]["split"]
             .is_object(),
         "Cancel ended a program"
     );
@@ -291,7 +292,7 @@ fn desktop_routes_keyboard_to_the_focused_rex_pane() {
     ui_key("Tab");
     ui_key("Return");
     wait_ui(&fixture, "confirmed Close Pane did not reach Rex", || {
-        gui_view(&fixture, window)["view"]["windows"][0]["layers"][0]["layout"]["block_id"]
+        gui_view(&fixture, session)["view"]["windows"][0]["layers"][0]["layout"]["block_id"]
             == original
     });
     fixture.workspace.close();
@@ -328,7 +329,7 @@ fn remote_windows_keep_backend_layout_and_programs_after_detach() {
             "/bin/sh",
         ],
     );
-    let window_id = created["initial_windows"][0]["window_id"].as_str().unwrap();
+    let session_id = created["session_id"].as_str().unwrap();
     let original_block = created["initial_windows"][0]["block_ids"][0]
         .as_str()
         .unwrap();
@@ -357,10 +358,9 @@ fn remote_windows_keep_backend_layout_and_programs_after_detach() {
             .tmux_available()
     );
     fixture.wait(|snapshot| {
-        snapshot
-            .hosts()
-            .iter()
-            .any(|h| h.id() == fixture.host_id && h.rex_windows().iter().any(|w| w.id == window_id))
+        snapshot.hosts().iter().any(|h| {
+            h.id() == fixture.host_id && h.rex_sessions().iter().any(|s| s.id == session_id)
+        })
     });
     // Exercise a real login script whose last output abuts the control marker.
     writeln!(
@@ -371,7 +371,7 @@ fn remote_windows_keep_backend_layout_and_programs_after_detach() {
         "printf '%s' 'Welcome to the build host'"
     )
     .unwrap();
-    let selection = SessionSelection::rex(&fixture.host_id, &fixture.endpoint, window_id);
+    let selection = SessionSelection::rex(&fixture.host_id, &fixture.endpoint, session_id);
     fixture.workspace.select_host(&fixture.host_id).unwrap();
     fixture.workspace.switch_session(&selection).unwrap();
     fixture.wait(|snapshot| {
@@ -418,9 +418,9 @@ fn remote_windows_keep_backend_layout_and_programs_after_detach() {
             .iter()
             .find(|h| h.id() == fixture.host_id)
             .unwrap()
-            .rex_windows()[0]
+            .rex_sessions()[0]
             .detail,
-        "Studio · 2 panes"
+        "1 window"
     );
     resize_with_full_input_queue(&fixture);
     fixture
@@ -481,10 +481,10 @@ fn remote_windows_keep_backend_layout_and_programs_after_detach() {
     stale_input_does_not_follow_focus(&fixture, second_presentation);
     drop(paused);
     fixture.wait(|_| {
-        let view = gui_view(&fixture, window_id);
+        let view = gui_view(&fixture, session_id);
         view["view"]["windows"][0]["focused_block_id"].as_str() != Some(original_block)
     });
-    let view = gui_view(&fixture, window_id);
+    let view = gui_view(&fixture, session_id);
     if let Some(zoomed) = view["view"]["windows"][0]["zoomed_block_id"].as_str() {
         let target = fixture
             .workspace
@@ -521,7 +521,7 @@ fn remote_windows_keep_backend_layout_and_programs_after_detach() {
         })
     });
     assert!(
-        gui_view(&fixture, window_id)["view"]["windows"][0]["layers"][0]["layout"]["split"]
+        gui_view(&fixture, session_id)["view"]["windows"][0]["layers"][0]["layout"]["split"]
             ["before"]["split"].is_object(),
         "Split Down must target the original pane even after focus moved"
     );
@@ -675,7 +675,7 @@ fn remote_rex_navigation_and_pane_reconnect_preserve_clients() {
             "/bin/sh",
         ],
     );
-    let window = created["initial_windows"][0]["window_id"].as_str().unwrap();
+    let session = created["session_id"].as_str().unwrap();
     let block = created["initial_windows"][0]["block_ids"][0]
         .as_str()
         .unwrap();
@@ -685,7 +685,7 @@ fn remote_rex_navigation_and_pane_reconnect_preserve_clients() {
     fixture.wait(|s| {
         s.hosts()
             .iter()
-            .any(|h| h.rex_windows().iter().any(|w| w.id == window))
+            .any(|h| h.rex_sessions().iter().any(|s| s.id == session))
     });
     fixture.workspace.select_host(&fixture.host_id).unwrap();
     fixture.attach("review", "before-rex");
@@ -696,7 +696,7 @@ fn remote_rex_navigation_and_pane_reconnect_preserve_clients() {
     else {
         panic!("review did not open");
     };
-    let selection = SessionSelection::rex(&fixture.host_id, &fixture.endpoint, window);
+    let selection = SessionSelection::rex(&fixture.host_id, &fixture.endpoint, session);
     let open_rex = || {
         fixture.workspace.select_host(&fixture.host_id).unwrap();
         fixture.workspace.switch_session(&selection).unwrap();
@@ -734,7 +734,7 @@ fn remote_rex_navigation_and_pane_reconnect_preserve_clients() {
             && s.rex_window().is_none()
             && s.hosts().iter().any(|h| {
                 h.connection() == HostConnectionState::Ready
-                    && h.rex_windows().iter().any(|w| w.id == window)
+                    && h.rex_sessions().iter().any(|s| s.id == session)
             })
     });
     open_rex();
@@ -1093,7 +1093,7 @@ fn another_rex_window_opens_when_the_first_fills_its_ssh_connection() {
         )
     };
     let first = new_window("Studio", "Work");
-    let window = first["initial_windows"][0]["window_id"].as_str().unwrap();
+    let session = first["session_id"].as_str().unwrap();
     let anchor = first["initial_windows"][0]["block_ids"][0]
         .as_str()
         .unwrap();
@@ -1114,7 +1114,7 @@ fn another_rex_window_opens_when_the_first_fills_its_ssh_connection() {
         );
     }
     let second = new_window("Notes", "Review");
-    let second_window = second["initial_windows"][0]["window_id"].as_str().unwrap();
+    let second_session = second["session_id"].as_str().unwrap();
     let second_block = second["initial_windows"][0]["block_ids"][0]
         .as_str()
         .unwrap();
@@ -1123,13 +1123,13 @@ fn another_rex_window_opens_when_the_first_fills_its_ssh_connection() {
     fixture.wait(|s| {
         s.hosts()
             .iter()
-            .any(|h| h.rex_windows().iter().any(|w| w.id == second_window))
+            .any(|h| h.rex_sessions().iter().any(|s| s.id == second_session))
     });
     fixture.workspace.select_host(&fixture.host_id).unwrap();
     fixture.attach("review", "retained-before-rex");
     fixture
         .workspace
-        .switch_session(&selection(window))
+        .switch_session(&selection(session))
         .unwrap();
     fixture.wait(|s| {
         s.rex_window().is_some_and(|w| {
@@ -1159,7 +1159,7 @@ fn another_rex_window_opens_when_the_first_fills_its_ssh_connection() {
     other.workspace.select_host(&fixture.host_id).unwrap();
     other
         .workspace
-        .switch_session(&selection(second_window))
+        .switch_session(&selection(second_session))
         .unwrap();
     other.wait(|s| {
         s.rex_window().is_some_and(|w| {
@@ -1272,7 +1272,7 @@ fn large_rex_window_keeps_ssh_capacity_and_isolates_pane_startup_failure() {
             .to_string(),
         ],
     );
-    let view = gui_view(&fixture, window);
+    let view = gui_view(&fixture, session);
     let focused = view["view"]["windows"][0]["focused_block_id"]
         .as_str()
         .unwrap();
@@ -1281,7 +1281,7 @@ fn large_rex_window_keeps_ssh_capacity_and_isolates_pane_startup_failure() {
     fixture.wait(|s| {
         s.hosts()
             .iter()
-            .any(|h| h.rex_windows().iter().any(|w| w.id == window))
+            .any(|h| h.rex_sessions().iter().any(|s| s.id == session))
     });
     fixture.workspace.select_host(&fixture.host_id).unwrap();
     fixture.attach("review", "retained-before-many-panes");
@@ -1290,7 +1290,7 @@ fn large_rex_window_keeps_ssh_capacity_and_isolates_pane_startup_failure() {
         .switch_session(&SessionSelection::rex(
             &fixture.host_id,
             &fixture.endpoint,
-            window,
+            session,
         ))
         .unwrap();
     fixture.wait(|s| {
@@ -1416,9 +1416,10 @@ fn rex_attach_pid(block: &str) -> Option<String> {
             name.parse::<u32>().ok()?;
             let command = std::fs::read(entry.path().join("cmdline")).ok()?;
             let args: Vec<_> = command.split(|b| *b == 0).collect();
-            (args.len() == 5
+            (args.len() == 7
                 && args[0].ends_with(b"/kwt")
-                && args[1..4] == [b"rex".as_slice(), b"attach", block.as_bytes()])
+                && args[1..4] == [b"rex".as_slice(), b"attach", b"--session"]
+                && args[5] == block.as_bytes())
             .then_some(name)
         })
 }

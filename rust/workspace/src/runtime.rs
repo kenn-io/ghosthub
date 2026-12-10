@@ -57,6 +57,7 @@ pub(crate) struct Runtime {
     pub(crate) host: Mutex<Option<Published<HostContext>>>,
     pub(crate) remote_hosts: Mutex<HashMap<String, RemoteEntry>>,
     pub(crate) rex_connections: crate::rex::Connections,
+    pub(crate) rex_kills: crate::rex::KillCoordinator,
     pub(crate) saved_tmux_restores: Arc<crate::saved_sessions::SavedTmuxRestoreCoordinator>,
     pub(crate) t3: crate::t3::State,
     pub(crate) remote_runner: SharedCommandRunner,

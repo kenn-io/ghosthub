@@ -58,6 +58,7 @@ mod remote_herdr;
 mod remote_kwt;
 mod rex;
 mod saved_sessions;
+pub use host::rex::Session as RexSession;
 pub use host::t3::{
     T3DiscoveryResult, T3PreparedEndpoint, T3SessionCookie, T3SessionCookieStore, T3ViewLease,
     T3WatchlistStore,
@@ -67,7 +68,10 @@ pub use model::t3::{
     T3ServerSearchResult, T3ThreadFinderItem, T3ThreadFinderModel, T3ThreadFinderSection,
     T3ThreadNavigationPolicy, T3ThreadSelection, T3ThreadSummary, WatchedT3Thread,
 };
-pub use rex::{RexDivider, RexPaneSnapshot, RexRect, RexWindowSnapshot};
+pub use rex::{
+    PANE_HEADER_HEIGHT, RexDivider, RexPaneSnapshot, RexRect, RexWindowSnapshot, RexWindowTab,
+    WINDOW_TAB_STRIP_HEIGHT,
+};
 pub use t3::t3_host_key;
 mod remote_recovery;
 mod remote_workspace;
@@ -637,7 +641,7 @@ pub struct HostItem {
     kwt_diagnostic: Option<HostDiagnostic>,
     kwt_tmux_diagnostic: Option<HostDiagnostic>,
     kwt_sessions: Vec<SessionItem>,
-    rex_windows: Vec<host::rex::Window>,
+    rex_sessions: Vec<host::rex::Session>,
     rex_helper: Option<String>,
     rex_diagnostic: Option<HostDiagnostic>,
     saved_tmux_sessions: Vec<host::SavedTmuxSession>,
@@ -953,7 +957,7 @@ impl HostItem {
             kwt_diagnostic: None,
             kwt_tmux_diagnostic: None,
             kwt_sessions: Vec::new(),
-            rex_windows: Vec::new(),
+            rex_sessions: Vec::new(),
             rex_helper: None,
             rex_diagnostic: None,
             saved_tmux_sessions: Vec::new(),
@@ -999,7 +1003,7 @@ impl HostItem {
             kwt_diagnostic: None,
             kwt_tmux_diagnostic: None,
             kwt_sessions: Vec::new(),
-            rex_windows: Vec::new(),
+            rex_sessions: Vec::new(),
             rex_helper: None,
             rex_diagnostic: None,
             saved_tmux_sessions: Vec::new(),
@@ -1054,6 +1058,12 @@ impl HostItem {
     #[must_use]
     pub fn with_saved_tmux_sessions(mut self, sessions: Vec<host::SavedTmuxSession>) -> Self {
         self.saved_tmux_sessions = sessions;
+        self
+    }
+
+    #[must_use]
+    pub fn with_rex_sessions(mut self, sessions: Vec<RexSession>) -> Self {
+        self.rex_sessions = sessions;
         self
     }
 
@@ -1227,8 +1237,8 @@ impl HostItem {
     }
 
     #[must_use]
-    pub fn rex_windows(&self) -> &[host::rex::Window] {
-        &self.rex_windows
+    pub fn rex_sessions(&self) -> &[host::rex::Session] {
+        &self.rex_sessions
     }
 
     #[must_use]
@@ -1963,6 +1973,7 @@ pub enum KwtProjectAction {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SessionKillConfirmation {
     selection: SessionSelection,
+    display_title: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -1987,6 +1998,14 @@ impl SessionKillConfirmation {
     #[must_use]
     pub const fn selection(&self) -> &SessionSelection {
         &self.selection
+    }
+
+    #[must_use]
+    pub fn display_name(&self) -> &str {
+        self.display_title
+            .as_deref()
+            .filter(|title| !title.trim().is_empty())
+            .unwrap_or_else(|| self.selection.session())
     }
 }
 
@@ -2810,6 +2829,7 @@ enum KillCaptureRequest {
     },
     RemoteTmux(Box<RemoteTmuxAttachRequest>),
     RemoteZellij(Box<RemoteZellijAttachRequest>),
+    RemoteRex(PendingKill),
     Zellij(PendingKill),
 }
 
@@ -2921,6 +2941,7 @@ enum KillTarget {
     },
     RemoteTmux(Box<RemoteTmuxAttachRequest>),
     RemoteZellij(Box<RemoteZellijAttachRequest>),
+    RemoteRex(Box<rex::RemoteRexKillTarget>),
     Zellij {
         host: RuntimeHost,
         endpoint: host::LocalEndpoint,
@@ -4479,6 +4500,7 @@ impl Workspace {
                     host: Mutex::new(None),
                     remote_hosts: Mutex::new(HashMap::new()),
                     rex_connections: rex::Connections::default(),
+                    rex_kills: rex::KillCoordinator::default(),
                     saved_tmux_restores: Arc::new(
                         saved_sessions::SavedTmuxRestoreCoordinator::new(),
                     ),
@@ -4679,6 +4701,7 @@ impl Workspace {
                 host: Mutex::new(None),
                 remote_hosts: Mutex::new(HashMap::new()),
                 rex_connections: rex::Connections::default(),
+                rex_kills: rex::KillCoordinator::default(),
                 saved_tmux_restores: Arc::new(saved_sessions::SavedTmuxRestoreCoordinator::new()),
                 t3: t3::State::disabled(),
                 remote_runner: Arc::new(StdCommandRunner),
@@ -4746,6 +4769,7 @@ impl Workspace {
                     host: Mutex::new(None),
                     remote_hosts: Mutex::new(HashMap::new()),
                     rex_connections: rex::Connections::default(),
+                    rex_kills: rex::KillCoordinator::default(),
                     saved_tmux_restores: Arc::new(
                         saved_sessions::SavedTmuxRestoreCoordinator::new(),
                     ),
@@ -8350,10 +8374,12 @@ impl Workspace {
         let generation = invalidate_pending_kill_with_intent(&self.scene, selection);
         invalidate_pending_herdr_lifecycle(&self.scene);
         let request = capture_kill_request(&self.scene, selection, generation)?;
-        if let KillCaptureRequest::Zellij(pending) = request {
+        if let KillCaptureRequest::Zellij(pending) | KillCaptureRequest::RemoteRex(pending) =
+            request
+        {
             if !publish_pending_kill(&self.scene, pending) {
                 return Err(WorkspaceError::new(
-                    "Zellij kill request was superseded before confirmation",
+                    "Session kill request was superseded before confirmation",
                 ));
             }
             return Ok(());
@@ -8397,6 +8423,10 @@ impl Workspace {
             .filter(|pending| pending.generation == generation)
             .map(|pending| SessionKillConfirmation {
                 selection: pending.selection.clone(),
+                display_title: match &pending.target {
+                    KillTarget::RemoteRex(target) => Some(target.session_title.clone()),
+                    _ => None,
+                },
             })
     }
 
@@ -8436,6 +8466,10 @@ impl Workspace {
     ///
     /// Returns an error when no live confirmation is pending or the kill task
     /// cannot be started.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "Keep backend kill reservations and background handoff in one fenced flow."
+    )]
     pub fn confirm_session_kill(&self) -> Result<(), WorkspaceError> {
         // Held through scheduling: when closure wins this race, the fence
         // refuses before any host command is queued.
@@ -8485,6 +8519,27 @@ impl Workspace {
                 }
             }
         }
+        let rex_reservation = if let KillTarget::RemoteRex(target) = &pending.target {
+            runtime::recapture_remote_attachment_context(
+                &self.scene.runtime,
+                &target.host_id,
+                target.connection_generation,
+                &target.snapshot,
+            )?;
+            if !self
+                .scene
+                .runtime
+                .rex_kills
+                .begin(&target.host_id, &target.session_id)
+            {
+                return Err(WorkspaceError::new(
+                    "A kill for this Rex session is already in progress or completed.",
+                ));
+            }
+            Some((target.host_id.clone(), target.session_id.clone()))
+        } else {
+            None
+        };
         let workspace = self.clone();
         let retry = pending.clone();
         let spawn_result = thread::Builder::new()
@@ -8510,6 +8565,10 @@ impl Workspace {
                         remote_zellij::run(&workspace, request);
                         return;
                     }
+                    KillTarget::RemoteRex(target) => {
+                        rex::run_confirmed_kill(&workspace, target);
+                        return;
+                    }
                     KillTarget::Zellij { .. } => run_confirmed_zellij_kill(&workspace, &pending),
                 }
                 let _refresh_started = workspace.refresh_reanchored();
@@ -8522,6 +8581,12 @@ impl Workspace {
         if let Err(error) = spawn_result {
             if let Some((key, _revision)) = reservation {
                 release_zellij_kill(&self.scene.runtime, &key, false);
+            }
+            if let Some((host_id, session_id)) = rex_reservation {
+                self.scene
+                    .runtime
+                    .rex_kills
+                    .finish(&host_id, &session_id, false);
             }
             *self
                 .scene
@@ -8970,7 +9035,8 @@ impl Workspace {
                 }
                 KillTarget::Zellij { .. }
                 | KillTarget::RemoteTmux(_)
-                | KillTarget::RemoteZellij(_) => false,
+                | KillTarget::RemoteZellij(_)
+                | KillTarget::RemoteRex(_) => false,
             },
             |selection| {
                 selection.kind() == SessionKind::Tmux

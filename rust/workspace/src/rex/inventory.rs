@@ -100,7 +100,7 @@ pub(crate) fn refresh(scene: &Arc<Scene>, host_id: &str) {
             &snapshot,
             Err(HostDiagnostic::new(
                 DiagnosticKind::Transport,
-                format!("Cannot read Rex windows: {e}"),
+                format!("Cannot read Rex sessions: {e}"),
             )),
         );
     }
@@ -112,7 +112,7 @@ fn finish(
     generation: u64,
     id: u64,
     snapshot: &host::RemoteTmuxSnapshot,
-    result: Result<(String, Vec<host::rex::Window>), HostDiagnostic>,
+    result: Result<(String, Vec<host::rex::Session>), HostDiagnostic>,
 ) {
     let _publication = scene
         .runtime
@@ -151,9 +151,10 @@ fn finish(
         return;
     };
     match result {
-        Ok((helper, windows)) => {
+        Ok((helper, mut sessions)) => {
+            sessions.retain(|session| !scene.runtime.rex_kills.is_killed(host_id, &session.id));
             host.rex_helper = Some(helper);
-            host.rex_windows = windows;
+            host.rex_sessions = sessions;
             host.rex_diagnostic = None;
         }
         Err(e) => host.rex_diagnostic = Some(e),
@@ -167,18 +168,45 @@ mod tests {
     use crate::tests::remote_kill_refresh_fixture;
 
     #[test]
-    fn discovery_updates_are_visible_to_every_scene() {
+    fn discovery_updates_are_visible_to_every_scene_and_filter_confirmed_kills() {
         let (workspace, request) = remote_kill_refresh_fixture();
         let observer = workspace.open_scene();
         let revision = observer.snapshot().revision();
-        let window = host::rex::Window {
-            id: "window:build".to_owned(),
-            session_id: "session:studio".to_owned(),
-            title: "Build".to_owned(),
-            detail: "Studio · 1 pane".to_owned(),
+        let studio = host::rex::Session {
+            id: "session:studio".to_owned(),
+            title: "Studio".to_owned(),
+            raw_label: "Studio".to_owned(),
+            detail: "1 window".to_owned(),
+            window_ids: vec!["window:build".to_owned()],
         };
+        let killed = host::rex::Session {
+            id: "session:killed".to_owned(),
+            title: "Old".to_owned(),
+            raw_label: "Old".to_owned(),
+            detail: "1 window".to_owned(),
+            window_ids: vec!["window:old".to_owned()],
+        };
+        assert!(
+            workspace
+                .scene
+                .runtime
+                .rex_kills
+                .begin(&request.host_id, &killed.id)
+        );
+        workspace
+            .scene
+            .runtime
+            .rex_kills
+            .finish(&request.host_id, &killed.id, true);
+
         for (id, result) in [
-            (1, Ok(("/helper/kwt".to_owned(), vec![window.clone()]))),
+            (
+                1,
+                Ok((
+                    "/helper/kwt".to_owned(),
+                    vec![studio.clone(), killed.clone()],
+                )),
+            ),
             (
                 2,
                 Err(HostDiagnostic::new(
@@ -214,7 +242,7 @@ mod tests {
                 .iter()
                 .find(|h| h.id() == request.host_id)
                 .unwrap();
-            assert_eq!(host.rex_windows(), std::slice::from_ref(&window));
+            assert_eq!(host.rex_sessions(), std::slice::from_ref(&studio));
             assert_eq!(host.rex_diagnostic().is_some(), id == 2);
             assert_eq!(snapshot.revision(), revision + id);
         }

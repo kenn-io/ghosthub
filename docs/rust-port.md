@@ -27,7 +27,8 @@ rules live in [architecture.md](architecture.md) and
 - **Connected SSH hosts:** supports tmux (create, attach, and confirmed kill
   bound to live session identity), Herdr (create, attach, restart, and
   confirmed stop/delete), Zellij (create, attach, and confirmed active kill),
-  KWT projects/worktrees/PR imports, and remote Rex windows on Linux.
+  KWT projects/worktrees/PR imports, and remote Rex sessions on Linux (window
+  tabs, rename, close window, and confirmed session kill).
 - **Saved tmux sessions:** on the local host and connected SSH hosts, lists
   the tmux sessions kwt saved from a server that has since stopped, restores
   them (optionally continuing interrupted agents), and dismisses them. See
@@ -1509,36 +1510,51 @@ Planned corpus coverage:
 - Clipboard and paste policy.
 - Surface resize, damage, scroll, and snapshots.
 
-### Remote Rex windows
+### Remote Rex sessions
 
-On Linux, a Rex sidebar row opens one remote window over its host's reviewed
+On Linux, each Rex session appears as one sidebar row over its host's reviewed
 SSH route (including hosts over Tailscale MagicDNS). The managed, pinned KWT
-helper runs `rex ls --json`, `rex control WINDOW_ID`, and each
-`rex attach BLOCK_ID` process. Rex must already be installed and running under
-the remote SSH account; Ghosthub neither starts Rex nor opens a Rex network
-listener.
+helper runs `rex ls --json`, `rex control --session SESSION_ID`,
+`rex attach --session SESSION_ID BLOCK_ID`, and one-shot lifecycle verbs
+(`rex rename`, `rex close`, and `rex kill`). Rex must already be installed and
+running under the remote SSH account; Ghosthub neither starts Rex nor opens a
+Rex network listener.
 
-- **Ownership and panes:** `host` decodes KWT inventory/control messages and
-  owns the bounded control process; `workspace` owns the window and pane
-  clients. The focused pane occupies the scene's standard terminal-worker slot
-  (inheriting normal input, selection, paste confirmation, and clipboard
-  policy), while unfocused panes keep their clients and surfaces with clipboard
-  writes disabled. Pane identity preserves clients across layout updates. Only
-  tiled terminal panes are drawn.
+- **Ownership, window tabs, and panes:** `host` decodes KWT inventory/control
+  messages and lifecycle verbs and owns the bounded control process;
+  `workspace` owns the session, window tabs, and active-window pane clients.
+  Switching window tabs tears down leaving pane clients, bumps the window
+  generation so late focus replies from the previous window are ignored, and
+  attaches panes for the active window. Closing the last window leaves the
+  session open in an empty state offering **New Rex Window**; the session ends
+  only when Rex reports `ended` or after a confirmed **Kill Session…**. The
+  focused pane occupies the scene's standard terminal-worker slot (inheriting
+  normal input, selection, paste confirmation, and clipboard policy), while
+  unfocused panes keep their clients and surfaces with clipboard writes
+  disabled. Pane identity preserves clients across layout updates. Only tiled
+  terminal panes are drawn.
 - **Dedicated SSH connections:** Rex control and pane clients use separate
   KWT-managed SSH connections from tmux and inventory. Each extra connection
   carries up to eight Rex sessions before Ghosthub opens another; if a server
-  enforces a lower cap, Ghosthub retries the refused pane or window on a new
+  enforces a lower cap, Ghosthub retries the refused pane or session on a new
   connection (which may prompt for authentication). One failing pane leaves its
   neighbors usable.
-- **Layout controls and lifetime:** Rex confirms split, resize, focus, zoom,
-  and close over its control channel. Directional focus follows the window
-  shown in Ghosthub rather than Rex's global active window, divider drags send
-  one resize on release, and closing a pane requires confirmation bound to that
-  exact presentation and SSH connection. Switching away or detaching closes
-  pane clients and the control channel while leaving Rex's programs running.
-  Connection failures show a **Reconnect** action without recreating programs.
-  Local Rex discovery remains separate work.
+- **Session lifecycle and kill fencing:** Rex confirms split, resize, focus,
+  zoom, window tab switches, new window, rename, and close over its control
+  channel, and supports renaming or killing sessions from the sidebar even when
+  closed. Directional focus follows the active window shown in Ghosthub,
+  divider drags send one resize on release, and closing a pane or window
+  requires confirmation. Confirmed **Kill Session…** binds confirmation
+  authority to the exact host, route identity, connection generation, and
+  session ID, serializes overlapping kills per `(host_id, session_id)` across
+  all open windows, tombstones only confirmed kills (exit `0`, bounded to 256
+  entries) so stale in-flight `rex ls` reads cannot resurrect killed rows,
+  closes matching scenes across the runtime on `killed` or `alreadyGone`
+  (exit `3`), and surfaces `uncertain` kills (exit `4`) after refreshing
+  inventory. Switching away or detaching closes pane clients and the control
+  channel while leaving Rex's programs running. Connection failures show a
+  **Reconnect** action without recreating programs. Local Rex discovery remains
+  separate work.
 - **Live Rex tests:** run `make rust-test-rex-live REX_BINARY_PATH=/absolute/path/to/rex`
   on Linux. The OpenSSH fixture isolates server, sockets, account, and data in
   a private filesystem and network. Desktop checks require Xvfb, xdotool, and a
