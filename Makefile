@@ -78,7 +78,7 @@ SWIFT_TEST_FILTER ?=
 # instead of recompiling under different compiler flags.
 SWIFT_SKIP_BUILD ?=
 
-.PHONY: help ensure-go ensure-tmux bootstrap-kwt bootstrap-kwt-variants ensure-kwt ensure-kwt-variants bootstrap-libghostty bootstrap-libghostty-release check-libghostty check-libghostty-release test-libghostty-bootstrap test-stage-release-app-bundles test-assemble-app-bundle test-kwt-contract test-essential-workflows test-ssh-authentication-live test-ssh-authentication-docker build swift-warning-check build-release debug-app release-app release-dmg release-appcast nightly-app nightly-dmg nightly-appcast run-release-app run-app swift-test test-tmux-attach purge-test-tmux python-test test rust-format-check rust-test rust-test-wsl-live rust-test-ssh-controller-live rust-lint rust-deny rust-check smoke-test docs-build docs-serve site-docs-serve site-deploy reset-app-state install-hooks format format-check
+.PHONY: help ensure-go ensure-node ensure-tmux bootstrap-kwt bootstrap-kwt-variants ensure-kwt ensure-kwt-variants bootstrap-libghostty bootstrap-libghostty-release check-libghostty check-libghostty-release test-libghostty-bootstrap test-stage-release-app-bundles test-assemble-app-bundle test-kwt-contract test-essential-workflows test-ssh-authentication-live test-ssh-authentication-docker build swift-warning-check build-release debug-app release-app release-dmg release-appcast nightly-app nightly-dmg nightly-appcast run-release-app run-app swift-test test-tmux-attach purge-test-tmux python-test test rust-format-check rust-test rust-test-wsl-live rust-test-ssh-controller-live rust-lint rust-deny rust-check smoke-test docs-build docs-serve site-docs-serve site-deploy reset-app-state install-hooks format format-check
 
 help:
 	@printf '%s\n' \
@@ -209,6 +209,12 @@ ensure-go:
 			printf 'Go is required to build the pinned kwt helper.\n' >&2; \
 			exit 1; \
 		fi; \
+	fi
+
+ensure-node:
+	@if ! command -v node >/dev/null; then \
+		printf "Node.js is required for Rust UI JavaScript tests. Install it with 'mise install node' or your package manager.\n" >&2; \
+		exit 1; \
 	fi
 
 bootstrap-kwt: ensure-go
@@ -656,7 +662,7 @@ rust-build:
 rust-format-check:
 	@cd "$(RUST_DIR)" && $(CARGO) fmt --all --check
 
-rust-test:
+rust-test: ensure-node
 	@cd "$(RUST_DIR)" && $(CARGO) test --workspace --locked
 
 CAPTURE_SCENARIO ?= tools/rust_capture/sidebar.sh
