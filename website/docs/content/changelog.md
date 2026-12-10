@@ -842,6 +842,10 @@ from source; not yet packaged as public releases).
 
 ### Fixed
 
+- The Rust app now pairs with T3 Code when you start it from a terminal inside
+  a linked Git worktree (one made with `git worktree add`). Before, the sidebar
+  showed no T3 threads. A failed pairing now shows T3 Code's own error
+  message.
 - **Install Hooks** in the Rust app no longer fails when another tool (such as
   Skillshare or a dotfiles repo) manages an agent's kwt hooks. **Settings →
   Hosts** shows who manages them, installs hooks for the other agents, and

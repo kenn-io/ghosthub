@@ -89,6 +89,7 @@ WEBSITE_ASSET_NAMES = (
     "guide-t3-code.png",
     "guide-t3-finder.png",
     "guide-t3-appearance.png",
+    "guide-rust-t3.png",
 )
 
 

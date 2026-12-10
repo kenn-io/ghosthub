@@ -215,10 +215,12 @@ with Docker, including an Apple silicon Mac. It builds the app in a pinned
 Ubuntu 24.04 container, starts it under Xvfb with disposable state and private
 tmux and KWT servers, and runs a scenario script that takes the screenshots.
 `tools/rust_capture/sidebar.sh` is the example; pass your own with
-`CAPTURE_SCENARIO=path`. A scenario defines `capture()`, which calls `shot NAME`
-and may use `palette TEXT`, `xdotool`, and `capture_tmux`, and may define
-`prepare()` to write synthetic state under `$CAPTURE_HOME` before the app
-starts. Cargo's build output stays in the `ghosthub-rust-capture-cache`
+`CAPTURE_SCENARIO=path`. `tools/rust_capture/t3.sh` starts a synthetic T3
+Code server (`fake_t3_server.py`) and captures the T3 sidebar rows, Thread
+Finder, New T3 Thread dialog, and Settings → T3 Code. A scenario defines
+`capture()`, which calls `shot NAME` and may use `palette TEXT`, `xdotool`,
+and `capture_tmux`, and may define `prepare()` to write synthetic state under
+`$CAPTURE_HOME` before the app starts. Cargo's build output stays in the `ghosthub-rust-capture-cache`
 Docker volume, one build directory per checkout; remove the volume with
 `docker volume rm` to reclaim the space.
 
