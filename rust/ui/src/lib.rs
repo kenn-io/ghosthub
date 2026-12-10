@@ -2156,11 +2156,7 @@ impl RootView {
         cx: &mut Context<Self>,
     ) {
         #[cfg(windows)]
-        {
-            self.t3_views.hide();
-            self.t3_view_covers = None;
-            self.observed_surface_generation = u64::MAX;
-        }
+        self.dismiss_t3_view();
         if let Err(error) = self.workspace.select_host(selection.host_id()) {
             self.diagnostic = Some(error.to_string());
             cx.notify();
@@ -10910,6 +10906,14 @@ impl RootView {
         ));
     }
 
+    pub(crate) fn dismiss_t3_view(&mut self) {
+        self.t3.bump_open_generation();
+        self.t3_pending_view = None;
+        self.t3_views.hide();
+        self.t3_view_covers = None;
+        self.observed_surface_generation = u64::MAX;
+    }
+
     /// Creates or shows the pending thread view, drains native `WebView2` events
     /// (shortcuts, `/pair` repairs, external links, in-page navigation), and
     /// hides the native child window while any GPUI overlay is open.
@@ -10922,6 +10926,16 @@ impl RootView {
         let keyboard = self.workspace.configured_keyboard();
         self.t3_views.sync_keyboard(&keyboard);
         self.sync_t3_appearance();
+
+        let current_covered = (
+            terminal_presentation_id(snapshot.content()),
+            snapshot.rex_window().map(|w| w.selection.clone()),
+        );
+        if (self.t3_views.is_active() || self.t3_pending_view.is_some())
+            && self.t3_view_covers.as_ref() != Some(&current_covered)
+        {
+            self.dismiss_t3_view();
+        }
 
         let (_changed, events) = self.t3_views.drain_events();
         for event in events {
@@ -10936,18 +10950,21 @@ impl RootView {
                     host_id,
                     environment_id,
                     thread_id,
+                    active_generation,
                     force_repair,
                     force_re_pair,
                 } => {
-                    self.reload_t3_thread_view(
-                        &host_id,
-                        &environment_id,
-                        &thread_id,
-                        force_repair,
-                        force_re_pair,
-                        false,
-                        cx,
-                    );
+                    if self.t3_views.is_active_generation(active_generation) {
+                        self.reload_t3_thread_view(
+                            &host_id,
+                            &environment_id,
+                            &thread_id,
+                            force_repair,
+                            force_re_pair,
+                            false,
+                            cx,
+                        );
+                    }
                 }
                 t3_webview::T3WebViewEvent::InPageThreadNavigated {
                     host_id,
@@ -10959,11 +10976,10 @@ impl RootView {
             }
         }
 
-        let current_covered = (
-            terminal_presentation_id(snapshot.content()),
-            snapshot.rex_window().map(|w| w.selection.clone()),
-        );
         if let Some(load) = self.t3_pending_view.take() {
+            if !self.t3_views.is_active_host(&load.host_id) {
+                return;
+            }
             let Some(root) = self.workspace.t3_view_profiles_root() else {
                 self.t3_views.fail_active(
                     &load.host_id,
@@ -10977,12 +10993,6 @@ impl RootView {
             return;
         }
         if !self.t3_views.is_active() {
-            return;
-        }
-        if self.t3_view_covers.as_ref() != Some(&current_covered) {
-            self.t3_views.hide();
-            self.t3_view_covers = None;
-            self.observed_surface_generation = u64::MAX;
             return;
         }
         let overlay_open = self.competing_modal_open()

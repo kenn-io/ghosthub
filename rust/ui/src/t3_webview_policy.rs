@@ -514,6 +514,20 @@ pub(crate) enum ViewLoadState {
     Failed { message: String, recoverable: bool },
 }
 
+/// Where an embedded view currently sits in its load lifecycle.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum LoadPhase {
+    /// No endpoint preparation or `WebView2` document load is in flight.
+    Idle,
+    /// Off-thread endpoint preparation or repair is running; duplicate `/pair`
+    /// callbacks from the previous document are ignored until the replacement
+    /// navigation starts.
+    Preparing,
+    /// `WebView2::load_url` is in flight; a `/pair` redirect here means the
+    /// loaded session cookie was rejected and must trigger bounded re-pairing.
+    Navigating,
+}
+
 /// Pure lifecycle state tracked per retained host view so repair loops,
 /// fast-path recovery, same-host `pushState`, and tunnel/environment
 /// reconciliation are deterministic and testable on every platform.
@@ -524,8 +538,9 @@ pub(crate) struct HostViewLifecycle {
     pub(crate) environment_id: String,
     pub(crate) thread_id: String,
     pub(crate) loaded_origin: String,
+    pub(crate) last_observed_discovery_origin: Option<String>,
     pub(crate) load_state: ViewLoadState,
-    pub(crate) load_in_flight: bool,
+    pub(crate) load_phase: LoadPhase,
     pub(crate) last_load_used_fast_path: bool,
     pub(crate) has_attempted_repair: bool,
     pub(crate) has_attempted_load_recovery: bool,
@@ -560,20 +575,47 @@ pub(crate) enum NavigationFailAction {
 
 impl HostViewLifecycle {
     #[must_use]
+    pub(crate) fn new_preparing(
+        host_id: String,
+        environment_id: String,
+        thread_id: String,
+        observed_discovery_origin: Option<String>,
+    ) -> Self {
+        Self {
+            host_id,
+            environment_id,
+            thread_id,
+            loaded_origin: String::new(),
+            last_observed_discovery_origin: observed_discovery_origin
+                .map(|origin| origin.trim_end_matches('/').to_owned()),
+            load_state: ViewLoadState::Loading,
+            load_phase: LoadPhase::Preparing,
+            last_load_used_fast_path: false,
+            has_attempted_repair: false,
+            has_attempted_load_recovery: false,
+            has_retried_recoverable_failure_for_origin: false,
+            repair_settle_deadline: None,
+        }
+    }
+
+    #[must_use]
     pub(crate) fn new_loading(
         host_id: String,
         environment_id: String,
         thread_id: String,
         loaded_origin: String,
         used_fast_path: bool,
+        observed_discovery_origin: Option<String>,
     ) -> Self {
         Self {
             host_id,
             environment_id,
             thread_id,
             loaded_origin,
+            last_observed_discovery_origin: observed_discovery_origin
+                .map(|origin| origin.trim_end_matches('/').to_owned()),
             load_state: ViewLoadState::Loading,
-            load_in_flight: true,
+            load_phase: LoadPhase::Navigating,
             last_load_used_fast_path: used_fast_path,
             has_attempted_repair: false,
             has_attempted_load_recovery: false,
@@ -586,7 +628,7 @@ impl HostViewLifecycle {
     /// client-side `history.pushState` without reloading the T3 SPA.
     #[must_use]
     pub(crate) fn can_spa_navigate(&self, environment_id: &str, current_url: Option<&str>) -> bool {
-        if self.load_state != ViewLoadState::Ready || self.load_in_flight {
+        if self.load_state != ViewLoadState::Ready || self.load_phase != LoadPhase::Idle {
             return false;
         }
         if !environment_id.is_empty()
@@ -598,6 +640,29 @@ impl HostViewLifecycle {
         current_url.is_some_and(|url| is_same_origin(url, &self.loaded_origin))
     }
 
+    /// Records the start of off-thread endpoint preparation for
+    /// `(environment_id, thread_id)`.
+    pub(crate) fn begin_preparing(
+        &mut self,
+        environment_id: String,
+        thread_id: String,
+        observed_discovery_origin: Option<String>,
+        reset_repair_guards: bool,
+    ) {
+        self.environment_id = environment_id;
+        self.thread_id = thread_id;
+        if let Some(origin) = observed_discovery_origin {
+            self.last_observed_discovery_origin = Some(origin.trim_end_matches('/').to_owned());
+        }
+        self.load_state = ViewLoadState::Loading;
+        self.load_phase = LoadPhase::Preparing;
+        self.repair_settle_deadline = None;
+        if reset_repair_guards {
+            self.has_attempted_repair = false;
+            self.has_attempted_load_recovery = false;
+        }
+    }
+
     /// Records the start of a document load for `(environment_id, thread_id)` on
     /// `origin`.
     pub(crate) fn begin_document_load(
@@ -607,6 +672,7 @@ impl HostViewLifecycle {
         origin: String,
         used_fast_path: bool,
         reset_repair_guards: bool,
+        observed_discovery_origin: Option<String>,
     ) {
         if self.loaded_origin != origin {
             self.has_retried_recoverable_failure_for_origin = false;
@@ -614,8 +680,10 @@ impl HostViewLifecycle {
         self.environment_id = environment_id;
         self.thread_id = thread_id;
         self.loaded_origin = origin;
+        self.last_observed_discovery_origin =
+            observed_discovery_origin.map(|discovered| discovered.trim_end_matches('/').to_owned());
         self.load_state = ViewLoadState::Loading;
-        self.load_in_flight = true;
+        self.load_phase = LoadPhase::Navigating;
         self.last_load_used_fast_path = used_fast_path;
         self.repair_settle_deadline = None;
         if reset_repair_guards {
@@ -624,9 +692,28 @@ impl HostViewLifecycle {
         }
     }
 
+    /// Records a failure returned by off-thread endpoint preparation or native
+    /// view creation so the user sees the retry panel without an immediate
+    /// duplicate retry on the same discovery snapshot.
+    pub(crate) fn on_prepare_failed(&mut self, message: String, recoverable: bool) {
+        self.load_phase = LoadPhase::Idle;
+        self.repair_settle_deadline = None;
+        self.has_retried_recoverable_failure_for_origin = true;
+        self.load_state = ViewLoadState::Failed {
+            message,
+            recoverable,
+        };
+    }
+
+    /// Records a `WebView2` browser or renderer process crash so the user gets
+    /// a manual Retry panel without crash-looping on the next discovery tick.
+    pub(crate) fn on_process_failed(&mut self) {
+        self.on_prepare_failed(VIEW_PROCESS_FAILED_MESSAGE.to_owned(), true);
+    }
+
     /// Handles a successful document load completion off `/pair`.
     pub(crate) fn on_navigation_succeeded(&mut self, now: Instant) {
-        self.load_in_flight = false;
+        self.load_phase = LoadPhase::Idle;
         self.has_attempted_load_recovery = false;
         self.has_retried_recoverable_failure_for_origin = false;
         self.load_state = ViewLoadState::Ready;
@@ -653,13 +740,13 @@ impl HostViewLifecycle {
 
     /// Handles a failed document load (ignoring user/policy cancellations).
     pub(crate) fn on_navigation_failed(&mut self, message: String) -> NavigationFailAction {
-        self.load_in_flight = false;
         if self.last_load_used_fast_path && !self.has_attempted_load_recovery {
             self.has_attempted_load_recovery = true;
             self.load_state = ViewLoadState::Loading;
-            self.load_in_flight = true;
+            self.load_phase = LoadPhase::Preparing;
             return NavigationFailAction::RetryWithRepair;
         }
+        self.load_phase = LoadPhase::Idle;
         self.load_state = ViewLoadState::Failed {
             message,
             recoverable: true,
@@ -670,10 +757,11 @@ impl HostViewLifecycle {
     /// Handles a redirect or client-side history change to `/pair`.
     pub(crate) fn on_pairing_redirect(&mut self) -> PairingRedirectAction {
         self.repair_settle_deadline = None;
-        if self.load_in_flight {
+        if self.load_phase == LoadPhase::Preparing {
             return PairingRedirectAction::Ignore;
         }
         if self.has_attempted_repair {
+            self.load_phase = LoadPhase::Idle;
             self.load_state = ViewLoadState::Failed {
                 message: SESSION_EXPIRED_MESSAGE.to_owned(),
                 recoverable: false,
@@ -682,7 +770,7 @@ impl HostViewLifecycle {
         }
         self.has_attempted_repair = true;
         self.load_state = ViewLoadState::Loading;
-        self.load_in_flight = true;
+        self.load_phase = LoadPhase::Preparing;
         PairingRedirectAction::RequestRePair
     }
 
@@ -694,8 +782,9 @@ impl HostViewLifecycle {
         discovered_origin: Option<&str>,
     ) -> DiscoveryReconcileAction {
         if !available {
-            self.load_in_flight = false;
+            self.load_phase = LoadPhase::Idle;
             self.repair_settle_deadline = None;
+            self.last_observed_discovery_origin = None;
             self.has_retried_recoverable_failure_for_origin = false;
             self.load_state = ViewLoadState::Failed {
                 message: SERVER_UNAVAILABLE_MESSAGE.to_owned(),
@@ -709,7 +798,7 @@ impl HostViewLifecycle {
             && !self.environment_id.is_empty()
             && env_id != self.environment_id
         {
-            self.load_in_flight = false;
+            self.load_phase = LoadPhase::Idle;
             self.repair_settle_deadline = None;
             self.load_state = ViewLoadState::Failed {
                 message: ENVIRONMENT_CHANGED_MESSAGE.to_owned(),
@@ -718,19 +807,28 @@ impl HostViewLifecycle {
             return DiscoveryReconcileAction::TeardownEnvironmentChanged;
         }
 
-        if self.load_in_flight {
+        if self.load_phase != LoadPhase::Idle {
             return DiscoveryReconcileAction::NoOp;
         }
 
         if let Some(origin) = discovered_origin {
             let normalized = origin.trim_end_matches('/');
-            if !self.loaded_origin.is_empty() && !is_same_origin(normalized, &self.loaded_origin) {
+            let discovery_changed = self
+                .last_observed_discovery_origin
+                .as_deref()
+                .is_none_or(|previous| !is_same_origin(normalized, previous));
+            if discovery_changed {
+                self.last_observed_discovery_origin = Some(normalized.to_owned());
                 self.has_retried_recoverable_failure_for_origin = false;
-                self.has_attempted_repair = false;
-                self.has_attempted_load_recovery = false;
-                self.load_state = ViewLoadState::Loading;
-                self.load_in_flight = true;
-                return DiscoveryReconcileAction::ReloadForOriginChange;
+                if !self.loaded_origin.is_empty()
+                    && !is_same_origin(normalized, &self.loaded_origin)
+                {
+                    self.has_attempted_repair = false;
+                    self.has_attempted_load_recovery = false;
+                    self.load_state = ViewLoadState::Loading;
+                    self.load_phase = LoadPhase::Preparing;
+                    return DiscoveryReconcileAction::ReloadForOriginChange;
+                }
             }
         }
 
@@ -746,7 +844,7 @@ impl HostViewLifecycle {
             self.has_attempted_repair = false;
             self.has_attempted_load_recovery = false;
             self.load_state = ViewLoadState::Loading;
-            self.load_in_flight = true;
+            self.load_phase = LoadPhase::Preparing;
             return DiscoveryReconcileAction::RetryRecoverableFailure;
         }
 
@@ -941,23 +1039,167 @@ mod tests {
         );
     }
 
-    #[test]
-    fn spa_and_appearance_scripts_encode_payloads_safely() {
-        let nav = spa_navigate_script("/env-1/thr-\"quoted\"");
-        assert!(nav.contains("window.history.pushState"));
-        assert!(nav.contains("__TSR_index"));
-        assert!(nav.contains(r#""/env-1/thr-\"quoted\"""#));
+    const T3_SCRIPT_TEST_HARNESS: &str = r#"
+const vm = require("node:vm");
+const input = JSON.parse(process.argv[1]);
 
-        let payload = T3ResolvedAppearancePayload {
+function makeWindow(initialStorage, initialPathname, initialHistoryState) {
+  const storage = new Map(Object.entries(initialStorage));
+  const pushed = [];
+  const dispatched = [];
+  const appendedStyles = [];
+  const docEl = { appendChild(el) { appendedStyles.push(el); } };
+  const sandbox = {
+    StorageEvent: class StorageEvent {
+      constructor(type, init) {
+        this.type = type;
+        this.key = init.key;
+        this.newValue = init.newValue;
+      }
+    },
+    localStorage: {
+      getItem(k) { return storage.has(k) ? storage.get(k) : null; },
+      setItem(k, v) { storage.set(String(k), String(v)); },
+    },
+    document: {
+      documentElement: docEl,
+      head: docEl,
+      getElementById(id) { return appendedStyles.find((el) => el.id === id) || null; },
+      createElement(tag) { return { tag, id: "", textContent: "" }; },
+      addEventListener() {},
+    },
+    window: null,
+  };
+  sandbox.window = {
+    localStorage: sandbox.localStorage,
+    location: { pathname: initialPathname },
+    history: {
+      state: initialHistoryState,
+      pushState(state, title, url) {
+        pushed.push({ state, title, url });
+        sandbox.window.location.pathname = url;
+        sandbox.window.history.state = state;
+      },
+    },
+    dispatchEvent(event) { dispatched.push(event); },
+  };
+  return { sandbox, storage, pushed, dispatched, appendedStyles };
+}
+
+// 1. SPA pushState navigation encodes quotes and increments __TSR_index.
+const navEnv = makeWindow({}, "/env-1/old", { existing: true, __TSR_index: 4 });
+vm.runInNewContext(input.nav, navEnv.sandbox);
+if (navEnv.pushed.length !== 1) throw new Error("expected 1 pushState call");
+if (navEnv.pushed[0].url !== input.navPath) {
+  throw new Error(`unexpected url: ${navEnv.pushed[0].url}`);
+}
+if (navEnv.pushed[0].state.__TSR_index !== 5 || navEnv.pushed[0].state.existing !== true) {
+  throw new Error(`unexpected history state: ${JSON.stringify(navEnv.pushed[0].state)}`);
+}
+// Repeating navigation to the same pathname is a no-op.
+vm.runInNewContext(input.nav, navEnv.sandbox);
+if (navEnv.pushed.length !== 1) throw new Error("expected no-op pushState on matching pathname");
+
+// 2. Document-start appearance merges settings, sets theme, and emits no StorageEvents.
+const docEnv = makeWindow(
+  { "t3code:client-settings:v1": JSON.stringify({ keepMe: 42, chatWidth: "narrow" }) },
+  "/",
+  null
+);
+vm.runInNewContext(input.docStart, docEnv.sandbox);
+const mergedDoc = JSON.parse(docEnv.storage.get("t3code:client-settings:v1"));
+if (mergedDoc.keepMe !== 42 || mergedDoc.chatWidth !== "wide") {
+  throw new Error(`unexpected doc settings: ${JSON.stringify(mergedDoc)}`);
+}
+if (
+  docEnv.storage.get("t3code:theme-appearance-mode") !== "dark" ||
+  docEnv.storage.get("t3code:theme-follow-system") !== "false" ||
+  docEnv.storage.get("t3code:theme") !== "dark"
+) {
+  throw new Error("unexpected doc theme storage values");
+}
+if (docEnv.dispatched.length !== 0) {
+  throw new Error(`expected 0 StorageEvents on doc-start, got ${docEnv.dispatched.length}`);
+}
+
+// 3. Live appearance preserves custom theme names and dispatches StorageEvents.
+const liveEnv = makeWindow(
+  {
+    "t3code:client-settings:v1": JSON.stringify({ keepMe: 7 }),
+    "t3code:theme": "custom-nord",
+  },
+  "/",
+  null
+);
+vm.runInNewContext(input.live, liveEnv.sandbox);
+const mergedLive = JSON.parse(liveEnv.storage.get("t3code:client-settings:v1"));
+if (mergedLive.keepMe !== 7 || mergedLive.chatWidth !== "compact") {
+  throw new Error(`unexpected live settings: ${JSON.stringify(mergedLive)}`);
+}
+if (liveEnv.storage.get("t3code:theme") !== "custom-nord") {
+  throw new Error("custom theme should be preserved");
+}
+if (liveEnv.storage.get("t3code:theme-appearance-mode") !== "light") {
+  throw new Error("expected light appearance mode");
+}
+if (liveEnv.dispatched.length !== 2) {
+  throw new Error(`expected 2 StorageEvents on live update, got ${liveEnv.dispatched.length}`);
+}
+if (
+  liveEnv.dispatched[0].key !== "t3code:client-settings:v1" ||
+  liveEnv.dispatched[1].key !== "t3code:theme-appearance-mode" ||
+  liveEnv.dispatched[1].newValue !== "light"
+) {
+  throw new Error(`unexpected StorageEvents: ${JSON.stringify(liveEnv.dispatched)}`);
+}
+
+// 4. Pinned thread script hides sidebar once and is idempotent.
+const pinEnv = makeWindow({}, "/", null);
+vm.runInNewContext(input.pinned, pinEnv.sandbox);
+vm.runInNewContext(input.pinned, pinEnv.sandbox);
+if (pinEnv.storage.get("chat_thread_sidebar_open") !== "false") {
+  throw new Error("expected chat_thread_sidebar_open to be false");
+}
+if (pinEnv.appendedStyles.length !== 1 || pinEnv.appendedStyles[0].id !== "ghosthub-t3-pinned-style") {
+  throw new Error("expected pinned thread style to install once");
+}
+"#;
+
+    #[test]
+    fn spa_and_appearance_scripts_execute_in_js_environment() {
+        let nav_path = "/env-1/thr-\"quoted\"";
+        let nav = spa_navigate_script(nav_path);
+
+        let dark_payload = T3ResolvedAppearancePayload {
             appearance_mode: "dark".to_owned(),
             client_settings_patch_json: r#"{"chatWidth":"wide"}"#.to_owned(),
         };
-        let doc_start = appearance_apply_script(&payload, false);
-        assert!(doc_start.contains("t3code:client-settings:v1"));
-        assert!(doc_start.contains("if (false)"));
-        let live = appearance_apply_script(&payload, true);
-        assert!(live.contains("if (true)"));
-        assert!(live.contains("StorageEvent"));
+        let doc_start = appearance_apply_script(&dark_payload, false);
+
+        let light_payload = T3ResolvedAppearancePayload {
+            appearance_mode: "light".to_owned(),
+            client_settings_patch_json: r#"{"chatWidth":"compact"}"#.to_owned(),
+        };
+        let live = appearance_apply_script(&light_payload, true);
+
+        let payload_json = serde_json::json!({
+            "nav": nav,
+            "navPath": nav_path,
+            "docStart": doc_start,
+            "live": live,
+            "pinned": PINNED_THREAD_SCRIPT,
+        })
+        .to_string();
+        let output = std::process::Command::new("node")
+            .args(["-e", T3_SCRIPT_TEST_HARNESS, &payload_json])
+            .output()
+            .expect("node must be available to execute generated T3 scripts");
+        assert!(
+            output.status.success(),
+            "JS script verification failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 
     #[test]
@@ -1039,6 +1281,7 @@ mod tests {
             "thr-1".to_owned(),
             ORIGIN.to_owned(),
             true,
+            Some(ORIGIN.to_owned()),
         );
         assert!(!life.can_spa_navigate("env-1", Some("http://127.0.0.1:41234/env-1/thr-1")));
 
@@ -1062,7 +1305,8 @@ mod tests {
         assert!(life.can_spa_navigate("env-1", Some("http://127.0.0.1:41234/env-1/thr-1")));
         assert!(!life.can_spa_navigate("env-2", Some("http://127.0.0.1:41234/env-1/thr-1")));
 
-        // First /pair triggers re-pair; an immediate second /pair after load fails cleanly.
+        // First /pair triggers re-pair; duplicate while Preparing is ignored;
+        // immediate second /pair after load fails cleanly.
         assert_eq!(
             life.on_pairing_redirect(),
             PairingRedirectAction::RequestRePair
@@ -1081,6 +1325,7 @@ mod tests {
             ORIGIN.to_owned(),
             false,
             false,
+            Some(ORIGIN.to_owned()),
         );
         life.on_navigation_succeeded(t0 + Duration::from_secs(2));
         life.tick_repair_settle(
@@ -1100,11 +1345,184 @@ mod tests {
             "http://127.0.0.1:45555".to_owned(),
             false,
             true,
+            Some("http://127.0.0.1:45555".to_owned()),
         );
         life.on_navigation_succeeded(t0 + Duration::from_secs(7));
         assert_eq!(
             life.reconcile_discovery(true, Some("env-2"), Some("http://127.0.0.1:45555")),
             DiscoveryReconcileAction::TeardownEnvironmentChanged
+        );
+        // Environment mismatch is non-recoverable and must not auto-retry.
+        assert_eq!(
+            life.reconcile_discovery(true, Some("env-2"), Some("http://127.0.0.1:45555")),
+            DiscoveryReconcileAction::TeardownEnvironmentChanged
+        );
+    }
+
+    #[test]
+    fn lifecycle_handles_pair_redirect_during_initial_navigation_without_hanging() {
+        let mut life = HostViewLifecycle::new_loading(
+            "ssh-a".to_owned(),
+            "env-1".to_owned(),
+            "thr-1".to_owned(),
+            ORIGIN.to_owned(),
+            true,
+            Some(ORIGIN.to_owned()),
+        );
+        assert_eq!(life.load_phase, LoadPhase::Navigating);
+
+        // Redirecting to /pair during initial navigation triggers one bounded
+        // re-pair and transitions to Preparing so duplicate callbacks are ignored.
+        assert_eq!(
+            life.on_pairing_redirect(),
+            PairingRedirectAction::RequestRePair
+        );
+        assert_eq!(life.load_phase, LoadPhase::Preparing);
+        assert_eq!(life.on_pairing_redirect(), PairingRedirectAction::Ignore);
+
+        // Once the replacement navigation starts, a second /pair redirect fails
+        // cleanly instead of looping or leaving the pane stuck loading.
+        life.begin_document_load(
+            "env-1".to_owned(),
+            "thr-1".to_owned(),
+            ORIGIN.to_owned(),
+            false,
+            false,
+            Some(ORIGIN.to_owned()),
+        );
+        assert_eq!(life.load_phase, LoadPhase::Navigating);
+        assert_eq!(
+            life.on_pairing_redirect(),
+            PairingRedirectAction::FailExpired
+        );
+        assert_eq!(life.load_phase, LoadPhase::Idle);
+        assert_eq!(
+            life.load_state,
+            ViewLoadState::Failed {
+                message: SESSION_EXPIRED_MESSAGE.to_owned(),
+                recoverable: false,
+            }
+        );
+    }
+
+    #[test]
+    fn lifecycle_ignores_stale_discovery_origin_after_tunnel_replacement() {
+        let t0 = Instant::now();
+        // Discovery still reports the pre-repair tunnel port (:41111) while
+        // prepare_t3_endpoint already loaded a fresh tunnel (:42222).
+        let mut life = HostViewLifecycle::new_loading(
+            "ssh-a".to_owned(),
+            "env-1".to_owned(),
+            "thr-1".to_owned(),
+            "http://127.0.0.1:42222".to_owned(),
+            false,
+            Some("http://127.0.0.1:41111".to_owned()),
+        );
+        life.on_navigation_succeeded(t0);
+
+        // Repeated discovery ticks with the stale origin must NOT reload.
+        assert_eq!(
+            life.reconcile_discovery(true, Some("env-1"), Some("http://127.0.0.1:41111")),
+            DiscoveryReconcileAction::NoOp
+        );
+        assert_eq!(
+            life.reconcile_discovery(true, Some("env-1"), Some("http://127.0.0.1:41111")),
+            DiscoveryReconcileAction::NoOp
+        );
+
+        // Discovery catching up to the loaded origin is also a no-op.
+        assert_eq!(
+            life.reconcile_discovery(true, Some("env-1"), Some("http://127.0.0.1:42222")),
+            DiscoveryReconcileAction::NoOp
+        );
+
+        // A genuinely new tunnel origin published later DOES trigger reload.
+        assert_eq!(
+            life.reconcile_discovery(true, Some("env-1"), Some("http://127.0.0.1:43333")),
+            DiscoveryReconcileAction::ReloadForOriginChange
+        );
+    }
+
+    #[test]
+    fn lifecycle_recovers_after_unavailable_teardown_when_server_returns() {
+        let t0 = Instant::now();
+        let mut life = HostViewLifecycle::new_loading(
+            "ssh-a".to_owned(),
+            "env-1".to_owned(),
+            "thr-1".to_owned(),
+            ORIGIN.to_owned(),
+            false,
+            Some(ORIGIN.to_owned()),
+        );
+        life.on_navigation_succeeded(t0);
+
+        // Disconnect tears down the native view and marks a recoverable failure.
+        assert_eq!(
+            life.reconcile_discovery(false, None, None),
+            DiscoveryReconcileAction::TeardownUnavailable
+        );
+        assert_eq!(
+            life.load_state,
+            ViewLoadState::Failed {
+                message: SERVER_UNAVAILABLE_MESSAGE.to_owned(),
+                recoverable: true,
+            }
+        );
+
+        // Reconnecting on the same origin retries automatically once.
+        assert_eq!(
+            life.reconcile_discovery(true, Some("env-1"), Some(ORIGIN)),
+            DiscoveryReconcileAction::RetryRecoverableFailure
+        );
+        assert_eq!(life.load_state, ViewLoadState::Loading);
+        assert_eq!(life.load_phase, LoadPhase::Preparing);
+    }
+
+    #[test]
+    fn lifecycle_prepare_and_process_failures_wait_for_reconnect_or_new_origin() {
+        let mut life = HostViewLifecycle::new_preparing(
+            "ssh-a".to_owned(),
+            "env-1".to_owned(),
+            "thr-1".to_owned(),
+            Some(ORIGIN.to_owned()),
+        );
+        assert_eq!(life.load_phase, LoadPhase::Preparing);
+        life.on_prepare_failed("bootstrap failed".to_owned(), true);
+        assert_eq!(life.load_phase, LoadPhase::Idle);
+
+        // Same unchanged discovery snapshot must not spin in an immediate retry loop.
+        assert_eq!(
+            life.reconcile_discovery(true, Some("env-1"), Some(ORIGIN)),
+            DiscoveryReconcileAction::NoOp
+        );
+
+        // Publishing a new server origin retries automatically.
+        assert_eq!(
+            life.reconcile_discovery(true, Some("env-1"), Some("http://127.0.0.1:45555")),
+            DiscoveryReconcileAction::RetryRecoverableFailure
+        );
+
+        // A WebView2 process crash also waits for a reconnect or new origin.
+        life.begin_document_load(
+            "env-1".to_owned(),
+            "thr-1".to_owned(),
+            "http://127.0.0.1:45555".to_owned(),
+            false,
+            true,
+            Some("http://127.0.0.1:45555".to_owned()),
+        );
+        life.on_process_failed();
+        assert_eq!(
+            life.reconcile_discovery(true, Some("env-1"), Some("http://127.0.0.1:45555")),
+            DiscoveryReconcileAction::NoOp
+        );
+        assert_eq!(
+            life.reconcile_discovery(false, None, None),
+            DiscoveryReconcileAction::TeardownUnavailable
+        );
+        assert_eq!(
+            life.reconcile_discovery(true, Some("env-1"), Some("http://127.0.0.1:45555")),
+            DiscoveryReconcileAction::RetryRecoverableFailure
         );
     }
 }

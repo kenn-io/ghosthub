@@ -37,6 +37,8 @@ enum T3AsyncEvent {
         #[cfg(windows)]
         thread_id: String,
         #[cfg(windows)]
+        observed_discovery_origin: Option<String>,
+        #[cfg(windows)]
         reset_repair_guards: bool,
         prepared: Box<T3PreparedEndpoint>,
         url: String,
@@ -97,6 +99,11 @@ impl T3UiState {
         self.finder = None;
         self.new_thread = None;
         self.action_menu = None;
+    }
+
+    pub(super) fn bump_open_generation(&mut self) -> u64 {
+        self.latest_open_generation = self.latest_open_generation.wrapping_add(1).max(1);
+        self.latest_open_generation
     }
 
     fn due_host_refresh(&mut self, host_id: &str, now: Instant) -> Option<bool> {
@@ -618,6 +625,24 @@ impl RootView {
         changed
     }
 
+    fn accepts_t3_open_result(
+        &self,
+        generation: u64,
+        host_id: &str,
+        active_host_ids: &HashSet<String>,
+    ) -> bool {
+        let base =
+            generation == self.t3.latest_open_generation && active_host_ids.contains(host_id);
+        #[cfg(windows)]
+        {
+            base && self.t3_views.is_active_host(host_id)
+        }
+        #[cfg(not(windows))]
+        {
+            base
+        }
+    }
+
     fn handle_t3_async_event(
         &mut self,
         event: T3AsyncEvent,
@@ -646,13 +671,13 @@ impl RootView {
                 #[cfg(windows)]
                 thread_id,
                 #[cfg(windows)]
+                observed_discovery_origin,
+                #[cfg(windows)]
                 reset_repair_guards,
                 prepared,
                 url,
             } => {
-                if generation == self.t3.latest_open_generation
-                    && active_host_ids.contains(&host_id)
-                {
+                if self.accepts_t3_open_result(generation, &host_id, active_host_ids) {
                     self.diagnostic = None;
                     #[cfg(windows)]
                     {
@@ -661,6 +686,7 @@ impl RootView {
                             &environment_id,
                             &thread_id,
                             *prepared,
+                            observed_discovery_origin,
                             url,
                             reset_repair_guards,
                         ));
@@ -677,8 +703,7 @@ impl RootView {
                 host_id,
                 message,
             } => {
-                if generation == self.t3.latest_open_generation
-                    && active_host_ids.contains(&host_id)
+                if self.accepts_t3_open_result(generation, &host_id, active_host_ids)
                     && message != "Cancelled."
                 {
                     #[cfg(windows)]
@@ -872,7 +897,7 @@ impl RootView {
         cx: &mut Context<Self>,
     ) {
         if cfg!(not(windows)) && host_id != "local" {
-            self.t3.latest_open_generation = self.t3.latest_open_generation.wrapping_add(1).max(1);
+            self.t3.bump_open_generation();
             // A system browser stores the remote T3 session cookie for
             // `127.0.0.1`, which it then sends to every loopback port, including
             // listeners owned by other local accounts. SSH-host threads wait for
@@ -896,9 +921,9 @@ impl RootView {
                 .t3_views
                 .try_spa_navigate(host_id, &host_key, environment_id, thread_id)
             {
+                self.t3_pending_view = None;
                 self.snapshot_t3_covered_content();
-                self.t3.latest_open_generation =
-                    self.t3.latest_open_generation.wrapping_add(1).max(1);
+                self.t3.bump_open_generation();
                 if let Some(entry) = watch_entry {
                     let workspace = self.workspace.clone();
                     let _ = thread::Builder::new()
@@ -1000,15 +1025,29 @@ impl RootView {
         reset_repair_guards: bool,
         cx: &mut Context<Self>,
     ) {
-        self.t3.latest_open_generation = self.t3.latest_open_generation.wrapping_add(1).max(1);
-        let generation = self.t3.latest_open_generation;
+        let generation = self.t3.bump_open_generation();
         #[cfg(windows)]
-        {
+        let observed_discovery_origin = {
+            self.t3_pending_view = None;
+            let snapshot = self.workspace.snapshot();
+            let observed = snapshot
+                .hosts()
+                .iter()
+                .find(|h| h.id() == host_id)
+                .and_then(HostItem::t3_server_origin)
+                .map(str::to_owned);
             self.snapshot_t3_covered_content();
             let host_key = t3_host_key(host_id);
-            self.t3_views
-                .begin_loading(host_id, &host_key, environment_id, thread_id);
-        }
+            self.t3_views.begin_loading(
+                host_id,
+                &host_key,
+                environment_id,
+                thread_id,
+                observed.clone(),
+                reset_repair_guards,
+            );
+            observed
+        };
         #[cfg(not(windows))]
         let _ = reset_repair_guards;
         let workspace = self.workspace.clone();
@@ -1039,6 +1078,8 @@ impl RootView {
                                 environment_id: env,
                                 #[cfg(windows)]
                                 thread_id,
+                                #[cfg(windows)]
+                                observed_discovery_origin,
                                 #[cfg(windows)]
                                 reset_repair_guards,
                                 prepared: Box::new(prepared),
@@ -2359,6 +2400,7 @@ fn embedded_view_load(
     environment_id: &str,
     thread_id: &str,
     prepared: workspace::T3PreparedEndpoint,
+    observed_discovery_origin: Option<String>,
     url: String,
     reset_repair_guards: bool,
 ) -> crate::t3_webview::T3ViewLoad {
@@ -2379,6 +2421,7 @@ fn embedded_view_load(
         thread_id: thread_id.to_owned(),
         data_store_identifier: prepared.data_store_identifier,
         origin: prepared.origin.as_str().trim_end_matches('/').to_owned(),
+        observed_discovery_origin,
         url,
         cookie,
         used_fast_path: prepared.used_fast_path,
