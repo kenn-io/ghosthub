@@ -8,6 +8,7 @@ use crate::ConfigError;
 #[serde(rename_all = "kebab-case")]
 pub enum ShortcutAction {
     CommandPalette,
+    T3ThreadFinder,
     ToggleSidebar,
     NextSession,
     PreviousSession,
@@ -15,14 +16,16 @@ pub enum ShortcutAction {
     SplitDown,
     NewWindow,
     Quit,
+    Find,
     IncreaseFontSize,
     DecreaseFontSize,
     ResetFontSize,
 }
 
 impl ShortcutAction {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 13] = [
         Self::CommandPalette,
+        Self::T3ThreadFinder,
         Self::ToggleSidebar,
         Self::NextSession,
         Self::PreviousSession,
@@ -30,6 +33,7 @@ impl ShortcutAction {
         Self::SplitDown,
         Self::NewWindow,
         Self::Quit,
+        Self::Find,
         Self::IncreaseFontSize,
         Self::DecreaseFontSize,
         Self::ResetFontSize,
@@ -39,6 +43,7 @@ impl ShortcutAction {
     pub const fn title(self) -> &'static str {
         match self {
             Self::CommandPalette => "Command Palette",
+            Self::T3ThreadFinder => "T3 Thread Finder",
             Self::ToggleSidebar => "Toggle Sidebar",
             Self::NextSession => "Next Session",
             Self::PreviousSession => "Previous Session",
@@ -46,6 +51,7 @@ impl ShortcutAction {
             Self::SplitDown => "Split Down",
             Self::NewWindow => "New Window",
             Self::Quit => "Quit Ghosthub",
+            Self::Find => "Find in Terminal",
             Self::IncreaseFontSize => "Increase Font Size",
             Self::DecreaseFontSize => "Decrease Font Size",
             Self::ResetFontSize => "Reset Font Size",
@@ -55,6 +61,7 @@ impl ShortcutAction {
     fn default_binding(self) -> KeyChord {
         let (shift, key) = match self {
             Self::CommandPalette => (true, "p"),
+            Self::T3ThreadFinder => (true, "t"),
             Self::ToggleSidebar => (true, "b"),
             Self::NextSession => (false, "tab"),
             Self::PreviousSession => (true, "tab"),
@@ -62,6 +69,7 @@ impl ShortcutAction {
             Self::SplitDown => (true, "e"),
             Self::NewWindow => (true, "n"),
             Self::Quit => (true, "q"),
+            Self::Find => (true, "f"),
             Self::IncreaseFontSize => (false, "="),
             Self::DecreaseFontSize => (false, "-"),
             Self::ResetFontSize => (false, "0"),
@@ -251,10 +259,12 @@ impl KeyboardPreferences {
                 let occupied = matches!(
                     action,
                     ShortcutAction::CommandPalette
+                        | ShortcutAction::T3ThreadFinder
                         | ShortcutAction::SplitRight
                         | ShortcutAction::SplitDown
                         | ShortcutAction::NewWindow
                         | ShortcutAction::Quit
+                        | ShortcutAction::Find
                 ) && self.shortcuts.values().any(
                     |shortcut| matches!(shortcut, Shortcut::Binding(chord) if chord == &default),
                 );

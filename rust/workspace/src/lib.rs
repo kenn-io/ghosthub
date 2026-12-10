@@ -48,8 +48,10 @@ pub use last_session::{PendingSessionRestore, RestoreStep};
 pub use window_state::WindowFrame;
 mod font_zoom;
 mod keyboard;
+mod pane_find;
 mod pane_split;
 pub use font_zoom::TerminalFontZoom;
+pub use pane_find::{PaneFindDirection, PaneFindResult};
 mod pump;
 mod remote_attention;
 mod remote_herdr;
@@ -65,6 +67,7 @@ pub use model::t3::{
     T3ThreadNavigationPolicy, T3ThreadSelection, T3ThreadSummary, WatchedT3Thread,
 };
 pub use rex::{RexDivider, RexPaneSnapshot, RexRect, RexWindowSnapshot};
+pub use t3::t3_host_key;
 mod remote_recovery;
 mod remote_workspace;
 mod remote_zellij;
@@ -1704,6 +1707,11 @@ pub enum WorkspaceEvent {
         selection: SessionSelection,
         name: String,
         result: Result<(), String>,
+    },
+    PaneFindFinished {
+        presentation_id: u64,
+        generation: u64,
+        result: Result<PaneFindResult, String>,
     },
     ClipboardWrite {
         text: String,
@@ -9653,6 +9661,7 @@ impl Workspace {
     /// when its last handle drops. Idempotent. Other scenes are untouched
     /// and may explicitly retry the cancelled operations from scratch.
     pub fn close(&self) {
+        pane_find::end_scene_find(&self.scene);
         release_scene(&self.scene);
     }
 

@@ -35,6 +35,21 @@ rules live in [architecture.md](architecture.md) and
 - **Herdr scope:** Herdr support in the Rust port currently covers the older
   Herdr TUI. The macOS app's `herdr-core` desktop-terminal integration remains
   separate parity work.
+- **T3 Code threads (external-browser viewing):** discovers local and connected
+  SSH T3 Code servers (excluding WSL), lists watched or active-and-watched
+  threads in the sidebar, searches across hosts in the T3 Thread Finder
+  (`Ctrl+Shift+T`), creates and settles threads, and configures sidebar thread
+  visibility in **Settings → T3 Code**. Clicking a local thread prepares
+  Ghosthub's verified loopback proxy and opens the thread URL in the system
+  browser, which pairs with T3 Code on its own; Ghosthub keeps its paired
+  `t3-sessions.json` cookies internal. SSH-host threads are not opened in a
+  browser: desktop browsers send `127.0.0.1` cookies to every loopback port,
+  so another local account's listener could collect the remote T3 session
+  cookie and replay it through Ghosthub's SSH forward. Selecting an SSH-host
+  thread adds it to the sidebar instead; viewing waits for per-host embedded
+  views with isolated cookie stores. Local threads keep T3 Code's own browser
+  cookie exposure; see
+  [T3 Code threads in a system browser](threat-model.md#t3-code-threads-in-a-system-browser-rust-port).
 
 ### Package availability
 
@@ -200,10 +215,12 @@ with Docker, including an Apple silicon Mac. It builds the app in a pinned
 Ubuntu 24.04 container, starts it under Xvfb with disposable state and private
 tmux and KWT servers, and runs a scenario script that takes the screenshots.
 `tools/rust_capture/sidebar.sh` is the example; pass your own with
-`CAPTURE_SCENARIO=path`. A scenario defines `capture()`, which calls `shot NAME`
-and may use `palette TEXT`, `xdotool`, and `capture_tmux`, and may define
-`prepare()` to write synthetic state under `$CAPTURE_HOME` before the app
-starts. Cargo's build output stays in the `ghosthub-rust-capture-cache`
+`CAPTURE_SCENARIO=path`. `tools/rust_capture/t3.sh` starts a synthetic T3
+Code server (`fake_t3_server.py`) and captures the T3 sidebar rows, Thread
+Finder, New T3 Thread dialog, and Settings → T3 Code. A scenario defines
+`capture()`, which calls `shot NAME` and may use `palette TEXT`, `xdotool`,
+and `capture_tmux`, and may define `prepare()` to write synthetic state under
+`$CAPTURE_HOME` before the app starts. Cargo's build output stays in the `ghosthub-rust-capture-cache`
 Docker volume, one build directory per checkout; remove the volume with
 `docker volume rm` to reclaim the space.
 

@@ -1066,6 +1066,124 @@ impl<R: CommandRunner + Clone> RemoteTmuxHost<R> {
         Ok(())
     }
 
+    /// Search the active pane of one live remote POSIX tmux 3.4+ session, or
+    /// step to another match. A search reads the attached client's active
+    /// pane into `pane`; a step addresses the pane already there. tmux runs
+    /// the change only for that exact client, still showing that session
+    /// with that pane active.
+    ///
+    /// # Errors
+    /// Returns a fixed-text `TmuxFindError`, never the query, if the
+    /// connection, client, session, or active pane changed, or tmux could
+    /// not search.
+    #[allow(clippy::too_many_arguments)]
+    pub fn find_in_tmux_pane(
+        &self,
+        snapshot: &RemoteTmuxSnapshot,
+        socket_name: Option<&str>,
+        expected_session: &SessionIdentity,
+        expected_client: &session::TmuxClientIdentity,
+        pane: &mut Option<crate::TmuxFindPane>,
+        mutation: &crate::TmuxFindMutation,
+        cancellation: &CancellationToken,
+    ) -> Result<crate::TmuxFindState, crate::TmuxFindError> {
+        use crate::TmuxFindError;
+        let remote_error = |error: RemoteTmuxError| TmuxFindError::from_host(error.kind());
+        if matches!(mutation, crate::TmuxFindMutation::Search(_)) {
+            let probe_command = self
+                .kwt_tmux_probe(
+                    snapshot,
+                    socket_name,
+                    &[
+                        "-f",
+                        "/dev/null",
+                        "list-clients",
+                        "-F",
+                        crate::find::FIND_CLIENT_PROBE_FORMAT,
+                    ],
+                )
+                .map_err(remote_error)?;
+            let probe = self
+                .run_framed_remote_shell(
+                    snapshot.lease(),
+                    &probe_command,
+                    "GHOSTHUB_TMUX_FIND_PROBE_",
+                    cancellation,
+                )
+                .map_err(remote_error)?;
+            if probe.status == 255 {
+                return Err(TmuxFindError::TRANSPORT);
+            }
+            if probe.status != 0 {
+                return Err(TmuxFindError::COMMAND);
+            }
+            *pane = Some(crate::find::parse_find_pane(
+                &probe.stdout,
+                expected_session,
+                expected_client,
+            )?);
+        }
+        let searched = pane.as_ref().ok_or(TmuxFindError::TARGET_CHANGED)?;
+        let command = crate::find::GuardedFindCommand::new(
+            expected_session,
+            expected_client,
+            searched,
+            mutation,
+        )?;
+        let args: Vec<_> = command.arguments.iter().map(String::as_str).collect();
+        let find_command = self
+            .kwt_tmux_probe(snapshot, socket_name, &args)
+            .map_err(remote_error)?;
+        let cleanup: Vec<_> = command
+            .cleanup_arguments
+            .iter()
+            .map(String::as_str)
+            .collect();
+        let cleanup_command = self
+            .kwt_tmux_probe(snapshot, socket_name, &cleanup)
+            .map_err(remote_error)?;
+        let script = format!(
+            "{find_command}; ghosthub_status=$?; {cleanup_command} >/dev/null 2>&1; exit \"$ghosthub_status\""
+        );
+        let output = self.run_framed_remote_shell(
+            snapshot.lease(),
+            &script,
+            "GHOSTHUB_TMUX_FIND_",
+            cancellation,
+        );
+        if cancellation.is_cancelled() {
+            // The script may have stopped before it removed the guard's hook.
+            let _ignored = self.run_framed_remote_shell(
+                snapshot.lease(),
+                &cleanup_command,
+                "GHOSTHUB_TMUX_FIND_CLEANUP_",
+                &CancellationToken::new(),
+            );
+        }
+        command.decode(&output.map_err(remote_error)?, true)
+    }
+
+    /// Take a searched pane out of copy mode, if it is still in copy mode
+    /// in the session that was searched. Best effort: nothing waits on it.
+    pub fn end_tmux_pane_find(
+        &self,
+        snapshot: &RemoteTmuxSnapshot,
+        socket_name: Option<&str>,
+        expected_session: &SessionIdentity,
+        pane: &crate::TmuxFindPane,
+    ) {
+        let arguments = crate::find::end_find_arguments(expected_session, pane);
+        let args: Vec<_> = arguments.iter().map(String::as_str).collect();
+        if let Ok(command) = self.kwt_tmux_probe(snapshot, socket_name, &args) {
+            let _ignored = self.run_framed_remote_shell(
+                snapshot.lease(),
+                &command,
+                "GHOSTHUB_TMUX_FIND_END_",
+                &CancellationToken::new(),
+            );
+        }
+    }
+
     /// Split the active pane of one live remote Herdr TUI session.
     ///
     /// # Errors

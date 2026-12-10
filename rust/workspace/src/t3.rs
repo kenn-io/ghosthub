@@ -12,7 +12,8 @@ use config::{
 };
 use host::t3::{
     ReleasedT3Tunnel, RetiredT3Host, T3CommandHost, T3DiscoveryResult, T3HostEndpointManager,
-    T3PreparedEndpoint, T3SearchTarget, T3SshHostContext, T3WatchlistStore, format_utc_rfc3339,
+    T3PreparedEndpoint, T3SearchTarget, T3SshHostContext, T3ViewLease, T3WatchlistStore,
+    format_utc_rfc3339,
 };
 use model::DiagnosticKind;
 use model::t3::{
@@ -25,6 +26,12 @@ use crate::{
     SceneId, Workspace, WorkspaceError, current_remote_context, lock_live_navigation,
     next_operation_id,
 };
+
+/// Canonical T3 Code host key shared by workspace and UI layers.
+#[must_use]
+pub fn t3_host_key(host_id: &str) -> String {
+    host_key_for_host(host_id == "local", host_id)
+}
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct HostT3State {
@@ -96,6 +103,8 @@ pub(crate) struct State {
     endpoints: Option<Arc<T3HostEndpointManager>>,
     watchlist: Option<Arc<T3WatchlistStore>>,
     watchlist_sync_lock: Mutex<()>,
+    browser_exposed_leases: Mutex<HashMap<String, T3ViewLease>>,
+    discovery_generation: std::sync::atomic::AtomicU64,
     inner: Mutex<T3HostsState>,
 }
 
@@ -106,6 +115,8 @@ impl State {
             endpoints: None,
             watchlist: None,
             watchlist_sync_lock: Mutex::new(()),
+            browser_exposed_leases: Mutex::new(HashMap::new()),
+            discovery_generation: std::sync::atomic::AtomicU64::new(0),
             inner: Mutex::new(T3HostsState::default()),
         }
     }
@@ -117,6 +128,8 @@ impl State {
             endpoints: Some(Arc::new(T3HostEndpointManager::in_state_root(root))),
             watchlist: Some(Arc::new(T3WatchlistStore::in_state_root(root))),
             watchlist_sync_lock: Mutex::new(()),
+            browser_exposed_leases: Mutex::new(HashMap::new()),
+            discovery_generation: std::sync::atomic::AtomicU64::new(0),
             inner: Mutex::new(T3HostsState::default()),
         }
     }
@@ -130,8 +143,24 @@ impl State {
             endpoints: Some(endpoints),
             watchlist: Some(watchlist),
             watchlist_sync_lock: Mutex::new(()),
+            browser_exposed_leases: Mutex::new(HashMap::new()),
+            discovery_generation: std::sync::atomic::AtomicU64::new(0),
             inner: Mutex::new(T3HostsState::default()),
         }
+    }
+
+    #[must_use]
+    pub(crate) fn discovery_generation(&self) -> u64 {
+        self.discovery_generation.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn retain_browser_exposed_lease(&self, lease: T3ViewLease) {
+        let origin = lease.origin().as_str().to_owned();
+        self.browser_exposed_leases
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(origin)
+            .or_insert(lease);
     }
 
     pub(crate) fn endpoints(&self) -> Option<&Arc<T3HostEndpointManager>> {
@@ -322,27 +351,35 @@ impl State {
                 .insert(host_id.to_owned(), discovery_sequence);
             sync_watchlist
         };
-        if should_sync_watchlist && let Some(watchlist) = &self.watchlist {
-            let _sync = self
-                .watchlist_sync_lock
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let latest_threads = {
-                let inner = self
-                    .inner
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                inner
-                    .hosts
-                    .get(host_id)
-                    .filter(|host| host.available)
-                    .map(|host| host.threads.clone())
-            };
-            if let Some(threads) = latest_threads {
-                let _ = watchlist.refresh_metadata(host_key, &threads);
-            }
+        if should_sync_watchlist {
+            self.discovery_generation.fetch_add(1, Ordering::Release);
+            self.sync_watchlist_metadata_from_latest(host_id, host_key);
         }
         DiscoveryPublishOutcome::Published
+    }
+
+    fn sync_watchlist_metadata_from_latest(&self, host_id: &str, host_key: &str) {
+        let Some(watchlist) = &self.watchlist else {
+            return;
+        };
+        let _sync = self
+            .watchlist_sync_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let latest_threads = {
+            let inner = self
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            inner
+                .hosts
+                .get(host_id)
+                .filter(|host| host.available)
+                .map(|host| host.threads.clone())
+        };
+        if let Some(threads) = latest_threads {
+            let _ = watchlist.refresh_metadata(host_key, &threads);
+        }
     }
 
     pub(crate) fn mark_thread_settled(&self, host_id: &str, environment_id: &str, thread_id: &str) {
@@ -422,6 +459,10 @@ impl Drop for State {
         if let Some(endpoints) = &self.endpoints {
             endpoints.shutdown_all();
         }
+        self.browser_exposed_leases
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
     }
 }
 
@@ -942,6 +983,53 @@ impl Workspace {
         }
         self.scene.runtime.revision.fetch_add(1, Ordering::Release);
         Ok(created)
+    }
+
+    /// Monotonic counter incremented whenever a host publishes a fresh
+    /// `Available` T3 discovery snapshot.
+    #[must_use]
+    pub fn t3_discovery_generation(&self) -> u64 {
+        self.scene.runtime.t3.discovery_generation()
+    }
+
+    /// Spawns a non-blocking background refresh of T3 Code inventory across the
+    /// local host (when present) and all connected SSH hosts.
+    pub fn refresh_all_t3_hosts_async(&self, force: bool) {
+        if self.scene.runtime.t3.endpoints().is_none() {
+            return;
+        }
+        let host_ids: Vec<String> = self
+            .snapshot()
+            .hosts()
+            .iter()
+            .filter(|host| host.id() != "wsl" && (!host.is_ssh() || host.accepts_session_actions()))
+            .map(|host| host.id().to_owned())
+            .collect();
+        for host_id in host_ids {
+            let workspace = self.clone();
+            let _ = self.scene.runtime.refresh_runtime.spawn(
+                "ghosthub-t3-refresh",
+                Box::new(move || {
+                    let _ = workspace.refresh_t3_host(&host_id, force);
+                }),
+            );
+        }
+    }
+
+    /// Retains a browser-exposed loopback listener lease on the process-wide
+    /// runtime until application exit so freed loopback ports cannot be claimed
+    /// by another local account after disconnect, replacement, or window close.
+    pub fn retain_t3_browser_lease(&self, prepared: T3PreparedEndpoint) {
+        if let Some(lease) = prepared.listener_lease {
+            self.scene.runtime.t3.retain_browser_exposed_lease(lease);
+        }
+    }
+
+    /// Builds the direct loopback URL for opening a T3 Code thread on a
+    /// verified server origin (`http://127.0.0.1:<port>/<env>/<thread>`).
+    #[must_use]
+    pub fn t3_thread_url(origin: &str, environment_id: &str, thread_id: &str) -> Option<String> {
+        T3ThreadSummary::thread_url_for_origin(origin, environment_id, thread_id)
     }
 
     /// Prepares a host's verified T3 Code loopback endpoint and view lease for

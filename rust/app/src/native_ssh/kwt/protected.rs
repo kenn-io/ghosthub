@@ -164,18 +164,25 @@ exec /usr/bin/tmux "$@"
     second.close();
     protected_tmux(&["has-session", "-t", &format!("={name}")]);
     let reopened = presentation(&fixture.workspace);
+    let lists_row = |host: &workspace::HostItem| {
+        host.projects().iter().any(|listed| {
+            listed.registration_fingerprint() == project.registration_fingerprint()
+                && listed.worktrees().iter().any(|worktree| {
+                    worktree.path() == row.path() && worktree.generation() == row.generation()
+                })
+        })
+    };
     let displaced = fixture.root.join("displaced");
     std::fs::rename(row.path(), &displaced).unwrap();
     fixture.connect();
-    wait_kwt_ready(&fixture);
-    assert!(fixture.workspace.snapshot().hosts().iter().all(|host| {
-        host.projects().iter().all(|project| {
-            project
+    wait_kwt_inventory(&fixture, |host| {
+        host.projects().iter().all(|listed| {
+            listed
                 .worktrees()
                 .iter()
                 .all(|worktree| worktree.path() != row.path())
         })
-    }));
+    });
     fixture.workspace.switch_session(&selection).unwrap();
     assert_eq!(presentation(&fixture.workspace), reopened);
     fixture.attach("review", "checkout-removed");
@@ -200,7 +207,7 @@ exec /usr/bin/tmux "$@"
     assert_eq!(presentation(&fixture.workspace), reopened);
     std::fs::rename(&displaced, row.path()).unwrap();
     fixture.connect();
-    wait_kwt_ready(&fixture);
+    wait_kwt_inventory(&fixture, lists_row);
 
     // Model registration removed outside Ghosthub. KWT's ordinary Remove Project
     // action rejects a project while one of its protected sessions is live.
@@ -208,18 +215,7 @@ exec /usr/bin/tmux "$@"
     let registered_config = std::fs::read(&config_path).unwrap();
     std::fs::write(&config_path, "projects = []\n").unwrap();
     fixture.connect();
-    wait_kwt_ready(&fixture);
-    assert!(
-        fixture
-            .workspace
-            .snapshot()
-            .hosts()
-            .iter()
-            .find(|host| host.id() == fixture.host_id)
-            .unwrap()
-            .projects()
-            .is_empty()
-    );
+    wait_kwt_inventory(&fixture, |host| host.projects().is_empty());
     open().unwrap();
     assert_eq!(presentation(&fixture.workspace), reopened);
     fixture.attach("review", "project-unregistered");
@@ -231,7 +227,7 @@ exec /usr/bin/tmux "$@"
     assert!(open().is_err());
     std::fs::write(&config_path, registered_config).unwrap();
     fixture.connect();
-    wait_kwt_ready(&fixture);
+    wait_kwt_inventory(&fixture, lists_row);
     std::fs::rename(row.path(), &displaced).unwrap();
     open().unwrap();
     fixture.wait_for_error("worktree identity changed");

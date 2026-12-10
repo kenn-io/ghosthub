@@ -132,11 +132,15 @@ The Rust app supports these configurable shortcuts:
 | Action | Default |
 | --- | --- |
 | Command Palette | **Ctrl+Shift+P** |
+| T3 Thread Finder | **Ctrl+Shift+T** |
 | Toggle Sidebar | **Ctrl+Shift+B** |
 | Next Session | **Ctrl+Tab** |
 | Previous Session | **Ctrl+Shift+Tab** |
 | New Window | **Ctrl+Shift+N** |
 | Quit Ghosthub | **Ctrl+Shift+Q** |
+| Split Right | **Ctrl+Shift+D** |
+| Split Down | **Ctrl+Shift+E** |
+| Find in Terminal | **Ctrl+Shift+F** |
 | Increase Font Size | **Ctrl+=** or **Ctrl+Plus** |
 | Decrease Font Size | **Ctrl+-** |
 | Reset Font Size | **Ctrl+0** |

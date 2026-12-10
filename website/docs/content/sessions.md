@@ -397,14 +397,15 @@ an image or PDF on a remote host without a browser or `scp`.
 
 ## Find text in a terminal
 
-Press **Command-F** or run **Find in Terminal** from the Command Palette. Find
-searches the active pane's full scrollback in standalone terminals and in macOS
-or Linux tmux 3.4+ sessions. Herdr, Zellij, Windows/psmux, and older tmux
-versions do not support Find.
+Press **Command-F** on macOS, **Ctrl+Shift+F** in the Linux and Windows Rust
+app, or run **Find in Terminal** from the Command Palette. Find searches the
+active pane's full scrollback in standalone terminals (macOS) and in macOS or
+Linux tmux 3.4+ sessions. Herdr, Zellij, Windows/psmux, and older tmux versions
+do not support Find.
 
-Press **Return** or **Command-G** to jump to older matches, and
-**Shift-Return** or **Shift-Command-G** for newer matches. Press **Escape**,
-**Shift-Command-F**, or the close button to exit Find.
+Press **Return** (or **Command-G** on macOS) to jump to older matches, and
+**Shift-Return** (or **Shift-Command-G** on macOS) for newer matches. Press
+**Escape**, **Shift-Command-F** on macOS, or the close button to exit Find.
 
 Standalone terminal search stops at the ends without wrapping. Inside tmux, tmux
 controls wrapping and search direction, and because copy mode is shared on the

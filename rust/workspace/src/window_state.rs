@@ -266,6 +266,7 @@ impl Workspace {
     /// the next launch reopens them all.
     pub fn close_all_windows(&self) {
         for scene in crate::runtime::live_scenes(&self.scene.runtime) {
+            crate::pane_find::end_scene_find(&scene);
             crate::scene::release_scene(&scene);
         }
     }

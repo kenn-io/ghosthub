@@ -181,6 +181,24 @@ impl Fixture {
     }
 
     #[track_caller]
+    fn wait_for_find(&self, expected: u64) -> Result<workspace::PaneFindResult, String> {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            for event in self.workspace.drain_events().0 {
+                if let WorkspaceEvent::PaneFindFinished {
+                    generation, result, ..
+                } = event
+                    && generation == expected
+                {
+                    return result;
+                }
+            }
+            assert!(Instant::now() < deadline, "missing Find result {expected}");
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[track_caller]
     fn tmux(&self, arguments: &[&str]) -> String {
         let output = Command::new("/usr/bin/tmux")
             .env("TMUX_TMPDIR", self.root.join("tmux"))
@@ -297,6 +315,63 @@ fn native_ssh_server_exit_says_the_session_ended_and_allows_reconnection() {
     ]);
     fixture.connect();
     fixture.attach("replacement", "after-exit");
+    fixture.workspace.close();
+}
+
+#[test]
+#[ignore = "requires the bundled Linux KWT helper, OpenSSH server, and Bubblewrap; run make rust-test-ssh-live"]
+fn native_ssh_find_searches_the_remote_pane_and_ends_after_the_window_detaches() {
+    let Some(fixture) = Fixture::isolated(
+        "native_ssh::native_ssh_find_searches_the_remote_pane_and_ends_after_the_window_detaches",
+    ) else {
+        return;
+    };
+    fixture.connect();
+    fixture.attach("review", "find-marker");
+    fixture.wait(workspace::WorkspaceSnapshot::supports_pane_find);
+    let snapshot = fixture.workspace.snapshot();
+    let WorkspaceContent::Terminal {
+        presentation_id, ..
+    } = snapshot.content()
+    else {
+        panic!("expected the attached remote terminal");
+    };
+    let in_copy_mode =
+        || fixture.tmux(&["display-message", "-p", "-t", "=review:", "#{pane_in_mode}"]) == "1";
+
+    // The marker is in the command that printed it and in its output. tmux 3.4
+    // reports that the query matched, and not how often.
+    let counts = !fixture
+        .tmux(&["-V"])
+        .trim_start_matches("tmux ")
+        .starts_with("3.4");
+    fixture
+        .workspace
+        .search_active_pane(*presentation_id, 1, "find-marker".into())
+        .unwrap();
+    assert_eq!(
+        fixture.wait_for_find(1),
+        Ok(workspace::PaneFindResult::Match {
+            total: counts.then_some(2)
+        })
+    );
+    assert!(in_copy_mode());
+    fixture
+        .workspace
+        .navigate_pane_find(*presentation_id, 1, workspace::PaneFindDirection::Next)
+        .unwrap();
+    assert!(fixture.wait_for_find(1).is_ok());
+
+    // Leaving copy mode needs no attached client, so it works after the
+    // window left the session.
+    fixture.workspace.detach();
+    fixture.wait(|snapshot| !matches!(snapshot.content(), WorkspaceContent::Terminal { .. }));
+    fixture.workspace.end_pane_find();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while in_copy_mode() {
+        assert!(Instant::now() < deadline, "the pane stayed in copy mode");
+        thread::sleep(Duration::from_millis(20));
+    }
     fixture.workspace.close();
 }
 

@@ -5,14 +5,96 @@ use super::{
     SidebarRowHeight, SidebarSort, StatefulInteractiveElement, Styled, Window, div,
     host_header_action, popup_position, px, rgb, session_creation_available, tooltip,
 };
+use workspace::SidebarT3ThreadVisibility;
 
 #[derive(Clone)]
 pub(crate) enum SidebarMenu {
     Options,
     BackendLabel,
     RowHeight,
+    T3Threads,
     Create(String),
     Host(String),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum SidebarMenuAction {
+    HostPrimary,
+    Sort(SidebarSort),
+    OpenBackendLabelSubmenu,
+    OpenRowHeightSubmenu,
+    ToggleHideWorktreeSessions,
+    ToggleHideRootCheckout,
+    OpenT3ThreadsSubmenu,
+    OpenSidebarSettings,
+    SetBackendLabel(BackendLabel),
+    SetRowHeight(SidebarRowHeight),
+    SetT3Visibility(SidebarT3ThreadVisibility),
+    NewSession(NewSessionKind),
+    NewT3Thread,
+    AddProject,
+    RestoreSavedTmux,
+}
+
+impl SidebarMenuAction {
+    const fn element_id(self) -> &'static str {
+        match self {
+            Self::HostPrimary => "sidebar-menu-host-primary",
+            Self::Sort(SidebarSort::Manual) => "sidebar-menu-sort-manual",
+            Self::Sort(SidebarSort::Name) => "sidebar-menu-sort-name",
+            Self::Sort(SidebarSort::Backend) => "sidebar-menu-sort-backend",
+            Self::Sort(SidebarSort::Attention) => "sidebar-menu-sort-attention",
+            Self::OpenBackendLabelSubmenu => "sidebar-menu-submenu-backend-label",
+            Self::OpenRowHeightSubmenu => "sidebar-menu-submenu-row-height",
+            Self::ToggleHideWorktreeSessions => "sidebar-menu-toggle-hide-worktrees",
+            Self::ToggleHideRootCheckout => "sidebar-menu-toggle-hide-root",
+            Self::OpenT3ThreadsSubmenu => "sidebar-menu-submenu-t3-threads",
+            Self::OpenSidebarSettings => "sidebar-menu-open-settings",
+            Self::SetBackendLabel(BackendLabel::Chip) => "sidebar-menu-label-chip",
+            Self::SetBackendLabel(BackendLabel::Text) => "sidebar-menu-label-text",
+            Self::SetBackendLabel(BackendLabel::Dot) => "sidebar-menu-label-dot",
+            Self::SetRowHeight(SidebarRowHeight::Regular) => "sidebar-menu-height-regular",
+            Self::SetRowHeight(SidebarRowHeight::Compact) => "sidebar-menu-height-compact",
+            Self::SetT3Visibility(SidebarT3ThreadVisibility::WatchedOnly) => {
+                "sidebar-menu-t3-watched-only"
+            }
+            Self::SetT3Visibility(SidebarT3ThreadVisibility::ActiveAndWatched) => {
+                "sidebar-menu-t3-active-and-watched"
+            }
+            Self::NewSession(NewSessionKind::Tmux) => "sidebar-menu-new-tmux",
+            Self::NewSession(NewSessionKind::Zellij) => "sidebar-menu-new-zellij",
+            Self::NewSession(NewSessionKind::Herdr) => "sidebar-menu-new-herdr",
+            Self::NewT3Thread => "sidebar-menu-new-t3-thread",
+            Self::AddProject => "sidebar-menu-add-project",
+            Self::RestoreSavedTmux => "sidebar-menu-restore-saved-tmux",
+        }
+    }
+
+    const fn has_submenu(self) -> bool {
+        matches!(
+            self,
+            Self::OpenBackendLabelSubmenu | Self::OpenRowHeightSubmenu | Self::OpenT3ThreadsSubmenu
+        )
+    }
+}
+
+struct SidebarMenuRow {
+    action: SidebarMenuAction,
+    title: String,
+    reason: Option<String>,
+    separator_before: bool,
+}
+
+fn resolve_selected_menu_index(
+    rows: &[SidebarMenuRow],
+    selected: Option<SidebarMenuAction>,
+) -> usize {
+    if rows.is_empty() {
+        return 0;
+    }
+    selected
+        .and_then(|action| rows.iter().position(|row| row.action == action))
+        .unwrap_or(0)
 }
 
 fn sort_title(sort: SidebarSort) -> &'static str {
@@ -38,6 +120,13 @@ const LABELS: [(BackendLabel, &str); 3] = [
 const HEIGHTS: [(SidebarRowHeight, &str); 2] = [
     (SidebarRowHeight::Regular, "Regular"),
     (SidebarRowHeight::Compact, "Compact"),
+];
+const T3_VISIBILITIES: [(SidebarT3ThreadVisibility, &str); 2] = [
+    (SidebarT3ThreadVisibility::WatchedOnly, "Watched only"),
+    (
+        SidebarT3ThreadVisibility::ActiveAndWatched,
+        "Active & watched",
+    ),
 ];
 const BACKENDS: [NewSessionKind; 3] = [
     NewSessionKind::Tmux,
@@ -113,7 +202,10 @@ impl RootView {
         let open = matches!(
             self.sidebar_menu,
             Some((
-                SidebarMenu::Options | SidebarMenu::BackendLabel | SidebarMenu::RowHeight,
+                SidebarMenu::Options
+                    | SidebarMenu::BackendLabel
+                    | SidebarMenu::RowHeight
+                    | SidebarMenu::T3Threads,
                 _
             ))
         );
@@ -172,38 +264,40 @@ impl RootView {
         cx: &mut Context<Self>,
     ) {
         let preferences = self.workspace.configured_sidebar();
-        self.sidebar_menu_index = match menu {
-            SidebarMenu::Options => SORTS
-                .iter()
-                .position(|sort| *sort == preferences.session_sort),
-            SidebarMenu::BackendLabel => LABELS
-                .iter()
-                .position(|(value, _)| *value == preferences.backend_label),
-            SidebarMenu::RowHeight => HEIGHTS
-                .iter()
-                .position(|(value, _)| *value == preferences.row_height),
-            SidebarMenu::Create(_) | SidebarMenu::Host(_) => None,
-        }
-        .unwrap_or(0);
+        self.sidebar_menu_selected = match menu {
+            SidebarMenu::Options => Some(SidebarMenuAction::Sort(preferences.session_sort)),
+            SidebarMenu::BackendLabel => Some(SidebarMenuAction::SetBackendLabel(
+                preferences.backend_label,
+            )),
+            SidebarMenu::RowHeight => Some(SidebarMenuAction::SetRowHeight(preferences.row_height)),
+            SidebarMenu::T3Threads => Some(SidebarMenuAction::SetT3Visibility(
+                self.workspace.t3_code_preferences().sidebar_visibility,
+            )),
+            SidebarMenu::Create(_) => Some(SidebarMenuAction::NewSession(BACKENDS[0])),
+            SidebarMenu::Host(_) => Some(SidebarMenuAction::HostPrimary),
+        };
         self.sidebar_menu = Some((menu, point));
         self.session_action_menu = None;
         window.focus(&self.sidebar_menu_focus);
         cx.notify();
     }
 
-    fn choose_sidebar_menu(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    #[allow(clippy::too_many_lines)] // Menu actions stay grouped with their menu variant.
+    fn choose_sidebar_menu_action(
+        &mut self,
+        action: SidebarMenuAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some((menu, point)) = self.sidebar_menu.clone() else {
             return;
         };
-        match menu {
-            SidebarMenu::Host(host_id) => {
+        match (menu, action) {
+            (SidebarMenu::Host(host_id), SidebarMenuAction::HostPrimary) => {
                 let snapshot = self.workspace.snapshot();
                 let Some(host) = snapshot.hosts().iter().find(|host| host.id() == host_id) else {
                     return;
                 };
-                if index != 0 {
-                    return;
-                }
                 match host_header_action(host.connection()) {
                     HostHeaderAction::Cancel => self.cancel_host_connection(&host_id, cx),
                     HostHeaderAction::Connect
@@ -212,78 +306,126 @@ impl RootView {
                 }
                 window.focus(&self.focus);
             }
-            SidebarMenu::Options if matches!(index, 4 | 5) => {
-                let submenu = if index == 4 {
-                    SidebarMenu::BackendLabel
-                } else {
-                    SidebarMenu::RowHeight
-                };
-                self.open_sidebar_menu(submenu, point, window, cx);
+            (SidebarMenu::Options, SidebarMenuAction::OpenBackendLabelSubmenu) => {
+                self.open_sidebar_menu(SidebarMenu::BackendLabel, point, window, cx);
                 return;
             }
-            SidebarMenu::Options if index == 8 => {
+            (SidebarMenu::Options, SidebarMenuAction::OpenRowHeightSubmenu) => {
+                self.open_sidebar_menu(SidebarMenu::RowHeight, point, window, cx);
+                return;
+            }
+            (SidebarMenu::Options, SidebarMenuAction::OpenT3ThreadsSubmenu) => {
+                let snapshot = self.workspace.snapshot();
+                let shows_t3 = snapshot.hosts().iter().any(HostItem::t3_available)
+                    || !snapshot.t3_watched_threads().is_empty();
+                if !shows_t3 {
+                    return;
+                }
+                self.open_sidebar_menu(SidebarMenu::T3Threads, point, window, cx);
+                return;
+            }
+            (SidebarMenu::Options, SidebarMenuAction::OpenSidebarSettings) => {
                 self.open_settings(window, cx);
                 if let Some(dialog) = &mut self.settings_dialog {
                     dialog.pane = SettingsPane::Sidebar;
                     dialog.sidebar_focus = Some(SettingsPane::Sidebar);
                 }
             }
-            SidebarMenu::Options => {
-                if let Err(error) = self.workspace.update_sidebar(|preferences| match index {
-                    0..=3 => preferences.session_sort = SORTS[index],
-                    6 => preferences.hide_worktree_sessions = !preferences.hide_worktree_sessions,
-                    7 => preferences.hide_root_checkout = !preferences.hide_root_checkout,
-                    _ => {}
+            (SidebarMenu::Options, SidebarMenuAction::Sort(sort)) => {
+                if let Err(error) = self.workspace.update_sidebar(|preferences| {
+                    preferences.session_sort = sort;
                 }) {
                     self.diagnostic = Some(error.to_string());
                 }
                 window.focus(&self.focus);
             }
-            SidebarMenu::BackendLabel | SidebarMenu::RowHeight => {
-                if let Err(error) = self.workspace.update_sidebar(|preferences| match menu {
-                    SidebarMenu::BackendLabel => {
-                        if let Some((value, _)) = LABELS.get(index) {
-                            preferences.backend_label = *value;
-                        }
-                    }
-                    SidebarMenu::RowHeight => {
-                        if let Some((value, _)) = HEIGHTS.get(index) {
-                            preferences.row_height = *value;
-                        }
-                    }
-                    _ => {}
+            (SidebarMenu::Options, SidebarMenuAction::ToggleHideWorktreeSessions) => {
+                if let Err(error) = self.workspace.update_sidebar(|preferences| {
+                    preferences.hide_worktree_sessions = !preferences.hide_worktree_sessions;
                 }) {
                     self.diagnostic = Some(error.to_string());
                 }
                 window.focus(&self.focus);
             }
-            SidebarMenu::Create(host_id) => {
+            (SidebarMenu::Options, SidebarMenuAction::ToggleHideRootCheckout) => {
+                if let Err(error) = self.workspace.update_sidebar(|preferences| {
+                    preferences.hide_root_checkout = !preferences.hide_root_checkout;
+                }) {
+                    self.diagnostic = Some(error.to_string());
+                }
+                window.focus(&self.focus);
+            }
+            (SidebarMenu::T3Threads, SidebarMenuAction::SetT3Visibility(value)) => {
+                if let Err(error) = self.workspace.update_t3_code_preferences(|prefs| {
+                    prefs.sidebar_visibility = value;
+                }) {
+                    self.diagnostic = Some(error.to_string());
+                }
+                window.focus(&self.focus);
+            }
+            (SidebarMenu::BackendLabel, SidebarMenuAction::SetBackendLabel(value)) => {
+                if let Err(error) = self.workspace.update_sidebar(|preferences| {
+                    preferences.backend_label = value;
+                }) {
+                    self.diagnostic = Some(error.to_string());
+                }
+                window.focus(&self.focus);
+            }
+            (SidebarMenu::RowHeight, SidebarMenuAction::SetRowHeight(value)) => {
+                if let Err(error) = self.workspace.update_sidebar(|preferences| {
+                    preferences.row_height = value;
+                }) {
+                    self.diagnostic = Some(error.to_string());
+                }
+                window.focus(&self.focus);
+            }
+            (SidebarMenu::Create(host_id), SidebarMenuAction::NewSession(kind)) => {
                 let snapshot = self.workspace.snapshot();
                 let Some(host) = snapshot.hosts().iter().find(|host| host.id() == host_id) else {
                     return;
                 };
-                if let Some(kind) = BACKENDS.get(index) {
-                    if creation_reason(host, *kind).is_some() {
-                        return;
-                    }
-                    self.open_new_session(&host_id, host.endpoint(), *kind, window, cx);
-                } else if index == BACKENDS.len() && host.can_add_kwt_project() {
-                    self.open_add_project(&host_id, host.endpoint(), window, cx);
-                } else if index == BACKENDS.len() + 1 {
-                    let preferences = self.workspace.configured_sidebar();
-                    let ids: Vec<String> = super::restorable_saved(host, &preferences)
-                        .into_iter()
-                        .map(|entry| entry.id)
-                        .collect();
-                    if ids.is_empty() {
-                        return;
-                    }
-                    self.restore_saved_tmux_sessions(&host_id, ids, false, cx);
-                    window.focus(&self.focus);
-                } else {
+                if creation_reason(host, kind).is_some() {
                     return;
                 }
+                self.open_new_session(&host_id, host.endpoint(), kind, window, cx);
             }
+            (SidebarMenu::Create(host_id), SidebarMenuAction::NewT3Thread) => {
+                let snapshot = self.workspace.snapshot();
+                let Some(host) = snapshot.hosts().iter().find(|host| host.id() == host_id) else {
+                    return;
+                };
+                if !host.t3_available() {
+                    return;
+                }
+                self.open_new_t3_thread_dialog(Some(&host_id), window, cx);
+            }
+            (SidebarMenu::Create(host_id), SidebarMenuAction::AddProject) => {
+                let snapshot = self.workspace.snapshot();
+                let Some(host) = snapshot.hosts().iter().find(|host| host.id() == host_id) else {
+                    return;
+                };
+                if !host.can_add_kwt_project() {
+                    return;
+                }
+                self.open_add_project(&host_id, host.endpoint(), window, cx);
+            }
+            (SidebarMenu::Create(host_id), SidebarMenuAction::RestoreSavedTmux) => {
+                let snapshot = self.workspace.snapshot();
+                let Some(host) = snapshot.hosts().iter().find(|host| host.id() == host_id) else {
+                    return;
+                };
+                let preferences = self.workspace.configured_sidebar();
+                let ids: Vec<String> = super::restorable_saved(host, &preferences)
+                    .into_iter()
+                    .map(|entry| entry.id)
+                    .collect();
+                if ids.is_empty() {
+                    return;
+                }
+                self.restore_saved_tmux_sessions(&host_id, ids, false, cx);
+                window.focus(&self.focus);
+            }
+            _ => return,
         }
         self.sidebar_menu = None;
         cx.notify();
@@ -293,13 +435,178 @@ impl RootView {
         let Some((menu, point)) = self.sidebar_menu.clone() else {
             return;
         };
-        let index = match menu {
-            SidebarMenu::BackendLabel => 4,
-            SidebarMenu::RowHeight => 5,
+        let selected = match menu {
+            SidebarMenu::BackendLabel => SidebarMenuAction::OpenBackendLabelSubmenu,
+            SidebarMenu::RowHeight => SidebarMenuAction::OpenRowHeightSubmenu,
+            SidebarMenu::T3Threads => SidebarMenuAction::OpenT3ThreadsSubmenu,
             _ => return,
         };
         self.open_sidebar_menu(SidebarMenu::Options, point, window, cx);
-        self.sidebar_menu_index = index;
+        self.sidebar_menu_selected = Some(selected);
+    }
+
+    fn sidebar_menu_rows(&self, menu: &SidebarMenu) -> Option<Vec<SidebarMenuRow>> {
+        let snapshot = self.workspace.snapshot();
+        let preferences = self.workspace.configured_sidebar();
+        let rows = match menu {
+            SidebarMenu::Host(id) => {
+                let host = snapshot.hosts().iter().find(|host| host.id() == id)?;
+                let action = host_header_action(host.connection());
+                let title = match action {
+                    HostHeaderAction::Refresh => "Refresh",
+                    HostHeaderAction::Cancel => "Cancel Connection",
+                    _ => action.label(),
+                };
+                vec![SidebarMenuRow {
+                    action: SidebarMenuAction::HostPrimary,
+                    title: title.to_owned(),
+                    reason: None,
+                    separator_before: false,
+                }]
+            }
+            SidebarMenu::Options => {
+                let shows_t3 = snapshot.hosts().iter().any(HostItem::t3_available)
+                    || !snapshot.t3_watched_threads().is_empty();
+                Self::sidebar_options_menu_rows(&preferences, shows_t3)
+            }
+            SidebarMenu::BackendLabel => LABELS
+                .iter()
+                .map(|(value, title)| SidebarMenuRow {
+                    action: SidebarMenuAction::SetBackendLabel(*value),
+                    title: checked(title, *value == preferences.backend_label),
+                    reason: None,
+                    separator_before: false,
+                })
+                .collect(),
+            SidebarMenu::RowHeight => HEIGHTS
+                .iter()
+                .map(|(value, title)| SidebarMenuRow {
+                    action: SidebarMenuAction::SetRowHeight(*value),
+                    title: checked(title, *value == preferences.row_height),
+                    reason: None,
+                    separator_before: false,
+                })
+                .collect(),
+            SidebarMenu::T3Threads => {
+                let current = self.workspace.t3_code_preferences().sidebar_visibility;
+                T3_VISIBILITIES
+                    .iter()
+                    .map(|(value, title)| SidebarMenuRow {
+                        action: SidebarMenuAction::SetT3Visibility(*value),
+                        title: checked(title, *value == current),
+                        reason: None,
+                        separator_before: false,
+                    })
+                    .collect()
+            }
+            SidebarMenu::Create(id) => {
+                let host = snapshot.hosts().iter().find(|host| host.id() == id)?;
+                Self::sidebar_create_menu_rows(host, &preferences)
+            }
+        };
+        Some(rows)
+    }
+
+    fn sidebar_options_menu_rows(
+        preferences: &workspace::SidebarPreferences,
+        shows_t3: bool,
+    ) -> Vec<SidebarMenuRow> {
+        let mut rows: Vec<SidebarMenuRow> = SORTS
+            .iter()
+            .map(|sort| SidebarMenuRow {
+                action: SidebarMenuAction::Sort(*sort),
+                title: checked(sort_title(*sort), *sort == preferences.session_sort),
+                reason: None,
+                separator_before: false,
+            })
+            .collect();
+        rows.push(SidebarMenuRow {
+            action: SidebarMenuAction::OpenBackendLabelSubmenu,
+            title: "Backend Label".to_owned(),
+            reason: None,
+            separator_before: true,
+        });
+        rows.push(SidebarMenuRow {
+            action: SidebarMenuAction::OpenRowHeightSubmenu,
+            title: "Row Height".to_owned(),
+            reason: None,
+            separator_before: false,
+        });
+        rows.push(SidebarMenuRow {
+            action: SidebarMenuAction::ToggleHideWorktreeSessions,
+            title: checked("Hide Worktree Sessions", preferences.hide_worktree_sessions),
+            reason: None,
+            separator_before: true,
+        });
+        rows.push(SidebarMenuRow {
+            action: SidebarMenuAction::ToggleHideRootCheckout,
+            title: checked("Hide Root Checkout", preferences.hide_root_checkout),
+            reason: None,
+            separator_before: false,
+        });
+        if shows_t3 {
+            rows.push(SidebarMenuRow {
+                action: SidebarMenuAction::OpenT3ThreadsSubmenu,
+                title: "T3 Code Threads".to_owned(),
+                reason: None,
+                separator_before: false,
+            });
+        }
+        rows.push(SidebarMenuRow {
+            action: SidebarMenuAction::OpenSidebarSettings,
+            title: "Sidebar Settings…".to_owned(),
+            reason: None,
+            separator_before: true,
+        });
+        rows
+    }
+
+    fn sidebar_create_menu_rows(
+        host: &HostItem,
+        preferences: &workspace::SidebarPreferences,
+    ) -> Vec<SidebarMenuRow> {
+        let mut rows: Vec<SidebarMenuRow> = BACKENDS
+            .iter()
+            .map(|kind| SidebarMenuRow {
+                action: SidebarMenuAction::NewSession(*kind),
+                title: format!("New {} session", creation_title(*kind)),
+                reason: creation_reason(host, *kind),
+                separator_before: false,
+            })
+            .collect();
+        if host.t3_available() {
+            rows.push(SidebarMenuRow {
+                action: SidebarMenuAction::NewT3Thread,
+                title: "New T3 Thread…".to_owned(),
+                reason: None,
+                separator_before: false,
+            });
+        }
+        let reason = if host.can_add_kwt_project() {
+            None
+        } else if !host.accepts_session_actions() {
+            Some("Connect this host to add a project.".to_owned())
+        } else if host.kwt_mutating() {
+            Some("Wait for the current project operation to finish.".to_owned())
+        } else {
+            Some("KWT is unavailable on this host.".to_owned())
+        };
+        rows.push(SidebarMenuRow {
+            action: SidebarMenuAction::AddProject,
+            title: "Add Project…".to_owned(),
+            reason,
+            separator_before: false,
+        });
+        let restorable = super::restorable_saved(host, preferences).len();
+        if restorable > 0 {
+            rows.push(SidebarMenuRow {
+                action: SidebarMenuAction::RestoreSavedTmux,
+                title: super::restore_saved_title(restorable),
+                reason: None,
+                separator_before: false,
+            });
+        }
+        rows
     }
 
     #[allow(clippy::too_many_lines)] // Menu items and their focus behavior stay in visual order.
@@ -309,83 +616,15 @@ impl RootView {
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
         let (menu, point) = self.sidebar_menu.as_ref()?;
-        let snapshot = self.workspace.snapshot();
-        let preferences = self.workspace.configured_sidebar();
-        let options: Vec<(String, Option<String>)> = match menu {
-            SidebarMenu::Host(id) => {
-                let host = snapshot.hosts().iter().find(|host| host.id() == id)?;
-                let action = host_header_action(host.connection());
-                let title = match action {
-                    HostHeaderAction::Refresh => "Refresh",
-                    HostHeaderAction::Cancel => "Cancel Connection",
-                    _ => action.label(),
-                };
-                vec![(title.to_owned(), None)]
-            }
-            SidebarMenu::Options => SORTS
-                .iter()
-                .map(|sort| {
-                    (
-                        checked(sort_title(*sort), *sort == preferences.session_sort),
-                        None,
-                    )
-                })
-                .chain([
-                    ("Backend Label".to_owned(), None),
-                    ("Row Height".to_owned(), None),
-                    (
-                        checked("Hide Worktree Sessions", preferences.hide_worktree_sessions),
-                        None,
-                    ),
-                    (
-                        checked("Hide Root Checkout", preferences.hide_root_checkout),
-                        None,
-                    ),
-                    ("Sidebar Settings…".to_owned(), None),
-                ])
-                .collect(),
-            SidebarMenu::BackendLabel => LABELS
-                .iter()
-                .map(|(value, title)| (checked(title, *value == preferences.backend_label), None))
-                .collect(),
-            SidebarMenu::RowHeight => HEIGHTS
-                .iter()
-                .map(|(value, title)| (checked(title, *value == preferences.row_height), None))
-                .collect(),
-            SidebarMenu::Create(id) => {
-                let host = snapshot.hosts().iter().find(|host| host.id() == id)?;
-                let mut options: Vec<_> = BACKENDS
-                    .iter()
-                    .map(|kind| {
-                        (
-                            format!("New {} session", creation_title(*kind)),
-                            creation_reason(host, *kind),
-                        )
-                    })
-                    .collect();
-                let reason = if host.can_add_kwt_project() {
-                    None
-                } else if !host.accepts_session_actions() {
-                    Some("Connect this host to add a project.".to_owned())
-                } else if host.kwt_mutating() {
-                    Some("Wait for the current project operation to finish.".to_owned())
-                } else {
-                    Some("KWT is unavailable on this host.".to_owned())
-                };
-                options.push(("Add Project…".to_owned(), reason));
-                let restorable = super::restorable_saved(host, &preferences).len();
-                if restorable > 0 {
-                    options.push((super::restore_saved_title(restorable), None));
-                }
-                options
-            }
-        };
-        let count = options.len();
+        let rows = self.sidebar_menu_rows(menu)?;
+        let count = rows.len();
+        let selected_index = resolve_selected_menu_index(&rows, self.sidebar_menu_selected);
         let is_options = matches!(menu, SidebarMenu::Options);
         let heading = match menu {
             SidebarMenu::Options => Some("Sort Sessions By"),
             SidebarMenu::BackendLabel => Some("‹  Backend Label"),
             SidebarMenu::RowHeight => Some("‹  Row Height"),
+            SidebarMenu::T3Threads => Some("‹  T3 Code Threads"),
             _ => None,
         };
         let (left, top) = popup_position(
@@ -413,20 +652,38 @@ impl RootView {
             .shadow_lg()
             .on_mouse_down(GpuiMouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                let current_rows = this
+                    .sidebar_menu
+                    .as_ref()
+                    .and_then(|(menu, _)| this.sidebar_menu_rows(menu))
+                    .unwrap_or_default();
+                let current_count = current_rows.len();
+                let current_index =
+                    resolve_selected_menu_index(&current_rows, this.sidebar_menu_selected);
                 match event.keystroke.key.as_str() {
                     "escape" => {
                         this.sidebar_menu = None;
                         window.focus(&this.focus);
                     }
-                    "up" => this.sidebar_menu_index = (this.sidebar_menu_index + count - 1) % count,
-                    "down" | "tab" => {
-                        this.sidebar_menu_index = (this.sidebar_menu_index + 1) % count;
+                    "up" if current_count > 0 => {
+                        let next = (current_index + current_count - 1) % current_count;
+                        this.sidebar_menu_selected = Some(current_rows[next].action);
+                    }
+                    "down" | "tab" if current_count > 0 => {
+                        let next = (current_index + 1) % current_count;
+                        this.sidebar_menu_selected = Some(current_rows[next].action);
                     }
                     "enter" | "space" => {
-                        this.choose_sidebar_menu(this.sidebar_menu_index, window, cx);
+                        if let Some(row) = current_rows.get(current_index) {
+                            this.choose_sidebar_menu_action(row.action, window, cx);
+                        }
                     }
-                    "right" if is_options && matches!(this.sidebar_menu_index, 4 | 5) => {
-                        this.choose_sidebar_menu(this.sidebar_menu_index, window, cx);
+                    "right" => {
+                        if let Some(row) = current_rows.get(current_index)
+                            && row.action.has_submenu()
+                        {
+                            this.choose_sidebar_menu_action(row.action, window, cx);
+                        }
                     }
                     "left" => this.parent_sidebar_menu(window, cx),
                     _ => {}
@@ -454,37 +711,39 @@ impl RootView {
                     .child(heading),
             );
         }
-        for (index, (title, reason)) in options.into_iter().enumerate() {
-            if is_options && matches!(index, 4 | 6 | 8) {
+        for (index, row) in rows.into_iter().enumerate() {
+            if row.separator_before {
                 items = items.child(div().h(px(1.0)).my_1().bg(rgb(0x36_3c48)));
             }
+            let action = row.action;
+            let has_submenu = action.has_submenu();
             items = items.child(
                 div()
-                    .id(("sidebar-menu-option", index))
+                    .id(action.element_id())
                     .h(px(30.0))
                     .px_2()
                     .rounded_sm()
                     .flex()
                     .items_center()
                     .text_sm()
-                    .text_color(rgb(if reason.is_some() {
+                    .text_color(rgb(if row.reason.is_some() {
                         0x70_7886
                     } else {
                         0xd4_dae4
                     }))
-                    .when(index == self.sidebar_menu_index, |el| el.bg(rgb(0x29_3342)))
-                    .when(reason.is_none(), |el| {
+                    .when(index == selected_index, |el| el.bg(rgb(0x29_3342)))
+                    .when(row.reason.is_none(), |el| {
                         el.cursor_pointer()
                             .hover(|style| style.bg(rgb(0x29_3342)))
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                this.choose_sidebar_menu(index, window, cx);
+                                this.choose_sidebar_menu_action(action, window, cx);
                             }))
                     })
-                    .when_some(reason, |el, reason| {
+                    .when_some(row.reason, |el, reason| {
                         el.tooltip(move |_, cx| tooltip(reason.clone(), cx))
                     })
-                    .child(div().flex_1().child(title))
-                    .when(is_options && matches!(index, 4 | 5), |el| el.child("›")),
+                    .child(div().flex_1().child(row.title))
+                    .when(has_submenu, |el| el.child("›")),
             );
         }
         Some(
@@ -503,5 +762,48 @@ impl RootView {
                 .child(items)
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(action: SidebarMenuAction) -> SidebarMenuRow {
+        SidebarMenuRow {
+            action,
+            title: String::new(),
+            reason: None,
+            separator_before: false,
+        }
+    }
+
+    #[test]
+    fn sidebar_menu_selection_follows_action_identity_when_t3_row_disappears() {
+        let with_t3 = vec![
+            row(SidebarMenuAction::NewSession(NewSessionKind::Tmux)),
+            row(SidebarMenuAction::NewT3Thread),
+            row(SidebarMenuAction::AddProject),
+            row(SidebarMenuAction::RestoreSavedTmux),
+        ];
+        assert_eq!(
+            resolve_selected_menu_index(&with_t3, Some(SidebarMenuAction::AddProject)),
+            2
+        );
+
+        let without_t3 = vec![
+            row(SidebarMenuAction::NewSession(NewSessionKind::Tmux)),
+            row(SidebarMenuAction::AddProject),
+            row(SidebarMenuAction::RestoreSavedTmux),
+        ];
+        // Selection stays on AddProject (index 1), never shifting onto RestoreSavedTmux.
+        assert_eq!(
+            resolve_selected_menu_index(&without_t3, Some(SidebarMenuAction::AddProject)),
+            1
+        );
+        assert_ne!(
+            SidebarMenuAction::AddProject.element_id(),
+            SidebarMenuAction::RestoreSavedTmux.element_id()
+        );
     }
 }

@@ -142,6 +142,37 @@ fn command_palette_shortcut_can_be_reassigned_cleared_and_restored() {
 }
 
 #[test]
+fn t3_thread_finder_shortcut_defaults_to_ctrl_shift_t_and_yields_to_saved_bindings() {
+    let mut keyboard = ApplicationConfig::default().keyboard().clone();
+    assert_eq!(
+        keyboard
+            .binding(ShortcutAction::T3ThreadFinder)
+            .unwrap()
+            .config_value(),
+        "ctrl+shift+t"
+    );
+    keyboard
+        .set(ShortcutAction::T3ThreadFinder, Some("alt+t"))
+        .unwrap();
+    assert_eq!(
+        keyboard
+            .binding(ShortcutAction::T3ThreadFinder)
+            .unwrap()
+            .config_value(),
+        "alt+t"
+    );
+    let config =
+        ApplicationConfig::from_toml("[keyboard.shortcuts]\ntoggle-sidebar = 'ctrl+shift+t'")
+            .unwrap();
+    assert!(
+        config
+            .keyboard()
+            .binding(ShortcutAction::T3ThreadFinder)
+            .is_none()
+    );
+}
+
+#[test]
 fn saved_shortcuts_take_priority_over_the_implicit_palette_default() {
     let config =
         ApplicationConfig::from_toml("[keyboard.shortcuts]\ntoggle-sidebar = 'ctrl+shift+p'")
@@ -244,4 +275,21 @@ fn window_shortcuts_default_to_ctrl_shift_n_and_q_and_yield_to_saved_bindings() 
             .is_none()
     );
     assert!(config.keyboard().binding(ShortcutAction::Quit).is_none());
+}
+
+#[test]
+fn find_yields_its_default_shortcut_to_a_saved_binding() {
+    let config =
+        ApplicationConfig::from_toml("[keyboard.shortcuts]\ntoggle-sidebar = 'ctrl+shift+f'")
+            .unwrap();
+    let mut keyboard = config.keyboard().clone();
+    assert!(keyboard.binding(ShortcutAction::Find).is_none());
+    keyboard.set(ShortcutAction::ToggleSidebar, None).unwrap();
+    assert_eq!(
+        keyboard
+            .binding(ShortcutAction::Find)
+            .unwrap()
+            .config_value(),
+        "ctrl+shift+f"
+    );
 }

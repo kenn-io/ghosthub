@@ -560,6 +560,155 @@ fn local_runtime_probe_reads_t3code_home_and_checks_pid_liveness() {
     assert!(matches!(outcome, T3RuntimeParseOutcome::Running(rt) if rt.port == 4100));
 }
 
+// `t3 pair` looks for the server under a linked Git worktree (a directory
+// whose `.git` is a file) instead of the T3 Code home. The fake CLI below
+// fails the same way, so the pair command must not inherit the caller's
+// working directory.
+#[cfg(unix)]
+#[test]
+fn pair_command_finds_token_when_started_inside_a_linked_worktree() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let t3_home = temp.path().join("t3-home");
+    let versioned = t3_home.join("runtime/versions/9.9.9");
+    fs::create_dir_all(&versioned).expect("mkdir runtime");
+    let fake_t3 = versioned.join("t3");
+    fs::write(
+        &fake_t3,
+        "#!/bin/sh\n\
+         if [ -f .git ]; then echo 'NoRunningServerError: No running T3 Code server found.'; exit 1; fi\n\
+         echo 'Token: pair-from-anywhere'\n",
+    )
+    .expect("write fake t3");
+    fs::set_permissions(&fake_t3, fs::Permissions::from_mode(0o755)).expect("chmod");
+    let worktree = temp.path().join("worktree");
+    fs::create_dir_all(&worktree).expect("mkdir worktree");
+    fs::write(worktree.join(".git"), "gitdir: /elsewhere\n").expect("write .git");
+
+    let runtime = T3RuntimeState {
+        version: 1,
+        pid: 0,
+        host: None,
+        port: 4100,
+        origin: "http://127.0.0.1:4100".to_owned(),
+        server_version: Some("9.9.9".to_owned()),
+    };
+    let output = std::process::Command::new("/bin/sh")
+        .arg("-c")
+        .arg(T3RuntimeProbe::pair_command(&runtime))
+        .current_dir(&worktree)
+        .env("T3CODE_HOME", &t3_home)
+        .output()
+        .expect("run pair command");
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        T3RuntimeProbe::parse_pair_token(&String::from_utf8_lossy(&output.stdout)).as_deref(),
+        Some("pair-from-anywhere")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn pair_command_resolves_relative_t3_home_and_relative_path_before_cd_root() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let worktree = temp.path().join("worktree");
+    let rel_bin = worktree.join("rel-bin");
+    let rel_home = worktree.join("rel-home");
+    fs::create_dir_all(&rel_bin).expect("mkdir rel-bin");
+    fs::create_dir_all(&rel_home).expect("mkdir rel-home");
+    fs::write(worktree.join(".git"), "gitdir: /elsewhere\n").expect("write .git");
+
+    let fake_t3 = rel_bin.join("t3");
+    fs::write(
+        &fake_t3,
+        "#!/bin/sh\n\
+         if [ -f .git ]; then echo 'started inside worktree'; exit 1; fi\n\
+         case \"$T3CODE_HOME\" in /*) ;; *) echo \"relative T3CODE_HOME: $T3CODE_HOME\"; exit 2;; esac\n\
+         [ -d \"$T3CODE_HOME\" ] || { echo \"missing T3CODE_HOME: $T3CODE_HOME\"; exit 3; }\n\
+         echo 'Token: relative-resolved-token'\n",
+    )
+    .expect("write fake t3");
+    fs::set_permissions(&fake_t3, fs::Permissions::from_mode(0o755)).expect("chmod");
+
+    let runtime = T3RuntimeState {
+        version: 1,
+        pid: 0,
+        host: None,
+        port: 4100,
+        origin: "http://127.0.0.1:4100".to_owned(),
+        server_version: None,
+    };
+    let output = std::process::Command::new("/bin/sh")
+        .arg("-c")
+        .arg(T3RuntimeProbe::pair_command(&runtime))
+        .current_dir(&worktree)
+        .env("T3CODE_HOME", "./rel-home")
+        .env("PATH", "./rel-bin:/usr/bin:/bin")
+        .output()
+        .expect("run pair command");
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        T3RuntimeProbe::parse_pair_token(&String::from_utf8_lossy(&output.stdout)).as_deref(),
+        Some("relative-resolved-token")
+    );
+}
+
+#[test]
+fn failed_pairing_reports_the_error_t3_prints_to_stdout() {
+    let server = MockT3Server::start(Some(2), "env-pair-fail");
+    let temp = tempfile::tempdir().expect("tempdir");
+    let port = server.port;
+    let origin = server.origin.clone();
+    let endpoint = T3HostEndpoint::new(
+        "local",
+        T3EndpointConfig {
+            cookie_store: Arc::new(T3SessionCookieStore::in_state_root(temp.path())),
+            local_process_verifier: Arc::new(FakeLocalVerifier {
+                identity: T3LocalProcessIdentity {
+                    pid: 4243,
+                    owner_id: 1000,
+                    start_time: 100,
+                },
+                allowed: Arc::new(AtomicBool::new(true)),
+            }),
+            local_runtime_probe: Arc::new(move || {
+                T3RuntimeParseOutcome::Running(T3RuntimeState {
+                    version: 1,
+                    pid: 4243,
+                    host: Some("127.0.0.1".to_owned()),
+                    port,
+                    origin: origin.clone(),
+                    server_version: Some("2.0.0".to_owned()),
+                })
+            }),
+            local_pair_runner: Arc::new(|_, _| {
+                Ok(CommandOutput {
+                    status: 1,
+                    stdout:
+                        b"\nNoRunningServerError: No running T3 Code server found.\n  checked /x\n"
+                            .to_vec(),
+                    stderr: Vec::new(),
+                })
+            }),
+            tunnel_opener: Arc::new(|_, _, _, _, _| Err("unused".to_owned())),
+            now: Arc::new(SystemTime::now),
+            unavailable_probe_cooldown: Duration::from_mins(5),
+        },
+    );
+    let result = endpoint.discover_threads(&T3CommandHost::Local, true, &CancellationToken::new());
+    assert!(
+        matches!(
+            result,
+            T3DiscoveryResult::Failure(ref message)
+                if message == "T3 Code pairing failed: NoRunningServerError: No running T3 Code server found."
+        ),
+        "{result:?}"
+    );
+}
+
 #[test]
 fn shell_parser_and_rpc_codecs_match_reference_semantics() {
     let shell_json = br#"{

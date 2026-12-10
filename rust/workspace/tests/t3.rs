@@ -689,3 +689,72 @@ fn workspace_t3_internal_cancelled_discovery_preserves_cached_availability_witho
     assert!(snap.hosts()[0].t3_diagnostic().is_none());
     assert!(!snap.hosts()[0].t3_threads().is_empty());
 }
+
+#[test]
+fn browser_exposed_ports_stay_bound_without_forwarding_until_runtime_exit() {
+    let server = LoopbackT3Server::start();
+    let (_temp, _roots, workspace_1) = build_test_workspace(&server);
+    let workspace_2 = workspace_1.open_window(workspace::WindowFrame {
+        x: 0,
+        y: 0,
+        width: 1200,
+        height: 800,
+    });
+
+    let prepared_1 = workspace_1
+        .prepare_t3_endpoint("local", false, false)
+        .expect("prepare first endpoint");
+    let port_1 = prepared_1.origin.port().expect("first proxy port");
+    assert!(
+        prepared_1.listener_lease.is_some(),
+        "local proxy must supply a view lease"
+    );
+    workspace_1.retain_t3_browser_lease(prepared_1);
+
+    // Close the window that opened the browser tab; runtime stays alive via window 2.
+    workspace_1.close_window();
+    drop(workspace_1);
+
+    // Retire/disconnect the host: upstream forwarding must stop immediately,
+    // yet port_1 must remain bound so another local account cannot claim it.
+    workspace_2.retire_t3_host("local", false);
+
+    let bind_attempt_1 = std::net::TcpListener::bind(("127.0.0.1", port_1));
+    assert!(
+        bind_attempt_1.is_err(),
+        "old browser-exposed port {port_1} must remain bound after disconnect and window close"
+    );
+
+    // Verify connections to old port_1 do not forward to the upstream T3 server.
+    let mut probe = std::net::TcpStream::connect(("127.0.0.1", port_1))
+        .expect("connect to detached reserved port");
+    probe
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .expect("set read timeout");
+    let _ = std::io::Write::write_all(
+        &mut probe,
+        b"GET /.well-known/t3/environment HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+    );
+    let mut buf = Vec::new();
+    let _ = std::io::Read::read_to_end(&mut probe, &mut buf);
+    assert!(
+        buf.is_empty(),
+        "detached reserved port must not forward bytes to upstream, got {} bytes",
+        buf.len()
+    );
+
+    // Re-prepare a replacement endpoint on a new port; BOTH old port_1 and new
+    // port_2 must stay reserved until application exit (Runtime drop).
+    let prepared_2 = workspace_2
+        .prepare_t3_endpoint("local", false, false)
+        .expect("prepare replacement endpoint");
+    let port_2 = prepared_2.origin.port().expect("second proxy port");
+    assert_ne!(port_1, port_2);
+    workspace_2.retain_t3_browser_lease(prepared_2);
+
+    assert!(std::net::TcpListener::bind(("127.0.0.1", port_1)).is_err());
+    assert!(std::net::TcpListener::bind(("127.0.0.1", port_2)).is_err());
+
+    // Dropping the last window drops Runtime (application exit), cleanly releasing ports.
+    drop(workspace_2);
+}

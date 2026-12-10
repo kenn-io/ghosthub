@@ -49,13 +49,15 @@ pub(super) fn font_zoom(action: ShortcutAction) -> Option<workspace::TerminalFon
         ShortcutAction::DecreaseFontSize => Some(TerminalFontZoom::Decrease),
         ShortcutAction::ResetFontSize => Some(TerminalFontZoom::Reset),
         ShortcutAction::CommandPalette
+        | ShortcutAction::T3ThreadFinder
         | ShortcutAction::ToggleSidebar
         | ShortcutAction::NextSession
         | ShortcutAction::PreviousSession
         | ShortcutAction::SplitRight
         | ShortcutAction::SplitDown
         | ShortcutAction::NewWindow
-        | ShortcutAction::Quit => None,
+        | ShortcutAction::Quit
+        | ShortcutAction::Find => None,
     }
 }
 
@@ -98,6 +100,7 @@ impl RootView {
         if self.settings_dialog.is_some()
             || self.rex_close.is_some()
             || self.saved_tmux_dismiss.is_some()
+            || self.t3.new_thread.is_some()
         {
             return;
         }
@@ -128,9 +131,17 @@ impl RootView {
                 };
                 self.trigger_pane_split(direction, window, cx);
             }
+        } else if action == ShortcutAction::Find {
+            if !self.workspace.snapshot().supports_pane_find() {
+                return;
+            }
+            if !event.is_held {
+                self.open_pane_find(window, cx);
+            }
         } else if !event.is_held {
             match action {
                 ShortcutAction::CommandPalette => self.open_command_palette(window, cx),
+                ShortcutAction::T3ThreadFinder => self.toggle_t3_finder(window, cx),
                 ShortcutAction::ToggleSidebar => self.toggle_sidebar(window, cx),
                 ShortcutAction::NextSession => self.cycle_session(false, window, cx),
                 ShortcutAction::PreviousSession => self.cycle_session(true, window, cx),
@@ -138,6 +149,7 @@ impl RootView {
                 ShortcutAction::Quit => self.quit(cx),
                 ShortcutAction::SplitRight
                 | ShortcutAction::SplitDown
+                | ShortcutAction::Find
                 | ShortcutAction::IncreaseFontSize
                 | ShortcutAction::DecreaseFontSize
                 | ShortcutAction::ResetFontSize => {}

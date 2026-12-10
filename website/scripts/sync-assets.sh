@@ -82,6 +82,7 @@ assets=(
   guide-t3-code.png
   guide-t3-finder.png
   guide-t3-appearance.png
+  guide-rust-t3.png
 )
 raw_root="https://raw.githubusercontent.com/kenn-io/ghosthub/website-assets"
 fetched_ref=""

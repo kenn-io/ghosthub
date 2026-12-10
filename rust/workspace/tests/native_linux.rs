@@ -307,6 +307,321 @@ fn verify_tmux_pane_splits(fixture: &Fixture) {
     fixture.run(&["kill-session", "-t", "=other:"]);
 }
 
+fn wait_pane_find_event(
+    fixture: &Fixture,
+    expected_presentation_id: u64,
+    expected_generation: u64,
+) -> Result<workspace::PaneFindResult, String> {
+    let mut found = None;
+    fixture.wait(|| {
+        let (events, _) = fixture.workspace.drain_events();
+        for event in events {
+            if let workspace::WorkspaceEvent::PaneFindFinished {
+                presentation_id,
+                generation,
+                result,
+            } = event
+                && presentation_id == expected_presentation_id
+                && generation == expected_generation
+            {
+                found = Some(result);
+                return true;
+            }
+        }
+        false
+    });
+    found.expect("find event")
+}
+
+#[allow(clippy::too_many_lines)] // End-to-end real tmux Find lifecycle checks stay sequential.
+fn verify_tmux_pane_find(fixture: &Fixture) {
+    let version = fixture.text(&["-V"]);
+    if !session::tmux_supports_exact_client_guard(&version) {
+        assert!(!fixture.workspace.snapshot().supports_pane_find());
+        return;
+    }
+    assert!(fixture.workspace.snapshot().supports_pane_find());
+    let snapshot = fixture.workspace.snapshot();
+    let workspace::WorkspaceContent::Terminal {
+        presentation_id, ..
+    } = snapshot.content()
+    else {
+        panic!("expected active terminal for tmux Find test");
+    };
+    let presentation_id = *presentation_id;
+
+    fixture.run(&[
+        "send-keys",
+        "-t",
+        "=work:",
+        "printf '\\156\\145\\145\\144\\154\\145 one\\n\\156\\145\\145\\144\\154\\145 two\\n\\156\\145\\145\\144\\154\\145 three\\n'",
+        "Enter",
+    ]);
+    fixture.wait(|| {
+        fixture
+            .text(&["capture-pane", "-p", "-t", "=work:"])
+            .contains("needle three")
+    });
+
+    let _ = fixture.workspace.drain_events();
+    fixture
+        .workspace
+        .search_active_pane(presentation_id, 1, "needle".into())
+        .expect("search active tmux pane");
+    let searched = wait_pane_find_event(fixture, presentation_id, 1).expect("needle search result");
+    // tmux 3.4 reports that the query matched, and not how often.
+    let total = (!version.trim_start_matches("tmux ").starts_with("3.4")).then_some(3);
+    assert_eq!(searched, workspace::PaneFindResult::Match { total });
+    assert_eq!(
+        fixture
+            .text(&[
+                "display-message",
+                "-p",
+                "-t",
+                "=work:",
+                "#{copy_cursor_x}:#{copy_cursor_line}"
+            ])
+            .trim(),
+        "0:needle three"
+    );
+
+    fixture
+        .workspace
+        .navigate_pane_find(presentation_id, 1, workspace::PaneFindDirection::Next)
+        .expect("find next");
+    assert_ne!(
+        wait_pane_find_event(fixture, presentation_id, 1).expect("next result"),
+        workspace::PaneFindResult::NoMatch
+    );
+    assert_eq!(
+        fixture
+            .text(&[
+                "display-message",
+                "-p",
+                "-t",
+                "=work:",
+                "#{copy_cursor_x}:#{copy_cursor_line}"
+            ])
+            .trim(),
+        "0:needle two"
+    );
+    // In tmux's default emacs mode-keys (-f /dev/null), backward search places
+    // the cursor at the match start (x=0) while forward search (search-reverse)
+    // places it at the match end (x=6), so reversing direction first advances
+    // across the current match and the next reverse step reaches the newer line.
+    fixture
+        .workspace
+        .navigate_pane_find(presentation_id, 1, workspace::PaneFindDirection::Previous)
+        .expect("find previous across current match");
+    assert_ne!(
+        wait_pane_find_event(fixture, presentation_id, 1).expect("first previous result"),
+        workspace::PaneFindResult::NoMatch
+    );
+    assert_eq!(
+        fixture
+            .text(&[
+                "display-message",
+                "-p",
+                "-t",
+                "=work:",
+                "#{copy_cursor_x}:#{copy_cursor_line}"
+            ])
+            .trim(),
+        "6:needle two"
+    );
+    fixture
+        .workspace
+        .navigate_pane_find(presentation_id, 1, workspace::PaneFindDirection::Previous)
+        .expect("find previous to newer line");
+    assert_ne!(
+        wait_pane_find_event(fixture, presentation_id, 1).expect("second previous result"),
+        workspace::PaneFindResult::NoMatch
+    );
+    assert_eq!(
+        fixture
+            .text(&[
+                "display-message",
+                "-p",
+                "-t",
+                "=work:",
+                "#{copy_cursor_x}:#{copy_cursor_line}"
+            ])
+            .trim(),
+        "6:needle three"
+    );
+
+    fixture.workspace.end_pane_find();
+    fixture.wait(|| {
+        fixture.text(&["display-message", "-p", "-t", "=work:", "#{pane_in_mode}"]) == "0"
+    });
+
+    // Ending Find takes the pane it searched out of copy mode, also after
+    // another pane became active, and leaves that pane's own copy mode alone.
+    let pane_a = fixture.text(&["display-message", "-p", "-t", "=work:", "#{pane_id}"]);
+    fixture.run(&["split-window", "-h", "-t", "=work:", "/bin/sh"]);
+    let pane_b = fixture.text(&["display-message", "-p", "-t", "=work:", "#{pane_id}"]);
+    assert_ne!(pane_a, pane_b);
+    fixture.run(&[
+        "send-keys",
+        "-t",
+        &pane_b,
+        "printf 'pane-b-token\\n'",
+        "Enter",
+    ]);
+    fixture.wait(|| {
+        fixture
+            .text(&["capture-pane", "-p", "-t", &pane_b])
+            .contains("pane-b-token")
+    });
+    fixture.run(&["select-pane", "-t", &pane_a]);
+    fixture
+        .workspace
+        .search_active_pane(presentation_id, 5, "needle".into())
+        .expect("search pane A");
+    assert_ne!(
+        wait_pane_find_event(fixture, presentation_id, 5).expect("pane A search result"),
+        workspace::PaneFindResult::NoMatch
+    );
+    assert_eq!(
+        fixture.text(&["display-message", "-p", "-t", &pane_a, "#{pane_in_mode}"]),
+        "1"
+    );
+    fixture.run(&["select-pane", "-t", &pane_b]);
+    fixture.run(&["copy-mode", "-t", &pane_b]);
+    assert_eq!(
+        fixture.text(&["display-message", "-p", "-t", &pane_b, "#{pane_in_mode}"]),
+        "1"
+    );
+    fixture.workspace.end_pane_find();
+    fixture
+        .wait(|| fixture.text(&["display-message", "-p", "-t", &pane_a, "#{pane_in_mode}"]) == "0");
+    assert_eq!(
+        fixture.text(&["display-message", "-p", "-t", &pane_b, "#{pane_in_mode}"]),
+        "1"
+    );
+    fixture.run(&["send-keys", "-t", &pane_b, "-X", "cancel"]);
+
+    // Searching pane B after pane A takes pane A out of copy mode.
+    fixture.run(&["select-pane", "-t", &pane_a]);
+    fixture
+        .workspace
+        .search_active_pane(presentation_id, 6, "needle".into())
+        .expect("search pane A before switching to B");
+    assert_ne!(
+        wait_pane_find_event(fixture, presentation_id, 6).expect("pane A search before B"),
+        workspace::PaneFindResult::NoMatch
+    );
+    fixture.run(&["select-pane", "-t", &pane_b]);
+    fixture
+        .workspace
+        .search_active_pane(presentation_id, 7, "pane-b-token".into())
+        .expect("search pane B");
+    assert_ne!(
+        wait_pane_find_event(fixture, presentation_id, 7).expect("pane B search result"),
+        workspace::PaneFindResult::NoMatch
+    );
+    fixture
+        .wait(|| fixture.text(&["display-message", "-p", "-t", &pane_a, "#{pane_in_mode}"]) == "0");
+    assert_eq!(
+        fixture.text(&["display-message", "-p", "-t", &pane_b, "#{pane_in_mode}"]),
+        "1"
+    );
+
+    // A step is for the pane that was searched. Once another pane is
+    // active, Find fails instead of moving a selection nobody is looking at.
+    fixture.run(&["select-pane", "-t", &pane_a]);
+    fixture
+        .workspace
+        .navigate_pane_find(presentation_id, 7, workspace::PaneFindDirection::Next)
+        .expect("step after another pane became active");
+    assert_eq!(
+        wait_pane_find_event(fixture, presentation_id, 7).expect_err("a refused step"),
+        "The attached tmux session changed."
+    );
+    fixture.workspace.end_pane_find();
+    fixture
+        .wait(|| fixture.text(&["display-message", "-p", "-t", &pane_b, "#{pane_in_mode}"]) == "0");
+    fixture.run(&["kill-pane", "-t", &pane_b]);
+
+    // Queries with shell/tmux metacharacters and leading dashes search literally.
+    let literal = "match;\"x\" #{pane_id} \\ q't $HOME ${x} -lead";
+    let quoted_literal = format!("'{}'", literal.replace('\'', "'\\''"));
+    fixture.run(&[
+        "send-keys",
+        "-t",
+        "=work:",
+        &format!("printf '%s\\n' {quoted_literal}"),
+        "Enter",
+    ]);
+    fixture.wait(|| {
+        fixture
+            .text(&["capture-pane", "-p", "-t", "=work:"])
+            .contains(literal)
+    });
+    fixture
+        .workspace
+        .search_active_pane(presentation_id, 2, literal.into())
+        .expect("search literal metacharacters");
+    assert_ne!(
+        wait_pane_find_event(fixture, presentation_id, 2).expect("literal result"),
+        workspace::PaneFindResult::NoMatch
+    );
+
+    // A query that starts with a dash is text, not an option to tmux.
+    fixture
+        .workspace
+        .search_active_pane(presentation_id, 8, "-lead".into())
+        .expect("search a query that starts with a dash");
+    assert_ne!(
+        wait_pane_find_event(fixture, presentation_id, 8).expect("dash result"),
+        workspace::PaneFindResult::NoMatch
+    );
+
+    fixture
+        .workspace
+        .search_active_pane(presentation_id, 3, "absent-find-value".into())
+        .expect("search absent value");
+    assert_eq!(
+        wait_pane_find_event(fixture, presentation_id, 3).expect("absent result"),
+        workspace::PaneFindResult::NoMatch
+    );
+
+    fixture.workspace.end_pane_find();
+    fixture.wait(|| {
+        fixture.text(&["display-message", "-p", "-t", "=work:", "#{pane_in_mode}"]) == "0"
+    });
+
+    // Switching the attached client to another session rejects Find cleanly
+    // without putting either session into copy mode.
+    fixture.run(&["new-session", "-d", "-s", "find-other", "/bin/sh"]);
+    let client_tty = fixture.text(&["list-clients", "-t", "=work:", "-F", "#{client_tty}"]);
+    fixture.run(&["switch-client", "-c", &client_tty, "-t", "=find-other:"]);
+    let _ = fixture.workspace.drain_events();
+    fixture
+        .workspace
+        .search_active_pane(presentation_id, 4, "needle".into())
+        .expect("enqueue find after switch-client");
+    let err =
+        wait_pane_find_event(fixture, presentation_id, 4).expect_err("expected target changed");
+    assert_eq!(err, "The attached tmux session changed.");
+    assert_eq!(
+        fixture.text(&["display-message", "-p", "-t", "=work:", "#{pane_in_mode}"]),
+        "0"
+    );
+    assert_eq!(
+        fixture.text(&[
+            "display-message",
+            "-p",
+            "-t",
+            "=find-other:",
+            "#{pane_in_mode}"
+        ]),
+        "0"
+    );
+    fixture.run(&["switch-client", "-c", &client_tty, "-t", "=work:"]);
+    fixture.run(&["kill-session", "-t", "=find-other:"]);
+}
+
 #[test]
 fn native_sessions_attach_resize_create_and_survive_detach_and_close() {
     let Some(fixture) = Fixture::new(
@@ -332,7 +647,44 @@ fn native_sessions_attach_resize_create_and_survive_detach_and_close() {
         fixture.text(&["list-clients", "-F", "#{client_width}:#{client_height}"]) == "91:29"
     });
 
+    verify_tmux_pane_find(&fixture);
     verify_tmux_pane_splits(&fixture);
+
+    // A window that detaches with Find open ends the search afterwards, as
+    // the Find bar does when its terminal goes away. Leaving copy mode needs
+    // no attached client.
+    if fixture.workspace.snapshot().supports_pane_find()
+        && let workspace::WorkspaceContent::Terminal {
+            presentation_id, ..
+        } = fixture.workspace.snapshot().content()
+    {
+        let presentation_id = *presentation_id;
+        fixture.run(&[
+            "send-keys",
+            "-t",
+            "=work:",
+            "printf 'detach-find-marker\\n'",
+            "Enter",
+        ]);
+        fixture.wait(|| {
+            fixture
+                .text(&["capture-pane", "-p", "-t", "=work:"])
+                .contains("detach-find-marker")
+        });
+        let _ = fixture.workspace.drain_events();
+        fixture
+            .workspace
+            .search_active_pane(presentation_id, 99, "detach-find-marker".into())
+            .expect("start find before detach");
+        assert_ne!(
+            wait_pane_find_event(&fixture, presentation_id, 99).expect("find before detach"),
+            workspace::PaneFindResult::NoMatch
+        );
+        assert_eq!(
+            fixture.text(&["display-message", "-p", "-t", "=work:", "#{pane_in_mode}"]),
+            "1"
+        );
+    }
 
     fixture.workspace.detach();
     fixture.wait(|| {
@@ -343,6 +695,10 @@ fn native_sessions_attach_resize_create_and_survive_detach_and_close() {
             "=work:",
             "#{session_attached}",
         ]) == "0"
+    });
+    fixture.workspace.end_pane_find();
+    fixture.wait(|| {
+        fixture.text(&["display-message", "-p", "-t", "=work:", "#{pane_in_mode}"]) == "0"
     });
     assert_eq!(fixture.identity("work"), identity);
 

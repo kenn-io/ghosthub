@@ -43,6 +43,7 @@ capture_tmux() { TMUX_TMPDIR=$CAPTURE_TMUX_DIR tmux -f /dev/null "$@"; }
 app_pid=''
 xvfb_pid=''
 cleanup() {
+  if declare -F scenario_cleanup >/dev/null; then scenario_cleanup || true; fi
   [ -n "$app_pid" ] && kill "$app_pid" 2>/dev/null || true
   capture_tmux kill-server 2>/dev/null || true
   [ -n "$xvfb_pid" ] && kill "$xvfb_pid" 2>/dev/null || true

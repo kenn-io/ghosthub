@@ -119,6 +119,26 @@ server or an OpenSSH ControlMaster loopback forward (`-F /dev/null -S <socket>
   owner; multi-user hostile remote hosts remain outside Ghosthub's single-user
   trusted-peer threat model.
 
+### T3 Code threads in a system browser (Rust port)
+
+Until the Windows and Linux Rust app has per-host embedded views, it opens T3
+Code threads in the user's system browser only for the local host.
+
+- **SSH-host threads never open in a browser.** Desktop browsers send a
+  `127.0.0.1` cookie to every loopback port. A remote T3 session cookie paired
+  through Ghosthub's SSH forward could reach another local account's listener,
+  which could then replay it through the forward. Ghosthub would have widened
+  remote access to that account, so the Rust app lists, searches, creates,
+  settles, and watches SSH-host threads but does not open them.
+- **Known limit: local threads share T3 Code's own browser exposure.** The
+  browser pairs with the local T3 Code server and stores its session cookie for
+  `127.0.0.1`. If another local account lures the user to its own loopback
+  port, the browser sends that cookie, and the account can replay it against
+  the local T3 Code server. That server already listens on loopback for every
+  local account, and T3 Code's own web UI has the same exposure, so Ghosthub
+  does not widen it. Reports that restate this limit are not security release
+  blockers. Per-host embedded views with isolated cookie stores remove it.
+
 ### Windows WSL host
 
 An installed WSL environment and selected distro are local trusted peers under

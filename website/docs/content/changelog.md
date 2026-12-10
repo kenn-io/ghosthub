@@ -788,6 +788,21 @@ from source; not yet packaged as public releases).
 
 ### Added
 
+- Watch and manage local and SSH T3 Code threads in the Rust app: open the
+  cross-host **T3 Thread Finder** (`Ctrl+Shift+T`, customizable in
+  **Settings → Keyboard**) from the sidebar **T3** button (with unwatched
+  attention badges) or the Command Palette to search threads by title or
+  message text, create new threads from a host's **+** menu or Finder, settle
+  or remove rows from each thread's `⋯` / context menu or the Command Palette,
+  and configure sidebar thread visibility in **Settings → T3 Code**. Local
+  threads open in your system browser, which pairs with T3 Code on its own.
+  Threads on SSH hosts can be listed, searched, created, and settled but not
+  opened until embedded per-host views land.
+- Search the active pane's full scrollback in POSIX tmux 3.4+ sessions in the
+  Rust app—locally, in WSL, and over SSH—with **Ctrl+Shift+F** (configurable in
+  **Settings → Keyboard**) or **Find in Terminal** in the Command Palette.
+  tmux 3.5+ shows exact match counts, **Enter** / **Shift+Enter** step through
+  matches, **Escape** exits copy mode, and queries stay in memory only.
 - A window whose tmux session ended now says so and keeps its place. When kwt
   saved a copy of that session, as after a host restart, the window offers
   **Restore saved copy**, which restores the session and opens it. Before, the
@@ -836,6 +851,10 @@ from source; not yet packaged as public releases).
 
 ### Fixed
 
+- The Rust app now pairs with T3 Code when you start it from a terminal inside
+  a linked Git worktree (one made with `git worktree add`). Before, the sidebar
+  showed no T3 threads. A failed pairing now shows T3 Code's own error
+  message.
 - **Install Hooks** in the Rust app no longer fails when another tool (such as
   Skillshare or a dotfiles repo) manages an agent's kwt hooks. **Settings →
   Hosts** shows who manages them, installs hooks for the other agents, and
