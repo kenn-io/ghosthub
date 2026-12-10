@@ -413,6 +413,7 @@ pub(crate) fn release_scene(scene: &Scene) {
     }
     crate::remote_kwt::cancel_scene(scene);
     crate::rex::cancel_scene(scene);
+    crate::runtime::cancel_scene_remote_renames(&scene.runtime, scene.id);
     crate::agent_hooks::cancel_scene(scene);
     crate::t3::cancel_scene(scene);
     {

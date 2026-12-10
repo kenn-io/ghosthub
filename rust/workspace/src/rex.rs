@@ -2559,7 +2559,8 @@ cat >/dev/null
         );
         survivor.close();
 
-        // 4. Valid live rename dispatches and clears its reservation on completion.
+        // 4. Ordinary navigation preserves a queued live rename; it dispatches and
+        //    clears its reservation on completion.
         let live_refresh = Arc::new(crate::tests::ManualRefreshRuntime::default());
         let live = crate::tests::remote_cadence_workspace(
             None,
@@ -2576,10 +2577,18 @@ cat >/dev/null
                 .len(),
             1
         );
+        let _ = live.begin_navigation();
+        assert_eq!(
+            live.scene.runtime.remote_hosts.lock().unwrap()["ssh:studio"]
+                .renames
+                .len(),
+            1,
+            "ordinary navigation must not cancel a submitted Rex rename"
+        );
         live_refresh.run_next_work();
         assert!(
             live_commands.load(Ordering::Acquire) > 0,
-            "valid live Rex rename must dispatch to the host"
+            "valid live Rex rename must dispatch to the host after navigation"
         );
         assert!(
             live.scene.runtime.remote_hosts.lock().unwrap()["ssh:studio"]

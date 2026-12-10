@@ -1502,17 +1502,30 @@ pub(crate) fn cancel_scene_remote_attachments(runtime: &Runtime, scene: SceneId)
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .values_mut()
     {
-        entry.renames.retain(|operation| {
-            if operation.scene == scene {
-                operation.cancellation.cancel();
+        entry.attachment_attempts.retain(|attempt| {
+            if attempt.scene == scene {
+                attempt.cancellation.cancel();
                 false
             } else {
                 true
             }
         });
-        entry.attachment_attempts.retain(|attempt| {
-            if attempt.scene == scene {
-                attempt.cancellation.cancel();
+    }
+}
+
+/// Cancel and remove one scene's in-flight remote session renames when that
+/// scene closes. Ordinary navigation within a live scene leaves submitted
+/// renames running.
+pub(crate) fn cancel_scene_remote_renames(runtime: &Runtime, scene: SceneId) {
+    for entry in runtime
+        .remote_hosts
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .values_mut()
+    {
+        entry.renames.retain(|operation| {
+            if operation.scene == scene {
+                operation.cancellation.cancel();
                 false
             } else {
                 true
