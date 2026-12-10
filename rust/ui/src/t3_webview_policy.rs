@@ -220,6 +220,134 @@ pub(crate) const fn should_focus_after_visibility_change(
     !was_visible && allow_visible
 }
 
+/// Tracks which `WebView2` main-frame navigation belongs to the current
+/// document load and selection so callbacks from an older superseded
+/// navigation cannot mark a newer selection ready, focus the old page, or
+/// block the newer selection's load.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(crate) struct NavigationTracker {
+    loading_generation: Option<u64>,
+    expected_url: Option<String>,
+    current_navigation_id: Option<u64>,
+}
+
+impl NavigationTracker {
+    /// Invalidates any in-flight navigation from a prior selection as soon as
+    /// endpoint preparation starts for a new selection.
+    pub(crate) fn on_begin_preparing(&mut self) {
+        self.loading_generation = None;
+        self.expected_url = None;
+        self.current_navigation_id = None;
+    }
+
+    /// Arms tracking for a new `load_url` belonging to `active_generation`.
+    pub(crate) fn on_begin_document_load(&mut self, active_generation: u64, url: String) {
+        self.loading_generation = Some(active_generation);
+        self.expected_url = Some(url);
+        self.current_navigation_id = None;
+    }
+
+    /// Records and validates an allowed main-frame `NavigationStarting`
+    /// callback. Returns `true` if `nav_id` belongs to the current navigation
+    /// and selection.
+    pub(crate) fn on_navigation_starting(
+        &mut self,
+        load_phase: LoadPhase,
+        active_generation: Option<u64>,
+        nav_id: u64,
+        url: &str,
+    ) -> bool {
+        match load_phase {
+            LoadPhase::Preparing => false,
+            LoadPhase::Navigating => {
+                if active_generation.is_some_and(|gen_id| Some(gen_id) != self.loading_generation) {
+                    return false;
+                }
+                if let Some(tracked) = self.current_navigation_id {
+                    return tracked == nav_id;
+                }
+                if self
+                    .expected_url
+                    .as_deref()
+                    .is_some_and(|expected| urls_match(url, expected))
+                {
+                    self.current_navigation_id = Some(nav_id);
+                    true
+                } else {
+                    false
+                }
+            }
+            LoadPhase::Idle => {
+                self.current_navigation_id = Some(nav_id);
+                true
+            }
+        }
+    }
+
+    /// Whether a `NavigationStarting` redirect to `/pair` belongs to the
+    /// current navigation and selection.
+    #[must_use]
+    pub(crate) fn accepts_pairing_navigation(
+        &self,
+        load_phase: LoadPhase,
+        active_generation: Option<u64>,
+        nav_id: u64,
+    ) -> bool {
+        match load_phase {
+            LoadPhase::Preparing => false,
+            LoadPhase::Navigating => {
+                active_generation.is_none_or(|gen_id| Some(gen_id) == self.loading_generation)
+                    && self.current_navigation_id == Some(nav_id)
+            }
+            LoadPhase::Idle => true,
+        }
+    }
+
+    /// Whether a `NavigationCompleted` callback belongs to the current
+    /// navigation and selection.
+    #[must_use]
+    pub(crate) fn accepts_navigation_completed(
+        &self,
+        load_phase: LoadPhase,
+        active_generation: Option<u64>,
+        nav_id: u64,
+    ) -> bool {
+        match load_phase {
+            LoadPhase::Preparing => false,
+            LoadPhase::Navigating => {
+                active_generation.is_none_or(|gen_id| Some(gen_id) == self.loading_generation)
+                    && self.current_navigation_id == Some(nav_id)
+            }
+            LoadPhase::Idle => self.current_navigation_id == Some(nav_id),
+        }
+    }
+
+    /// Whether a `SourceChanged` / `HistoryChanged` callback belongs to the
+    /// current navigation and selection.
+    #[must_use]
+    pub(crate) fn accepts_source_changed(
+        &self,
+        load_phase: LoadPhase,
+        active_generation: Option<u64>,
+    ) -> bool {
+        match load_phase {
+            LoadPhase::Preparing => false,
+            LoadPhase::Navigating => {
+                active_generation.is_none_or(|gen_id| Some(gen_id) == self.loading_generation)
+                    && self.current_navigation_id.is_some()
+            }
+            LoadPhase::Idle => true,
+        }
+    }
+}
+
+fn urls_match(left: &str, right: &str) -> bool {
+    match (Url::parse(left), Url::parse(right)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => left == right,
+    }
+}
+
 fn is_same_origin_or_ws(target: &Url, server_origin: &str) -> bool {
     let Ok(origin) = Url::parse(server_origin) else {
         return false;
@@ -1595,5 +1723,41 @@ if (pinEnv.appendedStyles.length !== 1 || pinEnv.appendedStyles[0].id !== "ghost
         assert!(!should_focus_after_visibility_change(true, true));
         assert!(!should_focus_after_visibility_change(true, false));
         assert!(!should_focus_after_visibility_change(false, false));
+    }
+
+    #[test]
+    fn navigation_tracker_rejects_outdated_completions_across_same_host_switches() {
+        let mut tracker = NavigationTracker::default();
+        let url_a = "http://127.0.0.1:41234/env-1/thr-a";
+        let url_b = "http://127.0.0.1:41234/env-1/thr-b";
+
+        // Selection 1 loads thread A with nav_id 10.
+        tracker.on_begin_document_load(1, url_a.to_owned());
+        assert!(tracker.on_navigation_starting(LoadPhase::Navigating, Some(1), 10, url_a));
+        assert!(tracker.accepts_navigation_completed(LoadPhase::Navigating, Some(1), 10));
+
+        // Before nav_id 10 completes, user switches to thread B (selection 2)
+        // on the same host and enters Preparing.
+        tracker.on_begin_preparing();
+        assert!(!tracker.accepts_navigation_completed(LoadPhase::Preparing, Some(2), 10));
+        assert!(!tracker.accepts_pairing_navigation(LoadPhase::Preparing, Some(2), 10));
+        assert!(!tracker.accepts_source_changed(LoadPhase::Preparing, Some(2)));
+
+        // Selection 2 begins loading thread B; stale nav_id 10 is still rejected
+        // both before and after nav_id 11 starts.
+        tracker.on_begin_document_load(2, url_b.to_owned());
+        assert!(!tracker.accepts_navigation_completed(LoadPhase::Navigating, Some(2), 10));
+        assert!(!tracker.on_navigation_starting(LoadPhase::Navigating, Some(2), 10, url_a));
+        assert!(tracker.on_navigation_starting(LoadPhase::Navigating, Some(2), 11, url_b));
+        assert!(!tracker.accepts_navigation_completed(LoadPhase::Navigating, Some(2), 10));
+        assert!(tracker.accepts_navigation_completed(LoadPhase::Navigating, Some(2), 11));
+        assert!(tracker.accepts_pairing_navigation(LoadPhase::Navigating, Some(2), 11));
+        assert!(!tracker.accepts_pairing_navigation(LoadPhase::Navigating, Some(2), 10));
+        assert!(tracker.accepts_source_changed(LoadPhase::Navigating, Some(2)));
+
+        // Once Idle (Ready), an in-page reload adopts its new nav_id.
+        assert!(tracker.on_navigation_starting(LoadPhase::Idle, Some(2), 12, url_b));
+        assert!(!tracker.accepts_navigation_completed(LoadPhase::Idle, Some(2), 11));
+        assert!(tracker.accepts_navigation_completed(LoadPhase::Idle, Some(2), 12));
     }
 }

@@ -2140,6 +2140,8 @@ impl RootView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        #[cfg(windows)]
+        self.dismiss_t3_view();
         if let Err(error) = self.workspace.attach(selection) {
             self.diagnostic = Some(error.to_string());
         } else {
@@ -2205,6 +2207,8 @@ impl RootView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        #[cfg(windows)]
+        self.dismiss_t3_view();
         let result = self.open_worktree(target);
         if let Err(error) = result {
             self.diagnostic = Some(error.to_string());
@@ -2223,6 +2227,8 @@ impl RootView {
     /// the one the window showed when the app last quit. It replaces the
     /// terminal on screen the way a sidebar click would.
     fn open_restored_session(&mut self, selection: &SessionSelection) {
+        #[cfg(windows)]
+        self.dismiss_t3_view();
         let switching = matches!(
             self.workspace.snapshot().content(),
             WorkspaceContent::Attaching { .. } | WorkspaceContent::Terminal { .. }
@@ -4055,6 +4061,8 @@ impl RootView {
                     }
                     self.project_dialog = None;
                     self.restore_focus = true;
+                    #[cfg(windows)]
+                    self.dismiss_t3_view();
                     if let Err(error) = self.open_worktree(&open) {
                         self.diagnostic = Some(error.to_string());
                     } else {

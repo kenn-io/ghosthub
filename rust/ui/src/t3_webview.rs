@@ -52,11 +52,12 @@ use wry::{Rect, Theme, WebContext, WebView, WebViewBuilder, WebViewExtWindows};
 
 use crate::t3_webview_policy::{
     DiscoveryReconcileAction, HostViewLifecycle, LoadPhase, NavigationDecision,
-    NavigationFailAction, PINNED_THREAD_SCRIPT, PairingRedirectAction, ViewLoadState,
-    Win32Modifiers, appearance_apply_script, is_pairing_url, is_same_origin, match_win32_shortcut,
-    navigation_decision, popup_decision, retiring_navigation_allowed, retiring_subresource_allowed,
-    should_focus_after_visibility_change, should_release_leases_after_retirement,
-    spa_navigate_script, subresource_request_allowed, thread_id_in_route_url,
+    NavigationFailAction, NavigationTracker, PINNED_THREAD_SCRIPT, PairingRedirectAction,
+    ViewLoadState, Win32Modifiers, appearance_apply_script, is_pairing_url, is_same_origin,
+    match_win32_shortcut, navigation_decision, popup_decision, retiring_navigation_allowed,
+    retiring_subresource_allowed, should_focus_after_visibility_change,
+    should_release_leases_after_retirement, spa_navigate_script, subresource_request_allowed,
+    thread_id_in_route_url,
 };
 
 const CREATE_TIMER_ID: usize = 0x6768_7433;
@@ -117,6 +118,9 @@ struct HostView {
     /// Tracks whether the child HWND is currently visible so focus restores
     /// once when an overlay closes without stealing focus on routine renders.
     is_visible: bool,
+    /// Tracks which `WebView2` main-frame navigation belongs to the current
+    /// document load and selection.
+    nav_tracker: NavigationTracker,
     lifecycle: HostViewLifecycle,
 }
 
@@ -315,42 +319,54 @@ impl T3WebViews {
         observed_discovery_origin: Option<String>,
         reset_repair_guards: bool,
     ) -> u64 {
-        let mut state = self.state.borrow_mut();
-        state.request_generation = state.request_generation.wrapping_add(1);
-        state.pending = None;
-        for (key, view) in &mut state.views {
-            if key != host_key {
-                view.set_visible(false);
+        let (active_generation, core_to_stop) = {
+            let mut state = self.state.borrow_mut();
+            state.request_generation = state.request_generation.wrapping_add(1);
+            state.pending = None;
+            for (key, view) in &mut state.views {
+                if key != host_key {
+                    view.set_visible(false);
+                }
             }
-        }
-        state.active_generation = state.active_generation.wrapping_add(1).max(1);
-        let active_generation = state.active_generation;
-        let lifecycle = if let Some(view) = state.views.get_mut(host_key) {
-            view.set_visible(false);
-            view.lifecycle.begin_preparing(
-                environment_id.to_owned(),
-                thread_id.to_owned(),
-                observed_discovery_origin,
-                reset_repair_guards,
-            );
-            view.lifecycle.clone()
-        } else {
-            HostViewLifecycle::new_preparing(
-                host_id.to_owned(),
-                environment_id.to_owned(),
-                thread_id.to_owned(),
-                observed_discovery_origin,
-            )
+            state.active_generation = state.active_generation.wrapping_add(1).max(1);
+            let active_generation = state.active_generation;
+            let (lifecycle, core_to_stop) = if let Some(view) = state.views.get_mut(host_key) {
+                view.set_visible(false);
+                view.nav_tracker.on_begin_preparing();
+                view.lifecycle.begin_preparing(
+                    environment_id.to_owned(),
+                    thread_id.to_owned(),
+                    observed_discovery_origin,
+                    reset_repair_guards,
+                );
+                (view.lifecycle.clone(), Some(view.webview.webview()))
+            } else {
+                (
+                    HostViewLifecycle::new_preparing(
+                        host_id.to_owned(),
+                        environment_id.to_owned(),
+                        thread_id.to_owned(),
+                        observed_discovery_origin,
+                    ),
+                    None,
+                )
+            };
+            state.active = Some(ActiveSlot {
+                host_id: host_id.to_owned(),
+                host_key: host_key.to_owned(),
+                environment_id: environment_id.to_owned(),
+                thread_id: thread_id.to_owned(),
+                active_generation,
+                lifecycle,
+            });
+            self.changed.set(true);
+            (active_generation, core_to_stop)
         };
-        state.active = Some(ActiveSlot {
-            host_id: host_id.to_owned(),
-            host_key: host_key.to_owned(),
-            environment_id: environment_id.to_owned(),
-            thread_id: thread_id.to_owned(),
-            active_generation,
-            lifecycle,
-        });
-        self.changed.set(true);
+        if let Some(core) = core_to_stop {
+            // SAFETY: Cancels any superseded navigation on the UI thread after
+            // releasing the RefCell borrow.
+            let _ = unsafe { core.Stop() };
+        }
         active_generation
     }
 
@@ -526,6 +542,7 @@ impl T3WebViews {
                     | DiscoveryReconcileAction::RetryRecoverableFailure => {
                         if let Some(active_generation) = active_generation {
                             view.set_visible(false);
+                            view.nav_tracker.on_begin_preparing();
                             let lifecycle = view.lifecycle.clone();
                             let event = T3WebViewEvent::RepairRequested {
                                 host_id: view.lifecycle.host_id.clone(),
@@ -858,53 +875,104 @@ impl T3WebViews {
     }
 
     fn show(&self, load: T3ViewLoad) -> Result<(), String> {
-        let mut state = self.state.borrow_mut();
-        if !load_matches_active_slot(&state, &load) {
-            return Ok(());
-        }
-        let active_generation = load.expected_active_generation;
-        for (key, view) in &mut state.views {
-            if *key != load.host_key {
-                view.set_visible(false);
+        let (webview, url) = {
+            let mut state = self.state.borrow_mut();
+            if !load_matches_active_slot(&state, &load) {
+                return Ok(());
             }
-        }
-        let view = state
-            .views
-            .get_mut(&load.host_key)
-            .ok_or_else(|| "T3 Code view is unavailable.".to_owned())?;
-        if let Some(lease) = load.listener_lease {
-            view.held_leases.push(lease);
-        }
-        view.webview
-            .set_cookie(&load.cookie)
-            .map_err(|error| format!("Could not sign in to T3 Code: {error}"))?;
-        view.origin.replace(load.origin.clone());
-        view.lifecycle.begin_document_load(
-            load.environment_id.clone(),
-            load.thread_id.clone(),
-            load.origin.clone(),
-            load.used_fast_path,
-            load.reset_repair_guards,
-            load.observed_discovery_origin,
-        );
-        let lifecycle = view.lifecycle.clone();
-        view.webview
-            .load_url(&load.url)
+            let active_generation = load.expected_active_generation;
+            for (key, view) in &mut state.views {
+                if *key != load.host_key {
+                    view.set_visible(false);
+                }
+            }
+            let view = state
+                .views
+                .get_mut(&load.host_key)
+                .ok_or_else(|| "T3 Code view is unavailable.".to_owned())?;
+            if let Some(lease) = load.listener_lease {
+                view.held_leases.push(lease);
+            }
+            view.webview
+                .set_cookie(&load.cookie)
+                .map_err(|error| format!("Could not sign in to T3 Code: {error}"))?;
+            view.origin.replace(load.origin.clone());
+            view.nav_tracker
+                .on_begin_document_load(active_generation, load.url.clone());
+            view.lifecycle.begin_document_load(
+                load.environment_id.clone(),
+                load.thread_id.clone(),
+                load.origin.clone(),
+                load.used_fast_path,
+                load.reset_repair_guards,
+                load.observed_discovery_origin,
+            );
+            let lifecycle = view.lifecycle.clone();
+            let webview = Rc::clone(&view.webview);
+            state.active = Some(ActiveSlot {
+                host_id: load.host_id,
+                host_key: load.host_key,
+                environment_id: load.environment_id,
+                thread_id: load.thread_id,
+                active_generation,
+                lifecycle,
+            });
+            (webview, load.url)
+        };
+        // Stop any older in-flight navigation and initiate the new load AFTER
+        // dropping the RefCell borrow so synchronous WebView2 callbacks cannot
+        // re-enter a mutable borrow.
+        // SAFETY: Called on the UI thread owning this WebView2 instance.
+        let _ = unsafe { webview.webview().Stop() };
+        webview
+            .load_url(&url)
             .map_err(|error| format!("Could not open the T3 Code thread: {error}"))?;
-        state.active = Some(ActiveSlot {
-            host_id: load.host_id,
-            host_key: load.host_key,
-            environment_id: load.environment_id,
-            thread_id: load.thread_id,
-            active_generation,
-            lifecycle,
-        });
         Ok(())
+    }
+
+    fn note_navigation_starting(&self, host_key: &str, nav_id: u64, url: &str) {
+        let mut state = self.state.borrow_mut();
+        let active_generation = state
+            .active
+            .as_ref()
+            .filter(|active| active.host_key == host_key)
+            .map(|active| active.active_generation);
+        let Some(view) = state.views.get_mut(host_key) else {
+            return;
+        };
+        let _ = view.nav_tracker.on_navigation_starting(
+            view.lifecycle.load_phase,
+            active_generation,
+            nav_id,
+            url,
+        );
+    }
+
+    fn handle_pairing_navigation(&self, host_key: &str, nav_id: u64) {
+        let allowed = {
+            let state = self.state.borrow();
+            let active_generation = state
+                .active
+                .as_ref()
+                .filter(|active| active.host_key == host_key)
+                .map(|active| active.active_generation);
+            state.views.get(host_key).is_some_and(|view| {
+                view.nav_tracker.accepts_pairing_navigation(
+                    view.lifecycle.load_phase,
+                    active_generation,
+                    nav_id,
+                )
+            })
+        };
+        if allowed {
+            self.handle_pairing_redirect(host_key);
+        }
     }
 
     fn handle_navigation_completed(
         &self,
         host_key: &str,
+        nav_id: u64,
         is_success: bool,
         error_status: COREWEBVIEW2_WEB_ERROR_STATUS,
         current_url: Option<&str>,
@@ -921,6 +989,13 @@ impl T3WebViews {
             let Some(view) = state.views.get_mut(host_key) else {
                 return;
             };
+            if !view.nav_tracker.accepts_navigation_completed(
+                view.lifecycle.load_phase,
+                active_generation,
+                nav_id,
+            ) {
+                return;
+            }
             if is_success {
                 if let Some(url) = current_url {
                     if url == "about:blank" {
@@ -955,6 +1030,7 @@ impl T3WebViews {
                     let message = format!("Could not load T3 Code (error {}).", error_status.0);
                     match view.lifecycle.on_navigation_failed(message) {
                         NavigationFailAction::RetryWithRepair => {
+                            view.nav_tracker.on_begin_preparing();
                             let lifecycle = view.lifecycle.clone();
                             let event = T3WebViewEvent::RepairRequested {
                                 host_id: view.lifecycle.host_id.clone(),
@@ -1015,6 +1091,7 @@ impl T3WebViews {
             PairingRedirectAction::Ignore => {}
             PairingRedirectAction::RequestRePair => {
                 view.set_visible(false);
+                view.nav_tracker.on_begin_preparing();
                 let lifecycle = view.lifecycle.clone();
                 let event = T3WebViewEvent::RepairRequested {
                     host_id: view.lifecycle.host_id.clone(),
@@ -1050,13 +1127,21 @@ impl T3WebViews {
             return;
         };
         let mut state = self.state.borrow_mut();
-        let is_active = state
+        let active_generation = state
             .active
             .as_ref()
-            .is_some_and(|active| active.host_key == host_key);
+            .filter(|active| active.host_key == host_key)
+            .map(|active| active.active_generation);
+        let is_active = active_generation.is_some();
         let Some(view) = state.views.get_mut(host_key) else {
             return;
         };
+        if !view
+            .nav_tracker
+            .accepts_source_changed(view.lifecycle.load_phase, active_generation)
+        {
+            return;
+        }
         if is_pairing_url(&url, &view.lifecycle.loaded_origin) {
             drop(state);
             self.handle_pairing_redirect(host_key);
@@ -1373,6 +1458,7 @@ fn build_host_view(
         appearance_script_id,
         held_leases: Vec::new(),
         is_visible: false,
+        nav_tracker: NavigationTracker::default(),
         lifecycle,
     })
 }
@@ -1464,6 +1550,8 @@ fn attach_webview2_handlers(
                         }
                         return Ok(());
                     }
+                    let mut nav_id = 0_u64;
+                    let _ = args.NavigationId(&raw mut nav_id);
                     let mut user_initiated = BOOL::default();
                     let _ = args.IsUserInitiated(&raw mut user_initiated);
                     match navigation_decision(
@@ -1472,7 +1560,11 @@ fn attach_webview2_handlers(
                         true,
                         user_initiated.as_bool(),
                     ) {
-                        NavigationDecision::Allow => {}
+                        NavigationDecision::Allow => {
+                            if uri != "about:blank" {
+                                nav_owner.note_navigation_starting(&key, nav_id, &uri);
+                            }
+                        }
                         NavigationDecision::Cancel => {
                             args.SetCancel(true)?;
                         }
@@ -1482,7 +1574,7 @@ fn attach_webview2_handlers(
                         }
                         NavigationDecision::TriggerRepair => {
                             args.SetCancel(true)?;
-                            nav_owner.handle_pairing_redirect(&key);
+                            nav_owner.handle_pairing_navigation(&key, nav_id);
                         }
                     }
                     Ok(())
@@ -1541,6 +1633,8 @@ fn attach_webview2_handlers(
                     let Some(args) = args else {
                         return Ok(());
                     };
+                    let mut nav_id = 0_u64;
+                    let _ = args.NavigationId(&raw mut nav_id);
                     let mut is_success = BOOL::default();
                     let _ = args.IsSuccess(&raw mut is_success);
                     let mut status = COREWEBVIEW2_WEB_ERROR_STATUS::default();
@@ -1548,6 +1642,7 @@ fn attach_webview2_handlers(
                     let current_url = sender.as_ref().and_then(webview_source_url);
                     comp_owner.handle_navigation_completed(
                         &key,
+                        nav_id,
                         is_success.as_bool(),
                         status,
                         current_url.as_deref(),
