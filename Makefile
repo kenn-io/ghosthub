@@ -43,6 +43,16 @@ DEVELOPMENT_VERSION_DESCRIPTION := $(shell $(PYTHON) tools/development_version.p
 endif
 RELEASE_BUILD_VERSION ?= $(shell git rev-list --count HEAD 2>/dev/null || echo 0)
 RELEASE_MIN_MACOS ?= 15.0
+
+# SwiftPM's default build system in Swift 6.4 records the deployment target as
+# the linked SDK version (`sdk 15.0` in LC_BUILD_VERSION). WebKit and AppKit
+# gate behavior on the main executable's linked SDK, so a bundle carrying that
+# stamp runs in macOS 15 compatibility mode while Swift tests (hosted by Xcode's
+# current-SDK swiftpm-testing-helper) and CI-built releases do not. Stamp the
+# SDK the binary was actually linked against so all three agree.
+stamp_linked_sdk = vtool -set-build-version macos "$(RELEASE_MIN_MACOS)" \
+	"$$(xcrun --show-sdk-version)" -replace -output "$(1)" "$(1)"
+
 APP_ICON_PATH ?= Resources/AppIcon/Ghosthub.icns
 APP_ENTITLEMENTS_PATH ?= Resources/Ghosthub.entitlements
 APP_COPYRIGHT ?= Copyright © 2026 Kenn Software LLC. Licensed under the Apache License 2.0.
@@ -486,6 +496,7 @@ debug-app: ensure-kwt ensure-kwt-variants bootstrap-libghostty
 		--kwt-version "$(KWT_VERSION)" \
 		--kwt-source-revision "$(KWT_SOURCE_REVISION)" \
 		--remote-kwt-source-revision "$(KWT_REF)" >/dev/null; \
+	$(call stamp_linked_sdk,$(DEBUG_APP_PATH)/Contents/MacOS/$(GHOSTHUB_APP)); \
 	umask 077; \
 	debug_entitlements="$$(mktemp "$${TMPDIR:-/tmp}/ghosthub-debug-entitlements.XXXXXX")"; \
 	trap 'rm -f -- "$$debug_entitlements"' EXIT; \
@@ -544,6 +555,9 @@ release-app: ensure-kwt ensure-kwt-variants build-release
 		); \
 	fi; \
 	"$${assemble_arguments[@]}" >/dev/null; \
+	release_bin="$$app_root/Contents/MacOS/$(GHOSTHUB_APP)"; \
+	$(call stamp_linked_sdk,$$release_bin); \
+	codesign --force --sign - "$$release_bin"; \
 	printf 'Built release app bundle: %s\n' "$(RELEASE_APP_PATH)"
 
 run-release-app: release-app
