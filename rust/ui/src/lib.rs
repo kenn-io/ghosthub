@@ -13,6 +13,7 @@ mod about_settings;
 mod agent_hooks_settings;
 mod command_palette;
 mod keyboard_settings;
+mod pane_find;
 mod rex_window;
 mod session_rename;
 mod sidebar;
@@ -383,6 +384,8 @@ pub struct RootView {
     project_focus: FocusHandle,
     settings_focus: FocusHandle,
     palette_focus: FocusHandle,
+    pane_find_focus: FocusHandle,
+    pane_find: pane_find::Controller,
     palette: Option<command_palette::Dialog>,
     observed_keyboard: Option<workspace::KeyboardPreferences>,
     keyboard_bindings: Vec<(workspace::ShortcutAction, gpui::KeybindingKeystroke)>,
@@ -2030,6 +2033,8 @@ impl RootView {
             project_focus: cx.focus_handle(),
             settings_focus: cx.focus_handle(),
             palette_focus: cx.focus_handle(),
+            pane_find_focus: cx.focus_handle(),
+            pane_find: pane_find::Controller::default(),
             palette: None,
             observed_keyboard: None,
             keyboard_bindings: Vec::new(),
@@ -4177,6 +4182,11 @@ impl RootView {
                     result,
                     ..
                 } => self.finish_session_rename(operation_id, result),
+                WorkspaceEvent::PaneFindFinished {
+                    presentation_id,
+                    generation,
+                    result,
+                } => self.finish_pane_find(presentation_id, generation, result),
                 WorkspaceEvent::Error(error) => self.diagnostic = Some(error),
             }
         }
@@ -4216,6 +4226,7 @@ impl RootView {
             ShortcutAction::SplitRight | ShortcutAction::SplitDown => {
                 self.workspace.snapshot().supports_pane_split()
             }
+            ShortcutAction::Find => self.workspace.snapshot().supports_pane_find(),
             ShortcutAction::NextSession | ShortcutAction::PreviousSession => self
                 .session_navigation_target(action == ShortcutAction::PreviousSession)
                 .is_some(),
@@ -4345,6 +4356,21 @@ impl RootView {
         {
             cx.stop_propagation();
         }
+    }
+
+    /// Passes a key release from an overlay that has keyboard focus to the
+    /// terminal, so a key pressed there before the overlay opened does not
+    /// stay recorded as held.
+    fn forward_terminal_key_up(
+        &mut self,
+        event: &KeyUpEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(id) = terminal_presentation_id(self.workspace.snapshot().content()) {
+            self.on_key_up(id, event, window, cx);
+        }
+        cx.stop_propagation();
     }
 
     fn terminal_link_at(&self, presentation_id: u64, cell: (usize, usize)) -> Option<String> {
@@ -5085,8 +5111,11 @@ impl RootView {
                 presentation_id,
                 surface,
                 ..
-            } => self
-                .terminal_element(*presentation_id, surface, snapshot, cx)
+            } => div()
+                .relative()
+                .size_full()
+                .child(self.terminal_element(*presentation_id, surface, snapshot, cx))
+                .children(self.pane_find_bar(cx))
                 .into_any_element(),
         }
     }
@@ -5147,7 +5176,15 @@ impl RootView {
             shell = shell.child(self.workspace_tree(snapshot, cx));
         }
         shell
-            .child(div().flex_1().min_w_0().h_full().child(main))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .child(main)
+                    .children(self.pane_find_bar(cx)),
+            )
             .into_any_element()
     }
 
@@ -8350,6 +8387,7 @@ impl RootView {
 
     fn synchronize_render_state(&mut self, snapshot: &workspace::WorkspaceSnapshot) {
         self.observed_revision = snapshot.revision();
+        self.sync_pane_find_lifecycle(snapshot);
         // Saving waits while the last session is still being reopened, so
         // the empty window at launch does not replace it.
         if self.pending_session_restore.is_none()

@@ -3479,6 +3479,94 @@ impl<R: CommandRunner> LocalHost<R> {
         Ok(())
     }
 
+    /// Search the active pane of one live local or WSL tmux 3.4+ session, or
+    /// step to another match. A search reads the attached client's active
+    /// pane into `pane`; a step addresses the pane already there. tmux runs
+    /// the change only for that exact client, still showing that session
+    /// with that pane active.
+    ///
+    /// # Errors
+    /// Returns a fixed-text `TmuxFindError`, never the query, if the runtime,
+    /// client, session, or active pane changed, or tmux could not search.
+    #[allow(clippy::too_many_arguments)]
+    pub fn find_in_tmux_pane(
+        &self,
+        endpoint: &LocalEndpoint,
+        expected_runtime: &LinuxRuntimeIdentity,
+        socket_name: Option<&str>,
+        expected_session: &SessionIdentity,
+        expected_client: &session::TmuxClientIdentity,
+        pane: &mut Option<crate::TmuxFindPane>,
+        mutation: &crate::TmuxFindMutation,
+        cancellation: &CancellationToken,
+    ) -> Result<crate::TmuxFindState, crate::TmuxFindError> {
+        use crate::TmuxFindError;
+        let host_error = |error: HostError| TmuxFindError::from_host(error.kind());
+        if let Some(socket) = socket_name {
+            require_kwt_socket_name(socket).map_err(|_| TmuxFindError::COMMAND)?;
+        }
+        self.require_runtime(endpoint, expected_runtime, cancellation)
+            .map_err(|_| TmuxFindError::TARGET_CHANGED)?;
+        if matches!(mutation, crate::TmuxFindMutation::Search(_)) {
+            let probe = self
+                .run_tmux_command(
+                    endpoint,
+                    cancellation,
+                    socket_name,
+                    &[
+                        "-f",
+                        "/dev/null",
+                        "list-clients",
+                        "-F",
+                        crate::find::FIND_CLIENT_PROBE_FORMAT,
+                    ],
+                )
+                .map_err(host_error)?;
+            if probe.status != 0 {
+                return Err(TmuxFindError::COMMAND);
+            }
+            *pane = Some(crate::find::parse_find_pane(
+                &probe.stdout,
+                expected_session,
+                expected_client,
+            )?);
+        }
+        let searched = pane.as_ref().ok_or(TmuxFindError::TARGET_CHANGED)?;
+        let command = crate::find::GuardedFindCommand::new(
+            expected_session,
+            expected_client,
+            searched,
+            mutation,
+        )?;
+        let args: Vec<_> = command.arguments.iter().map(String::as_str).collect();
+        let output = self.run_tmux_command(endpoint, cancellation, socket_name, &args);
+        if !output.as_ref().is_ok_and(|output| output.status == 0) {
+            let cleanup: Vec<_> = command
+                .cleanup_arguments
+                .iter()
+                .map(String::as_str)
+                .collect();
+            let _ignored =
+                self.run_tmux_command(endpoint, &CancellationToken::new(), socket_name, &cleanup);
+        }
+        command.decode(&output.map_err(host_error)?, false)
+    }
+
+    /// Take a searched pane out of copy mode, if it is still in copy mode
+    /// in the session that was searched. Best effort: nothing waits on it.
+    pub fn end_tmux_pane_find(
+        &self,
+        endpoint: &LocalEndpoint,
+        socket_name: Option<&str>,
+        expected_session: &SessionIdentity,
+        pane: &crate::TmuxFindPane,
+    ) {
+        let arguments = crate::find::end_find_arguments(expected_session, pane);
+        let args: Vec<_> = arguments.iter().map(String::as_str).collect();
+        let _ignored =
+            self.run_tmux_command(endpoint, &CancellationToken::new(), socket_name, &args);
+    }
+
     /// Split the active pane of one running local Herdr TUI session.
     ///
     /// # Errors

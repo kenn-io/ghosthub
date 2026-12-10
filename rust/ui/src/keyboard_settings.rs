@@ -56,7 +56,8 @@ pub(super) fn font_zoom(action: ShortcutAction) -> Option<workspace::TerminalFon
         | ShortcutAction::SplitRight
         | ShortcutAction::SplitDown
         | ShortcutAction::NewWindow
-        | ShortcutAction::Quit => None,
+        | ShortcutAction::Quit
+        | ShortcutAction::Find => None,
     }
 }
 
@@ -130,6 +131,13 @@ impl RootView {
                 };
                 self.trigger_pane_split(direction, window, cx);
             }
+        } else if action == ShortcutAction::Find {
+            if !self.workspace.snapshot().supports_pane_find() {
+                return;
+            }
+            if !event.is_held {
+                self.open_pane_find(window, cx);
+            }
         } else if !event.is_held {
             match action {
                 ShortcutAction::CommandPalette => self.open_command_palette(window, cx),
@@ -141,6 +149,7 @@ impl RootView {
                 ShortcutAction::Quit => self.quit(cx),
                 ShortcutAction::SplitRight
                 | ShortcutAction::SplitDown
+                | ShortcutAction::Find
                 | ShortcutAction::IncreaseFontSize
                 | ShortcutAction::DecreaseFontSize
                 | ShortcutAction::ResetFontSize => {}
