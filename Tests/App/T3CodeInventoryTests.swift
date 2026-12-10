@@ -8975,6 +8975,92 @@ struct T3CodeInventoryTests {
         )
     }
 
+    @Test(
+        "Extracts navigation source context safely when WebKit returns nil sourceFrame or request"
+    )
+    @MainActor
+    func navigationSourceContextHandlesNilWebKitObjCProperties() {
+        final class FakeOrigin: NSObject {
+            @objc let `protocol`: String
+            @objc let host: String
+            @objc let port: Int
+
+            init(protocol scheme: String, host: String, port: Int) {
+                self.protocol = scheme
+                self.host = host
+                self.port = port
+            }
+        }
+
+        final class FakeFrame: NSObject {
+            @objc let isMainFrame: Bool
+            @objc let request: NSURLRequest?
+            @objc let securityOrigin: Any?
+
+            init(isMainFrame: Bool, request: NSURLRequest?, securityOrigin: Any?) {
+                self.isMainFrame = isMainFrame
+                self.request = request
+                self.securityOrigin = securityOrigin
+            }
+        }
+
+        final class FakeNavigationAction: NSObject {
+            @objc let request: NSURLRequest?
+            @objc let sourceFrame: Any?
+
+            init(request: NSURLRequest?, sourceFrame: Any?) {
+                self.request = request
+                self.sourceFrame = sourceFrame
+            }
+        }
+
+        let targetURL = URL(string: "http://127.0.0.1:3773/env-1/thread-1")!
+        let targetRequest = NSURLRequest(url: targetURL)
+
+        // Objective-C nil `sourceFrame` (API-initiated WKWebView.load on macOS 15+).
+        let nilSourceAction = FakeNavigationAction(request: targetRequest, sourceFrame: nil)
+        let nilSourceContext = T3ThreadNavigationPolicy.navigationSourceContext(
+            from: nilSourceAction
+        )
+        #expect(nilSourceContext.targetURL == targetURL)
+        #expect(nilSourceContext.sourceOrigin == nil)
+        #expect(!nilSourceContext.sourceIsSubframe)
+
+        // Non-nil synthetic `sourceFrame` with Objective-C nil `request` and `securityOrigin`.
+        let emptyFrameAction = FakeNavigationAction(
+            request: targetRequest,
+            sourceFrame: FakeFrame(isMainFrame: false, request: nil, securityOrigin: nil)
+        )
+        let emptyFrameContext = T3ThreadNavigationPolicy.navigationSourceContext(
+            from: emptyFrameAction
+        )
+        #expect(emptyFrameContext.targetURL == targetURL)
+        #expect(emptyFrameContext.sourceOrigin == nil)
+        #expect(!emptyFrameContext.sourceIsSubframe)
+
+        // Real sandboxed `about:srcdoc` iframe still classifies as an untrusted subframe.
+        let srcdocFrameAction = FakeNavigationAction(
+            request: targetRequest,
+            sourceFrame: FakeFrame(
+                isMainFrame: false,
+                request: NSURLRequest(url: URL(string: "about:srcdoc")!),
+                securityOrigin: FakeOrigin(protocol: "", host: "", port: 0)
+            )
+        )
+        let srcdocContext = T3ThreadNavigationPolicy.navigationSourceContext(
+            from: srcdocFrameAction
+        )
+        #expect(srcdocContext.targetURL == targetURL)
+        #expect(
+            srcdocContext.sourceOrigin == T3ThreadNavigationPolicy.SecurityOriginSnapshot(
+                scheme: "",
+                host: "",
+                port: 0
+            )
+        )
+        #expect(srcdocContext.sourceIsSubframe)
+    }
+
     @Test("Sanitizes download filenames and configures NSSavePanel defaults")
     @MainActor
     func downloadFilenameSanitizationAndSavePanelConfiguration() {

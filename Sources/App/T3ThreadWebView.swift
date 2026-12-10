@@ -42,12 +42,63 @@ enum T3ThreadNavigationPolicy {
     static func isRealSubframe(
         sourceIsMainFrame: Bool,
         sourceFrameURL: URL?,
-        sourceOrigin: SecurityOriginSnapshot
+        sourceOrigin: SecurityOriginSnapshot?
     ) -> Bool {
         guard !sourceIsMainFrame else { return false }
-        return sourceFrameURL != nil
-            || !sourceOrigin.scheme.isEmpty
-            || !sourceOrigin.host.isEmpty
+        if sourceFrameURL != nil {
+            return true
+        }
+        guard let sourceOrigin else { return false }
+        return !sourceOrigin.scheme.isEmpty || !sourceOrigin.host.isEmpty
+    }
+
+    /// Reads `WKNavigationAction` request and `sourceFrame` via KVC (`Any?`)
+    /// because WebKit annotates `WKNavigationAction.sourceFrame` and
+    /// `WKFrameInfo.request` as `nonnull` in Objective-C headers even though
+    /// WebKit can return `nil` at runtime (for example on API-initiated
+    /// `WKWebView.load(_:)`), which would otherwise report `isMainFrame == false`
+    /// or trap in `URLRequest._unconditionallyBridgeFromObjectiveC(nil)`.
+    @MainActor
+    static func navigationSourceContext(
+        from navigationAction: NSObject
+    ) -> (
+        targetURL: URL?,
+        sourceOrigin: SecurityOriginSnapshot?,
+        sourceIsSubframe: Bool
+    ) {
+        let targetURL = (navigationAction.value(forKey: "request") as? NSURLRequest)?.url
+        guard let sourceFrame = navigationAction.value(forKey: "sourceFrame") as? NSObject else {
+            return (targetURL, nil, false)
+        }
+        let sourceIsMainFrame: Bool = if let wkFrame = sourceFrame as? WKFrameInfo {
+            wkFrame.isMainFrame
+        } else {
+            (sourceFrame.value(forKey: "isMainFrame") as? Bool) ?? false
+        }
+        let sourceOrigin: SecurityOriginSnapshot?
+        if let origin = sourceFrame.value(forKey: "securityOrigin") as? NSObject {
+            let scheme = (origin.value(forKey: "protocol") as? String) ?? ""
+            let host = (origin.value(forKey: "host") as? String) ?? ""
+            let port: Int = if let wkOrigin = origin as? WKSecurityOrigin {
+                wkOrigin.port
+            } else {
+                (origin.value(forKey: "port") as? Int) ?? 0
+            }
+            sourceOrigin = SecurityOriginSnapshot(
+                scheme: scheme,
+                host: host,
+                port: port
+            )
+        } else {
+            sourceOrigin = nil
+        }
+        let sourceFrameURL = (sourceFrame.value(forKey: "request") as? NSURLRequest)?.url
+        let sourceIsSubframe = isRealSubframe(
+            sourceIsMainFrame: sourceIsMainFrame,
+            sourceFrameURL: sourceFrameURL,
+            sourceOrigin: sourceOrigin
+        )
+        return (targetURL, sourceOrigin, sourceIsSubframe)
     }
 
     static func navigationDecision(
@@ -1484,28 +1535,15 @@ final class T3ThreadWebViewModel: ObservableObject {
         ) {
             let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? true
             let isLinkActivated = navigationAction.navigationType == .linkActivated
-            let sourceSecurityOrigin = navigationAction.sourceFrame.securityOrigin
-            let sourceOrigin = T3ThreadNavigationPolicy.SecurityOriginSnapshot(
-                scheme: sourceSecurityOrigin.protocol,
-                host: sourceSecurityOrigin.host,
-                port: sourceSecurityOrigin.port
-            )
-            // Native `WKWebView.load(_:)` calls pass a synthetic empty `sourceFrame`
-            // (`isMainFrame == false`, `request.url == nil`, empty security origin);
-            // only treat it as a subframe when WebKit reports source frame context.
-            let sourceIsSubframe = T3ThreadNavigationPolicy.isRealSubframe(
-                sourceIsMainFrame: navigationAction.sourceFrame.isMainFrame,
-                sourceFrameURL: navigationAction.sourceFrame.request.url,
-                sourceOrigin: sourceOrigin
-            )
+            let context = T3ThreadNavigationPolicy.navigationSourceContext(from: navigationAction)
             let decision = T3ThreadNavigationPolicy.navigationDecision(
-                targetURL: navigationAction.request.url,
+                targetURL: context.targetURL,
                 serverOrigin: serverOrigin,
                 isMainFrame: isMainFrame,
                 isLinkActivated: isLinkActivated,
                 shouldPerformDownload: navigationAction.shouldPerformDownload,
-                sourceOrigin: sourceOrigin,
-                sourceIsSubframe: sourceIsSubframe
+                sourceOrigin: context.sourceOrigin,
+                sourceIsSubframe: context.sourceIsSubframe
             )
             switch decision {
             case .allow:
