@@ -1122,6 +1122,7 @@ fn cancel_provisioning_on_host_change(fixture: &Fixture, retarget: bool) {
     fixture.workspace.close();
 }
 
+#[track_caller]
 pub(super) fn wait_kwt_ready(fixture: &Fixture) {
     fixture.wait(|snapshot| {
         snapshot.hosts().iter().any(|host| {
@@ -1139,6 +1140,7 @@ pub(super) fn wait_kwt_ready(fixture: &Fixture) {
 /// host keeps its previous inventory until that refresh lands. In that window
 /// `wait_kwt_ready` already holds against the old inventory, so a test that
 /// changed KWT state on the host must wait for the inventory it expects.
+#[track_caller]
 pub(super) fn wait_kwt_inventory(
     fixture: &Fixture,
     condition: impl Fn(&workspace::HostItem) -> bool,
