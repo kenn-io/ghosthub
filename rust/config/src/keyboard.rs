@@ -16,13 +16,14 @@ pub enum ShortcutAction {
     SplitDown,
     NewWindow,
     Quit,
+    Find,
     IncreaseFontSize,
     DecreaseFontSize,
     ResetFontSize,
 }
 
 impl ShortcutAction {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::CommandPalette,
         Self::T3ThreadFinder,
         Self::ToggleSidebar,
@@ -32,6 +33,7 @@ impl ShortcutAction {
         Self::SplitDown,
         Self::NewWindow,
         Self::Quit,
+        Self::Find,
         Self::IncreaseFontSize,
         Self::DecreaseFontSize,
         Self::ResetFontSize,
@@ -49,6 +51,7 @@ impl ShortcutAction {
             Self::SplitDown => "Split Down",
             Self::NewWindow => "New Window",
             Self::Quit => "Quit Ghosthub",
+            Self::Find => "Find in Terminal",
             Self::IncreaseFontSize => "Increase Font Size",
             Self::DecreaseFontSize => "Decrease Font Size",
             Self::ResetFontSize => "Reset Font Size",
@@ -66,6 +69,7 @@ impl ShortcutAction {
             Self::SplitDown => (true, "e"),
             Self::NewWindow => (true, "n"),
             Self::Quit => (true, "q"),
+            Self::Find => (true, "f"),
             Self::IncreaseFontSize => (false, "="),
             Self::DecreaseFontSize => (false, "-"),
             Self::ResetFontSize => (false, "0"),
@@ -260,6 +264,7 @@ impl KeyboardPreferences {
                         | ShortcutAction::SplitDown
                         | ShortcutAction::NewWindow
                         | ShortcutAction::Quit
+                        | ShortcutAction::Find
                 ) && self.shortcuts.values().any(
                     |shortcut| matches!(shortcut, Shortcut::Binding(chord) if chord == &default),
                 );

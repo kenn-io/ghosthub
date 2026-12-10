@@ -276,3 +276,20 @@ fn window_shortcuts_default_to_ctrl_shift_n_and_q_and_yield_to_saved_bindings() 
     );
     assert!(config.keyboard().binding(ShortcutAction::Quit).is_none());
 }
+
+#[test]
+fn find_yields_its_default_shortcut_to_a_saved_binding() {
+    let config =
+        ApplicationConfig::from_toml("[keyboard.shortcuts]\ntoggle-sidebar = 'ctrl+shift+f'")
+            .unwrap();
+    let mut keyboard = config.keyboard().clone();
+    assert!(keyboard.binding(ShortcutAction::Find).is_none());
+    keyboard.set(ShortcutAction::ToggleSidebar, None).unwrap();
+    assert_eq!(
+        keyboard
+            .binding(ShortcutAction::Find)
+            .unwrap()
+            .config_value(),
+        "ctrl+shift+f"
+    );
+}

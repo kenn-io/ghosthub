@@ -25,6 +25,7 @@ enum Action {
     NewWindow,
     Quit,
     SplitPane(workspace::PaneSplitDirection),
+    FindInTerminal,
     Rex(u64, rex_window::PaneAction),
     T3ThreadFinder,
     NewT3Thread(String),
@@ -334,6 +335,14 @@ fn append_t3_entries(
     }
 }
 
+fn append_terminal_find_entry(rows: &mut Vec<Entry>, session: &str) {
+    rows.push(Entry {
+        title: "Find in Terminal".into(),
+        subtitle: format!("tmux · {session}"),
+        action: Action::FindInTerminal,
+    });
+}
+
 fn append_terminal_split_entries(
     rows: &mut Vec<Entry>,
     kind: workspace::SessionKind,
@@ -481,10 +490,13 @@ impl RootView {
                     });
                 }
             }
-        } else if snapshot.supports_pane_split()
-            && let WorkspaceContent::Terminal { session, kind, .. } = snapshot.content()
-        {
-            append_terminal_split_entries(&mut rows, *kind, session);
+        } else if let WorkspaceContent::Terminal { session, kind, .. } = snapshot.content() {
+            if snapshot.supports_pane_split() {
+                append_terminal_split_entries(&mut rows, *kind, session);
+            }
+            if snapshot.supports_pane_find() {
+                append_terminal_find_entry(&mut rows, session);
+            }
         }
         rows
     }
@@ -508,6 +520,7 @@ impl RootView {
         }
         self.sidebar_menu = None;
         self.session_action_menu = None;
+        self.dismiss_pane_find();
         self.palette = Some(Dialog::new(&self.palette_entries()));
         window.focus(&self.palette_focus);
         cx.notify();
@@ -584,6 +597,7 @@ impl RootView {
             Action::NewWindow => self.open_new_window(window, cx),
             Action::Quit => self.quit(cx),
             Action::SplitPane(direction) => self.trigger_pane_split(*direction, window, cx),
+            Action::FindInTerminal => self.open_pane_find(window, cx),
             Action::Rex(presentation, action) => {
                 self.run_rex_action(*presentation, *action, window, cx);
             }
@@ -1298,5 +1312,15 @@ mod tests {
                 .iter()
                 .any(|row| { row.action == Action::SetContinueInterruptedAgents(false) })
         );
+    }
+
+    #[test]
+    fn terminal_find_entry_labels_the_active_tmux_session() {
+        let mut rows = Vec::new();
+        append_terminal_find_entry(&mut rows, "work");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].title, "Find in Terminal");
+        assert_eq!(rows[0].subtitle, "tmux · work");
+        assert_eq!(rows[0].action, Action::FindInTerminal);
     }
 }
