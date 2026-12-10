@@ -54,8 +54,9 @@ use crate::t3_webview_policy::{
     DiscoveryReconcileAction, HostViewLifecycle, LoadPhase, NavigationDecision,
     NavigationFailAction, PINNED_THREAD_SCRIPT, PairingRedirectAction, ViewLoadState,
     Win32Modifiers, appearance_apply_script, is_pairing_url, is_same_origin, match_win32_shortcut,
-    navigation_decision, popup_decision, spa_navigate_script, subresource_request_allowed,
-    thread_id_in_route_url,
+    navigation_decision, popup_decision, retiring_navigation_allowed, retiring_subresource_allowed,
+    should_focus_after_visibility_change, should_release_leases_after_retirement,
+    spa_navigate_script, subresource_request_allowed, thread_id_in_route_url,
 };
 
 const CREATE_TIMER_ID: usize = 0x6768_7433;
@@ -98,23 +99,41 @@ pub(crate) enum ActiveT3ViewStatus {
 struct HostView {
     webview: Rc<WebView>,
     // `WebView2` keeps using the environment the context created.
-    _context: WebContext,
+    context: WebContext,
     data_store_identifier: String,
     /// Shared with the navigation and source-change handlers.
     origin: Rc<RefCell<String>>,
+    /// Flipped to `true` as soon as retirement begins so every handler blocks
+    /// authenticated requests and stops mutating live host state immediately.
+    retiring: Rc<Cell<bool>>,
     /// Registration ID returned by `AddScriptToExecuteOnDocumentCreated` for
     /// the current appearance script, so live edits can replace it cleanly.
     appearance_script_id: Rc<RefCell<Option<String>>>,
     /// Loopback listener leases held while this view is open. Superseded
     /// origin leases release once a replacement origin finishes loading, and
-    /// all leases release on view teardown or window close.
+    /// all leases release only after blank-page unload, process exit, or
+    /// confirmed controller close.
     held_leases: Vec<T3ViewLease>,
+    /// Tracks whether the child HWND is currently visible so focus restores
+    /// once when an overlay closes without stealing focus on routine renders.
+    is_visible: bool,
     lifecycle: HostViewLifecycle,
 }
 
 impl HostView {
     fn current_url(&self) -> Option<String> {
         webview_source_url(&self.webview.webview())
+    }
+
+    /// Updates visibility and reports whether the view transitioned from
+    /// hidden to visible.
+    fn set_visible(&mut self, visible: bool) -> bool {
+        let became_visible = should_focus_after_visibility_change(self.is_visible, visible);
+        if self.is_visible != visible {
+            self.is_visible = visible;
+            let _ = self.webview.set_visible(visible);
+        }
+        became_visible
     }
 
     fn release_superseded_leases(&mut self) {
@@ -136,15 +155,16 @@ impl HostView {
             self.held_leases.push(lease);
         }
     }
+}
 
-    fn retire(mut self) {
-        let _ = self.webview.set_visible(false);
-        let _ = self.webview.load_url("about:blank");
-        drop(self.webview);
-        for lease in self.held_leases.drain(..) {
-            lease.release();
-        }
-    }
+/// A retiring `WebView2` view kept alive until `about:blank` finishes
+/// unloading the authenticated document (or its process exits / controller
+/// closes), holding its loopback listener leases so no other local account can
+/// reclaim the port while requests could still be in flight.
+struct RetiringHostView {
+    webview: Rc<WebView>,
+    _context: WebContext,
+    held_leases: Vec<T3ViewLease>,
 }
 
 /// What a thread view needs from a prepared T3 Code endpoint.
@@ -153,6 +173,7 @@ pub(crate) struct T3ViewLoad {
     pub(crate) host_key: String,
     pub(crate) environment_id: String,
     pub(crate) thread_id: String,
+    pub(crate) expected_active_generation: u64,
     pub(crate) data_store_identifier: String,
     pub(crate) origin: String,
     pub(crate) observed_discovery_origin: Option<String>,
@@ -180,9 +201,12 @@ struct State {
     hwnd: Option<isize>,
     closed: bool,
     creating: bool,
+    overlay_hidden: bool,
     request_generation: u64,
     active_generation: u64,
+    next_retire_id: u64,
     views: HashMap<String, HostView>,
+    retiring: HashMap<u64, RetiringHostView>,
     active: Option<ActiveSlot>,
     pending: Option<(u64, isize, PathBuf, T3ViewLoad)>,
     events: VecDeque<T3WebViewEvent>,
@@ -199,6 +223,12 @@ pub(crate) struct T3WebViews {
 
 thread_local! {
     static WINDOWS: RefCell<HashMap<isize, T3WebViews>> = RefCell::new(HashMap::new());
+    /// Fail-closed fallback: if a retiring view fails both blank-page unload
+    /// and `ICoreWebView2Controller::Close()`, keep its loopback listener
+    /// leases reserved until process exit so another local account cannot
+    /// hijack the port.
+    static RETAINED_FAILED_RETIREMENT_LEASES: RefCell<Vec<T3ViewLease>> =
+        const { RefCell::new(Vec::new()) };
 }
 
 impl T3WebViews {
@@ -273,7 +303,9 @@ impl T3WebViews {
     }
 
     /// Marks the active pane as loading immediately when the user clicks a
-    /// thread row, before `prepare_t3_endpoint` completes.
+    /// thread row, before `prepare_t3_endpoint` completes. Invalidates any
+    /// queued or in-flight `WebView2` creation for an older selection and
+    /// returns the new `active_generation`.
     pub(crate) fn begin_loading(
         &self,
         host_id: &str,
@@ -282,17 +314,19 @@ impl T3WebViews {
         thread_id: &str,
         observed_discovery_origin: Option<String>,
         reset_repair_guards: bool,
-    ) {
+    ) -> u64 {
         let mut state = self.state.borrow_mut();
-        for (key, view) in &state.views {
+        state.request_generation = state.request_generation.wrapping_add(1);
+        state.pending = None;
+        for (key, view) in &mut state.views {
             if key != host_key {
-                let _ = view.webview.set_visible(false);
+                view.set_visible(false);
             }
         }
         state.active_generation = state.active_generation.wrapping_add(1).max(1);
         let active_generation = state.active_generation;
         let lifecycle = if let Some(view) = state.views.get_mut(host_key) {
-            let _ = view.webview.set_visible(false);
+            view.set_visible(false);
             view.lifecycle.begin_preparing(
                 environment_id.to_owned(),
                 thread_id.to_owned(),
@@ -317,6 +351,7 @@ impl T3WebViews {
             lifecycle,
         });
         self.changed.set(true);
+        active_generation
     }
 
     /// Marks the active pane failed when `prepare_t3_endpoint` returns an error.
@@ -327,7 +362,7 @@ impl T3WebViews {
             && active.host_id == host_id
         {
             if let Some(view) = views.get_mut(&active.host_key) {
-                let _ = view.webview.set_visible(false);
+                view.set_visible(false);
                 view.lifecycle
                     .on_prepare_failed(message.clone(), recoverable);
             }
@@ -368,11 +403,12 @@ impl T3WebViews {
         let encoded_path = T3ThreadSummary::encoded_thread_path(&resolved_env, thread_id);
         let script = spa_navigate_script(&encoded_path);
 
-        for (key, view) in &state.views {
+        for (key, view) in &mut state.views {
             if key != host_key {
-                let _ = view.webview.set_visible(false);
+                view.set_visible(false);
             }
         }
+        let overlay_hidden = state.overlay_hidden;
         let Some(view) = state.views.get_mut(host_key) else {
             return false;
         };
@@ -382,8 +418,10 @@ impl T3WebViews {
         view.lifecycle.environment_id.clone_from(&resolved_env);
         thread_id.clone_into(&mut view.lifecycle.thread_id);
         let lifecycle = view.lifecycle.clone();
-        let _ = view.webview.set_visible(true);
-        let _ = view.webview.focus();
+        if !overlay_hidden {
+            view.set_visible(true);
+            let _ = view.webview.focus();
+        }
         state.request_generation = state.request_generation.wrapping_add(1);
         state.active_generation = state.active_generation.wrapping_add(1).max(1);
         let active_generation = state.active_generation;
@@ -487,7 +525,7 @@ impl T3WebViews {
                     DiscoveryReconcileAction::ReloadForOriginChange
                     | DiscoveryReconcileAction::RetryRecoverableFailure => {
                         if let Some(active_generation) = active_generation {
-                            let _ = view.webview.set_visible(false);
+                            view.set_visible(false);
                             let lifecycle = view.lifecycle.clone();
                             let event = T3WebViewEvent::RepairRequested {
                                 host_id: view.lifecycle.host_id.clone(),
@@ -519,9 +557,9 @@ impl T3WebViews {
             }
         }
         // Retire removed WebViews AFTER releasing the RefCell borrow because
-        // `DestroyWindow` sends synchronous Win32 messages on the UI thread.
+        // stopping/closing a WebView2 sends synchronous Win32 messages.
         for view in retired {
-            view.retire();
+            self.retire_view(view, false);
         }
     }
 
@@ -583,16 +621,18 @@ impl T3WebViews {
     /// the host's view and loads the thread.
     pub(crate) fn request(&self, window: &gpui::Window, profiles_root: &Path, load: T3ViewLoad) {
         let Some(hwnd) = window_hwnd(window) else {
-            self.fail_active(
-                &load.host_id,
-                "T3 Code view is unavailable.".to_owned(),
-                true,
-            );
+            if load_matches_active_slot(&self.state.borrow(), &load) {
+                self.fail_active(
+                    &load.host_id,
+                    "T3 Code view is unavailable.".to_owned(),
+                    true,
+                );
+            }
             return;
         };
         {
             let mut state = self.state.borrow_mut();
-            if state.closed {
+            if state.closed || !load_matches_active_slot(&state, &load) {
                 return;
             }
             state.hwnd = Some(hwnd);
@@ -610,13 +650,19 @@ impl T3WebViews {
 
     /// Shows or hides the active view without changing which one is active,
     /// so GPUI overlays drawn under the native child window stay visible.
+    /// Restores keyboard focus once when an active ready view transitions from
+    /// hidden to visible (for example after dismissing an overlay with Escape).
     pub(crate) fn set_visible(&self, visible: bool) {
-        let state = self.state.borrow();
-        if let Some(active) = state.active.as_ref()
-            && let Some(view) = state.views.get(&active.host_key)
+        let mut state = self.state.borrow_mut();
+        state.overlay_hidden = !visible;
+        let State { active, views, .. } = &mut *state;
+        if let Some(active) = active.as_ref()
+            && let Some(view) = views.get_mut(&active.host_key)
         {
             let allow = visible && view.lifecycle.load_state == ViewLoadState::Ready;
-            let _ = view.webview.set_visible(allow);
+            if view.set_visible(allow) {
+                let _ = view.webview.focus();
+            }
         }
     }
 
@@ -627,18 +673,20 @@ impl T3WebViews {
         let mut state = self.state.borrow_mut();
         state.request_generation = state.request_generation.wrapping_add(1);
         state.active_generation = state.active_generation.wrapping_add(1).max(1);
+        state.overlay_hidden = false;
         state.pending = None;
-        for view in state.views.values() {
-            let _ = view.webview.set_visible(false);
+        for view in state.views.values_mut() {
+            view.set_visible(false);
         }
         state.active = None;
     }
 
     /// Tears down every retained view, cancels any pending timer/creation,
-    /// releases all loopback listener leases, and unregisters the window from
-    /// thread-local timer dispatch.
+    /// closes in-flight retiring views, releases loopback listener leases only
+    /// when teardown is confirmed (failing closed on errors), and unregisters
+    /// the window from thread-local timer dispatch.
     pub(crate) fn shutdown(&self) {
-        let (hwnd, retired) = {
+        let (hwnd, retired, in_flight_retiring) = {
             let mut state = self.state.borrow_mut();
             state.closed = true;
             state.request_generation = state.request_generation.wrapping_add(1);
@@ -647,7 +695,9 @@ impl T3WebViews {
             state.active = None;
             let hwnd = state.hwnd.take();
             let retired: Vec<HostView> = state.views.drain().map(|(_, v)| v).collect();
-            (hwnd, retired)
+            let in_flight_retiring: Vec<RetiringHostView> =
+                state.retiring.drain().map(|(_, v)| v).collect();
+            (hwnd, retired, in_flight_retiring)
         };
         if let Some(hwnd) = hwnd {
             // SAFETY: Cancels the timer registered by `request` on this window.
@@ -659,7 +709,73 @@ impl T3WebViews {
             });
         }
         for view in retired {
-            view.retire();
+            self.retire_view(view, true);
+        }
+        for view in in_flight_retiring {
+            close_and_release_or_retain(view.webview, view.held_leases, false, false);
+        }
+    }
+
+    /// Blocks all further requests from `view` immediately and keeps its
+    /// loopback listener leases reserved until `about:blank` finishes unloading
+    /// the authenticated document, its process exits, or its `WebView2`
+    /// controller is confirmed closed (failing closed on errors).
+    fn retire_view(&self, mut view: HostView, immediate: bool) {
+        view.retiring.set(true);
+        view.origin.borrow_mut().clear();
+        view.set_visible(false);
+        // SAFETY: Stops any in-flight navigation or subresource load on the UI thread.
+        let _ = unsafe { view.webview.webview().Stop() };
+
+        if view.held_leases.is_empty() {
+            // SAFETY: Closes the WebView2 controller synchronously on the UI thread.
+            let _ = unsafe { view.webview.controller().Close() };
+            drop(view);
+            return;
+        }
+
+        if immediate || self.state.borrow().closed {
+            close_and_release_or_retain(view.webview, view.held_leases, false, false);
+            return;
+        }
+
+        let retire_id = {
+            let mut state = self.state.borrow_mut();
+            state.next_retire_id = state.next_retire_id.wrapping_add(1).max(1);
+            state.next_retire_id
+        };
+
+        let core = view.webview.webview();
+        let webview = Rc::clone(&view.webview);
+        let registered = attach_retirement_handlers(&core, retire_id, self.clone()).is_ok();
+        if !registered {
+            close_and_release_or_retain(view.webview, view.held_leases, false, false);
+            return;
+        }
+
+        self.state.borrow_mut().retiring.insert(
+            retire_id,
+            RetiringHostView {
+                webview: view.webview,
+                _context: view.context,
+                held_leases: view.held_leases,
+            },
+        );
+
+        if webview.load_url("about:blank").is_err() {
+            self.finish_retirement(retire_id, false, false);
+        }
+    }
+
+    fn finish_retirement(&self, retire_id: u64, blank_loaded: bool, process_exited: bool) {
+        let retiring = self.state.borrow_mut().retiring.remove(&retire_id);
+        if let Some(view) = retiring {
+            close_and_release_or_retain(
+                view.webview,
+                view.held_leases,
+                blank_loaded,
+                process_exited,
+            );
         }
     }
 
@@ -686,7 +802,7 @@ impl T3WebViews {
                 item
             };
             let (req_gen, hwnd, profiles_root, load) = next;
-            if self.state.borrow().request_generation != req_gen {
+            if !is_request_current(&self.state.borrow(), req_gen, &load) {
                 continue;
             }
             let appearance = self.state.borrow().appearance.clone();
@@ -700,7 +816,7 @@ impl T3WebViews {
             if !reusable {
                 let removed = self.state.borrow_mut().views.remove(&load.host_key);
                 if let Some(old) = removed {
-                    old.retire();
+                    self.retire_view(old, false);
                 }
                 // No borrow is held here: building runs a nested message loop that
                 // lets GPUI render, and rendering reads this state.
@@ -713,12 +829,8 @@ impl T3WebViews {
                     self.clone(),
                 ) {
                     Ok(view) => {
-                        let superseded = {
-                            let state = self.state.borrow();
-                            state.closed || state.request_generation != req_gen
-                        };
-                        if superseded {
-                            view.retire();
+                        if !is_request_current(&self.state.borrow(), req_gen, &load) {
+                            self.retire_view(view, false);
                             continue;
                         }
                         self.state
@@ -727,22 +839,14 @@ impl T3WebViews {
                             .insert(load.host_key.clone(), view);
                     }
                     Err(message) => {
-                        let current = {
-                            let state = self.state.borrow();
-                            !state.closed && state.request_generation == req_gen
-                        };
-                        if current {
+                        if is_request_current(&self.state.borrow(), req_gen, &load) {
                             self.fail_active(&load.host_id, message, true);
                         }
                         continue;
                     }
                 }
             }
-            let still_current = {
-                let state = self.state.borrow();
-                !state.closed && state.request_generation == req_gen
-            };
-            if !still_current {
+            if !is_request_current(&self.state.borrow(), req_gen, &load) {
                 continue;
             }
             let host_id = load.host_id.clone();
@@ -755,17 +859,13 @@ impl T3WebViews {
 
     fn show(&self, load: T3ViewLoad) -> Result<(), String> {
         let mut state = self.state.borrow_mut();
-        let Some(active_generation) = state
-            .active
-            .as_ref()
-            .filter(|active| active.host_key == load.host_key)
-            .map(|active| active.active_generation)
-        else {
+        if !load_matches_active_slot(&state, &load) {
             return Ok(());
-        };
-        for (key, view) in &state.views {
+        }
+        let active_generation = load.expected_active_generation;
+        for (key, view) in &mut state.views {
             if *key != load.host_key {
-                let _ = view.webview.set_visible(false);
+                view.set_visible(false);
             }
         }
         let view = state
@@ -817,6 +917,7 @@ impl T3WebViews {
                 .as_ref()
                 .filter(|active| active.host_key == host_key)
                 .map(|active| active.active_generation);
+            let overlay_hidden = state.overlay_hidden;
             let Some(view) = state.views.get_mut(host_key) else {
                 return;
             };
@@ -835,10 +936,11 @@ impl T3WebViews {
                 view.lifecycle.on_navigation_succeeded(Instant::now());
                 view.release_superseded_leases();
                 let lifecycle = view.lifecycle.clone();
-                let webview = Rc::clone(&view.webview);
                 if active_generation.is_some() {
-                    let _ = webview.set_visible(true);
-                    let _ = webview.focus();
+                    if !overlay_hidden {
+                        view.set_visible(true);
+                        let _ = view.webview.focus();
+                    }
                     if let Some(active) = &mut state.active {
                         active.lifecycle = lifecycle;
                     }
@@ -848,7 +950,7 @@ impl T3WebViews {
                 if error_status == COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED {
                     return;
                 }
-                let _ = view.webview.set_visible(false);
+                view.set_visible(false);
                 if let Some(active_generation) = active_generation {
                     let message = format!("Could not load T3 Code (error {}).", error_status.0);
                     match view.lifecycle.on_navigation_failed(message) {
@@ -885,7 +987,7 @@ impl T3WebViews {
             }
         }
         if let Some(view) = retired {
-            view.retire();
+            self.retire_view(view, false);
         }
     }
 
@@ -902,7 +1004,7 @@ impl T3WebViews {
             let retired = state.views.remove(host_key);
             drop(state);
             if let Some(view) = retired {
-                view.retire();
+                self.retire_view(view, false);
             }
             return;
         };
@@ -912,7 +1014,7 @@ impl T3WebViews {
         match view.lifecycle.on_pairing_redirect() {
             PairingRedirectAction::Ignore => {}
             PairingRedirectAction::RequestRePair => {
-                let _ = view.webview.set_visible(false);
+                view.set_visible(false);
                 let lifecycle = view.lifecycle.clone();
                 let event = T3WebViewEvent::RepairRequested {
                     host_id: view.lifecycle.host_id.clone(),
@@ -931,7 +1033,7 @@ impl T3WebViews {
                 self.changed.set(true);
             }
             PairingRedirectAction::FailExpired => {
-                let _ = view.webview.set_visible(false);
+                view.set_visible(false);
                 let lifecycle = view.lifecycle.clone();
                 if let Some(active) = &mut state.active
                     && active.host_key == host_key
@@ -1011,8 +1113,19 @@ impl T3WebViews {
             }
             removed
         };
-        if let Some(view) = removed {
-            view.retire();
+        if let Some(mut view) = removed {
+            let process_exited = kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED
+                || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED;
+            if process_exited {
+                view.retiring.set(true);
+                view.origin.borrow_mut().clear();
+                view.set_visible(false);
+                close_and_release_or_retain(view.webview, view.held_leases, false, true);
+            } else {
+                // Renderer is unresponsive, not exited: close synchronously
+                // and fail closed if controller close fails.
+                self.retire_view(view, true);
+            }
         }
     }
 
@@ -1020,6 +1133,95 @@ impl T3WebViews {
         self.state.borrow_mut().events.push_back(event);
         self.changed.set(true);
     }
+}
+
+fn load_matches_active_slot(state: &State, load: &T3ViewLoad) -> bool {
+    state.active.as_ref().is_some_and(|active| {
+        active.active_generation == load.expected_active_generation
+            && active.host_key == load.host_key
+            && (active.environment_id.is_empty() || active.environment_id == load.environment_id)
+            && active.thread_id == load.thread_id
+            && active.lifecycle.load_state == ViewLoadState::Loading
+    })
+}
+
+fn is_request_current(state: &State, req_gen: u64, load: &T3ViewLoad) -> bool {
+    !state.closed && state.request_generation == req_gen && load_matches_active_slot(state, load)
+}
+
+fn close_and_release_or_retain(
+    webview: Rc<WebView>,
+    mut held_leases: Vec<T3ViewLease>,
+    blank_loaded: bool,
+    process_exited: bool,
+) {
+    // SAFETY: Synchronously closes the WebView2 controller on the UI thread so
+    // the underlying browser instance cannot continue issuing requests even if
+    // GPUI still holds a cloned `Rc<WebView>` for the current frame.
+    let controller_closed = unsafe { webview.controller().Close() }.is_ok();
+    drop(webview);
+    if should_release_leases_after_retirement(blank_loaded, process_exited, controller_closed) {
+        for lease in held_leases.drain(..) {
+            lease.release();
+        }
+    } else if !held_leases.is_empty() {
+        RETAINED_FAILED_RETIREMENT_LEASES.with(|cell| {
+            cell.borrow_mut().extend(held_leases);
+        });
+    }
+}
+
+fn attach_retirement_handlers(
+    core: &ICoreWebView2,
+    retire_id: u64,
+    owner: T3WebViews,
+) -> windows_core::Result<()> {
+    let mut token: i64 = 0;
+    let nav_owner = owner.clone();
+    // SAFETY: Handlers stay valid for the lifetime of the retiring WebView2.
+    unsafe {
+        core.add_NavigationCompleted(
+            &NavigationCompletedEventHandler::create(Box::new(move |sender, args| {
+                let Some(args) = args else {
+                    return Ok(());
+                };
+                let mut is_success = BOOL::default();
+                let _ = args.IsSuccess(&raw mut is_success);
+                let mut status = COREWEBVIEW2_WEB_ERROR_STATUS::default();
+                let _ = args.WebErrorStatus(&raw mut status);
+                if !is_success.as_bool() {
+                    if status == COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED {
+                        return Ok(());
+                    }
+                    nav_owner.finish_retirement(retire_id, false, false);
+                    return Ok(());
+                }
+                let current_url = sender.as_ref().and_then(webview_source_url);
+                if current_url.as_deref() == Some("about:blank") {
+                    nav_owner.finish_retirement(retire_id, true, false);
+                }
+                Ok(())
+            })),
+            &raw mut token,
+        )?;
+        core.add_ProcessFailed(
+            &ProcessFailedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else {
+                    return Ok(());
+                };
+                let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+                let _ = args.ProcessFailedKind(&raw mut kind);
+                if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED
+                    || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED
+                {
+                    owner.finish_retirement(retire_id, false, true);
+                }
+                Ok(())
+            })),
+            &raw mut token,
+        )?;
+    }
+    Ok(())
 }
 
 unsafe extern "system" fn on_create_timer(hwnd: HWND, _message: u32, id: usize, _time: u32) {
@@ -1119,11 +1321,15 @@ fn build_host_view(
     let profile = profiles_root.join(&load.data_store_identifier);
     let mut context = WebContext::new(Some(profile));
     let origin = Rc::new(RefCell::new(load.origin.clone()));
+    let retiring = Rc::new(Cell::new(false));
     let popup_owner = owner.clone();
+    let popup_retiring = Rc::clone(&retiring);
     let webview = WebViewBuilder::new_with_web_context(&mut context)
         .with_initialization_script_for_main_only(PINNED_THREAD_SCRIPT, true)
         .with_new_window_req_handler(move |url, _| {
-            if let NavigationDecision::OpenExternal(external) = popup_decision(&url) {
+            if !popup_retiring.get()
+                && let NavigationDecision::OpenExternal(external) = popup_decision(&url)
+            {
                 popup_owner.push_event(T3WebViewEvent::OpenExternalUrl(external));
             }
             wry::NewWindowResponse::Deny
@@ -1139,8 +1345,15 @@ fn build_host_view(
         install_appearance_doc_script(&webview.webview(), &appearance_script_id, &script);
     }
 
-    attach_webview2_handlers(&webview, &load.host_key, &origin, keyboard, owner)
-        .map_err(|error| format!("Could not configure the T3 Code view: {error}"))?;
+    attach_webview2_handlers(
+        &webview,
+        &load.host_key,
+        &origin,
+        &retiring,
+        keyboard,
+        owner,
+    )
+    .map_err(|error| format!("Could not configure the T3 Code view: {error}"))?;
 
     let lifecycle = HostViewLifecycle::new_loading(
         load.host_id.clone(),
@@ -1153,11 +1366,13 @@ fn build_host_view(
 
     Ok(HostView {
         webview: Rc::new(webview),
-        _context: context,
+        context,
         data_store_identifier: load.data_store_identifier.clone(),
         origin,
+        retiring,
         appearance_script_id,
         held_leases: Vec::new(),
+        is_visible: false,
         lifecycle,
     })
 }
@@ -1167,6 +1382,7 @@ fn attach_webview2_handlers(
     webview: &WebView,
     host_key: &str,
     origin: &Rc<RefCell<String>>,
+    retiring: &Rc<Cell<bool>>,
     keyboard: Rc<RefCell<KeyboardPreferences>>,
     owner: T3WebViews,
 ) -> windows_core::Result<()> {
@@ -1179,9 +1395,10 @@ fn attach_webview2_handlers(
     // listener other than the host's prepared origin so a Markdown image,
     // fetch, WebSocket, or redirect cannot leak the 127.0.0.1 session cookie
     // to another local account's loopback port, while keeping cookie-free
-    // external resources working.
+    // external resources working. Once retiring, blocks all requests.
     {
         let allowed = Rc::clone(origin);
+        let is_retiring = Rc::clone(retiring);
         let star = HSTRING::from("*");
         // SAFETY: Registers a filter across all resource contexts (including
         // service/shared workers when WebView2 runtime supports ICoreWebView2_22).
@@ -1204,7 +1421,12 @@ fn attach_webview2_handlers(
                     let mut uri_ptr = PWSTR::null();
                     request.Uri(&raw mut uri_ptr)?;
                     let uri = take_pwstr(uri_ptr);
-                    if !subresource_request_allowed(&uri, &allowed.borrow()) {
+                    let permitted = if is_retiring.get() {
+                        retiring_subresource_allowed(&uri)
+                    } else {
+                        subresource_request_allowed(&uri, &allowed.borrow())
+                    };
+                    if !permitted {
                         let response = env.CreateWebResourceResponse(
                             None,
                             403,
@@ -1223,6 +1445,7 @@ fn attach_webview2_handlers(
     // Main-frame navigation policy (with `IsUserInitiated` + `/pair` repair).
     {
         let allowed = Rc::clone(origin);
+        let is_retiring = Rc::clone(retiring);
         let nav_owner = owner.clone();
         let key = host_key.to_owned();
         // SAFETY: Handlers stay valid for the lifetime of the WebView2 instance.
@@ -1235,6 +1458,12 @@ fn attach_webview2_handlers(
                     let mut uri_ptr = PWSTR::null();
                     args.Uri(&raw mut uri_ptr)?;
                     let uri = take_pwstr(uri_ptr);
+                    if is_retiring.get() {
+                        if !retiring_navigation_allowed(&uri, true) {
+                            args.SetCancel(true)?;
+                        }
+                        return Ok(());
+                    }
                     let mut user_initiated = BOOL::default();
                     let _ = args.IsUserInitiated(&raw mut user_initiated);
                     match navigation_decision(
@@ -1266,6 +1495,7 @@ fn attach_webview2_handlers(
     // Subframe navigation policy (blocks cross-port loopback subframes).
     {
         let allowed = Rc::clone(origin);
+        let is_retiring = Rc::clone(retiring);
         // SAFETY: Handler stays valid for the lifetime of the WebView2 instance.
         unsafe {
             core.add_FrameNavigationStarting(
@@ -1276,6 +1506,12 @@ fn attach_webview2_handlers(
                     let mut uri_ptr = PWSTR::null();
                     args.Uri(&raw mut uri_ptr)?;
                     let uri = take_pwstr(uri_ptr);
+                    if is_retiring.get() {
+                        if !retiring_navigation_allowed(&uri, false) {
+                            args.SetCancel(true)?;
+                        }
+                        return Ok(());
+                    }
                     let mut user_initiated = BOOL::default();
                     let _ = args.IsUserInitiated(&raw mut user_initiated);
                     if navigation_decision(&uri, &allowed.borrow(), false, user_initiated.as_bool())
@@ -1293,11 +1529,15 @@ fn attach_webview2_handlers(
     // Navigation completion (fast-path recovery, lease cleanup, `/pair` check).
     {
         let comp_owner = owner.clone();
+        let is_retiring = Rc::clone(retiring);
         let key = host_key.to_owned();
         // SAFETY: Handler stays valid for the lifetime of the WebView2 instance.
         unsafe {
             core.add_NavigationCompleted(
                 &NavigationCompletedEventHandler::create(Box::new(move |sender, args| {
+                    if is_retiring.get() {
+                        return Ok(());
+                    }
                     let Some(args) = args else {
                         return Ok(());
                     };
@@ -1322,11 +1562,15 @@ fn attach_webview2_handlers(
     // Client-side SPA route changes (`replaceState("/pair")` and `pushState` thread switches).
     {
         let src_owner = owner.clone();
+        let is_retiring = Rc::clone(retiring);
         let key = host_key.to_owned();
         // SAFETY: Handler stays valid for the lifetime of the WebView2 instance.
         unsafe {
             core.add_SourceChanged(
                 &SourceChangedEventHandler::create(Box::new(move |sender, _| {
+                    if is_retiring.get() {
+                        return Ok(());
+                    }
                     let url = sender.as_ref().and_then(webview_source_url);
                     src_owner.handle_source_changed(&key, url);
                     Ok(())
@@ -1337,11 +1581,15 @@ fn attach_webview2_handlers(
     }
     {
         let hist_owner = owner.clone();
+        let is_retiring = Rc::clone(retiring);
         let key = host_key.to_owned();
         // SAFETY: Handler stays valid for the lifetime of the WebView2 instance.
         unsafe {
             core.add_HistoryChanged(
                 &HistoryChangedEventHandler::create(Box::new(move |sender, _| {
+                    if is_retiring.get() {
+                        return Ok(());
+                    }
                     let url = sender.as_ref().and_then(webview_source_url);
                     hist_owner.handle_source_changed(&key, url);
                     Ok(())
@@ -1354,11 +1602,15 @@ fn attach_webview2_handlers(
     // Renderer / browser process crash recovery.
     {
         let fail_owner = owner.clone();
+        let is_retiring = Rc::clone(retiring);
         let key = host_key.to_owned();
         // SAFETY: Handler stays valid for the lifetime of the WebView2 instance.
         unsafe {
             core.add_ProcessFailed(
                 &ProcessFailedEventHandler::create(Box::new(move |_, args| {
+                    if is_retiring.get() {
+                        return Ok(());
+                    }
                     let Some(args) = args else {
                         return Ok(());
                     };
@@ -1375,10 +1627,14 @@ fn attach_webview2_handlers(
     // Ghosthub application shortcut pass-through while WebView2 has focus.
     {
         let key_owner = owner;
+        let is_retiring = Rc::clone(retiring);
         // SAFETY: Handler stays valid for the lifetime of the controller.
         unsafe {
             controller.add_AcceleratorKeyPressed(
                 &AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+                    if is_retiring.get() {
+                        return Ok(());
+                    }
                     let Some(args) = args else {
                         return Ok(());
                     };

@@ -10977,7 +10977,11 @@ impl RootView {
         }
 
         if let Some(load) = self.t3_pending_view.take() {
-            if !self.t3_views.is_active_host(&load.host_id) {
+            if !self.t3_views.is_active_host(&load.host_id)
+                || !self
+                    .t3_views
+                    .is_active_generation(load.expected_active_generation)
+            {
                 return;
             }
             let Some(root) = self.workspace.t3_view_profiles_root() else {

@@ -37,6 +37,8 @@ enum T3AsyncEvent {
         #[cfg(windows)]
         thread_id: String,
         #[cfg(windows)]
+        active_generation: u64,
+        #[cfg(windows)]
         observed_discovery_origin: Option<String>,
         #[cfg(windows)]
         reset_repair_guards: bool,
@@ -46,6 +48,8 @@ enum T3AsyncEvent {
     OpenFailed {
         generation: u64,
         host_id: String,
+        #[cfg(windows)]
+        active_generation: u64,
         message: String,
     },
     CreateCompleted {
@@ -629,6 +633,7 @@ impl RootView {
         &self,
         generation: u64,
         host_id: &str,
+        #[cfg(windows)] active_generation: u64,
         active_host_ids: &HashSet<String>,
     ) -> bool {
         let base =
@@ -636,10 +641,51 @@ impl RootView {
         #[cfg(windows)]
         {
             base && self.t3_views.is_active_host(host_id)
+                && self.t3_views.is_active_generation(active_generation)
         }
         #[cfg(not(windows))]
         {
             base
+        }
+    }
+
+    fn handle_t3_search_completed(&mut self, generation: u64, result: T3ServerSearchResult) {
+        if let Some(finder) = &mut self.t3.finder
+            && finder.search_generation == generation
+        {
+            finder.searching = false;
+            finder.server_hits = result.hits;
+            finder.failed_host_names = result.failed_host_names;
+            let items = self
+                .workspace
+                .t3_finder_items(&finder.query, &finder.server_hits);
+            finder.pin_selection(&items);
+        }
+    }
+
+    fn handle_t3_create_completed(
+        &mut self,
+        request_id: u64,
+        host_id: &str,
+        active_host_ids: &HashSet<String>,
+        result: Result<T3ThreadSummary, String>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((created, clear_diag)) = apply_create_completed(
+            &mut self.t3.new_thread,
+            &mut self.diagnostic,
+            request_id,
+            host_id,
+            active_host_ids,
+            result,
+        ) {
+            if clear_diag {
+                self.diagnostic = None;
+            }
+            self.restore_focus = true;
+            if let Some(thread) = created {
+                self.open_t3_thread_summary(host_id, &thread, cx);
+            }
         }
     }
 
@@ -651,17 +697,7 @@ impl RootView {
     ) {
         match event {
             T3AsyncEvent::SearchCompleted { generation, result } => {
-                if let Some(finder) = &mut self.t3.finder
-                    && finder.search_generation == generation
-                {
-                    finder.searching = false;
-                    finder.server_hits = result.hits;
-                    finder.failed_host_names = result.failed_host_names;
-                    let items = self
-                        .workspace
-                        .t3_finder_items(&finder.query, &finder.server_hits);
-                    finder.pin_selection(&items);
-                }
+                self.handle_t3_search_completed(generation, result);
             }
             T3AsyncEvent::OpenReady {
                 generation,
@@ -671,13 +707,21 @@ impl RootView {
                 #[cfg(windows)]
                 thread_id,
                 #[cfg(windows)]
+                active_generation,
+                #[cfg(windows)]
                 observed_discovery_origin,
                 #[cfg(windows)]
                 reset_repair_guards,
                 prepared,
                 url,
             } => {
-                if self.accepts_t3_open_result(generation, &host_id, active_host_ids) {
+                if self.accepts_t3_open_result(
+                    generation,
+                    &host_id,
+                    #[cfg(windows)]
+                    active_generation,
+                    active_host_ids,
+                ) {
                     self.diagnostic = None;
                     #[cfg(windows)]
                     {
@@ -685,6 +729,7 @@ impl RootView {
                             &host_id,
                             &environment_id,
                             &thread_id,
+                            active_generation,
                             *prepared,
                             observed_discovery_origin,
                             url,
@@ -701,10 +746,17 @@ impl RootView {
             T3AsyncEvent::OpenFailed {
                 generation,
                 host_id,
+                #[cfg(windows)]
+                active_generation,
                 message,
             } => {
-                if self.accepts_t3_open_result(generation, &host_id, active_host_ids)
-                    && message != "Cancelled."
+                if self.accepts_t3_open_result(
+                    generation,
+                    &host_id,
+                    #[cfg(windows)]
+                    active_generation,
+                    active_host_ids,
+                ) && message != "Cancelled."
                 {
                     #[cfg(windows)]
                     {
@@ -718,22 +770,7 @@ impl RootView {
                 host_id,
                 result,
             } => {
-                if let Some((created, clear_diag)) = apply_create_completed(
-                    &mut self.t3.new_thread,
-                    &mut self.diagnostic,
-                    request_id,
-                    &host_id,
-                    active_host_ids,
-                    result,
-                ) {
-                    if clear_diag {
-                        self.diagnostic = None;
-                    }
-                    self.restore_focus = true;
-                    if let Some(thread) = created {
-                        self.open_t3_thread_summary(&host_id, &thread, cx);
-                    }
-                }
+                self.handle_t3_create_completed(request_id, &host_id, active_host_ids, result, cx);
             }
             T3AsyncEvent::SettleCompleted { result } => match result {
                 Ok(()) => {
@@ -1027,7 +1064,7 @@ impl RootView {
     ) {
         let generation = self.t3.bump_open_generation();
         #[cfg(windows)]
-        let observed_discovery_origin = {
+        let (active_generation, observed_discovery_origin) = {
             self.t3_pending_view = None;
             let snapshot = self.workspace.snapshot();
             let observed = snapshot
@@ -1038,7 +1075,7 @@ impl RootView {
                 .map(str::to_owned);
             self.snapshot_t3_covered_content();
             let host_key = t3_host_key(host_id);
-            self.t3_views.begin_loading(
+            let active_gen = self.t3_views.begin_loading(
                 host_id,
                 &host_key,
                 environment_id,
@@ -1046,7 +1083,7 @@ impl RootView {
                 observed.clone(),
                 reset_repair_guards,
             );
-            observed
+            (active_gen, observed)
         };
         #[cfg(not(windows))]
         let _ = reset_repair_guards;
@@ -1079,6 +1116,8 @@ impl RootView {
                                 #[cfg(windows)]
                                 thread_id,
                                 #[cfg(windows)]
+                                active_generation,
+                                #[cfg(windows)]
                                 observed_discovery_origin,
                                 #[cfg(windows)]
                                 reset_repair_guards,
@@ -1089,6 +1128,8 @@ impl RootView {
                             let _ = tx.send(T3AsyncEvent::OpenFailed {
                                 generation,
                                 host_id,
+                                #[cfg(windows)]
+                                active_generation,
                                 message: "Could not build T3 Code thread URL.".to_owned(),
                             });
                         }
@@ -1097,6 +1138,8 @@ impl RootView {
                         let _ = tx.send(T3AsyncEvent::OpenFailed {
                             generation,
                             host_id,
+                            #[cfg(windows)]
+                            active_generation,
                             message: error.to_string(),
                         });
                     }
@@ -2395,10 +2438,12 @@ impl RootView {
 /// session cookie goes only into the host's own `WebView2` profile, and the
 /// embedded view takes ownership of the loopback listener lease.
 #[cfg(windows)]
+#[allow(clippy::too_many_arguments)]
 fn embedded_view_load(
     host_id: &str,
     environment_id: &str,
     thread_id: &str,
+    expected_active_generation: u64,
     prepared: workspace::T3PreparedEndpoint,
     observed_discovery_origin: Option<String>,
     url: String,
@@ -2419,6 +2464,7 @@ fn embedded_view_load(
         host_key: workspace::t3_host_key(host_id),
         environment_id: environment_id.to_owned(),
         thread_id: thread_id.to_owned(),
+        expected_active_generation,
         data_store_identifier: prepared.data_store_identifier,
         origin: prepared.origin.as_str().trim_end_matches('/').to_owned(),
         observed_discovery_origin,

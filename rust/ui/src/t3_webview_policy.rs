@@ -181,6 +181,45 @@ pub(crate) fn subresource_request_allowed(target_url: &str, server_origin: &str)
     }
 }
 
+/// While a `WebView2` view is retiring (waiting for `about:blank` or
+/// `controller.Close()`), only main-frame navigation to `about:blank` is
+/// allowed so no authenticated T3 or cross-origin navigation can proceed.
+#[must_use]
+pub(crate) fn retiring_navigation_allowed(target_url: &str, is_main_frame: bool) -> bool {
+    is_main_frame && target_url == "about:blank"
+}
+
+/// While a `WebView2` view is retiring, every outgoing subresource request is
+/// blocked (failing closed so no cookies or requests can leave the old page).
+#[must_use]
+pub(crate) const fn retiring_subresource_allowed(_target_url: &str) -> bool {
+    false
+}
+
+/// Loopback listener leases for a retiring view may only be released once
+/// `about:blank` finishes unloading the old document, the browser/renderer
+/// process has exited, or the `WebView2` controller is confirmed closed.
+/// Failing closed keeps ports reserved until process exit if teardown errors.
+#[must_use]
+pub(crate) const fn should_release_leases_after_retirement(
+    blank_loaded: bool,
+    process_exited: bool,
+    controller_closed: bool,
+) -> bool {
+    blank_loaded || process_exited || controller_closed
+}
+
+/// Restores keyboard focus to an active ready `WebView2` only on the
+/// transition from hidden to visible (for example after dismissing an overlay),
+/// avoiding focus theft while overlays stay open or during routine renders.
+#[must_use]
+pub(crate) const fn should_focus_after_visibility_change(
+    was_visible: bool,
+    allow_visible: bool,
+) -> bool {
+    !was_visible && allow_visible
+}
+
 fn is_same_origin_or_ws(target: &Url, server_origin: &str) -> bool {
     let Ok(origin) = Url::parse(server_origin) else {
         return false;
@@ -1524,5 +1563,37 @@ if (pinEnv.appendedStyles.length !== 1 || pinEnv.appendedStyles[0].id !== "ghost
             life.reconcile_discovery(true, Some("env-1"), Some("http://127.0.0.1:45555")),
             DiscoveryReconcileAction::RetryRecoverableFailure
         );
+    }
+
+    #[test]
+    fn retiring_view_policy_blocks_all_authenticated_requests_and_fails_closed() {
+        assert!(retiring_navigation_allowed("about:blank", true));
+        assert!(!retiring_navigation_allowed("about:blank", false));
+        assert!(!retiring_navigation_allowed(
+            "http://127.0.0.1:41234/env-1/thr-1",
+            true
+        ));
+        assert!(!retiring_navigation_allowed(
+            "https://example.com/pr/1",
+            true
+        ));
+        assert!(!retiring_subresource_allowed(
+            "http://127.0.0.1:41234/api/auth/session"
+        ));
+        assert!(!retiring_subresource_allowed("ws://127.0.0.1:41234/ws"));
+        assert!(!retiring_subresource_allowed("https://example.com/img.png"));
+
+        // Leases stay reserved unless blank-page unload, process exit, or
+        // controller close is confirmed.
+        assert!(!should_release_leases_after_retirement(false, false, false));
+        assert!(should_release_leases_after_retirement(true, false, false));
+        assert!(should_release_leases_after_retirement(false, true, false));
+        assert!(should_release_leases_after_retirement(false, false, true));
+
+        // Focus restores only when transitioning from hidden to visible.
+        assert!(should_focus_after_visibility_change(false, true));
+        assert!(!should_focus_after_visibility_change(true, true));
+        assert!(!should_focus_after_visibility_change(true, false));
+        assert!(!should_focus_after_visibility_change(false, false));
     }
 }
