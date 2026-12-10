@@ -39,25 +39,12 @@ enum T3ThreadNavigationPolicy {
         "data",
     ]
 
-    static func isRealSubframe(
-        sourceIsMainFrame: Bool,
-        sourceFrameURL: URL?,
-        sourceOrigin: SecurityOriginSnapshot?
-    ) -> Bool {
-        guard !sourceIsMainFrame else { return false }
-        if sourceFrameURL != nil {
-            return true
-        }
-        guard let sourceOrigin else { return false }
-        return !sourceOrigin.scheme.isEmpty || !sourceOrigin.host.isEmpty
-    }
-
-    /// Reads `WKNavigationAction` request and `sourceFrame` via KVC (`Any?`)
-    /// because WebKit annotates `WKNavigationAction.sourceFrame` and
-    /// `WKFrameInfo.request` as `nonnull` in Objective-C headers even though
-    /// WebKit can return `nil` at runtime (for example on API-initiated
-    /// `WKWebView.load(_:)`), which would otherwise report `isMainFrame == false`
-    /// or trap in `URLRequest._unconditionallyBridgeFromObjectiveC(nil)`.
+    /// Reads `WKNavigationAction` request and `sourceFrame` via KVC because
+    /// WebKit annotates both as `nonnull` but returns `nil` `sourceFrame` for
+    /// API-initiated `WKWebView.load(_:)` in binaries linked against the macOS
+    /// 15 SDK. Bridging that `nil` through the typed Swift properties traps in
+    /// `URLRequest._unconditionallyBridgeFromObjectiveC(nil)`. A missing source
+    /// frame means the app started the load, so it is not a subframe.
     @MainActor
     static func navigationSourceContext(
         from navigationAction: NSObject
@@ -92,13 +79,7 @@ enum T3ThreadNavigationPolicy {
         } else {
             sourceOrigin = nil
         }
-        let sourceFrameURL = (sourceFrame.value(forKey: "request") as? NSURLRequest)?.url
-        let sourceIsSubframe = isRealSubframe(
-            sourceIsMainFrame: sourceIsMainFrame,
-            sourceFrameURL: sourceFrameURL,
-            sourceOrigin: sourceOrigin
-        )
-        return (targetURL, sourceOrigin, sourceIsSubframe)
+        return (targetURL, sourceOrigin, !sourceIsMainFrame)
     }
 
     static func navigationDecision(
@@ -148,9 +129,6 @@ enum T3ThreadNavigationPolicy {
 
         // Never let a sandboxed or cross-origin subframe navigate the main
         // frame or navigate itself onto the authenticated T3 server origin.
-        // API-initiated `WKWebView.load(_:)` calls provide a synthetic empty
-        // `sourceFrame` (`isMainFrame == false`, `request.url == nil`) and pass
-        // `sourceIsSubframe == false`.
         if sourceIsSubframe,
            let sourceOrigin,
            !isSameOriginSecurityOrigin(sourceOrigin, serverOrigin: serverOrigin) {

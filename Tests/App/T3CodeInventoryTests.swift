@@ -8906,46 +8906,28 @@ struct T3CodeInventoryTests {
                 sourceIsSubframe: true
             ) == .cancel
         )
-        // Native `WKWebView.load(_:)` passes a synthetic empty source frame
-        // (`isMainFrame == false`, `request.url == nil`, opaque origin), which
-        // must not be classified as a subframe and must allow the thread load.
-        let syntheticLoadIsSubframe = T3ThreadNavigationPolicy.isRealSubframe(
-            sourceIsMainFrame: false,
-            sourceFrameURL: nil,
-            sourceOrigin: opaqueSource
-        )
-        #expect(!syntheticLoadIsSubframe)
+        // App-initiated `WKWebView.load(_:)` must load the thread under both
+        // WebKit behaviors: binaries linked against the macOS 15 SDK get a nil
+        // source frame, newer SDKs get a main frame with an empty origin.
         #expect(
             T3ThreadNavigationPolicy.navigationDecision(
                 targetURL: URL(string: "http://127.0.0.1:3773/env-1/thread-1"),
                 serverOrigin: serverOrigin,
                 isMainFrame: true,
                 isLinkActivated: false,
-                shouldPerformDownload: false,
-                sourceOrigin: opaqueSource,
-                sourceIsSubframe: syntheticLoadIsSubframe
+                sourceOrigin: nil,
+                sourceIsSubframe: false
             ) == .allow
         )
         #expect(
-            T3ThreadNavigationPolicy.isRealSubframe(
-                sourceIsMainFrame: false,
-                sourceFrameURL: URL(string: "about:srcdoc"),
-                sourceOrigin: opaqueSource
-            )
-        )
-        #expect(
-            T3ThreadNavigationPolicy.isRealSubframe(
-                sourceIsMainFrame: false,
-                sourceFrameURL: nil,
-                sourceOrigin: otherPortSource
-            )
-        )
-        #expect(
-            !T3ThreadNavigationPolicy.isRealSubframe(
-                sourceIsMainFrame: true,
-                sourceFrameURL: URL(string: "http://127.0.0.1:3773/env-1/thread-1"),
-                sourceOrigin: sameSource
-            )
+            T3ThreadNavigationPolicy.navigationDecision(
+                targetURL: URL(string: "http://127.0.0.1:3773/env-1/thread-1"),
+                serverOrigin: serverOrigin,
+                isMainFrame: true,
+                isLinkActivated: false,
+                sourceOrigin: opaqueSource,
+                sourceIsSubframe: false
+            ) == .allow
         )
 
         // Redirects during a download must stay on the same origin and off /pair.
@@ -9017,7 +8999,7 @@ struct T3CodeInventoryTests {
         let targetURL = URL(string: "http://127.0.0.1:3773/env-1/thread-1")!
         let targetRequest = NSURLRequest(url: targetURL)
 
-        // Objective-C nil `sourceFrame` (API-initiated WKWebView.load on macOS 15+).
+        // Objective-C nil `sourceFrame`: app-initiated load in a macOS 15 SDK-linked binary.
         let nilSourceAction = FakeNavigationAction(request: targetRequest, sourceFrame: nil)
         let nilSourceContext = T3ThreadNavigationPolicy.navigationSourceContext(
             from: nilSourceAction
@@ -9026,17 +9008,32 @@ struct T3CodeInventoryTests {
         #expect(nilSourceContext.sourceOrigin == nil)
         #expect(!nilSourceContext.sourceIsSubframe)
 
-        // Non-nil synthetic `sourceFrame` with Objective-C nil `request` and `securityOrigin`.
-        let emptyFrameAction = FakeNavigationAction(
+        // Main source frame with Objective-C nil `request` and an empty origin:
+        // app-initiated load in a binary linked against a newer SDK.
+        let mainFrameAction = FakeNavigationAction(
+            request: targetRequest,
+            sourceFrame: FakeFrame(
+                isMainFrame: true,
+                request: nil,
+                securityOrigin: FakeOrigin(protocol: "", host: "", port: 0)
+            )
+        )
+        let mainFrameContext = T3ThreadNavigationPolicy.navigationSourceContext(
+            from: mainFrameAction
+        )
+        #expect(mainFrameContext.targetURL == targetURL)
+        #expect(!mainFrameContext.sourceIsSubframe)
+
+        // A non-main source frame without a URL or origin stays a subframe (fail closed).
+        let emptySubframeAction = FakeNavigationAction(
             request: targetRequest,
             sourceFrame: FakeFrame(isMainFrame: false, request: nil, securityOrigin: nil)
         )
-        let emptyFrameContext = T3ThreadNavigationPolicy.navigationSourceContext(
-            from: emptyFrameAction
+        let emptySubframeContext = T3ThreadNavigationPolicy.navigationSourceContext(
+            from: emptySubframeAction
         )
-        #expect(emptyFrameContext.targetURL == targetURL)
-        #expect(emptyFrameContext.sourceOrigin == nil)
-        #expect(!emptyFrameContext.sourceIsSubframe)
+        #expect(emptySubframeContext.sourceOrigin == nil)
+        #expect(emptySubframeContext.sourceIsSubframe)
 
         // Real sandboxed `about:srcdoc` iframe still classifies as an untrusted subframe.
         let srcdocFrameAction = FakeNavigationAction(
