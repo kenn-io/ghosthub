@@ -820,7 +820,31 @@ impl T3WebViews {
             let Some(view) = state.views.get_mut(host_key) else {
                 return;
             };
-            if !is_success {
+            if is_success {
+                if let Some(url) = current_url {
+                    if url == "about:blank" {
+                        return;
+                    }
+                    if is_pairing_url(url, &view.lifecycle.loaded_origin) {
+                        drop(state);
+                        self.handle_pairing_redirect(host_key);
+                        return;
+                    }
+                }
+
+                view.lifecycle.on_navigation_succeeded(Instant::now());
+                view.release_superseded_leases();
+                let lifecycle = view.lifecycle.clone();
+                let webview = Rc::clone(&view.webview);
+                if active_generation.is_some() {
+                    let _ = webview.set_visible(true);
+                    let _ = webview.focus();
+                    if let Some(active) = &mut state.active {
+                        active.lifecycle = lifecycle;
+                    }
+                }
+                self.changed.set(true);
+            } else {
                 if error_status == COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED {
                     return;
                 }
@@ -858,30 +882,6 @@ impl T3WebViews {
                 } else {
                     retired = state.views.remove(host_key);
                 }
-            } else {
-                if let Some(url) = current_url {
-                    if url == "about:blank" {
-                        return;
-                    }
-                    if is_pairing_url(url, &view.lifecycle.loaded_origin) {
-                        drop(state);
-                        self.handle_pairing_redirect(host_key);
-                        return;
-                    }
-                }
-
-                view.lifecycle.on_navigation_succeeded(Instant::now());
-                view.release_superseded_leases();
-                let lifecycle = view.lifecycle.clone();
-                let webview = Rc::clone(&view.webview);
-                if active_generation.is_some() {
-                    let _ = webview.set_visible(true);
-                    let _ = webview.focus();
-                    if let Some(active) = &mut state.active {
-                        active.lifecycle = lifecycle;
-                    }
-                }
-                self.changed.set(true);
             }
         }
         if let Some(view) = retired {
