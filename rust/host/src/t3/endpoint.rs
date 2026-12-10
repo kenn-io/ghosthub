@@ -66,6 +66,10 @@ pub struct T3PreparedEndpoint {
     pub environment_id: String,
     pub used_fast_path: bool,
     pub listener_lease: Option<T3ViewLease>,
+    /// The host's T3 Code session, for an embedded view to install in its own
+    /// isolated profile before loading `origin`. Never hand it to a system
+    /// browser.
+    pub session_cookie: T3SessionCookie,
 }
 
 /// Errors returned while preparing or pairing a T3 Code endpoint.
@@ -734,6 +738,7 @@ impl T3HostEndpoint {
                             environment_id: session.environment_id.clone(),
                             used_fast_path: true,
                             listener_lease: Some(lease),
+                            session_cookie: session.cookie.clone(),
                         }),
                         T3TunnelViewLeaseResult::NotApplicable => Some(T3PreparedEndpoint {
                             origin: session.local_origin.clone(),
@@ -745,6 +750,7 @@ impl T3HostEndpoint {
                             environment_id: session.environment_id.clone(),
                             used_fast_path: true,
                             listener_lease: None,
+                            session_cookie: session.cookie.clone(),
                         }),
                         T3TunnelViewLeaseResult::Unavailable => None,
                     }
@@ -805,7 +811,7 @@ impl T3HostEndpoint {
         };
         validate_protocol_version(&descriptor)?;
 
-        let _cookie = self.ensure_authenticated(
+        let session_cookie = self.ensure_authenticated(
             &resolved.origin,
             &runtime,
             command_host,
@@ -860,6 +866,7 @@ impl T3HostEndpoint {
             environment_id: descriptor.environment_id,
             used_fast_path: false,
             listener_lease,
+            session_cookie,
         })
     }
 

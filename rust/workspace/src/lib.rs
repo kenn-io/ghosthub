@@ -58,7 +58,8 @@ mod remote_kwt;
 mod rex;
 mod saved_sessions;
 pub use host::t3::{
-    T3DiscoveryResult, T3PreparedEndpoint, T3SessionCookie, T3SessionCookieStore, T3WatchlistStore,
+    T3DiscoveryResult, T3PreparedEndpoint, T3SessionCookie, T3SessionCookieStore, T3ViewLease,
+    T3WatchlistStore,
 };
 pub use model::t3::{
     T3HostCatalog, T3ModelSelection, T3NavigationAction, T3ProjectSummary, T3ServerSearchHit,
@@ -7888,6 +7889,14 @@ impl Workspace {
 
     fn begin_navigation(&self) -> u64 {
         begin_scene_navigation(&self.scene)
+    }
+
+    /// Invalidates any pending saved-session auto-open intent while letting the
+    /// underlying restore finish in the background without stealing the view.
+    pub fn invalidate_saved_restore_intent(&self) {
+        self.scene
+            .saved_restore_intent
+            .fetch_add(1, Ordering::AcqRel);
     }
 
     /// Whether a restored saved session should still open.

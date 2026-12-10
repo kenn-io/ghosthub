@@ -1471,6 +1471,21 @@ mod tests {
             .navigation_generation
             .fetch_add(1, Ordering::AcqRel);
         assert!(!workspace.saved_restore_intent_is_current(&third));
+
+        let fourth = begin_restore_intent(&workspace.scene);
+        let nav_before = workspace
+            .scene
+            .navigation_generation
+            .load(Ordering::Acquire);
+        workspace.invalidate_saved_restore_intent();
+        assert!(!workspace.saved_restore_intent_is_current(&fourth));
+        assert_eq!(
+            workspace
+                .scene
+                .navigation_generation
+                .load(Ordering::Acquire),
+            nav_before
+        );
     }
 
     #[test]

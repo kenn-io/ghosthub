@@ -2,7 +2,7 @@
 //! ranking, and thread lifecycle operations (`settle`, `create`, `prepare`).
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
@@ -1019,6 +1019,14 @@ impl Workspace {
     /// Retains a browser-exposed loopback listener lease on the process-wide
     /// runtime until application exit so freed loopback ports cannot be claimed
     /// by another local account after disconnect, replacement, or window close.
+    /// Directory that holds one embedded-view profile per T3 Code host, next
+    /// to the T3 watchlist in Ghosthub's state root.
+    #[must_use]
+    pub fn t3_view_profiles_root(&self) -> Option<PathBuf> {
+        let watchlist = self.scene.runtime.t3.watchlist()?;
+        Some(watchlist.file_path().parent()?.join("t3-views"))
+    }
+
     pub fn retain_t3_browser_lease(&self, prepared: T3PreparedEndpoint) {
         if let Some(lease) = prepared.listener_lease {
             self.scene.runtime.t3.retain_browser_exposed_lease(lease);

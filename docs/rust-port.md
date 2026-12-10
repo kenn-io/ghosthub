@@ -150,9 +150,10 @@ jobs on pushes and PRs targeting `main` whenever Rust files, the shared
 ### Build and inspect the Linux application
 
 Use the toolchain pinned in `rust/rust-toolchain.toml`, and install the pinned
-Zig toolchain with `mise install` before building. On Debian or Ubuntu, install
-the GPUI build dependencies listed in `.github/workflows/rust-port.yml`, plus a
-Vulkan driver and system fallback fonts.
+Zig toolchain and Node.js runtime (`mise.toml`) with `mise install` before
+building and running checks. On Debian or Ubuntu, install the GPUI build
+dependencies listed in `.github/workflows/rust-port.yml`, plus a Vulkan driver
+and system fallback fonts.
 
 The Linux executable bundles **Inter** for UI controls and **JetBrains Mono**
 as the default terminal font. Both load before GPUI measures text so minimal or
@@ -170,7 +171,8 @@ fallback fonts, then build and run the core checks:
 sudo apt-get install --no-install-recommends \
   build-essential clang cmake libfontconfig-dev libvulkan1 \
   libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev lld llvm pkg-config \
-  mesa-vulkan-drivers fonts-dejavu-core xvfb xauth xdotool ffmpeg tmux bubblewrap
+  mesa-vulkan-drivers fonts-dejavu-core xvfb xauth xdotool ffmpeg tmux bubblewrap \
+  nodejs
 make rust-build
 make rust-check
 xvfb-run -a make rust-test-fonts-live
@@ -189,6 +191,10 @@ make rust-test-kwt-live
   CI runs `uv run tools/build_libghostty_vt.py --install-zig` to stage the
   checksum-pinned Zig compiler under `.build` without modifying the host
   toolchain.
+- **Node.js test runtime:** `make rust-test` and `make rust-check` execute the
+  embedded T3 Code webview injection scripts in Node's `vm` sandbox. Install
+  `node` via `mise install` (`mise.toml`) or your OS package manager (`nodejs`
+  on Debian/Ubuntu).
 - **Bundled KWT helper:** install Go before building. On Linux,
   `make rust-build` compiles `KWT_REVISION` and embeds it in the app. Pass
   `KWT_BINARY_PATH=/absolute/path/to/kwt` to reuse a prebuilt binary;
