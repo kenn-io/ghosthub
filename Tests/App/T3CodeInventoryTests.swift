@@ -8903,8 +8903,49 @@ struct T3CodeInventoryTests {
                 isLinkActivated: false,
                 shouldPerformDownload: false,
                 sourceOrigin: opaqueSource,
-                sourceIsMainFrame: false
+                sourceIsSubframe: true
             ) == .cancel
+        )
+        // Native `WKWebView.load(_:)` passes a synthetic empty source frame
+        // (`isMainFrame == false`, `request.url == nil`, opaque origin), which
+        // must not be classified as a subframe and must allow the thread load.
+        let syntheticLoadIsSubframe = T3ThreadNavigationPolicy.isRealSubframe(
+            sourceIsMainFrame: false,
+            sourceFrameURL: nil,
+            sourceOrigin: opaqueSource
+        )
+        #expect(!syntheticLoadIsSubframe)
+        #expect(
+            T3ThreadNavigationPolicy.navigationDecision(
+                targetURL: URL(string: "http://127.0.0.1:3773/env-1/thread-1"),
+                serverOrigin: serverOrigin,
+                isMainFrame: true,
+                isLinkActivated: false,
+                shouldPerformDownload: false,
+                sourceOrigin: opaqueSource,
+                sourceIsSubframe: syntheticLoadIsSubframe
+            ) == .allow
+        )
+        #expect(
+            T3ThreadNavigationPolicy.isRealSubframe(
+                sourceIsMainFrame: false,
+                sourceFrameURL: URL(string: "about:srcdoc"),
+                sourceOrigin: opaqueSource
+            )
+        )
+        #expect(
+            T3ThreadNavigationPolicy.isRealSubframe(
+                sourceIsMainFrame: false,
+                sourceFrameURL: nil,
+                sourceOrigin: otherPortSource
+            )
+        )
+        #expect(
+            !T3ThreadNavigationPolicy.isRealSubframe(
+                sourceIsMainFrame: true,
+                sourceFrameURL: URL(string: "http://127.0.0.1:3773/env-1/thread-1"),
+                sourceOrigin: sameSource
+            )
         )
 
         // Redirects during a download must stay on the same origin and off /pair.

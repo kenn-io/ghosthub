@@ -39,6 +39,17 @@ enum T3ThreadNavigationPolicy {
         "data",
     ]
 
+    static func isRealSubframe(
+        sourceIsMainFrame: Bool,
+        sourceFrameURL: URL?,
+        sourceOrigin: SecurityOriginSnapshot
+    ) -> Bool {
+        guard !sourceIsMainFrame else { return false }
+        return sourceFrameURL != nil
+            || !sourceOrigin.scheme.isEmpty
+            || !sourceOrigin.host.isEmpty
+    }
+
     static func navigationDecision(
         targetURL: URL?,
         serverOrigin: URL?,
@@ -46,7 +57,7 @@ enum T3ThreadNavigationPolicy {
         isLinkActivated: Bool,
         shouldPerformDownload: Bool = false,
         sourceOrigin: SecurityOriginSnapshot? = nil,
-        sourceIsMainFrame: Bool = true
+        sourceIsSubframe: Bool = false
     ) -> Action {
         guard let targetURL else { return .cancel }
         guard let scheme = targetURL.scheme?.lowercased() else { return .cancel }
@@ -86,7 +97,10 @@ enum T3ThreadNavigationPolicy {
 
         // Never let a sandboxed or cross-origin subframe navigate the main
         // frame or navigate itself onto the authenticated T3 server origin.
-        if !sourceIsMainFrame,
+        // API-initiated `WKWebView.load(_:)` calls provide a synthetic empty
+        // `sourceFrame` (`isMainFrame == false`, `request.url == nil`) and pass
+        // `sourceIsSubframe == false`.
+        if sourceIsSubframe,
            let sourceOrigin,
            !isSameOriginSecurityOrigin(sourceOrigin, serverOrigin: serverOrigin) {
             if isMainFrame || isSameOrigin(targetURL, serverOrigin: serverOrigin) {
@@ -1476,6 +1490,14 @@ final class T3ThreadWebViewModel: ObservableObject {
                 host: sourceSecurityOrigin.host,
                 port: sourceSecurityOrigin.port
             )
+            // Native `WKWebView.load(_:)` calls pass a synthetic empty `sourceFrame`
+            // (`isMainFrame == false`, `request.url == nil`, empty security origin);
+            // only treat it as a subframe when WebKit reports source frame context.
+            let sourceIsSubframe = T3ThreadNavigationPolicy.isRealSubframe(
+                sourceIsMainFrame: navigationAction.sourceFrame.isMainFrame,
+                sourceFrameURL: navigationAction.sourceFrame.request.url,
+                sourceOrigin: sourceOrigin
+            )
             let decision = T3ThreadNavigationPolicy.navigationDecision(
                 targetURL: navigationAction.request.url,
                 serverOrigin: serverOrigin,
@@ -1483,7 +1505,7 @@ final class T3ThreadWebViewModel: ObservableObject {
                 isLinkActivated: isLinkActivated,
                 shouldPerformDownload: navigationAction.shouldPerformDownload,
                 sourceOrigin: sourceOrigin,
-                sourceIsMainFrame: navigationAction.sourceFrame.isMainFrame
+                sourceIsSubframe: sourceIsSubframe
             )
             switch decision {
             case .allow:
