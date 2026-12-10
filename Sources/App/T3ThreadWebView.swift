@@ -13,8 +13,21 @@ enum T3ThreadNavigationPolicy {
     enum Action: Equatable, Sendable {
         case allow
         case cancel
+        case download
         case openExternal(URL)
         case triggerRepair
+    }
+
+    enum ResponseAction: Equatable, Sendable {
+        case allow
+        case cancel
+        case download
+    }
+
+    struct SecurityOriginSnapshot: Equatable, Sendable {
+        let scheme: String
+        let host: String
+        let port: Int
     }
 
     private static let externalBrowserSchemes: Set<String> = ["http", "https"]
@@ -30,10 +43,56 @@ enum T3ThreadNavigationPolicy {
         targetURL: URL?,
         serverOrigin: URL?,
         isMainFrame: Bool,
-        isLinkActivated: Bool
+        isLinkActivated: Bool,
+        shouldPerformDownload: Bool = false,
+        sourceOrigin: SecurityOriginSnapshot? = nil,
+        sourceIsMainFrame: Bool = true
     ) -> Action {
         guard let targetURL else { return .cancel }
         guard let scheme = targetURL.scheme?.lowercased() else { return .cancel }
+
+        if shouldPerformDownload {
+            if let sourceOrigin,
+               !isSameOriginSecurityOrigin(sourceOrigin, serverOrigin: serverOrigin) {
+                return .cancel
+            }
+            if scheme == "http" || scheme == "https" {
+                if isSameOrigin(targetURL, serverOrigin: serverOrigin) {
+                    if targetURL.path == "/pair" {
+                        return isMainFrame ? .triggerRepair : .cancel
+                    }
+                    return .download
+                }
+                if isMainFrame, isLinkActivated, externalBrowserSchemes.contains(scheme) {
+                    return .openExternal(targetURL)
+                }
+                return .cancel
+            }
+            if scheme == "blob" {
+                return isSameOriginBlobURL(targetURL, serverOrigin: serverOrigin)
+                    ? .download
+                    : .cancel
+            }
+            if scheme == "data" {
+                guard let sourceOrigin,
+                      isSameOriginSecurityOrigin(sourceOrigin, serverOrigin: serverOrigin)
+                else {
+                    return .cancel
+                }
+                return .download
+            }
+            return .cancel
+        }
+
+        // Never let a sandboxed or cross-origin subframe navigate the main
+        // frame or navigate itself onto the authenticated T3 server origin.
+        if !sourceIsMainFrame,
+           let sourceOrigin,
+           !isSameOriginSecurityOrigin(sourceOrigin, serverOrigin: serverOrigin) {
+            if isMainFrame || isSameOrigin(targetURL, serverOrigin: serverOrigin) {
+                return .cancel
+            }
+        }
 
         if !isMainFrame {
             guard allowedSubframeSchemes.contains(scheme) else { return .cancel }
@@ -62,6 +121,100 @@ enum T3ThreadNavigationPolicy {
             return .openExternal(targetURL)
         }
         return .cancel
+    }
+
+    static func navigationResponseDecision(
+        responseURL: URL?,
+        serverOrigin: URL?,
+        isForMainFrame: Bool,
+        canShowMIMEType: Bool,
+        contentDisposition: String?
+    ) -> ResponseAction {
+        guard let responseURL else { return .cancel }
+        guard let scheme = responseURL.scheme?.lowercased() else { return .cancel }
+
+        let isAttachment = isAttachmentContentDisposition(contentDisposition)
+        let wantsDownload = isAttachment || !canShowMIMEType
+
+        if wantsDownload {
+            if isForMainFrame, isAllowedDownloadURL(responseURL, serverOrigin: serverOrigin) {
+                return .download
+            }
+            return .cancel
+        }
+
+        if isForMainFrame {
+            return isSameOrigin(responseURL, serverOrigin: serverOrigin) ? .allow : .cancel
+        }
+
+        guard allowedSubframeSchemes.contains(scheme) else { return .cancel }
+        if scheme == "http" || scheme == "https",
+           T3CodeRuntimeProbe.isLoopbackOrigin(responseURL),
+           !isSameOrigin(responseURL, serverOrigin: serverOrigin) {
+            return .cancel
+        }
+        return .allow
+    }
+
+    static func allowsDownloadRedirect(
+        targetURL: URL?,
+        serverOrigin: URL?
+    ) -> Bool {
+        guard let targetURL,
+              let scheme = targetURL.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              isSameOrigin(targetURL, serverOrigin: serverOrigin),
+              targetURL.path != "/pair"
+        else {
+            return false
+        }
+        return true
+    }
+
+    static func allowsDownloadResponseURL(
+        _ responseURL: URL?,
+        serverOrigin: URL?
+    ) -> Bool {
+        guard let responseURL else { return false }
+        return isAllowedDownloadURL(responseURL, serverOrigin: serverOrigin)
+    }
+
+    static func isSameOriginBlobURL(_ url: URL, serverOrigin: URL?) -> Bool {
+        guard url.scheme?.lowercased() == "blob" else { return false }
+        let raw = url.absoluteString
+        guard raw.count > 5 else { return false }
+        let innerRaw = String(raw.dropFirst(5))
+        let unescapedBrackets = innerRaw
+            .replacingOccurrences(of: "%5B", with: "[", options: .caseInsensitive)
+            .replacingOccurrences(of: "%5D", with: "]", options: .caseInsensitive)
+        guard let innerURL = URL(string: unescapedBrackets) ?? URL(string: innerRaw) else {
+            return false
+        }
+        return isSameOrigin(innerURL, serverOrigin: serverOrigin)
+    }
+
+    private static func isAllowedDownloadURL(_ url: URL, serverOrigin: URL?) -> Bool {
+        guard let scheme = url.scheme?.lowercased() else { return false }
+        switch scheme {
+        case "http", "https":
+            return isSameOrigin(url, serverOrigin: serverOrigin) && url.path != "/pair"
+        case "blob":
+            return isSameOriginBlobURL(url, serverOrigin: serverOrigin)
+        case "data":
+            return serverOrigin != nil
+        default:
+            return false
+        }
+    }
+
+    private static func isAttachmentContentDisposition(_ headerValue: String?) -> Bool {
+        guard let headerValue else { return false }
+        let dispositionType = headerValue
+            .split(separator: ";", maxSplits: 1, omittingEmptySubsequences: false)
+            .first?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        return dispositionType == "attachment"
     }
 
     /// Popups are gated by WebKit's `javaScriptCanOpenWindowsAutomatically = false`
@@ -124,27 +277,49 @@ enum T3ThreadNavigationPolicy {
         securityOriginPort: Int,
         serverOrigin: URL?
     ) -> Bool {
+        isSameOriginSecurityOrigin(
+            SecurityOriginSnapshot(
+                scheme: securityOriginScheme,
+                host: securityOriginHost,
+                port: securityOriginPort
+            ),
+            serverOrigin: serverOrigin
+        )
+    }
+
+    static func isSameOriginSecurityOrigin(
+        _ origin: SecurityOriginSnapshot,
+        serverOrigin: URL?
+    ) -> Bool {
         guard let serverOrigin,
               let expectedScheme = serverOrigin.scheme?.lowercased(),
               let expectedHost = serverOrigin.host
         else {
             return false
         }
-        let actualScheme = securityOriginScheme.lowercased()
+        let actualScheme = origin.scheme.lowercased()
         guard actualScheme == expectedScheme,
-              normalizedHost(securityOriginHost) == normalizedHost(expectedHost)
+              normalizedHost(origin.host) == normalizedHost(expectedHost)
         else {
             return false
         }
-        return effectivePort(scheme: actualScheme, port: securityOriginPort)
+        return effectivePort(scheme: actualScheme, port: origin.port)
             == effectivePort(scheme: expectedScheme, port: serverOrigin.port)
     }
 
     static func isSameOrigin(_ url: URL, serverOrigin: URL?) -> Bool {
-        guard let serverOrigin else { return false }
-        return url.scheme?.lowercased() == serverOrigin.scheme?.lowercased()
-            && url.host?.lowercased() == serverOrigin.host?.lowercased()
-            && url.port == serverOrigin.port
+        guard let serverOrigin,
+              let actualScheme = url.scheme?.lowercased(),
+              let expectedScheme = serverOrigin.scheme?.lowercased(),
+              let actualHost = url.host,
+              let expectedHost = serverOrigin.host
+        else {
+            return false
+        }
+        return actualScheme == expectedScheme
+            && normalizedHost(actualHost) == normalizedHost(expectedHost)
+            && effectivePort(scheme: actualScheme, port: url.port)
+            == effectivePort(scheme: expectedScheme, port: serverOrigin.port)
     }
 
     private static func normalizedHost(_ host: String) -> String {
@@ -268,6 +443,46 @@ protocol T3OpenPanelConfiguring: AnyObject {
 
 extension NSOpenPanel: T3OpenPanelConfiguring {}
 
+/// Parameters forwarded from WebKit's `WKDownloadDelegate` when choosing a save destination.
+struct T3WebViewSavePanelRequest: Equatable, Sendable {
+    let suggestedFilename: String
+    let defaultDirectoryURL: URL?
+}
+
+enum T3WebViewDownloadFilename {
+    static let fallbackName = "download"
+
+    /// Extracts a safe single filename component from WebKit's suggested download name.
+    static func sanitize(_ suggestedFilename: String) -> String {
+        let strippedControl = String(
+            suggestedFilename.unicodeScalars.filter { scalar in
+                !CharacterSet.controlCharacters.contains(scalar)
+            }
+        )
+        let components = strippedControl.split(
+            whereSeparator: { $0 == "/" || $0 == "\\" }
+        )
+        let rawComponent = components.last.map(String.init) ?? ""
+        let trimmed = rawComponent
+            .replacingOccurrences(of: ":", with: "_")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != ".", trimmed != ".." else {
+            return fallbackName
+        }
+        return trimmed
+    }
+}
+
+@MainActor
+protocol T3SavePanelConfiguring: AnyObject {
+    var nameFieldStringValue: String { get set }
+    var directoryURL: URL? { get set }
+    var canCreateDirectories: Bool { get set }
+    var isExtensionHidden: Bool { get set }
+}
+
+extension NSSavePanel: T3SavePanelConfiguring {}
+
 /// Hosts a single pinned T3 Code thread inside an isolated WKWebView backed by
 /// that host's dedicated persistent WebKit data store.
 @MainActor
@@ -287,6 +502,12 @@ final class T3ThreadWebViewModel: ObservableObject {
         _ window: NSWindow?,
         _ completion: @escaping @MainActor ([URL]?) -> Void
     ) -> (@MainActor () -> Void)
+    typealias SavePanelPresenter = @MainActor (
+        _ request: T3WebViewSavePanelRequest,
+        _ window: NSWindow?,
+        _ completion: @escaping @MainActor (URL?) -> Void
+    ) -> (@MainActor () -> Void)
+    typealias DownloadErrorPresenter = @MainActor (_ message: String, _ window: NSWindow?) -> Void
 
     @Published private(set) var loadState: LoadState = .loading
     @Published private(set) var selection: WorkspaceT3ThreadSelection
@@ -304,6 +525,8 @@ final class T3ThreadWebViewModel: ObservableObject {
     private let appearancePayloadProvider: AppearancePayloadProvider
     private let websiteDataStoreProvider: WebsiteDataStoreProvider
     private let openPanelPresenter: OpenPanelPresenter
+    private let savePanelPresenter: SavePanelPresenter
+    private let downloadErrorPresenter: DownloadErrorPresenter
 
     private var activeDataStoreIdentifier: UUID?
     private var heldListenerLeases: [T3CodeLocalForwardListener.ViewLease] = []
@@ -328,7 +551,9 @@ final class T3ThreadWebViewModel: ObservableObject {
             SettingsStore.shared.resolvedT3AppearancePayload
         },
         websiteDataStoreProvider: WebsiteDataStoreProvider? = nil,
-        openPanelPresenter: OpenPanelPresenter? = nil
+        openPanelPresenter: OpenPanelPresenter? = nil,
+        savePanelPresenter: SavePanelPresenter? = nil,
+        downloadErrorPresenter: DownloadErrorPresenter? = nil
     ) {
         self.selection = selection
         self.hostKey = hostKey
@@ -338,6 +563,8 @@ final class T3ThreadWebViewModel: ObservableObject {
             T3CodeHostEndpointManager.websiteDataStore(forIdentifier: identifier)
         }
         self.openPanelPresenter = openPanelPresenter ?? Self.presentOpenPanel
+        self.savePanelPresenter = savePanelPresenter ?? Self.presentSavePanel
+        self.downloadErrorPresenter = downloadErrorPresenter ?? Self.presentDownloadError
         prepareEndpoint = { forceRepair, forceRePair in
             try await T3CodeHostEndpointManager.shared.prepareWebViewLoad(
                 hostKey: hostKey,
@@ -360,6 +587,8 @@ final class T3ThreadWebViewModel: ObservableObject {
         },
         websiteDataStoreProvider: WebsiteDataStoreProvider? = nil,
         openPanelPresenter: OpenPanelPresenter? = nil,
+        savePanelPresenter: SavePanelPresenter? = nil,
+        downloadErrorPresenter: DownloadErrorPresenter? = nil,
         prepareEndpoint: @escaping EndpointPreparer
     ) {
         self.selection = selection
@@ -370,6 +599,8 @@ final class T3ThreadWebViewModel: ObservableObject {
             T3CodeHostEndpointManager.websiteDataStore(forIdentifier: identifier)
         }
         self.openPanelPresenter = openPanelPresenter ?? Self.presentOpenPanel
+        self.savePanelPresenter = savePanelPresenter ?? Self.presentSavePanel
+        self.downloadErrorPresenter = downloadErrorPresenter ?? Self.presentDownloadError
         self.prepareEndpoint = prepareEndpoint
     }
 
@@ -385,6 +616,8 @@ final class T3ThreadWebViewModel: ObservableObject {
         },
         websiteDataStoreProvider: WebsiteDataStoreProvider? = nil,
         openPanelPresenter: OpenPanelPresenter? = nil,
+        savePanelPresenter: SavePanelPresenter? = nil,
+        downloadErrorPresenter: DownloadErrorPresenter? = nil,
         prepareEndpoint: @escaping @Sendable (_ forceRepair: Bool) async throws
             -> T3PreparedWebViewEndpoint
     ) {
@@ -396,6 +629,8 @@ final class T3ThreadWebViewModel: ObservableObject {
             T3CodeHostEndpointManager.websiteDataStore(forIdentifier: identifier)
         }
         self.openPanelPresenter = openPanelPresenter ?? Self.presentOpenPanel
+        self.savePanelPresenter = savePanelPresenter ?? Self.presentSavePanel
+        self.downloadErrorPresenter = downloadErrorPresenter ?? Self.presentDownloadError
         self.prepareEndpoint = { forceRepair, forceRePair in
             try await prepareEndpoint(forceRepair || forceRePair)
         }
@@ -437,6 +672,106 @@ final class T3ThreadWebViewModel: ObservableObject {
         }
         return { [weak panel] in
             panel?.cancel(nil)
+        }
+    }
+
+    static func configureSavePanel(
+        _ panel: any T3SavePanelConfiguring,
+        for request: T3WebViewSavePanelRequest
+    ) {
+        panel.nameFieldStringValue = request.suggestedFilename
+        panel.directoryURL = request.defaultDirectoryURL
+        panel.canCreateDirectories = true
+        panel.isExtensionHidden = false
+    }
+
+    static func makeSavePanel(for request: T3WebViewSavePanelRequest) -> NSSavePanel {
+        let panel = NSSavePanel()
+        configureSavePanel(panel, for: request)
+        return panel
+    }
+
+    static func presentSavePanel(
+        request: T3WebViewSavePanelRequest,
+        in window: NSWindow?,
+        completion: @escaping @MainActor (URL?) -> Void
+    ) -> (@MainActor () -> Void) {
+        let panel = makeSavePanel(for: request)
+        let handleResponse: @MainActor (NSApplication.ModalResponse) -> Void = { response in
+            completion(response == .OK ? panel.url : nil)
+        }
+        if let window {
+            panel.beginSheetModal(for: window) { response in
+                handleResponse(response)
+            }
+        } else {
+            panel.begin { response in
+                handleResponse(response)
+            }
+        }
+        return { [weak panel] in
+            panel?.cancel(nil)
+        }
+    }
+
+    static func presentDownloadError(
+        message: String,
+        in window: NSWindow?
+    ) {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Couldn't save file"
+        alert.informativeText = message
+        if let window {
+            alert.beginSheetModal(for: window)
+        } else {
+            alert.runModal()
+        }
+    }
+
+    /// Returns a canonical file URL for destination conflict tracking by
+    /// resolving symlinks on the existing parent directory while keeping the
+    /// requested leaf filename intact.
+    static func canonicalDestinationURL(for url: URL) -> URL {
+        let parent = url.deletingLastPathComponent().resolvingSymlinksInPath()
+        return parent.appendingPathComponent(url.lastPathComponent).standardizedFileURL
+    }
+
+    /// Returns true if any filesystem entry (including a broken symlink) exists at `url`.
+    static func pathExists(at url: URL) -> Bool {
+        var statBuf = stat()
+        return lstat(url.path, &statBuf) == 0
+    }
+
+    /// Commits a downloaded file from its sibling staging path to the user-chosen
+    /// destination. Only replaces an existing destination when `allowReplacingExisting`
+    /// is true (meaning the file already existed when `NSSavePanel` confirmed).
+    static func commitDownloadedFile(
+        from stagingURL: URL,
+        to destinationURL: URL,
+        allowReplacingExisting: Bool,
+        fileManager: FileManager = .default
+    ) throws {
+        let destinationExists = pathExists(at: destinationURL)
+        if destinationExists {
+            guard allowReplacingExisting else {
+                throw CocoaError(
+                    .fileWriteFileExists,
+                    userInfo: [
+                        NSFilePathErrorKey: destinationURL.path,
+                        NSLocalizedDescriptionKey:
+                            "\"\(destinationURL.lastPathComponent)\" already exists at that location.",
+                    ]
+                )
+            }
+            _ = try fileManager.replaceItemAt(
+                destinationURL,
+                withItemAt: stagingURL,
+                backupItemName: nil,
+                options: []
+            )
+        } else {
+            try fileManager.moveItem(at: stagingURL, to: destinationURL)
         }
     }
 
@@ -829,7 +1164,9 @@ final class T3ThreadWebViewModel: ObservableObject {
             onWebContentProcessTerminated: { [weak self] in
                 self?.handleWebContentProcessTerminated()
             },
-            onRunOpenPanel: openPanelPresenter
+            onRunOpenPanel: openPanelPresenter,
+            onRunSavePanel: savePanelPresenter,
+            onDownloadError: downloadErrorPresenter
         )
         coordinator.observeURL(of: view)
         view.navigationDelegate = coordinator
@@ -1000,17 +1337,33 @@ final class T3ThreadWebViewModel: ObservableObject {
     }
 
     @MainActor
-    private final class NavigationCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
+    private final class NavigationCoordinator:
+        NSObject,
+        WKNavigationDelegate,
+        WKUIDelegate,
+        WKDownloadDelegate {
+        private struct ActiveDownload {
+            let download: WKDownload
+            var cancelSavePanel: (@MainActor () -> Void)?
+            var finalDestinationURL: URL?
+            var stagingURL: URL?
+            var allowReplacingExisting = false
+        }
+
         private var serverOrigin: URL?
         private var urlObservation: NSKeyValueObservation?
+        private weak var observedWebView: WKWebView?
         private var isInvalidated = false
         private var openPanelCancellations: [UUID: @MainActor () -> Void] = [:]
+        private var activeDownloads: [ObjectIdentifier: ActiveDownload] = [:]
         private let onFinish: () -> Void
         private let onFail: (String) -> Void
         private let onPairingRequired: () -> Void
         private let onURLChange: (URL?) -> Void
         private let onWebContentProcessTerminated: () -> Void
         private let onRunOpenPanel: OpenPanelPresenter
+        private let onRunSavePanel: SavePanelPresenter
+        private let onDownloadError: DownloadErrorPresenter
 
         init(
             serverOrigin: URL? = nil,
@@ -1019,7 +1372,9 @@ final class T3ThreadWebViewModel: ObservableObject {
             onPairingRequired: @escaping () -> Void,
             onURLChange: @escaping (URL?) -> Void,
             onWebContentProcessTerminated: @escaping () -> Void,
-            onRunOpenPanel: @escaping OpenPanelPresenter
+            onRunOpenPanel: @escaping OpenPanelPresenter,
+            onRunSavePanel: @escaping SavePanelPresenter,
+            onDownloadError: @escaping DownloadErrorPresenter
         ) {
             self.serverOrigin = serverOrigin
             self.onFinish = onFinish
@@ -1028,9 +1383,12 @@ final class T3ThreadWebViewModel: ObservableObject {
             self.onURLChange = onURLChange
             self.onWebContentProcessTerminated = onWebContentProcessTerminated
             self.onRunOpenPanel = onRunOpenPanel
+            self.onRunSavePanel = onRunSavePanel
+            self.onDownloadError = onDownloadError
         }
 
         func observeURL(of webView: WKWebView) {
+            observedWebView = webView
             urlObservation?.invalidate()
             // TanStack Router changes routes through the History API (a
             // `replaceState("/pair")` for unauthenticated sessions, a
@@ -1055,10 +1413,21 @@ final class T3ThreadWebViewModel: ObservableObject {
             isInvalidated = true
             urlObservation?.invalidate()
             urlObservation = nil
+            observedWebView = nil
             let activePanels = openPanelCancellations
             openPanelCancellations.removeAll()
             for cancel in activePanels.values {
                 cancel()
+            }
+            let downloads = activeDownloads
+            activeDownloads.removeAll()
+            for entry in downloads.values {
+                entry.download.delegate = nil
+                entry.cancelSavePanel?()
+                entry.download.cancel()
+                if let stagingURL = entry.stagingURL {
+                    try? FileManager.default.removeItem(at: stagingURL)
+                }
             }
         }
 
@@ -1101,23 +1470,233 @@ final class T3ThreadWebViewModel: ObservableObject {
         ) {
             let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? true
             let isLinkActivated = navigationAction.navigationType == .linkActivated
+            let sourceSecurityOrigin = navigationAction.sourceFrame.securityOrigin
+            let sourceOrigin = T3ThreadNavigationPolicy.SecurityOriginSnapshot(
+                scheme: sourceSecurityOrigin.protocol,
+                host: sourceSecurityOrigin.host,
+                port: sourceSecurityOrigin.port
+            )
             let decision = T3ThreadNavigationPolicy.navigationDecision(
                 targetURL: navigationAction.request.url,
                 serverOrigin: serverOrigin,
                 isMainFrame: isMainFrame,
-                isLinkActivated: isLinkActivated
+                isLinkActivated: isLinkActivated,
+                shouldPerformDownload: navigationAction.shouldPerformDownload,
+                sourceOrigin: sourceOrigin,
+                sourceIsMainFrame: navigationAction.sourceFrame.isMainFrame
             )
             switch decision {
             case .allow:
                 decisionHandler(.allow)
             case .cancel:
                 decisionHandler(.cancel)
+            case .download:
+                decisionHandler(.download)
             case let .openExternal(url):
                 NSWorkspace.shared.open(url)
                 decisionHandler(.cancel)
             case .triggerRepair:
                 decisionHandler(.cancel)
                 onPairingRequired()
+            }
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            decidePolicyFor navigationResponse: WKNavigationResponse,
+            decisionHandler: @escaping @MainActor (WKNavigationResponsePolicy) -> Void
+        ) {
+            let contentDisposition = (navigationResponse.response as? HTTPURLResponse)?
+                .value(forHTTPHeaderField: "Content-Disposition")
+            let decision = T3ThreadNavigationPolicy.navigationResponseDecision(
+                responseURL: navigationResponse.response.url,
+                serverOrigin: serverOrigin,
+                isForMainFrame: navigationResponse.isForMainFrame,
+                canShowMIMEType: navigationResponse.canShowMIMEType,
+                contentDisposition: contentDisposition
+            )
+            switch decision {
+            case .allow:
+                decisionHandler(.allow)
+            case .cancel:
+                decisionHandler(.cancel)
+            case .download:
+                decisionHandler(.download)
+            }
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            navigationAction: WKNavigationAction,
+            didBecome download: WKDownload
+        ) {
+            adoptDownload(download)
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            navigationResponse: WKNavigationResponse,
+            didBecome download: WKDownload
+        ) {
+            adoptDownload(download)
+        }
+
+        private func adoptDownload(_ download: WKDownload) {
+            guard !isInvalidated else {
+                download.cancel()
+                return
+            }
+            download.delegate = self
+            activeDownloads[ObjectIdentifier(download)] = ActiveDownload(download: download)
+        }
+
+        func download(
+            _ download: WKDownload,
+            willPerformHTTPRedirection response: HTTPURLResponse,
+            newRequest request: URLRequest,
+            decisionHandler: @escaping @MainActor (WKDownload.RedirectPolicy) -> Void
+        ) {
+            guard !isInvalidated,
+                  activeDownloads[ObjectIdentifier(download)] != nil,
+                  T3ThreadNavigationPolicy.allowsDownloadRedirect(
+                      targetURL: request.url,
+                      serverOrigin: serverOrigin
+                  )
+            else {
+                decisionHandler(.cancel)
+                return
+            }
+            decisionHandler(.allow)
+        }
+
+        func download(
+            _ download: WKDownload,
+            decideDestinationUsing response: URLResponse,
+            suggestedFilename: String,
+            completionHandler: @escaping @MainActor (URL?) -> Void
+        ) {
+            let key = ObjectIdentifier(download)
+            guard !isInvalidated,
+                  activeDownloads[key] != nil,
+                  T3ThreadNavigationPolicy.allowsDownloadResponseURL(
+                      response.url,
+                      serverOrigin: serverOrigin
+                  )
+            else {
+                activeDownloads.removeValue(forKey: key)
+                completionHandler(nil)
+                return
+            }
+
+            var pendingCompletion: (@MainActor (URL?) -> Void)? = completionHandler
+            let finishOnce: @MainActor (URL?) -> Void = { [weak self] chosenURL in
+                guard let completion = pendingCompletion else { return }
+                pendingCompletion = nil
+                guard let self else {
+                    completion(nil)
+                    return
+                }
+                guard let chosenURL else {
+                    activeDownloads.removeValue(forKey: key)
+                    completion(nil)
+                    return
+                }
+                let normalizedDestination = T3ThreadWebViewModel
+                    .canonicalDestinationURL(for: chosenURL)
+                let hasConflictingTransfer = activeDownloads.contains { otherKey, entry in
+                    guard otherKey != key,
+                          let existingDestination = entry.finalDestinationURL else {
+                        return false
+                    }
+                    return T3ThreadWebViewModel.canonicalDestinationURL(for: existingDestination)
+                        == normalizedDestination
+                }
+                if hasConflictingTransfer {
+                    activeDownloads.removeValue(forKey: key)
+                    completion(nil)
+                    if !isInvalidated {
+                        let window = (download.webView ?? observedWebView)?.window
+                        onDownloadError(
+                            "Another download is already saving to \"\(chosenURL.lastPathComponent)\".",
+                            window
+                        )
+                    }
+                    return
+                }
+                let allowReplacingExisting = T3ThreadWebViewModel.pathExists(at: chosenURL)
+                let stagingURL = chosenURL
+                    .deletingLastPathComponent()
+                    .appendingPathComponent(".ghosthub-download-\(UUID().uuidString).tmp")
+                activeDownloads[key]?.cancelSavePanel = nil
+                activeDownloads[key]?.finalDestinationURL = chosenURL
+                activeDownloads[key]?.stagingURL = stagingURL
+                activeDownloads[key]?.allowReplacingExisting = allowReplacingExisting
+                completion(stagingURL)
+            }
+
+            let request = T3WebViewSavePanelRequest(
+                suggestedFilename: T3WebViewDownloadFilename.sanitize(suggestedFilename),
+                defaultDirectoryURL: FileManager.default.urls(
+                    for: .downloadsDirectory,
+                    in: .userDomainMask
+                ).first
+            )
+            var cancelPresentedPanel: (@MainActor () -> Void)?
+            activeDownloads[key]?.cancelSavePanel = {
+                finishOnce(nil)
+                cancelPresentedPanel?()
+            }
+            let window = (download.webView ?? observedWebView)?.window
+            let cancel = onRunSavePanel(request, window) { chosenURL in
+                finishOnce(chosenURL)
+            }
+            if pendingCompletion != nil {
+                cancelPresentedPanel = cancel
+            } else if isInvalidated {
+                cancel()
+            }
+        }
+
+        func downloadDidFinish(_ download: WKDownload) {
+            let key = ObjectIdentifier(download)
+            guard let entry = activeDownloads.removeValue(forKey: key) else { return }
+            guard let stagingURL = entry.stagingURL,
+                  let destinationURL = entry.finalDestinationURL
+            else {
+                return
+            }
+            do {
+                try T3ThreadWebViewModel.commitDownloadedFile(
+                    from: stagingURL,
+                    to: destinationURL,
+                    allowReplacingExisting: entry.allowReplacingExisting
+                )
+            } catch {
+                try? FileManager.default.removeItem(at: stagingURL)
+                if !isInvalidated {
+                    let window = (download.webView ?? observedWebView)?.window
+                    onDownloadError(error.localizedDescription, window)
+                }
+            }
+        }
+
+        func download(
+            _ download: WKDownload,
+            didFailWithError error: Error,
+            resumeData: Data?
+        ) {
+            let key = ObjectIdentifier(download)
+            guard let entry = activeDownloads.removeValue(forKey: key) else { return }
+            entry.cancelSavePanel?()
+            if let stagingURL = entry.stagingURL {
+                try? FileManager.default.removeItem(at: stagingURL)
+            }
+            let nsError = error as NSError
+            let isCancelled = nsError.domain == NSURLErrorDomain
+                && nsError.code == NSURLErrorCancelled
+            if !isInvalidated, !isCancelled {
+                let window = (download.webView ?? observedWebView)?.window
+                onDownloadError(error.localizedDescription, window)
             }
         }
 

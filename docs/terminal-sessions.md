@@ -383,6 +383,16 @@ independent T3 Code backend (one `T3CodeHostEndpoint` per durable `hostKey`).
   (matching `allowsMultipleSelection` and `allowsDirectories`), rejects
   non-same-origin frames, and cancels any open sheet on webview teardown so
   WebKit's completion handler runs once.
+- **File downloads:** `WKNavigationDelegate` and `WKDownloadDelegate` turn
+  same-origin HTTP, `blob:`, and `data:` download actions (and main-frame
+  same-origin `Content-Disposition: attachment` or non-displayable responses)
+  into `WKDownload` transfers while rejecting cross-origin/sandboxed subframes
+  and off-origin redirects. Each download presents an `NSSavePanel` sheet
+  defaulted to `~/Downloads` with a sanitized suggested filename, stages into a
+  sibling temporary file before committing (replacing an existing file only when
+  confirmed in `NSSavePanel` and rejecting overlapping transfers targeting the
+  same path), and cancels active panels and in-flight downloads cleanly on
+  webview teardown.
 
 ## Native Herdr attachment
 
