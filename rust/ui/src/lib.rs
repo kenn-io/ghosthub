@@ -10071,6 +10071,10 @@ impl Render for RootView {
         if self.restore_focus {
             window.focus(if self.palette.is_some() {
                 &self.palette_focus
+            } else if self.rex_rename.is_some() {
+                &self.create_focus
+            } else if self.rex_close.is_some() {
+                &self.kill_focus
             } else if self.t3.finder.is_some() {
                 &self.t3_finder_focus
             } else if self.t3.new_thread.is_some() {

@@ -152,6 +152,7 @@ impl RootView {
     /// is still running.
     fn dialog_owns_keyboard(&self) -> bool {
         self.rex_close.is_some()
+            || self.rex_rename.is_some()
             || self.new_session.is_some()
             || self.project_dialog.is_some()
             || self.settings_dialog.is_some()

@@ -140,6 +140,7 @@ pub(crate) struct Window {
     tab_generation: u64,
     has_view: bool,
     view: Option<WindowView>,
+    last_session_view: Option<(View, BTreeMap<String, host::rex::PaneTitle>)>,
     revision: Option<u64>,
     panes: BTreeMap<String, Pane>,
     focused: Option<String>,
@@ -712,6 +713,7 @@ pub(crate) fn open(
                 control: Some(control),
                 started: Instant::now(),
                 view: None,
+                last_session_view: None,
                 revision: None,
                 panes: BTreeMap::new(),
                 focused: None,
@@ -844,12 +846,12 @@ pub(crate) fn tick(scene: &Arc<Scene>) {
                             }
                         }
                         Some(RequestKind::FocusWindow) => {
-                            window.requested_tab.reply(
+                            window.handle_focus_window_reply(
+                                scene,
                                 id,
                                 revision,
                                 reply_error.is_some(),
-                                window.revision,
-                            );
+                            )?;
                         }
                         Some(RequestKind::FocusBlock { .. } | RequestKind::Other) | None => {}
                     }
@@ -1006,6 +1008,7 @@ impl Window {
         }
         self.has_view = true;
         self.revision = Some(view.revision);
+        self.last_session_view = Some((view.clone(), terminals.clone()));
         view.label
             .as_deref()
             .map(str::trim)
@@ -1089,6 +1092,33 @@ impl Window {
         }
 
         self.apply_view(scene, terminals)
+    }
+
+    fn handle_focus_window_reply(
+        &mut self,
+        scene: &Scene,
+        id: u64,
+        revision: Option<u64>,
+        failed: bool,
+    ) -> Result<(), WorkspaceError> {
+        let was_pending = self.requested_tab.requested().is_some();
+        self.requested_tab
+            .reply(id, revision, failed, self.revision);
+        if was_pending
+            && self.requested_tab.requested().is_none()
+            && let Some((view, terminals)) = self.last_session_view.clone()
+        {
+            let server_active_id = view
+                .active_window_id
+                .as_deref()
+                .and_then(|target| view.windows.iter().find(|w| w.window_id == target))
+                .or_else(|| view.windows.first())
+                .map(|w| w.window_id.as_str());
+            if server_active_id != self.active_window_id.as_deref() {
+                self.apply_session_view(scene, &view, &terminals)?;
+            }
+        }
+        Ok(())
     }
 
     fn apply_view(
@@ -1721,33 +1751,36 @@ impl Workspace {
                 )?;
                 None
             } else {
-                Some((generation, host, snapshot))
+                Some(reserve_background_session_rename(
+                    &self.scene,
+                    selection,
+                    generation,
+                    host,
+                    snapshot,
+                    label,
+                )?)
             }
         };
-        let Some((generation, host, snapshot)) = background else {
+        let Some(rename) = background else {
             // Guards are released before calling refresh(), which takes remote_publication.
             refresh(&self.scene, selection.host_id());
             return Ok(());
         };
-        let host_id = selection.host_id().to_owned();
-        let session_id = selection.session().to_owned();
+        let operation_id = rename.operation_id;
         let workspace = self.clone();
         let task = move || {
-            run_background_session_rename(
-                &workspace,
-                &host,
-                &snapshot,
-                generation,
-                &host_id,
-                &session_id,
-                &label,
-            );
+            run_background_session_rename(&workspace, &rename);
         };
-        self.scene
+        if let Err(e) = self
+            .scene
             .runtime
             .refresh_runtime
             .spawn("ghosthub-rex-rename", Box::new(task))
-            .map_err(|e| error(format!("Cannot rename Rex session: {e}")))
+        {
+            crate::session_rename::finish(&self.scene.runtime, operation_id);
+            return Err(error(format!("Cannot rename Rex session: {e}")));
+        }
+        Ok(())
     }
 
     /// Resize every visible pane to its own libghostty grid.
@@ -1804,17 +1837,123 @@ impl Workspace {
     }
 }
 
-fn run_background_session_rename(
-    workspace: &Workspace,
-    host: &crate::RuntimeRemoteHost,
-    snapshot: &host::RemoteTmuxSnapshot,
+struct BackgroundSessionRename {
+    operation_id: u64,
+    cancellation: CancellationToken,
+    host: crate::RuntimeRemoteHost,
+    snapshot: host::RemoteTmuxSnapshot,
     generation: u64,
-    host_id: &str,
-    session_id: &str,
-    label: &str,
-) {
+    host_id: String,
+    session_id: String,
+    label: String,
+}
+
+fn reserve_background_session_rename(
+    scene: &Scene,
+    selection: &SessionSelection,
+    generation: u64,
+    host: crate::RuntimeRemoteHost,
+    snapshot: host::RemoteTmuxSnapshot,
+    label: String,
+) -> Result<BackgroundSessionRename, WorkspaceError> {
+    let operation_id = crate::next_operation_id(&scene.runtime);
     let cancellation = CancellationToken::new();
-    match host.rename_rex_session(snapshot, session_id, label, &cancellation) {
+    {
+        let mut entries = scene
+            .runtime
+            .remote_hosts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let entry = entries
+            .get_mut(selection.host_id())
+            .ok_or_else(|| error("SSH host is no longer configured"))?;
+        entry.renames.push(crate::session_rename::Reservation {
+            scene: scene.id,
+            id: operation_id,
+            cancellation: cancellation.clone(),
+        });
+    }
+    Ok(BackgroundSessionRename {
+        operation_id,
+        cancellation,
+        host,
+        snapshot,
+        generation,
+        host_id: selection.host_id().to_owned(),
+        session_id: selection.session().to_owned(),
+        label,
+    })
+}
+
+enum RenameAbort {
+    Silent,
+    Error(WorkspaceError),
+}
+
+fn precheck_background_session_rename(
+    workspace: &Workspace,
+    task: &BackgroundSessionRename,
+) -> Result<(), RenameAbort> {
+    let _publication = workspace
+        .scene
+        .runtime
+        .remote_publication
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _navigation =
+        scene::lock_live_navigation(&workspace.scene).map_err(|_| RenameAbort::Silent)?;
+    if task.cancellation.is_cancelled() {
+        return Err(RenameAbort::Silent);
+    }
+    runtime::recapture_remote_attachment_context(
+        &workspace.scene.runtime,
+        &task.host_id,
+        task.generation,
+        &task.snapshot,
+    )
+    .map_err(RenameAbort::Error)?;
+    if workspace
+        .scene
+        .runtime
+        .rex_kills
+        .is_killed(&task.host_id, &task.session_id)
+    {
+        return Err(RenameAbort::Error(error(
+            "Rex session is no longer available.",
+        )));
+    }
+    Ok(())
+}
+
+fn run_background_session_rename(workspace: &Workspace, task: &BackgroundSessionRename) {
+    struct FinishGuard<'a> {
+        runtime: &'a Runtime,
+        operation_id: u64,
+    }
+    impl Drop for FinishGuard<'_> {
+        fn drop(&mut self) {
+            crate::session_rename::finish(self.runtime, self.operation_id);
+        }
+    }
+
+    let _finish = FinishGuard {
+        runtime: &workspace.scene.runtime,
+        operation_id: task.operation_id,
+    };
+    if let Err(abort) = precheck_background_session_rename(workspace, task) {
+        if let RenameAbort::Error(err) = abort {
+            refresh(&workspace.scene, &task.host_id);
+            workspace.push_operation_error(err.to_string());
+        }
+        return;
+    }
+
+    match task.host.rename_rex_session(
+        &task.snapshot,
+        &task.session_id,
+        &task.label,
+        &task.cancellation,
+    ) {
         Ok(effective_label) => {
             {
                 let _publication = workspace
@@ -1823,13 +1962,14 @@ fn run_background_session_rename(
                     .remote_publication
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let current = runtime::recapture_remote_attachment_context(
-                    &workspace.scene.runtime,
-                    host_id,
-                    generation,
-                    snapshot,
-                )
-                .is_ok();
+                let current = !task.cancellation.is_cancelled()
+                    && runtime::recapture_remote_attachment_context(
+                        &workspace.scene.runtime,
+                        &task.host_id,
+                        task.generation,
+                        &task.snapshot,
+                    )
+                    .is_ok();
                 if current {
                     let _write = begin_snapshot_write(&workspace.scene.runtime);
                     let mut hosts = workspace
@@ -1838,8 +1978,11 @@ fn run_background_session_rename(
                         .hosts
                         .write()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if let Some(item) = hosts.iter_mut().find(|h| h.id() == host_id)
-                        && let Some(row) = item.rex_sessions.iter_mut().find(|s| s.id == session_id)
+                    if let Some(item) = hosts.iter_mut().find(|h| h.id() == task.host_id)
+                        && let Some(row) = item
+                            .rex_sessions
+                            .iter_mut()
+                            .find(|s| s.id == task.session_id)
                     {
                         effective_label.trim().clone_into(&mut row.raw_label);
                         row.title = host::rex::session_title(&row.raw_label, &row.id);
@@ -1851,11 +1994,15 @@ fn run_background_session_rename(
                         .fetch_add(1, Ordering::Release);
                 }
             }
-            refresh(&workspace.scene, host_id);
+            if !task.cancellation.is_cancelled() {
+                refresh(&workspace.scene, &task.host_id);
+            }
         }
         Err(err) => {
-            refresh(&workspace.scene, host_id);
-            workspace.push_operation_error(err.to_string());
+            if !task.cancellation.is_cancelled() {
+                refresh(&workspace.scene, &task.host_id);
+                workspace.push_operation_error(err.to_string());
+            }
         }
     }
 }
@@ -1898,6 +2045,7 @@ mod tests {
             tab_generation: 0,
             has_view: false,
             view: None,
+            last_session_view: None,
             revision: None,
             panes: BTreeMap::new(),
             focused: None,
@@ -2310,6 +2458,259 @@ cat >/dev/null
 
         assert!(workspace.snapshot().rex_window().is_none());
         assert!(other_scene.snapshot().rex_window().is_none());
+    }
+
+    fn install_counting_live_host(
+        workspace: &Workspace,
+        host_id: &str,
+    ) -> Arc<std::sync::atomic::AtomicUsize> {
+        let commands = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut entries = workspace.scene.runtime.remote_hosts.lock().unwrap();
+        let entry = entries.get_mut(host_id).unwrap();
+        let old = entry.context.as_ref().unwrap();
+        let live_snapshot =
+            old.snapshot
+                .clone()
+                .with_test_lease(host::SshLease::test_live_fixture(
+                    old.snapshot.route_identity(),
+                    old.snapshot.lease_generation(),
+                ));
+        let controller = host::KwtSshExecutable::from_absolute(
+            std::env::current_exe().expect("test executable path"),
+        )
+        .expect("absolute controller path");
+        let ssh = host::SshExecutable::system().expect("system SSH");
+        let runner: crate::SharedCommandRunner = Arc::new(CountingRunner(Arc::clone(&commands)));
+        let host = host::RemoteTmuxHost::new(
+            entry.config.clone(),
+            &controller,
+            &ssh,
+            &std::env::temp_dir().join("ghosthub-test-ssh-kwt"),
+            runner,
+        );
+        entry.native_host = Some(host.clone());
+        entry.context = Some(crate::RemoteHostContext {
+            generation: entry.generation,
+            host,
+            snapshot: live_snapshot,
+        });
+        commands
+    }
+
+    #[test]
+    fn queued_unopened_rex_rename_respects_scene_close_host_removal_spawn_failure_and_live_run() {
+        let refresh = Arc::new(crate::tests::ManualRefreshRuntime::default());
+        let workspace = crate::tests::remote_cadence_workspace(
+            None,
+            Arc::new(crate::SystemLocalDiscovery::new()),
+            Arc::clone(&refresh),
+            Vec::new(),
+        );
+        let survivor = workspace.open_scene();
+        let commands = install_counting_live_host(&workspace, "ssh:studio");
+        let selection = SessionSelection::rex("ssh:studio", "studio.example", "session:studio");
+
+        // 1. Spawn failure cleans up its reservation.
+        refresh.fail_next_work(|| {});
+        assert!(workspace.rename_rex_session(&selection, "Blocked").is_err());
+        assert!(
+            workspace.scene.runtime.remote_hosts.lock().unwrap()["ssh:studio"]
+                .renames
+                .is_empty(),
+            "spawn failure must release the rename reservation"
+        );
+
+        // 2. Closing the initiating scene cancels the queued rename before dispatch.
+        workspace
+            .rename_rex_session(&selection, "After Close")
+            .expect("queue rename");
+        assert_eq!(
+            workspace.scene.runtime.remote_hosts.lock().unwrap()["ssh:studio"]
+                .renames
+                .len(),
+            1
+        );
+        workspace.close();
+        assert!(
+            survivor.scene.runtime.remote_hosts.lock().unwrap()["ssh:studio"]
+                .renames
+                .is_empty(),
+            "closing the initiating scene must cancel and drop its rename reservation"
+        );
+        refresh.run_next_work();
+        assert_eq!(
+            commands.load(Ordering::Acquire),
+            0,
+            "closed scene must not dispatch queued Rex rename commands"
+        );
+
+        // 3. Removing the host cancels the queued rename before dispatch.
+        survivor
+            .rename_rex_session(&selection, "After Remove")
+            .expect("queue rename on survivor");
+        let navigation = scene::lock_live_navigation(&survivor.scene).expect("live survivor");
+        let _ = survivor.remove_ssh_host_runtime(&navigation, "ssh:studio", None);
+        drop(navigation);
+        refresh.run_next_work();
+        assert_eq!(
+            commands.load(Ordering::Acquire),
+            0,
+            "removed host must not dispatch queued Rex rename commands"
+        );
+        survivor.close();
+
+        // 4. Valid live rename dispatches and clears its reservation on completion.
+        let live_refresh = Arc::new(crate::tests::ManualRefreshRuntime::default());
+        let live = crate::tests::remote_cadence_workspace(
+            None,
+            Arc::new(crate::SystemLocalDiscovery::new()),
+            Arc::clone(&live_refresh),
+            Vec::new(),
+        );
+        let live_commands = install_counting_live_host(&live, "ssh:studio");
+        live.rename_rex_session(&selection, "Valid Rename")
+            .expect("queue valid rename");
+        assert_eq!(
+            live.scene.runtime.remote_hosts.lock().unwrap()["ssh:studio"]
+                .renames
+                .len(),
+            1
+        );
+        live_refresh.run_next_work();
+        assert!(
+            live_commands.load(Ordering::Acquire) > 0,
+            "valid live Rex rename must dispatch to the host"
+        );
+        assert!(
+            live.scene.runtime.remote_hosts.lock().unwrap()["ssh:studio"]
+                .renames
+                .is_empty(),
+            "completed Rex rename must release its reservation"
+        );
+        live.close();
+    }
+
+    fn three_window_view(revision: u64, active_window_id: &str) -> View {
+        serde_json::from_value(json!({
+            "revision": revision,
+            "label": "Studio",
+            "session_id": "session:studio",
+            "active_window_id": active_window_id,
+            "windows": [
+                {
+                    "window_id": "window:a",
+                    "label": "Alpha",
+                    "focused_block_id": "block:a",
+                    "zoomed_block_id": null,
+                    "layers": [{"kind": "tiled", "layout": {"block_id": "block:a"}}]
+                },
+                {
+                    "window_id": "window:b",
+                    "label": "Beta",
+                    "focused_block_id": "block:b",
+                    "zoomed_block_id": null,
+                    "layers": [{"kind": "tiled", "layout": {"block_id": "block:b"}}]
+                },
+                {
+                    "window_id": "window:c",
+                    "label": "Gamma",
+                    "focused_block_id": "block:c",
+                    "zoomed_block_id": null,
+                    "layers": [{"kind": "tiled", "layout": {"block_id": "block:c"}}]
+                }
+            ]
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn settling_focus_window_reply_applies_latest_view_and_ignores_stale_replies() {
+        let (workspace, request) = remote_kill_refresh_fixture();
+        let mut w = test_window(&workspace, &request);
+        let terminals = BTreeMap::from([
+            (
+                "block:a".to_owned(),
+                host::rex::PaneTitle {
+                    name: "Alpha".to_owned(),
+                },
+            ),
+            (
+                "block:b".to_owned(),
+                host::rex::PaneTitle {
+                    name: "Beta".to_owned(),
+                },
+            ),
+            (
+                "block:c".to_owned(),
+                host::rex::PaneTitle {
+                    name: "Gamma".to_owned(),
+                },
+            ),
+        ]);
+        w.apply_session_view(
+            &workspace.scene,
+            &three_window_view(1, "window:a"),
+            &terminals,
+        )
+        .unwrap();
+        assert_eq!(w.active_window_id.as_deref(), Some("window:a"));
+
+        // User switches to B (id 1), then rev 2 (B) and rev 3 (C from another client)
+        // both arrive before reply 1.
+        w.requested_tab.request(1, "window:b".to_owned());
+        w.apply_session_view(
+            &workspace.scene,
+            &three_window_view(2, "window:b"),
+            &terminals,
+        )
+        .unwrap();
+        assert_eq!(w.active_window_id.as_deref(), Some("window:b"));
+        workspace
+            .scene
+            .worker
+            .lock()
+            .unwrap()
+            .publish(spawn_isolated_worker());
+        assert!(workspace.scene.worker.lock().unwrap().active().is_some());
+
+        w.apply_session_view(
+            &workspace.scene,
+            &three_window_view(3, "window:c"),
+            &terminals,
+        )
+        .unwrap();
+        assert_eq!(w.active_window_id.as_deref(), Some("window:b"));
+        let generation_on_b = w.tab_generation;
+
+        // Settling reply 1 (revision 2 <= view revision 3) must immediately apply
+        // window C and close departing pane clients from B.
+        w.handle_focus_window_reply(&workspace.scene, 1, Some(2), false)
+            .unwrap();
+        assert_eq!(w.requested_tab.requested(), None);
+        assert_eq!(w.active_window_id.as_deref(), Some("window:c"));
+        assert!(w.tab_generation > generation_on_b);
+        assert!(!w.panes.contains_key("block:b"));
+        assert!(w.panes.contains_key("block:c"));
+        assert!(
+            w.windows
+                .iter()
+                .find(|tab| tab.id == "window:c")
+                .unwrap()
+                .is_active
+        );
+        assert!(
+            workspace.scene.worker.lock().unwrap().active().is_none(),
+            "settling to window C must close the departing worker from window B"
+        );
+
+        // Stale reply for an earlier tab request must be ignored without reverting
+        // the newer pending tab request.
+        w.requested_tab.request(2, "window:b".to_owned());
+        w.requested_tab.request(3, "window:a".to_owned());
+        w.handle_focus_window_reply(&workspace.scene, 2, Some(3), false)
+            .unwrap();
+        assert_eq!(w.requested_tab.requested(), Some("window:a"));
+        assert_eq!(w.active_window_id.as_deref(), Some("window:c"));
     }
 
     #[test]

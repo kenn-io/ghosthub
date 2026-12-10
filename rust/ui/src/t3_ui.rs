@@ -783,6 +783,7 @@ impl RootView {
 
     pub(super) fn competing_modal_open(&self) -> bool {
         self.rex_close.is_some()
+            || self.rex_rename.is_some()
             || self.new_session.is_some()
             || self.project_dialog.is_some()
             || self.settings_dialog.is_some()
