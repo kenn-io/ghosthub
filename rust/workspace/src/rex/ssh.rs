@@ -124,7 +124,7 @@ impl Pool {
         })
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) fn test_connection(&self, lease: host::SshLease) -> Connection {
         let slot = self.reserve().expect("reserve test Rex slot");
         Connection {

@@ -2202,21 +2202,57 @@ mod tests {
         );
     }
 
-    struct CountingRunner(Arc<std::sync::atomic::AtomicUsize>);
+    #[derive(Default)]
+    struct RecordedCommands {
+        total: std::sync::atomic::AtomicUsize,
+        rex_renames: std::sync::Mutex<Vec<String>>,
+    }
+
+    struct CountingRunner(Arc<RecordedCommands>);
 
     impl host::CommandRunner for CountingRunner {
         fn run(
             &self,
             _program: &std::ffi::OsStr,
-            _args: &[std::ffi::OsString],
+            args: &[std::ffi::OsString],
             _cancellation: &CancellationToken,
             _timeout: Duration,
         ) -> std::io::Result<host::CommandOutput> {
-            self.0.fetch_add(1, Ordering::AcqRel);
+            self.0.total.fetch_add(1, Ordering::AcqRel);
+            let command = args.last().and_then(|arg| arg.to_str()).unwrap_or_default();
+            let Some(marker) = command
+                .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .find(|word| word.starts_with("GHOSTHUB_KWT_") && word.contains("_BEGIN_"))
+            else {
+                return Ok(host::CommandOutput {
+                    status: 0,
+                    stdout: Vec::new(),
+                    stderr: Vec::new(),
+                });
+            };
+            let end = marker.replace("_BEGIN_", "_END_");
+            let stdout: &[u8] = if marker.starts_with("GHOSTHUB_KWT_TARGET_") {
+                b"Linux\nx86_64\n/home/fixture\n"
+            } else if marker.starts_with("GHOSTHUB_KWT_READY_") {
+                b""
+            } else if marker.starts_with("GHOSTHUB_KWT_COMMAND_")
+                && command.contains("'rex'")
+                && command.contains("'rename'")
+            {
+                self.0.rex_renames.lock().unwrap().push(command.to_owned());
+                br#"{"label":"Valid Rename"}"#
+            } else {
+                b""
+            };
             Ok(host::CommandOutput {
                 status: 0,
-                stdout: Vec::new(),
-                stderr: Vec::new(),
+                stdout: [
+                    format!("{marker}\n").as_bytes(),
+                    stdout,
+                    format!("{end}_STATUS_0\n{end}\n").as_bytes(),
+                ]
+                .concat(),
+                stderr: format!("{marker}\n{end}\n").into_bytes(),
             })
         }
 
@@ -2237,40 +2273,8 @@ mod tests {
         let (workspace, request) = remote_kill_refresh_fixture();
         // A second scene keeps the host connected after the initiating scene closes.
         let survivor = workspace.open_scene();
-        let commands = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let live_snapshot =
-            request
-                .snapshot
-                .clone()
-                .with_test_lease(host::SshLease::test_live_fixture(
-                    request.snapshot.route_identity(),
-                    request.snapshot.lease_generation(),
-                ));
-        let counting_host = {
-            let mut entries = workspace.scene.runtime.remote_hosts.lock().unwrap();
-            let entry = entries.get_mut(&request.host_id).unwrap();
-            let controller = host::KwtSshExecutable::from_absolute(
-                std::env::current_exe().expect("test executable path"),
-            )
-            .expect("absolute controller path");
-            let ssh = host::SshExecutable::system().expect("system SSH");
-            let runner: crate::SharedCommandRunner =
-                Arc::new(CountingRunner(Arc::clone(&commands)));
-            let host = host::RemoteTmuxHost::new(
-                entry.config.clone(),
-                &controller,
-                &ssh,
-                &std::env::temp_dir().join("ghosthub-test-ssh-kwt"),
-                runner,
-            );
-            entry.native_host = Some(host.clone());
-            entry.context = Some(crate::RemoteHostContext {
-                generation: request.connection_generation,
-                host: host.clone(),
-                snapshot: live_snapshot.clone(),
-            });
-            host
-        };
+        let (commands, counting_host, live_snapshot) =
+            install_counting_live_host(&workspace, &request.host_id);
         {
             let mut hosts = workspace.scene.runtime.hosts.write().unwrap();
             let host = hosts
@@ -2306,7 +2310,7 @@ mod tests {
         run_confirmed_kill(&workspace, &target);
 
         assert_eq!(
-            commands.load(Ordering::Acquire),
+            commands.total.load(Ordering::Acquire),
             0,
             "closing the initiating scene must prevent dispatching remote kill commands"
         );
@@ -2463,8 +2467,14 @@ cat >/dev/null
     fn install_counting_live_host(
         workspace: &Workspace,
         host_id: &str,
-    ) -> Arc<std::sync::atomic::AtomicUsize> {
-        let commands = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    ) -> (
+        Arc<RecordedCommands>,
+        crate::RuntimeRemoteHost,
+        host::RemoteTmuxSnapshot,
+    ) {
+        let commands = Arc::new(RecordedCommands::default());
+        let bundle = host::KwtBundle::new("a".repeat(40), "b".repeat(64), vec![1_u8])
+            .expect("valid test kwt bundle");
         let mut entries = workspace.scene.runtime.remote_hosts.lock().unwrap();
         let entry = entries.get_mut(host_id).unwrap();
         let old = entry.context.as_ref().unwrap();
@@ -2482,7 +2492,10 @@ cat >/dev/null
         let ssh = host::SshExecutable::system().expect("system SSH");
         let runner: crate::SharedCommandRunner = Arc::new(CountingRunner(Arc::clone(&commands)));
         let host = host::RemoteTmuxHost::new(
-            entry.config.clone(),
+            entry
+                .config
+                .clone()
+                .with_kwt_bundles(vec![(host::RemoteKwtTarget::LinuxAmd64, bundle)]),
             &controller,
             &ssh,
             &std::env::temp_dir().join("ghosthub-test-ssh-kwt"),
@@ -2491,14 +2504,14 @@ cat >/dev/null
         entry.native_host = Some(host.clone());
         entry.context = Some(crate::RemoteHostContext {
             generation: entry.generation,
-            host,
-            snapshot: live_snapshot,
+            host: host.clone(),
+            snapshot: live_snapshot.clone(),
         });
-        commands
+        (commands, host, live_snapshot)
     }
 
     #[test]
-    fn queued_unopened_rex_rename_respects_scene_close_host_removal_spawn_failure_and_live_run() {
+    fn queued_unopened_rex_rename_cancels_on_scene_close_host_removal_and_spawn_failure() {
         let refresh = Arc::new(crate::tests::ManualRefreshRuntime::default());
         let workspace = crate::tests::remote_cadence_workspace(
             None,
@@ -2507,7 +2520,7 @@ cat >/dev/null
             Vec::new(),
         );
         let survivor = workspace.open_scene();
-        let commands = install_counting_live_host(&workspace, "ssh:studio");
+        let (commands, _, _) = install_counting_live_host(&workspace, "ssh:studio");
         let selection = SessionSelection::rex("ssh:studio", "studio.example", "session:studio");
 
         // 1. Spawn failure cleans up its reservation.
@@ -2539,7 +2552,7 @@ cat >/dev/null
         );
         refresh.run_next_work();
         assert_eq!(
-            commands.load(Ordering::Acquire),
+            commands.total.load(Ordering::Acquire),
             0,
             "closed scene must not dispatch queued Rex rename commands"
         );
@@ -2553,50 +2566,70 @@ cat >/dev/null
         drop(navigation);
         refresh.run_next_work();
         assert_eq!(
-            commands.load(Ordering::Acquire),
+            commands.total.load(Ordering::Acquire),
             0,
             "removed host must not dispatch queued Rex rename commands"
         );
         survivor.close();
+    }
 
-        // 4. Ordinary navigation preserves a queued live rename; it dispatches and
-        //    clears its reservation on completion.
-        let live_refresh = Arc::new(crate::tests::ManualRefreshRuntime::default());
-        let live = crate::tests::remote_cadence_workspace(
+    #[test]
+    fn queued_unopened_rex_rename_dispatches_and_updates_inventory_after_navigation() {
+        let refresh = Arc::new(crate::tests::ManualRefreshRuntime::default());
+        let workspace = crate::tests::remote_cadence_workspace(
             None,
             Arc::new(crate::SystemLocalDiscovery::new()),
-            Arc::clone(&live_refresh),
+            Arc::clone(&refresh),
             Vec::new(),
         );
-        let live_commands = install_counting_live_host(&live, "ssh:studio");
-        live.rename_rex_session(&selection, "Valid Rename")
+        let (commands, _, _) = install_counting_live_host(&workspace, "ssh:studio");
+        workspace.scene.runtime.hosts.write().unwrap()[0].rex_sessions = vec![host::rex::Session {
+            id: "session:studio".to_owned(),
+            title: "Studio".to_owned(),
+            raw_label: "Studio".to_owned(),
+            detail: "1 window".to_owned(),
+            window_ids: vec!["window:one".to_owned()],
+        }];
+        let selection = SessionSelection::rex("ssh:studio", "studio.example", "session:studio");
+        workspace
+            .rename_rex_session(&selection, "Valid Rename")
             .expect("queue valid rename");
+        let _ = workspace.begin_navigation();
         assert_eq!(
-            live.scene.runtime.remote_hosts.lock().unwrap()["ssh:studio"]
-                .renames
-                .len(),
-            1
-        );
-        let _ = live.begin_navigation();
-        assert_eq!(
-            live.scene.runtime.remote_hosts.lock().unwrap()["ssh:studio"]
+            workspace.scene.runtime.remote_hosts.lock().unwrap()["ssh:studio"]
                 .renames
                 .len(),
             1,
             "ordinary navigation must not cancel a submitted Rex rename"
         );
-        live_refresh.run_next_work();
-        assert!(
-            live_commands.load(Ordering::Acquire) > 0,
-            "valid live Rex rename must dispatch to the host after navigation"
+        refresh.run_next_work();
+        let renames = commands.rex_renames.lock().unwrap();
+        assert_eq!(
+            renames.len(),
+            1,
+            "valid live Rex rename must dispatch the rex rename command after navigation"
         );
         assert!(
-            live.scene.runtime.remote_hosts.lock().unwrap()["ssh:studio"]
+            renames[0].contains("'session:studio'") && renames[0].contains("'Valid Rename'"),
+            "unexpected rename command: {}",
+            renames[0]
+        );
+        drop(renames);
+        let snapshot = workspace.snapshot();
+        let host = snapshot
+            .hosts()
+            .iter()
+            .find(|h| h.id() == "ssh:studio")
+            .unwrap();
+        assert_eq!(host.rex_sessions()[0].title, "Valid Rename");
+        assert_eq!(host.rex_sessions()[0].raw_label, "Valid Rename");
+        assert!(
+            workspace.scene.runtime.remote_hosts.lock().unwrap()["ssh:studio"]
                 .renames
                 .is_empty(),
             "completed Rex rename must release its reservation"
         );
-        live.close();
+        workspace.close();
     }
 
     fn three_window_view(revision: u64, active_window_id: &str) -> View {
