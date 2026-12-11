@@ -213,7 +213,7 @@ exec /usr/bin/tmux "$@"
     // action rejects a project while one of its protected sessions is live.
     let config_path = fixture.root.join("home/.config/kwt/config.toml");
     let registered_config = std::fs::read(&config_path).unwrap();
-    std::fs::write(&config_path, "projects = []\n").unwrap();
+    replace_kwt_config(&config_path, b"projects = []\n");
     fixture.connect();
     wait_kwt_inventory(&fixture, |host| host.projects().is_empty());
     open().unwrap();
@@ -225,7 +225,7 @@ exec /usr/bin/tmux "$@"
     fixture.workspace.detach();
     assert!(fixture.workspace.switch_session(&selection).is_err());
     assert!(open().is_err());
-    std::fs::write(&config_path, registered_config).unwrap();
+    replace_kwt_config(&config_path, &registered_config);
     fixture.connect();
     wait_kwt_inventory(&fixture, lists_row);
     std::fs::rename(row.path(), &displaced).unwrap();
@@ -323,24 +323,12 @@ fn kills_protected_sessions_without_touching_other_servers() {
     protected(&["new-session", "-d", "-s", "sentinel", "/bin/sh"]);
     fixture.attach("review", "unrelated-active");
     // The retained protected client still owns its endpoint after unregistration.
-    std::fs::write(
-        fixture.root.join("home/.config/kwt/config.toml"),
-        "projects = []\n",
-    )
-    .unwrap();
-    fixture.connect();
-    wait_kwt_ready(&fixture);
-    assert!(
-        fixture
-            .workspace
-            .snapshot()
-            .hosts()
-            .iter()
-            .find(|host| host.id() == fixture.host_id)
-            .unwrap()
-            .projects()
-            .is_empty()
+    replace_kwt_config(
+        &fixture.root.join("home/.config/kwt/config.toml"),
+        b"projects = []\n",
     );
+    fixture.connect();
+    wait_kwt_inventory(&fixture, |host| host.projects().is_empty());
     request();
     fixture.workspace.confirm_session_kill().unwrap();
     fixture.wait(|snapshot| {
@@ -708,4 +696,29 @@ pub(super) fn imported_worktree(
         .find(|row| row.branch() == "pr-17")
         .unwrap();
     (project.clone(), row.clone())
+}
+
+/// Atomically replaces KWT's `config.toml` under its `config.toml.lock` flock.
+///
+/// Background `kwt` commands launched by reconnect (such as `kwt rex ls`) run
+/// `config.Init()` and its workspace-config backfill migration under that lock.
+/// Writing `config.toml` in place without the lock exposes an `O_TRUNC` window
+/// where a concurrent migration reads an empty file and renames a zero-project
+/// config over the restored registration.
+fn replace_kwt_config(path: &Path, contents: &[u8]) {
+    let mut lock_path = path.as_os_str().to_owned();
+    lock_path.push(".lock");
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(&lock_path)
+        .unwrap();
+    lock.lock().unwrap();
+    let mut staging = path.as_os_str().to_owned();
+    staging.push(".tmp");
+    let staging = PathBuf::from(staging);
+    std::fs::write(&staging, contents).unwrap();
+    std::fs::rename(&staging, path).unwrap();
+    lock.unlock().unwrap();
 }

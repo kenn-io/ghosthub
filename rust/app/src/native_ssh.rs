@@ -32,16 +32,22 @@ impl Fixture {
         if let Some(root) = std::env::var_os("GHOSTHUB_SSH_FIXTURE") {
             return Some(Self::new(root.into()));
         }
-        let result = Command::new("/bin/sh")
+        let output = Command::new("/bin/sh")
             .arg(concat!(
                 env!("CARGO_MANIFEST_DIR"),
                 "/../../tools/run_rust_ssh_fixture.sh"
             ))
             .arg(std::env::current_exe().unwrap())
             .args(["--exact", test_name, "--ignored", "--nocapture"])
-            .status()
+            .output()
             .unwrap();
-        assert!(result.success());
+        assert!(
+            output.status.success(),
+            "isolated SSH fixture failed for {test_name} ({status}):\n--- stdout ---\n{stdout}\n--- stderr ---\n{stderr}",
+            status = output.status,
+            stdout = String::from_utf8_lossy(&output.stdout),
+            stderr = String::from_utf8_lossy(&output.stderr),
+        );
         None
     }
 
