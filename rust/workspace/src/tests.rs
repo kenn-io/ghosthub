@@ -12756,7 +12756,7 @@ fn kwt_cadence_survives_its_initiating_scene_and_clears_when_none_remain() {
     );
 }
 
-fn remote_cadence_workspace(
+pub(super) fn remote_cadence_workspace(
     local: Option<LocalHostSpec>,
     discovery: Arc<dyn LocalDiscovery>,
     refresh: Arc<ManualRefreshRuntime>,

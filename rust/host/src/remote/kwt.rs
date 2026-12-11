@@ -104,7 +104,7 @@ impl RemoteKwtTarget {
 }
 
 impl<R: CommandRunner + Clone> RemoteTmuxHost<R> {
-    /// Read Rex windows using this host's revision-pinned managed helper.
+    /// Read Rex sessions using this host's revision-pinned managed helper.
     ///
     /// # Errors
     /// Returns a helper, SSH, or Rex inventory error.
@@ -112,7 +112,7 @@ impl<R: CommandRunner + Clone> RemoteTmuxHost<R> {
         &self,
         snapshot: &RemoteTmuxSnapshot,
         cancellation: &CancellationToken,
-    ) -> Result<(String, Vec<crate::rex::Window>), RemoteTmuxError> {
+    ) -> Result<(String, Vec<crate::rex::Session>), RemoteTmuxError> {
         let helper = self.ensure_kwt(snapshot.lease(), cancellation)?;
         let output = self.kwt_command(
             snapshot.lease(),
@@ -121,9 +121,9 @@ impl<R: CommandRunner + Clone> RemoteTmuxHost<R> {
             CommandKind::Inventory,
             cancellation,
         )?;
-        let windows = crate::rex::parse_inventory(&output.stdout)
+        let sessions = crate::rex::parse_inventory(&output.stdout)
             .map_err(|e| RemoteTmuxError::new(DiagnosticKind::MalformedOutput, e))?;
-        Ok((helper, windows))
+        Ok((helper, sessions))
     }
 
     /// Acquire another KWT-managed master for the already reviewed route.
@@ -154,25 +154,65 @@ impl<R: CommandRunner + Clone> RemoteTmuxHost<R> {
             .map_err(|e| RemoteTmuxError::ssh(&e))
     }
 
-    /// Build an SSH Rex pane attachment or window control channel.
+    /// Build an SSH Rex session control channel (`kwt rex control --session SESSION_ID`).
     ///
     /// # Errors
-    /// Rejects expired leases, invalid addresses, or non-absolute helpers.
-    pub fn rex_plan(
+    /// Rejects expired leases, invalid session IDs, or non-absolute helpers.
+    pub fn rex_control_plan(
         &self,
         lease: &SshLease,
         helper: &str,
-        address: &str,
-        term: Option<&str>,
+        session_id: &str,
     ) -> Result<session::RexPlan, RemoteTmuxError> {
         lease.ensure_live().map_err(|e| RemoteTmuxError::ssh(&e))?;
         require_absolute("remote KWT helper", helper)?;
-        let (verb, kind) = if term.is_some() {
-            ("attach", "block")
-        } else {
-            ("control", "window")
-        };
-        if !crate::rex::valid_id(address, kind) {
+        if !crate::rex::valid_id(session_id, "session") {
+            return Err(RemoteTmuxError::new(
+                DiagnosticKind::MalformedOutput,
+                "Invalid Rex session address.",
+            ));
+        }
+        let command = super::multiplexer_command(
+            &[],
+            RemoteCommandLocale::Login,
+            None,
+            helper,
+            ["rex", "control", "--session", session_id],
+        );
+        // A login banner may end without a newline. The reader expects
+        // the control marker to occupy a line by itself.
+        let command = format!(
+            "printf '\\n%s\\n' 'GHOSTHUB_REX_CONTROL'; exec {}",
+            posix_command(&command)
+        );
+        Ok(session::RexPlan::attach_only(
+            self.ssh.program(),
+            self.ssh.with_arguments(ssh_arguments(
+                lease,
+                self.config.target(),
+                false,
+                &account_login_shell_command(&command),
+            )),
+        ))
+    }
+
+    /// Build an SSH Rex pane attachment scoped to its session
+    /// (`kwt rex attach --session SESSION_ID BLOCK_ID`).
+    ///
+    /// # Errors
+    /// Rejects expired leases, invalid session/block IDs, or non-absolute helpers.
+    pub fn rex_attach_plan(
+        &self,
+        lease: &SshLease,
+        helper: &str,
+        session_id: &str,
+        block_id: &str,
+        term: &str,
+    ) -> Result<session::RexPlan, RemoteTmuxError> {
+        lease.ensure_live().map_err(|e| RemoteTmuxError::ssh(&e))?;
+        require_absolute("remote KWT helper", helper)?;
+        if !crate::rex::valid_id(session_id, "session") || !crate::rex::valid_id(block_id, "block")
+        {
             return Err(RemoteTmuxError::new(
                 DiagnosticKind::MalformedOutput,
                 "Invalid Rex address.",
@@ -181,25 +221,188 @@ impl<R: CommandRunner + Clone> RemoteTmuxHost<R> {
         let command = super::multiplexer_command(
             &[],
             RemoteCommandLocale::Login,
-            term,
+            Some(term),
             helper,
-            ["rex", verb, address],
+            ["rex", "attach", "--session", session_id, block_id],
         );
-        let mut command = posix_command(&command);
-        if term.is_none() {
-            // A login banner may end without a newline. The reader expects
-            // the control marker to occupy a line by itself.
-            command = format!("printf '\\n%s\\n' 'GHOSTHUB_REX_CONTROL'; exec {command}");
-        }
+        let command = posix_command(&command);
         Ok(session::RexPlan::attach_only(
             self.ssh.program(),
             self.ssh.with_arguments(ssh_arguments(
                 lease,
                 self.config.target(),
-                term.is_some(),
+                true,
                 &account_login_shell_command(&command),
             )),
         ))
+    }
+
+    /// Rename one Rex session using `kwt rex rename --json SESSION_ID -- LABEL`.
+    ///
+    /// # Errors
+    /// Rejects invalid IDs, helper/SSH failures, missing sessions, or malformed JSON.
+    pub fn rename_rex_session(
+        &self,
+        snapshot: &RemoteTmuxSnapshot,
+        session_id: &str,
+        label: &str,
+        cancellation: &CancellationToken,
+    ) -> Result<String, RemoteTmuxError> {
+        if !crate::rex::valid_id(session_id, "session") {
+            return Err(RemoteTmuxError::new(
+                DiagnosticKind::MalformedOutput,
+                "Invalid Rex session address.",
+            ));
+        }
+        let helper = self.ensure_kwt(snapshot.lease(), cancellation)?;
+        let output = self.kwt_command_accepting(
+            snapshot.lease(),
+            &helper,
+            None,
+            &["rex", "rename", "--json", session_id, "--", label],
+            CommandKind::Mutation,
+            cancellation,
+            |output| matches!(output.status, 3 | 127),
+        )?;
+        crate::rex::parse_rename(output.status, &output.stdout, &output.stderr)
+            .map_err(|e| RemoteTmuxError::new(DiagnosticKind::MalformedOutput, e))
+    }
+
+    /// Rename one Rex window using `kwt rex rename --json --window WINDOW_ID --session SESSION_ID -- LABEL`.
+    ///
+    /// # Errors
+    /// Rejects invalid IDs, helper/SSH failures, missing windows, or malformed JSON.
+    pub fn rename_rex_window(
+        &self,
+        snapshot: &RemoteTmuxSnapshot,
+        session_id: &str,
+        window_id: &str,
+        label: &str,
+        cancellation: &CancellationToken,
+    ) -> Result<String, RemoteTmuxError> {
+        if !crate::rex::valid_id(session_id, "session")
+            || !crate::rex::valid_id(window_id, "window")
+        {
+            return Err(RemoteTmuxError::new(
+                DiagnosticKind::MalformedOutput,
+                "Invalid Rex window address.",
+            ));
+        }
+        let helper = self.ensure_kwt(snapshot.lease(), cancellation)?;
+        let output = self.kwt_command_accepting(
+            snapshot.lease(),
+            &helper,
+            None,
+            &[
+                "rex",
+                "rename",
+                "--json",
+                "--window",
+                window_id,
+                "--session",
+                session_id,
+                "--",
+                label,
+            ],
+            CommandKind::Mutation,
+            cancellation,
+            |output| matches!(output.status, 3 | 127),
+        )?;
+        crate::rex::parse_rename(output.status, &output.stdout, &output.stderr)
+            .map_err(|e| RemoteTmuxError::new(DiagnosticKind::MalformedOutput, e))
+    }
+
+    /// Close one Rex window using `kwt rex close --json --session SESSION_ID WINDOW_ID`.
+    /// Returns `Ok(true)` when closed, `Ok(false)` when already gone.
+    ///
+    /// # Errors
+    /// Rejects invalid IDs, helper/SSH failures, or non-zero exits other than 3.
+    pub fn close_rex_window(
+        &self,
+        snapshot: &RemoteTmuxSnapshot,
+        session_id: &str,
+        window_id: &str,
+        cancellation: &CancellationToken,
+    ) -> Result<bool, RemoteTmuxError> {
+        if !crate::rex::valid_id(session_id, "session")
+            || !crate::rex::valid_id(window_id, "window")
+        {
+            return Err(RemoteTmuxError::new(
+                DiagnosticKind::MalformedOutput,
+                "Invalid Rex window address.",
+            ));
+        }
+        let helper = self.ensure_kwt(snapshot.lease(), cancellation)?;
+        let output = self.kwt_command_accepting(
+            snapshot.lease(),
+            &helper,
+            None,
+            &["rex", "close", "--json", "--session", session_id, window_id],
+            CommandKind::Mutation,
+            cancellation,
+            |output| matches!(output.status, 3 | 127),
+        )?;
+        crate::rex::parse_close_window(output.status, &output.stderr)
+            .map_err(|e| RemoteTmuxError::new(DiagnosticKind::Transport, e))
+    }
+
+    /// Destroy one Rex session using `kwt rex kill --json SESSION_ID`.
+    ///
+    /// # Errors
+    /// Rejects invalid IDs, helper/SSH failures, or non-zero exits other than 3 and 4.
+    pub fn kill_rex_session(
+        &self,
+        snapshot: &RemoteTmuxSnapshot,
+        session_id: &str,
+        cancellation: &CancellationToken,
+    ) -> Result<crate::rex::KillOutcome, RemoteTmuxError> {
+        if !crate::rex::valid_id(session_id, "session") {
+            return Err(RemoteTmuxError::new(
+                DiagnosticKind::MalformedOutput,
+                "Invalid Rex session address.",
+            ));
+        }
+        let helper = self.ensure_kwt(snapshot.lease(), cancellation)?;
+        let output = self.kwt_command_accepting(
+            snapshot.lease(),
+            &helper,
+            None,
+            &["rex", "kill", "--json", session_id],
+            CommandKind::Mutation,
+            cancellation,
+            |output| matches!(output.status, 3 | 4 | 127),
+        )?;
+        crate::rex::parse_kill_session(output.status, &output.stderr)
+            .map_err(|e| RemoteTmuxError::new(DiagnosticKind::Transport, e))
+    }
+
+    /// Open a shell in a new Rex session using `kwt rex new [--label LABEL]`.
+    ///
+    /// # Errors
+    /// Returns a helper, SSH, or command error.
+    pub fn create_rex_session(
+        &self,
+        snapshot: &RemoteTmuxSnapshot,
+        label: Option<&str>,
+        cancellation: &CancellationToken,
+    ) -> Result<crate::rex::CreatedWindow, RemoteTmuxError> {
+        let helper = self.ensure_kwt(snapshot.lease(), cancellation)?;
+        let mut args = vec!["rex", "new"];
+        if let Some(label) = label.map(str::trim).filter(|s| !s.is_empty()) {
+            args.push("--label");
+            args.push(label);
+        }
+        let output = self.kwt_command_accepting(
+            snapshot.lease(),
+            &helper,
+            None,
+            &args,
+            CommandKind::Mutation,
+            cancellation,
+            |output| output.status == 127,
+        )?;
+        crate::rex::parse_new_window(output.status, &output.stdout, &output.stderr)
+            .map_err(|e| RemoteTmuxError::new(DiagnosticKind::MalformedOutput, e))
     }
     /// Provision the pinned helper and read the three KWT inventory surfaces.
     ///

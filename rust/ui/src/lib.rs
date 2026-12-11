@@ -402,7 +402,9 @@ pub struct RootView {
     paint_cache: SurfacePaintCache,
     rex_paint: HashMap<u64, SurfacePaintCache>,
     rex_dimensions: (f32, f32),
-    rex_close: Option<(u64, String, bool)>,
+    rex_close: Option<rex_window::ClosePrompt>,
+    rex_rename: Option<rex_window::RenameDraft>,
+    rex_tab_menu: Option<rex_window::TabMenu>,
     saved_tmux_dismiss: Option<PendingSavedTmuxDismiss>,
     /// A session opened from an event, where no window is at hand to size
     /// its terminal. The next render does it.
@@ -2019,6 +2021,8 @@ impl RootView {
             rex_paint: HashMap::new(),
             rex_dimensions: (800.0, 600.0),
             rex_close: None,
+            rex_rename: None,
+            rex_tab_menu: None,
             saved_tmux_dismiss: None,
             resize_after_open: false,
             pending_session_restore,
@@ -4397,6 +4401,7 @@ impl RootView {
     ) {
         if self.workspace.snapshot().rex_window().is_some()
             && self.rex_close.is_none()
+            && self.rex_rename.is_none()
             && self.saved_tmux_dismiss.is_none()
             && let Err(e) = self.workspace.focus_rex_pane(presentation_id)
         {
@@ -4581,15 +4586,13 @@ impl RootView {
             return None;
         };
         let size = surface.load().size();
-        let offset = snapshot
-            .rex_window()
-            .and_then(|w| w.panes.iter().find(|p| p.focused))
-            .map(|p| p.rect);
+        let (x_offset, y_offset) =
+            terminal_content_origin(self.navigation_width(&snapshot), snapshot.rex_window());
         terminal_cell_at_with_offset(
             x,
             y,
-            self.navigation_width(&snapshot) + offset.map_or(0.0, |r| r.x),
-            APP_TITLEBAR_HEIGHT + offset.map_or(0.0, |r| r.y + 26.0),
+            x_offset,
+            y_offset,
             self.terminal_metrics.cell_width,
             self.terminal_metrics.line_height,
             size,
@@ -5140,10 +5143,11 @@ impl RootView {
         let main = if let Some(t3_main) = t3_main {
             t3_main
         } else if let Some(rex) = snapshot.rex_window() {
+            let pane_height = rex_window::pane_canvas_height(rex, self.rex_dimensions.1);
             if self.rex_drag.is_none()
                 && let Err(e) = self.workspace.resize_rex_window(
                     self.rex_dimensions.0,
-                    self.rex_dimensions.1,
+                    pane_height,
                     self.terminal_metrics.cell_width,
                     self.terminal_metrics.line_height,
                 )
@@ -7812,7 +7816,15 @@ impl RootView {
         confirmation: &workspace::SessionKillConfirmation,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let title = kill_confirmation_title(confirmation.selection());
+        let title = if confirmation.selection().kind() == workspace::SessionKind::Rex {
+            format!(
+                "Kill “{}” on {}?",
+                confirmation.display_name(),
+                confirmation.selection().endpoint()
+            )
+        } else {
+            kill_confirmation_title(confirmation.selection())
+        };
         let description = kill_confirmation_description(confirmation.selection());
         div()
             .occlude()
@@ -10037,6 +10049,15 @@ impl Render for RootView {
         if snapshot.rex_window().is_none() {
             self.rex_paint.clear();
             self.rex_drag = None;
+            self.rex_tab_menu = None;
+            if self
+                .rex_rename
+                .as_ref()
+                .is_some_and(rex_window::RenameDraft::is_window)
+            {
+                self.rex_rename = None;
+                window.focus(&self.focus);
+            }
             if self.rex_close.take().is_some() {
                 window.focus(&self.focus);
             }
@@ -10050,6 +10071,10 @@ impl Render for RootView {
         if self.restore_focus {
             window.focus(if self.palette.is_some() {
                 &self.palette_focus
+            } else if self.rex_rename.is_some() {
+                &self.create_focus
+            } else if self.rex_close.is_some() {
+                &self.kill_focus
             } else if self.t3.finder.is_some() {
                 &self.t3_finder_focus
             } else if self.t3.new_thread.is_some() {
@@ -10073,6 +10098,8 @@ impl Render for RootView {
         let palette_overlay = self.command_palette_overlay(window, cx);
         let creation_overlay = self.new_session_overlay(&snapshot, window, cx);
         let rename_overlay = self.session_rename_overlay(window, cx);
+        let rex_rename_overlay = self.rex_rename_overlay(window, cx);
+        let rex_tab_menu_overlay = self.rex_tab_menu_overlay(window, cx);
         let project_overlay = self.project_overlay(window, cx);
         let settings_overlay = self.settings_overlay(window, cx);
         let ssh_prompt_overlay = self.ssh_prompt_overlay(window, cx);
@@ -10113,6 +10140,8 @@ impl Render for RootView {
             .children(palette_overlay)
             .children(creation_overlay)
             .children(rename_overlay)
+            .children(rex_rename_overlay)
+            .children(rex_tab_menu_overlay)
             .children(project_overlay)
             .children(settings_overlay)
             .children(session_action_menu)
@@ -10684,6 +10713,22 @@ pub fn terminal_cell_at(
     size: surface::GridSize,
 ) -> Option<(usize, usize)> {
     terminal_cell_at_with_offset(x, y, 0.0, 0.0, cell_width, line_height, size)
+}
+
+fn terminal_content_origin(
+    navigation_width: f32,
+    rex: Option<&workspace::RexWindowSnapshot>,
+) -> (f32, f32) {
+    let tab_strip = rex.map_or(0.0, rex_window::tab_strip_height);
+    let pane_rect = rex
+        .and_then(|w| w.panes.iter().find(|p| p.focused))
+        .map(|p| p.rect);
+    (
+        navigation_width + pane_rect.map_or(0.0, |r| r.x),
+        APP_TITLEBAR_HEIGHT
+            + tab_strip
+            + pane_rect.map_or(0.0, |r| r.y + workspace::PANE_HEADER_HEIGHT),
+    )
 }
 
 fn terminal_cell_at_with_offset(
@@ -14090,5 +14135,91 @@ mod tests {
         assert_eq!(ssh_prompt_input_text("", true), "▏");
         assert_eq!(ssh_prompt_input_text("secret", false), "••••••");
         assert_eq!(ssh_prompt_input_text("secret", true), "••••••▏");
+    }
+
+    #[test]
+    fn rex_terminal_pointer_mapping_accounts_for_visible_tab_strip() {
+        let size = surface::GridSize::new(80, 20).expect("grid");
+        let pane_surface = Arc::new(surface::SurfaceStore::new(surface::SurfaceFrame::blank(
+            0, size,
+        )));
+        let rex = workspace::RexWindowSnapshot {
+            selection: SessionSelection::rex("ssh:box", "build-box", "session:studio"),
+            session_id: "session:studio".into(),
+            title: "Studio".into(),
+            raw_label: "Studio".into(),
+            windows: vec![workspace::RexWindowTab {
+                id: "window:work".into(),
+                title: "Work".into(),
+                raw_label: "Work".into(),
+                is_active: true,
+            }],
+            active_window_id: Some("window:work".into()),
+            has_view: true,
+            panes: vec![workspace::RexPaneSnapshot {
+                id: "block:a".into(),
+                title: "Editor".into(),
+                presentation_id: 1,
+                surface: pane_surface,
+                rect: workspace::RexRect {
+                    x: 100.0,
+                    y: 40.0,
+                    width: 640.0,
+                    height: 386.0,
+                },
+                focused: true,
+                connecting: false,
+                error: None,
+            }],
+            dividers: Vec::new(),
+            error: None,
+        };
+        let (x_offset, y_offset) = super::terminal_content_origin(260.0, Some(&rex));
+        let expected_y = APP_TITLEBAR_HEIGHT
+            + workspace::WINDOW_TAB_STRIP_HEIGHT
+            + 40.0
+            + workspace::PANE_HEADER_HEIGHT;
+        assert!((x_offset - 360.0).abs() < f32::EPSILON);
+        assert!((y_offset - expected_y).abs() < f32::EPSILON);
+
+        // Pointer in the pane header / tab strip region maps to None.
+        assert_eq!(
+            terminal_cell_at_with_offset(
+                364.0,
+                expected_y - 1.0,
+                x_offset,
+                y_offset,
+                8.0,
+                18.0,
+                size
+            ),
+            None
+        );
+        // First cell (0, 0) starts right below titlebar + tab strip + pane y + pane header.
+        assert_eq!(
+            terminal_cell_at_with_offset(
+                364.0,
+                expected_y + 1.0,
+                x_offset,
+                y_offset,
+                8.0,
+                18.0,
+                size
+            ),
+            Some((0, 0))
+        );
+        // Bottom row (row 19) stays clickable without being rejected.
+        assert_eq!(
+            terminal_cell_at_with_offset(
+                364.0,
+                expected_y + 19.0 * 18.0 + 1.0,
+                x_offset,
+                y_offset,
+                8.0,
+                18.0,
+                size
+            ),
+            Some((0, 19))
+        );
     }
 }

@@ -99,6 +99,7 @@ impl RootView {
     ) {
         if self.settings_dialog.is_some()
             || self.rex_close.is_some()
+            || self.rex_rename.is_some()
             || self.saved_tmux_dismiss.is_some()
             || self.t3.new_thread.is_some()
         {

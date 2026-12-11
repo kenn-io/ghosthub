@@ -30,7 +30,7 @@ struct LocalTarget {
 
 pub(crate) struct Reservation {
     pub(crate) scene: SceneId,
-    id: u64,
+    pub(crate) id: u64,
     pub(crate) cancellation: CancellationToken,
 }
 
@@ -394,7 +394,7 @@ fn run(
     Ok(())
 }
 
-fn finish(runtime: &Runtime, id: u64) {
+pub(crate) fn finish(runtime: &Runtime, id: u64) {
     for entry in runtime
         .remote_hosts
         .lock()

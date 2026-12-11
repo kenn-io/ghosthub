@@ -123,6 +123,15 @@ impl Pool {
             slot: Arc::new(slot),
         })
     }
+
+    #[cfg(all(test, unix))]
+    pub(super) fn test_connection(&self, lease: host::SshLease) -> Connection {
+        let slot = self.reserve().expect("reserve test Rex slot");
+        Connection {
+            lease,
+            slot: Arc::new(slot),
+        }
+    }
 }
 
 pub(crate) fn session_refused(code: u32, output: &str) -> bool {

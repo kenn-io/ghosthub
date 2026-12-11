@@ -794,6 +794,11 @@ from source; not yet packaged as public releases).
 
 ### Added
 
+- Remote Rex sessions on Linux now appear as one sidebar row per session with a
+  window tab strip inside the open view, plus **New Rex Window** (including on
+  windowless sessions), **Next Rex Window** and **Previous Rex Window**,
+  **Rename Window…**, confirmed **Close Window…**, **Rename Session…**, and
+  confirmed **Kill Session…** that closes matching views across open windows.
 - Watch and manage local and SSH T3 Code threads in the Rust app: open the
   cross-host **T3 Thread Finder** (`Ctrl+Shift+T`, customizable in
   **Settings → Keyboard**) from the sidebar **T3** button (with unwatched

@@ -57,6 +57,7 @@ pub(crate) struct Runtime {
     pub(crate) host: Mutex<Option<Published<HostContext>>>,
     pub(crate) remote_hosts: Mutex<HashMap<String, RemoteEntry>>,
     pub(crate) rex_connections: crate::rex::Connections,
+    pub(crate) rex_kills: crate::rex::KillCoordinator,
     pub(crate) saved_tmux_restores: Arc<crate::saved_sessions::SavedTmuxRestoreCoordinator>,
     pub(crate) t3: crate::t3::State,
     pub(crate) remote_runner: SharedCommandRunner,
@@ -1501,17 +1502,30 @@ pub(crate) fn cancel_scene_remote_attachments(runtime: &Runtime, scene: SceneId)
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .values_mut()
     {
-        entry.renames.retain(|operation| {
-            if operation.scene == scene {
-                operation.cancellation.cancel();
+        entry.attachment_attempts.retain(|attempt| {
+            if attempt.scene == scene {
+                attempt.cancellation.cancel();
                 false
             } else {
                 true
             }
         });
-        entry.attachment_attempts.retain(|attempt| {
-            if attempt.scene == scene {
-                attempt.cancellation.cancel();
+    }
+}
+
+/// Cancel and remove one scene's in-flight remote session renames when that
+/// scene closes. Ordinary navigation within a live scene leaves submitted
+/// renames running.
+pub(crate) fn cancel_scene_remote_renames(runtime: &Runtime, scene: SceneId) {
+    for entry in runtime
+        .remote_hosts
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .values_mut()
+    {
+        entry.renames.retain(|operation| {
+            if operation.scene == scene {
+                operation.cancellation.cancel();
                 false
             } else {
                 true

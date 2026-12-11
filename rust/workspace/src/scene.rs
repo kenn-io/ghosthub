@@ -413,6 +413,7 @@ pub(crate) fn release_scene(scene: &Scene) {
     }
     crate::remote_kwt::cancel_scene(scene);
     crate::rex::cancel_scene(scene);
+    crate::runtime::cancel_scene_remote_renames(&scene.runtime, scene.id);
     crate::agent_hooks::cancel_scene(scene);
     crate::t3::cancel_scene(scene);
     {
@@ -1542,6 +1543,95 @@ pub(crate) fn capture_kill_request(
             return crate::remote_workspace::capture_kill(scene, selection)
                 .map(|request| KillCaptureRequest::RemoteTmux(Box::new(request)));
         }
+        if selection.kind() == SessionKind::Rex {
+            crate::runtime::require_host_session_actions(&scene.runtime, selection)?;
+            if !host::rex::valid_id(selection.session(), "session") {
+                return Err(WorkspaceError::new("Invalid Rex session selection."));
+            }
+            if scene
+                .runtime
+                .rex_kills
+                .is_killed(selection.host_id(), selection.session())
+            {
+                return Err(WorkspaceError::new("This Rex session was already killed."));
+            }
+            if scene
+                .runtime
+                .rex_kills
+                .is_in_flight(selection.host_id(), selection.session())
+            {
+                return Err(WorkspaceError::new(
+                    "A kill for this Rex session is already in progress.",
+                ));
+            }
+            let (connection_generation, host, snapshot) = {
+                let entries = scene
+                    .runtime
+                    .remote_hosts
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let entry = entries
+                    .get(selection.host_id())
+                    .ok_or_else(|| WorkspaceError::new("SSH host is no longer configured"))?;
+                let context = crate::current_remote_context(entry).ok_or_else(|| {
+                    WorkspaceError::new("Connect this SSH host before killing Rex sessions.")
+                })?;
+                (
+                    entry.generation,
+                    context.host.clone(),
+                    context.snapshot.clone(),
+                )
+            };
+            if snapshot.endpoint() != selection.endpoint() {
+                return Err(WorkspaceError::new(
+                    "SSH endpoint changed; choose the Rex session again.",
+                ));
+            }
+            let session_title = {
+                let hosts = scene
+                    .runtime
+                    .hosts
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let item = hosts
+                    .iter()
+                    .find(|h| h.id() == selection.host_id())
+                    .ok_or_else(|| WorkspaceError::new("SSH host is no longer configured"))?;
+                if item.rex_diagnostic.is_some() {
+                    return Err(WorkspaceError::new(
+                        "Refresh Rex inventory before killing this session.",
+                    ));
+                }
+                item.rex_sessions
+                    .iter()
+                    .find(|session| session.id == selection.session())
+                    .map(|session| session.title.clone())
+            }
+            .or_else(|| {
+                crate::rex::active_session_title(
+                    scene,
+                    selection.host_id(),
+                    selection.endpoint(),
+                    selection.session(),
+                )
+            })
+            .ok_or_else(|| {
+                WorkspaceError::new("Rex session is no longer in the current inventory")
+            })?;
+            return Ok(KillCaptureRequest::RemoteRex(PendingKill {
+                generation,
+                selection: selection.clone(),
+                target: KillTarget::RemoteRex(Box::new(crate::rex::RemoteRexKillTarget {
+                    host_id: selection.host_id().to_owned(),
+                    endpoint: selection.endpoint().to_owned(),
+                    session_id: selection.session().to_owned(),
+                    session_title,
+                    connection_generation,
+                    host,
+                    snapshot,
+                })),
+            }));
+        }
         if selection.kind() == SessionKind::Zellij {
             let request = crate::runtime::capture_remote_zellij_request(&scene.runtime, selection)?;
             if matches!(crate::runtime::pending_remote_constructive_target(&scene.runtime, selection.host_id()),
@@ -1809,7 +1899,9 @@ pub(crate) fn capture_tmux_kill(
                 target: KillTarget::RemoteZellij(request),
             })
         }
-        KillCaptureRequest::Zellij(_) => unreachable!("Zellij captures publish synchronously"),
+        KillCaptureRequest::Zellij(_) | KillCaptureRequest::RemoteRex(_) => {
+            unreachable!("Zellij and Rex captures publish synchronously")
+        }
     }
 }
 

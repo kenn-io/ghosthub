@@ -18,6 +18,10 @@ impl RootView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if selection.kind() == workspace::SessionKind::Rex {
+            self.open_rex_session_rename(selection, window, cx);
+            return;
+        }
         match self.workspace.session_rename_request(selection) {
             Ok(request) => {
                 self.renaming_session = Some(Draft {

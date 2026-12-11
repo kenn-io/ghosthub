@@ -27,6 +27,9 @@ enum Action {
     SplitPane(workspace::PaneSplitDirection),
     FindInTerminal,
     Rex(u64, rex_window::PaneAction),
+    RexWindow(rex_window::WindowAction),
+    RenameRexSession(SessionSelection),
+    KillRexSession(SessionSelection),
     T3ThreadFinder,
     NewT3Thread(String),
     OpenT3Thread {
@@ -85,6 +88,22 @@ fn entries(
                     } else {
                         Action::Session(session.selection().clone())
                     },
+                });
+            }
+            if session.selection().kind() == workspace::SessionKind::Rex
+                && host.accepts_session_actions()
+                && host.rex_diagnostic().is_none()
+            {
+                let subtitle = format!("{} · Rex · {}", host.name(), host.endpoint());
+                rows.push(Entry {
+                    title: format!("Rename Rex Session: {}", session.title()),
+                    subtitle: subtitle.clone(),
+                    action: Action::RenameRexSession(session.selection().clone()),
+                });
+                rows.push(Entry {
+                    title: format!("Kill Rex Session: {}", session.title()),
+                    subtitle,
+                    action: Action::KillRexSession(session.selection().clone()),
                 });
             }
         }
@@ -471,23 +490,48 @@ impl RootView {
             self.workspace.t3_code_preferences().sidebar_visibility,
         );
         if let Some(rex) = snapshot.rex_window() {
-            if rex.error.is_none()
-                && let Some(pane) = rex.panes.iter().find(|p| p.focused)
-            {
-                use rex_window::PaneAction;
-                for action in [
-                    PaneAction::SplitRight,
-                    PaneAction::SplitDown,
-                    PaneAction::Zoom,
-                    PaneAction::Next,
-                    PaneAction::Previous,
-                    PaneAction::Close,
-                ] {
+            if rex.error.is_none() {
+                use rex_window::{PaneAction, WindowAction};
+                if let Some(pane) = rex.panes.iter().find(|p| p.focused) {
+                    for action in [
+                        PaneAction::SplitRight,
+                        PaneAction::SplitDown,
+                        PaneAction::Zoom,
+                        PaneAction::Next,
+                        PaneAction::Previous,
+                        PaneAction::Close,
+                    ] {
+                        rows.push(Entry {
+                            title: action.title().into(),
+                            subtitle: format!("Rex · {}", rex.title),
+                            action: Action::Rex(pane.presentation_id, action),
+                        });
+                    }
+                }
+                if rex.has_view {
                     rows.push(Entry {
-                        title: action.title().into(),
+                        title: WindowAction::New.title().into(),
                         subtitle: format!("Rex · {}", rex.title),
-                        action: Action::Rex(pane.presentation_id, action),
+                        action: Action::RexWindow(WindowAction::New),
                     });
+                    if rex.windows.len() > 1 {
+                        for action in [WindowAction::Next, WindowAction::Previous] {
+                            rows.push(Entry {
+                                title: action.title().into(),
+                                subtitle: format!("Rex · {}", rex.title),
+                                action: Action::RexWindow(action),
+                            });
+                        }
+                    }
+                    if rex.active_window_id.is_some() {
+                        for action in [WindowAction::Rename, WindowAction::Close] {
+                            rows.push(Entry {
+                                title: action.title().into(),
+                                subtitle: format!("Rex · {}", rex.title),
+                                action: Action::RexWindow(action),
+                            });
+                        }
+                    }
                 }
             }
         } else if let WorkspaceContent::Terminal { session, kind, .. } = snapshot.content() {
@@ -503,6 +547,7 @@ impl RootView {
 
     pub(super) fn open_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.rex_close.is_some()
+            || self.rex_rename.is_some()
             || self.new_session.is_some()
             || self.project_dialog.is_some()
             || self.settings_dialog.is_some()
@@ -521,9 +566,22 @@ impl RootView {
         self.sidebar_menu = None;
         self.session_action_menu = None;
         self.dismiss_pane_find();
+        self.rex_tab_menu = None;
         self.palette = Some(Dialog::new(&self.palette_entries()));
         window.focus(&self.palette_focus);
         cx.notify();
+    }
+
+    fn open_settings_pane(
+        &mut self,
+        pane: SettingsPane,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_settings(window, cx);
+        let dialog = self.settings_dialog.as_mut().unwrap();
+        dialog.pane = pane;
+        dialog.sidebar_focus = Some(pane);
     }
 
     fn close_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -579,17 +637,9 @@ impl RootView {
                 cx.notify();
             }
             Action::Connect(id) => self.connect_host(id, cx),
-            Action::Settings(pane) => {
-                self.open_settings(window, cx);
-                let dialog = self.settings_dialog.as_mut().unwrap();
-                dialog.pane = *pane;
-                dialog.sidebar_focus = Some(*pane);
-            }
+            Action::Settings(pane) => self.open_settings_pane(*pane, window, cx),
             Action::CheckForUpdates => {
-                self.open_settings(window, cx);
-                let dialog = self.settings_dialog.as_mut().unwrap();
-                dialog.pane = SettingsPane::About;
-                dialog.sidebar_focus = Some(SettingsPane::About);
+                self.open_settings_pane(SettingsPane::About, window, cx);
                 self.workspace.check_for_updates();
                 cx.notify();
             }
@@ -600,6 +650,15 @@ impl RootView {
             Action::FindInTerminal => self.open_pane_find(window, cx),
             Action::Rex(presentation, action) => {
                 self.run_rex_action(*presentation, *action, window, cx);
+            }
+            Action::RexWindow(action) => {
+                self.run_rex_window_action(*action, window, cx);
+            }
+            Action::RenameRexSession(selection) => {
+                self.open_rex_session_rename(selection, window, cx);
+            }
+            Action::KillRexSession(selection) => {
+                self.request_session_kill(selection, cx);
             }
             Action::T3ThreadFinder => self.open_t3_finder(window, cx),
             Action::NewT3Thread(host_id) => {
@@ -1313,7 +1372,6 @@ mod tests {
                 .any(|row| { row.action == Action::SetContinueInterruptedAgents(false) })
         );
     }
-
     #[test]
     fn terminal_find_entry_labels_the_active_tmux_session() {
         let mut rows = Vec::new();
@@ -1322,5 +1380,67 @@ mod tests {
         assert_eq!(rows[0].title, "Find in Terminal");
         assert_eq!(rows[0].subtitle, "tmux · work");
         assert_eq!(rows[0].action, Action::FindInTerminal);
+    }
+
+    #[test]
+    fn command_palette_offers_rename_and_kill_for_unopened_available_rex_sessions() {
+        let host = HostItem::ssh(
+            "ssh:box",
+            "Build Box",
+            "build-box",
+            HostConnectionState::Ready,
+            Vec::new(),
+            None,
+        )
+        .with_rex_sessions(vec![workspace::RexSession {
+            id: "session:studio".into(),
+            title: "Studio".into(),
+            raw_label: "Studio".into(),
+            detail: "2 windows".into(),
+            window_ids: vec!["window:work".into(), "window:logs".into()],
+        }]);
+        let selection = SessionSelection::rex("ssh:box", "build-box", "session:studio");
+        let rows = entries(
+            std::slice::from_ref(&host),
+            None,
+            &[],
+            &workspace::SidebarPreferences::default(),
+            true,
+        );
+        assert!(rows.iter().any(|row| {
+            row.title == "Rename Rex Session: Studio"
+                && row.action == Action::RenameRexSession(selection.clone())
+        }));
+        assert!(rows.iter().any(|row| {
+            row.title == "Kill Rex Session: Studio"
+                && row.action == Action::KillRexSession(selection.clone())
+        }));
+
+        let disconnected = HostItem::ssh(
+            "ssh:box",
+            "Build Box",
+            "build-box",
+            HostConnectionState::Disconnected,
+            Vec::new(),
+            None,
+        )
+        .with_rex_sessions(vec![workspace::RexSession {
+            id: "session:studio".into(),
+            title: "Studio".into(),
+            raw_label: "Studio".into(),
+            detail: "2 windows".into(),
+            window_ids: vec!["window:work".into()],
+        }]);
+        let disconnected_rows = entries(
+            &[disconnected],
+            None,
+            &[],
+            &workspace::SidebarPreferences::default(),
+            true,
+        );
+        assert!(!disconnected_rows.iter().any(|row| matches!(
+            row.action,
+            Action::RenameRexSession(_) | Action::KillRexSession(_)
+        )));
     }
 }

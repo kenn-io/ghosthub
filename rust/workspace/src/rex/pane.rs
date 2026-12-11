@@ -146,6 +146,7 @@ impl Window {
         let host = self.host.clone();
         let snapshot = self.snapshot.clone();
         let host_id = self.selection.host_id().to_owned();
+        let session_id = self.session_id.clone();
         let helper = self.helper.clone();
         let term = self.term;
         let spawn = scene.runtime.refresh_runtime.spawn(
@@ -159,7 +160,13 @@ impl Window {
                     let connection =
                         pool.acquire(&owner, &host, &snapshot, &host_id, id, &cancellation)?;
                     let plan = host
-                        .rex_plan(&connection.lease, &helper, &block, Some(term.as_str()))
+                        .rex_attach_plan(
+                            &connection.lease,
+                            &helper,
+                            &session_id,
+                            &block,
+                            term.as_str(),
+                        )
                         .map_err(|e| error(e.to_string()))?;
                     if cancellation.is_cancelled() {
                         return Err(error("Rex pane connection cancelled."));

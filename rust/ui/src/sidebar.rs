@@ -118,12 +118,18 @@ impl SidebarSession {
 
     fn actions(&self, host: &HostItem, continue_interrupted_agents: bool) -> Vec<SessionRowAction> {
         match self {
-            Self::Rex { active, .. } => {
+            Self::Rex {
+                active, available, ..
+            } => {
+                let mut actions = Vec::new();
                 if *active {
-                    vec![SessionRowAction::Detach]
-                } else {
-                    Vec::new()
+                    actions.push(SessionRowAction::Detach);
                 }
+                if *available {
+                    actions.push(SessionRowAction::Rename);
+                    actions.push(SessionRowAction::KillSession);
+                }
+                actions
             }
             Self::Session(row) => {
                 let mut actions = tmux_row_actions(row.state.is_active(), row.state.can_kill());
@@ -237,13 +243,13 @@ pub(super) fn sessions(
                 entry,
             }),
     );
-    rows.extend(host.rex_windows().iter().map(|window| {
-        let selection = SessionSelection::rex(host.id(), host.endpoint(), &window.id);
+    rows.extend(host.rex_sessions().iter().map(|session| {
+        let selection = SessionSelection::rex(host.id(), host.endpoint(), &session.id);
         let is_active = active == Some(&selection);
         SidebarSession::Rex {
             selection,
-            title: window.title.clone(),
-            detail: window.detail.clone(),
+            title: session.title.clone(),
+            detail: session.detail.clone(),
             active: is_active,
             available: host.accepts_session_actions() && host.rex_diagnostic().is_none(),
         }

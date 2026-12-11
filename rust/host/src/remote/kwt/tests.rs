@@ -79,7 +79,10 @@ impl CommandRunner for KwtRunner {
         } else {
             assert!(marker.starts_with("GHOSTHUB_KWT_COMMAND_"));
             self.deadlines.lock().unwrap().push(timeout);
-            if command.contains("--no-launch") || command.contains("--expected-registration") {
+            if command.contains("--no-launch")
+                || command.contains("--expected-registration")
+                || command.contains("'rex'")
+            {
                 (
                     self.mutation.status,
                     self.mutation.stdout.as_slice(),
@@ -741,4 +744,125 @@ fn activation_command_preserves_an_already_matching_helper_and_repairs_a_corrupt
     assert_eq!(fs::read(&path).unwrap(), script);
 
     fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn rex_plans_use_session_scoped_control_and_attach_arguments() {
+    let (host, snapshot, _) = fixture(CommandOutput {
+        status: 0,
+        stdout: Vec::new(),
+        stderr: Vec::new(),
+    });
+    let control = host
+        .rex_control_plan(
+            snapshot.lease(),
+            "/home/fixture/.ghosthub/kwt",
+            "session:studio",
+        )
+        .unwrap();
+    let control_cmd = control.args().last().unwrap().to_str().unwrap();
+    assert!(
+        control_cmd.contains("GHOSTHUB_REX_CONTROL"),
+        "{control_cmd}"
+    );
+    assert!(
+        control_cmd.contains("rex")
+            && control_cmd.contains("control")
+            && control_cmd.contains("--session")
+            && control_cmd.contains("session:studio"),
+        "{control_cmd}"
+    );
+    assert!(
+        host.rex_control_plan(
+            snapshot.lease(),
+            "/home/fixture/.ghosthub/kwt",
+            "window:work"
+        )
+        .is_err()
+    );
+
+    let attach = host
+        .rex_attach_plan(
+            snapshot.lease(),
+            "/home/fixture/.ghosthub/kwt",
+            "session:studio",
+            "block:one",
+            "xterm-256color",
+        )
+        .unwrap();
+    let attach_cmd = attach.args().last().unwrap().to_str().unwrap();
+    assert!(
+        attach_cmd.contains("rex")
+            && attach_cmd.contains("attach")
+            && attach_cmd.contains("--session")
+            && attach_cmd.contains("session:studio")
+            && attach_cmd.contains("block:one"),
+        "{attach_cmd}"
+    );
+    assert!(
+        host.rex_attach_plan(
+            snapshot.lease(),
+            "/home/fixture/.ghosthub/kwt",
+            "window:work",
+            "block:one",
+            "xterm-256color",
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn rex_lifecycle_verbs_map_exit_codes_without_retrying_mutations() {
+    let (host, snapshot, _) = fixture(CommandOutput {
+        status: 0,
+        stdout: br#"{"label":"--alpha"}"#.to_vec(),
+        stderr: Vec::new(),
+    });
+    let label = host
+        .rename_rex_session(
+            &snapshot,
+            "session:studio",
+            "--alpha",
+            &CancellationToken::new(),
+        )
+        .unwrap();
+    assert_eq!(label, "--alpha");
+
+    let (host, snapshot, _) = fixture(CommandOutput {
+        status: 3,
+        stdout: Vec::new(),
+        stderr: b"window already closed".to_vec(),
+    });
+    assert!(
+        !host
+            .close_rex_window(
+                &snapshot,
+                "session:studio",
+                "window:work",
+                &CancellationToken::new(),
+            )
+            .unwrap()
+    );
+
+    let (host, snapshot, _) = fixture(CommandOutput {
+        status: 4,
+        stdout: Vec::new(),
+        stderr: b"control socket dropped after dispatch".to_vec(),
+    });
+    assert_eq!(
+        host.kill_rex_session(&snapshot, "session:studio", &CancellationToken::new())
+            .unwrap(),
+        crate::rex::KillOutcome::Uncertain("control socket dropped after dispatch".to_owned())
+    );
+
+    let (host, snapshot, _) = fixture(CommandOutput {
+        status: 3,
+        stdout: Vec::new(),
+        stderr: b"not found".to_vec(),
+    });
+    assert_eq!(
+        host.kill_rex_session(&snapshot, "session:studio", &CancellationToken::new())
+            .unwrap(),
+        crate::rex::KillOutcome::AlreadyGone
+    );
 }
