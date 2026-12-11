@@ -449,10 +449,17 @@ impl<R> RemoteTmuxHost<R> {
         kwt_home: &Path,
         runner: R,
     ) -> Self {
+        let mut controller = CommandPrefix::native(controller.as_os_str().to_os_string())
+            .with_env("KWT_HOME", kwt_home.as_os_str().to_os_string());
+        if let Some(path) = path_with_executable_dir_first(
+            Path::new(ssh.as_os_str()),
+            std::env::var_os("PATH").as_deref(),
+        ) {
+            controller = controller.with_env("PATH", path);
+        }
         Self {
             config,
-            controller: CommandPrefix::native(controller.as_os_str().to_os_string())
-                .with_env("KWT_HOME", kwt_home.as_os_str().to_os_string()),
+            controller,
             ssh: CommandPrefix::native(ssh.as_os_str().to_os_string()),
             runner,
             kwt_provisioning: Arc::new(kwt::ProvisioningGate::default()),
@@ -2538,6 +2545,36 @@ impl fmt::Display for RemoteTmuxError {
 
 impl std::error::Error for RemoteTmuxError {}
 
+/// Builds a `PATH` value with `executable`'s parent directory first so `kwt`'s
+/// `ssh -G` probe resolves the exact same OpenSSH client binary that Ghosthub
+/// invokes (for example, `System32\OpenSSH\ssh.exe` when a newer OpenSSH 10
+/// installation appears earlier on the user's `PATH`).
+fn path_with_executable_dir_first(
+    executable: &Path,
+    current_path: Option<&OsStr>,
+) -> Option<OsString> {
+    let dir = executable.parent().filter(|p| !p.as_os_str().is_empty())?;
+    let mut entries = vec![dir.to_path_buf()];
+    if let Some(existing) = current_path {
+        for entry in std::env::split_paths(existing) {
+            if entry.as_os_str().is_empty() {
+                continue;
+            }
+            let same = if cfg!(windows) {
+                entry
+                    .to_string_lossy()
+                    .eq_ignore_ascii_case(&dir.to_string_lossy())
+            } else {
+                entry == dir
+            };
+            if !same {
+                entries.push(entry);
+            }
+        }
+    }
+    std::env::join_paths(entries).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use std::thread;
@@ -3656,22 +3693,20 @@ mod tests {
                     args: args.to_vec(),
                     environment: environment.to_vec(),
                 });
+                let stdout = concat!(
+                    r#"{"logical_target":{"hostname":"studio.example","user":null,"port":null},"#,
+                    r#""targets":[{"logical_target":{"hostname":"studio.example","user":null,"port":null},"#,
+                    r#""effective_target":{"hostname":"studio.example","user":null,"port":null},"#,
+                    r#""display_target":"studio.example","host_key_alias":null,"#,
+                    r#""strict_host_key_checking":"ask","projection":{"arguments":["-F","/dev/null"],"private_config":[]}}],"#,
+                    r#""route_identity":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","#,
+                    r#""projection_policy":"kwt.openssh.projection.v2","observed_at":"2026-08-15T12:00:00Z"}"#,
+                )
+                .as_bytes()
+                .to_vec();
                 Ok(crate::CommandOutput {
                     status: 0,
-                    stdout: br#"{
-                      "logical_target":{"hostname":"studio.example","user":null,"port":null},
-                      "targets":[{
-                        "logical_target":{"hostname":"studio.example","user":null,"port":null},
-                        "effective_target":{"hostname":"studio.example","user":null,"port":null},
-                        "display_target":"studio.example","host_key_alias":null,
-                        "strict_host_key_checking":"ask",
-                        "projection":{"arguments":["-F","/dev/null"],"private_config":[]}
-                      }],
-                      "route_identity":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-                      "projection_policy":"kwt.openssh.projection.v2",
-                      "observed_at":"2026-08-15T12:00:00Z"
-                    }"#
-                    .to_vec(),
+                    stdout,
                     stderr: Vec::new(),
                 })
             }
@@ -3685,11 +3720,19 @@ mod tests {
             None,
         )
         .expect("config");
+        let controller_dir = std::env::temp_dir().join("ghosthub-synthetic-controller-dir");
         let controller =
-            KwtSshExecutable::from_absolute(std::env::current_exe().expect("test executable"))
-                .expect("controller");
+            KwtSshExecutable::from_absolute(controller_dir.join("kwt")).expect("controller");
         let ssh = SshExecutable::from_absolute(std::env::current_exe().expect("test executable"))
             .expect("ssh");
+        let expected_ssh_dir = Path::new(ssh.as_os_str())
+            .parent()
+            .expect("ssh executable has parent directory");
+        assert_ne!(
+            controller_dir.as_path(),
+            expected_ssh_dir,
+            "controller and ssh fixtures must live in distinct directories"
+        );
         let kwt_home = std::env::temp_dir().join("ghosthub-native-kwt-home");
         let runner = CapturingRunner::default();
         let host = RemoteTmuxHost::new(config, &controller, &ssh, &kwt_home, runner.clone());
@@ -3706,9 +3749,43 @@ mod tests {
             calls[0].args,
             ["ssh", "resolve", "--json", "--", "studio.example"].map(OsString::from)
         );
-        assert_eq!(
-            calls[0].environment,
-            vec![(OsString::from("KWT_HOME"), kwt_home.into_os_string())]
+        assert!(
+            calls[0]
+                .environment
+                .iter()
+                .any(|(key, value)| key == "KWT_HOME" && value == kwt_home.as_os_str())
         );
+        let path_value = calls[0]
+            .environment
+            .iter()
+            .find_map(|(key, value)| (key == "PATH").then_some(value))
+            .expect("PATH must prepend ssh parent dir for kwt");
+        assert_eq!(
+            std::env::split_paths(path_value).next().as_deref(),
+            Some(expected_ssh_dir)
+        );
+    }
+
+    #[test]
+    fn path_with_executable_dir_first_places_ssh_dir_ahead_of_competing_openssh() {
+        let sep = if cfg!(windows) { ";" } else { ":" };
+        let ssh_exe = if cfg!(windows) {
+            Path::new(r"C:\Windows\System32\OpenSSH\ssh.exe")
+        } else {
+            Path::new("/usr/bin/ssh")
+        };
+        let competing = if cfg!(windows) {
+            r"C:\Program Files\OpenSSH"
+        } else {
+            "/opt/openssh-10/bin"
+        };
+        let system_dir = ssh_exe.parent().expect("parent dir");
+        let existing = OsString::from(format!("{competing}{sep}{}", system_dir.display()));
+        let updated =
+            path_with_executable_dir_first(ssh_exe, Some(&existing)).expect("updated PATH");
+        let entries: Vec<std::path::PathBuf> = std::env::split_paths(&updated).collect();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0], system_dir);
+        assert_eq!(entries[1], Path::new(competing));
     }
 }
