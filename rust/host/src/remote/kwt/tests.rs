@@ -82,6 +82,7 @@ impl CommandRunner for KwtRunner {
             if command.contains("--no-launch")
                 || command.contains("--expected-registration")
                 || command.contains("'rex'")
+                || command.contains("'workspace'")
             {
                 (
                     self.mutation.status,
@@ -864,5 +865,44 @@ fn rex_lifecycle_verbs_map_exit_codes_without_retrying_mutations() {
         host.kill_rex_session(&snapshot, "session:studio", &CancellationToken::new())
             .unwrap(),
         crate::rex::KillOutcome::AlreadyGone
+    );
+}
+
+#[test]
+fn remote_directory_browse_register_and_remove_enforce_validation() {
+    let (host, snapshot, _) = fixture(CommandOutput {
+        status: 0,
+        stdout: br#"{"path":"/srv/code","entries":[{"name":"api","path":"/srv/code/api","project_path":"/srv/code/api"},{"name":"notes","path":"/srv/code/notes"}],"truncated":false}"#.to_vec(),
+        stderr: Vec::new(),
+    });
+    let listing = host
+        .browse_kwt_directory(&snapshot, "/srv/code", &CancellationToken::new())
+        .expect("browse remote directory");
+    assert_eq!(listing.entries().len(), 2);
+    assert_eq!(listing.entries()[0].project_path(), Some("/srv/code/api"));
+
+    // Reject dollar signs in directory registration paths (kwt expands env vars on load).
+    assert!(
+        host.register_kwt_directory(&snapshot, "/srv/$HOME/work", &CancellationToken::new())
+            .is_err()
+    );
+    assert!(
+        host.register_kwt_directory(&snapshot, "/srv/notes", &CancellationToken::new())
+            .is_ok()
+    );
+
+    // Removal requires matching name + normalized path in fresh `workspace list --json`.
+    let (host, snapshot, _) = fixture(CommandOutput {
+        status: 0,
+        stdout: br#"[{"name":"notes","path":"/srv/notes"}]"#.to_vec(),
+        stderr: Vec::new(),
+    });
+    assert!(
+        host.remove_kwt_directory(&snapshot, "notes", "/srv/notes", &CancellationToken::new())
+            .is_ok()
+    );
+    assert!(
+        host.remove_kwt_directory(&snapshot, "notes", "/srv/other", &CancellationToken::new())
+            .is_err()
     );
 }

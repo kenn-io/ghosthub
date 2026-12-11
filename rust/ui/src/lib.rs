@@ -13,6 +13,7 @@ mod about_settings;
 mod agent_hooks_settings;
 mod command_palette;
 mod keyboard_settings;
+mod kwt_directories;
 mod pane_find;
 mod rex_window;
 mod session_rename;
@@ -432,6 +433,10 @@ pub struct RootView {
     new_session: Option<NewSessionDraft>,
     renaming_session: Option<session_rename::Draft>,
     project_dialog: Option<ProjectDialog>,
+    kwt_trust_notice: Option<kwt_directories::TrustNotice>,
+    kwt_trust_focus: FocusHandle,
+    directory_browser: kwt_directories::BrowserState,
+    directory_menu: Option<kwt_directories::FolderMenu>,
     settings_dialog: Option<SettingsDialog>,
     cached_monospace_fonts: Option<Vec<String>>,
     ssh_prompts: VecDeque<SshPromptDialog>,
@@ -1257,11 +1262,18 @@ const SESSION_ACTION_MENU_VERTICAL_CHROME: f32 = 8.0;
 const SESSION_ACTION_MENU_MARGIN: f32 = 4.0;
 const SESSION_ACTION_MENU_OFFSET: f32 = 3.0;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum AddProjectKind {
+    Project,
+    Directory,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum ProjectDialog {
     Add {
         host_id: String,
         endpoint: String,
+        kind: AddProjectKind,
         path: String,
         submitting: bool,
         error: Option<String>,
@@ -1273,6 +1285,15 @@ enum ProjectDialog {
         repository: String,
         path: String,
         registration_fingerprint: String,
+        submitting: bool,
+        error: Option<String>,
+    },
+    RemoveDirectory {
+        host_id: String,
+        endpoint: String,
+        host_name: String,
+        name: String,
+        path: String,
         submitting: bool,
         error: Option<String>,
     },
@@ -1311,8 +1332,16 @@ enum NewWorktreeMode {
 impl ProjectDialog {
     const fn action(&self) -> Option<KwtProjectAction> {
         match self {
-            Self::Add { .. } => Some(KwtProjectAction::Add),
+            Self::Add {
+                kind: AddProjectKind::Project,
+                ..
+            } => Some(KwtProjectAction::Add),
+            Self::Add {
+                kind: AddProjectKind::Directory,
+                ..
+            } => Some(KwtProjectAction::AddDirectory),
             Self::Remove { .. } => Some(KwtProjectAction::Remove),
+            Self::RemoveDirectory { .. } => Some(KwtProjectAction::RemoveDirectory),
             Self::NewWorktree { .. } | Self::RemoveWorktree { .. } => None,
         }
     }
@@ -1335,7 +1364,12 @@ fn kwt_operation_failure_owns_dialog(
                 && target.open.project_path == project_path
                 && worktree_path == Some(target.open.worktree_path.as_str())
         }
-        Some(ProjectDialog::Add { .. } | ProjectDialog::Remove { .. }) | None => false,
+        Some(
+            ProjectDialog::Add { .. }
+            | ProjectDialog::Remove { .. }
+            | ProjectDialog::RemoveDirectory { .. },
+        )
+        | None => false,
     }
 }
 
@@ -2046,6 +2080,10 @@ impl RootView {
             new_session: None,
             renaming_session: None,
             project_dialog: None,
+            kwt_trust_notice: None,
+            kwt_trust_focus: cx.focus_handle(),
+            directory_browser: kwt_directories::BrowserState::default(),
+            directory_menu: None,
             settings_dialog: None,
             cached_monospace_fonts: None,
             ssh_prompts: VecDeque::new(),
@@ -2385,6 +2423,8 @@ impl RootView {
         }
         self.session_action_menu = None;
         self.sidebar_menu = None;
+        self.directory_menu = None;
+        self.kwt_trust_notice = None;
         self.t3.finder = None;
         self.t3.new_thread = None;
         self.t3.action_menu = None;
@@ -2994,9 +3034,11 @@ impl RootView {
         cx: &mut Context<Self>,
     ) {
         self.pending_worktree_navigation = None;
+        self.directory_menu = None;
         self.project_dialog = Some(ProjectDialog::Add {
             host_id: host_id.to_owned(),
             endpoint: endpoint.to_owned(),
+            kind: AddProjectKind::Project,
             path: String::new(),
             submitting: false,
             error: None,
@@ -3007,20 +3049,23 @@ impl RootView {
     }
 
     fn browse_for_project(&mut self, cx: &mut Context<Self>) {
-        if !matches!(
-            self.project_dialog.as_ref(),
-            Some(ProjectDialog::Add {
-                submitting: false,
-                ..
-            })
-        ) {
+        let Some(ProjectDialog::Add {
+            kind,
+            submitting: false,
+            ..
+        }) = self.project_dialog.as_ref()
+        else {
             return;
-        }
+        };
+        let prompt = match kind {
+            AddProjectKind::Project => "Choose project folder",
+            AddProjectKind::Directory => "Choose folder",
+        };
         let selection = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("Choose project folder".into()),
+            prompt: Some(prompt.into()),
         });
         cx.spawn(async move |view, cx| {
             let result = selection.await;
@@ -3241,6 +3286,7 @@ impl RootView {
             .is_some_and(|dialog| match dialog {
                 ProjectDialog::Add { submitting, .. }
                 | ProjectDialog::Remove { submitting, .. }
+                | ProjectDialog::RemoveDirectory { submitting, .. }
                 | ProjectDialog::NewWorktree { submitting, .. }
                 | ProjectDialog::RemoveWorktree { submitting, .. } => *submitting,
             })
@@ -3273,6 +3319,7 @@ impl RootView {
         let error = match dialog {
             ProjectDialog::Add { error, .. }
             | ProjectDialog::Remove { error, .. }
+            | ProjectDialog::RemoveDirectory { error, .. }
             | ProjectDialog::NewWorktree { error, .. } => error,
             ProjectDialog::RemoveWorktree { target, error, .. } => {
                 target.authority = None;
@@ -3367,12 +3414,24 @@ impl RootView {
             Some(ProjectDialog::Add {
                 host_id,
                 endpoint,
+                kind: AddProjectKind::Project,
                 path,
                 submitting: false,
                 ..
             }) => self
                 .workspace
                 .add_kwt_project(host_id, endpoint, path)
+                .map(|()| None),
+            Some(ProjectDialog::Add {
+                host_id,
+                endpoint,
+                kind: AddProjectKind::Directory,
+                path,
+                submitting: false,
+                ..
+            }) => self
+                .workspace
+                .add_kwt_directory(host_id, endpoint, path, None)
                 .map(|()| None),
             Some(ProjectDialog::Remove {
                 host_id,
@@ -3391,6 +3450,17 @@ impl RootView {
                     path,
                     registration_fingerprint,
                 )
+                .map(|()| None),
+            Some(ProjectDialog::RemoveDirectory {
+                host_id,
+                endpoint,
+                name,
+                path,
+                submitting: false,
+                ..
+            }) => self
+                .workspace
+                .remove_kwt_directory(host_id, endpoint, name, path)
                 .map(|()| None),
             Some(ProjectDialog::NewWorktree {
                 host_id,
@@ -3516,6 +3586,9 @@ impl RootView {
                         | ProjectDialog::Remove {
                             submitting, error, ..
                         }
+                        | ProjectDialog::RemoveDirectory {
+                            submitting, error, ..
+                        }
                         | ProjectDialog::NewWorktree {
                             submitting, error, ..
                         }
@@ -3575,6 +3648,7 @@ impl RootView {
                 (branch, error)
             }
             ProjectDialog::Remove { .. }
+            | ProjectDialog::RemoveDirectory { .. }
             | ProjectDialog::Add { .. }
             | ProjectDialog::NewWorktree { .. }
             | ProjectDialog::RemoveWorktree { .. } => {
@@ -3947,6 +4021,9 @@ impl RootView {
                             }
                             | ProjectDialog::Remove {
                                 submitting, error, ..
+                            }
+                            | ProjectDialog::RemoveDirectory {
+                                submitting, error, ..
                             } => {
                                 *submitting = false;
                                 *error = Some(message);
@@ -3957,6 +4034,22 @@ impl RootView {
                     } else {
                         self.diagnostic = Some(message);
                     }
+                }
+                WorkspaceEvent::KwtDirectoryBrowsed {
+                    operation_id,
+                    host_id,
+                    path,
+                    route_identity,
+                    result,
+                    ..
+                } => {
+                    self.handle_directory_browsed(
+                        operation_id,
+                        &host_id,
+                        &path,
+                        route_identity,
+                        result,
+                    );
                 }
                 WorkspaceEvent::KwtBranchesLoaded {
                     operation_id,
@@ -5421,6 +5514,7 @@ impl RootView {
             ProjectDialog::Add {
                 host_id,
                 endpoint,
+                kind,
                 path,
                 submitting,
                 error,
@@ -5432,11 +5526,16 @@ impl RootView {
                     .hosts()
                     .iter()
                     .any(|host| host.id() == host_id && host.is_ssh());
+                let is_directory = *kind == AddProjectKind::Directory;
+                let contains_dollar = is_directory && path.contains('$');
                 let valid = workspace::is_absolute_project_path_input(path)
-                    && (!remote || path.starts_with('/'));
+                    && (!remote || path.starts_with('/'))
+                    && !contains_dollar;
                 let text = if path.is_empty() && !focused {
                     if remote {
                         "Absolute path on the SSH host"
+                    } else if is_directory {
+                        "Choose a folder or enter an absolute directory path"
                     } else {
                         "Choose a folder or enter an absolute path"
                     }
@@ -5445,6 +5544,76 @@ impl RootView {
                     "▏".to_owned()
                 } else {
                     format!("{path}▏")
+                };
+                let segmented = div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .p(px(2.0))
+                    .rounded_md()
+                    .bg(rgb(0x0f_1218))
+                    .border_1()
+                    .border_color(rgb(0x2a_2f39))
+                    .child(
+                        div()
+                            .id("add-kind-project")
+                            .flex_1()
+                            .py_1()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_sm()
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .bg(rgb(if is_directory { 0x0f_1218 } else { 0x25_364c }))
+                            .text_color(rgb(if is_directory { 0x8f_96_a3 } else { 0xe5_ed_f7 }))
+                            .child("Git Project")
+                            .when(!*submitting, |element| {
+                                element
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if let Some(ProjectDialog::Add { kind, error, .. }) =
+                                            &mut this.project_dialog
+                                        {
+                                            *kind = AddProjectKind::Project;
+                                            *error = None;
+                                            cx.notify();
+                                        }
+                                    }))
+                            }),
+                    )
+                    .child(
+                        div()
+                            .id("add-kind-directory")
+                            .flex_1()
+                            .py_1()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_sm()
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .bg(rgb(if is_directory { 0x25_364c } else { 0x0f_1218 }))
+                            .text_color(rgb(if is_directory { 0xe5_ed_f7 } else { 0x8f_96_a3 }))
+                            .child("Directory")
+                            .when(!*submitting, |element| {
+                                element
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if let Some(ProjectDialog::Add { kind, error, .. }) =
+                                            &mut this.project_dialog
+                                        {
+                                            *kind = AddProjectKind::Directory;
+                                            *error = None;
+                                            cx.notify();
+                                        }
+                                    }))
+                            }),
+                    );
+                let helper_text = if is_directory {
+                    "Registers a folder with kwt so you can open a session there and browse its subfolders in the sidebar without requiring Git."
+                } else {
+                    "Registers a Git repository with kwt so you can manage worktrees and branch sessions."
                 };
                 let input = div()
                     .id("kwt-project-path-input")
@@ -5470,52 +5639,77 @@ impl RootView {
                         cx.notify();
                     }))
                     .into_any_element();
+                let path_row =
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(input)
+                        .when(!remote, |row| {
+                            row.child(
+                                div()
+                                    .id("browse-kwt-project")
+                                    .h(px(38.0))
+                                    .px_3()
+                                    .flex()
+                                    .items_center()
+                                    .rounded_md()
+                                    .border_1()
+                                    .border_color(rgb(0x3a_404c))
+                                    .text_sm()
+                                    .text_color(rgb(if *submitting {
+                                        0x72_7986
+                                    } else {
+                                        0xc7_ccd5
+                                    }))
+                                    .child("Browse…")
+                                    .when(!*submitting, |element| {
+                                        element
+                                            .cursor_pointer()
+                                            .hover(|style| style.bg(rgb(0x29_2e38)))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.browse_for_project(cx);
+                                            }))
+                                    }),
+                            )
+                        });
                 let body = div()
                     .m_4()
                     .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(input)
-                    .when(!remote, |row| {
-                        row.child(
-                            div()
-                                .id("browse-kwt-project")
-                                .h(px(38.0))
-                                .px_3()
-                                .flex()
-                                .items_center()
-                                .rounded_md()
-                                .border_1()
-                                .border_color(rgb(0x3a_404c))
-                                .text_sm()
-                                .text_color(rgb(if *submitting { 0x72_7986 } else { 0xc7_ccd5 }))
-                                .child("Browse…")
-                                .when(!*submitting, |element| {
-                                    element
-                                        .cursor_pointer()
-                                        .hover(|style| style.bg(rgb(0x29_2e38)))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.browse_for_project(cx);
-                                        }))
-                                }),
-                        )
-                    })
+                    .flex_col()
+                    .gap_3()
+                    .child(segmented)
+                    .child(path_row)
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(0x8f_96_a3))
+                            .child(helper_text),
+                    )
                     .into_any_element();
+                let validation_error = if contains_dollar {
+                    Some("Directory paths containing '$' are not supported by kwt.")
+                } else {
+                    error.as_deref()
+                };
+                let title = match (is_directory, remote) {
+                    (false, true) => format!("Add Project on {endpoint}"),
+                    (false, false) => "Add Project".to_owned(),
+                    (true, true) => format!("Add Directory on {endpoint}"),
+                    (true, false) => "Add Directory".to_owned(),
+                };
+                let button_label = match (*submitting, is_directory) {
+                    (true, _) => "Adding…",
+                    (false, false) => "Add Project",
+                    (false, true) => "Add Directory",
+                };
                 (
-                    if remote {
-                        format!("Add Project on {endpoint}")
-                    } else {
-                        "Add Project".to_owned()
-                    },
+                    title,
                     body,
-                    if *submitting {
-                        "Adding…"
-                    } else {
-                        "Add Project"
-                    },
+                    button_label,
                     *submitting,
                     valid && !*submitting,
-                    error.as_deref(),
+                    validation_error,
                 )
             }
             ProjectDialog::Remove {
@@ -5552,6 +5746,53 @@ impl RootView {
                     "Remove Project".to_owned(),
                     body,
                     if *submitting { "Removing…" } else { "Remove" },
+                    *submitting,
+                    !*submitting,
+                    error.as_deref(),
+                )
+            }
+            ProjectDialog::RemoveDirectory {
+                host_name,
+                name,
+                path,
+                submitting,
+                error,
+                ..
+            } => {
+                let body = div()
+                    .px_4()
+                    .py_4()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .text_sm()
+                    .text_color(rgb(0xb6_bcc7))
+                    .child(format!(
+                        "Remove “{name}” on {host_name} from registered directories?"
+                    ))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(0x8f_96_a3))
+                            .child(path.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(0x8f_96_a3))
+                            .child(
+                                "Files, nested project and directory registrations, and running sessions are preserved.",
+                            ),
+                    )
+                    .into_any_element();
+                (
+                    "Remove Directory".to_owned(),
+                    body,
+                    if *submitting {
+                        "Removing…"
+                    } else {
+                        "Remove Directory"
+                    },
                     *submitting,
                     !*submitting,
                     error.as_deref(),
@@ -8641,14 +8882,8 @@ impl RootView {
             || !host.directory_workspaces().is_empty()
             || host.kwt_diagnostic().is_some()
         {
-            tree = tree.child(Self::project_tree(
-                host_index,
-                host,
-                active,
-                retained,
-                &preferences,
-                cx,
-            ));
+            tree =
+                tree.child(self.project_tree(host_index, host, active, retained, &preferences, cx));
         }
         tree.into_any_element()
     }
@@ -8771,6 +9006,7 @@ impl RootView {
 
     #[allow(clippy::too_many_lines)] // Declarative GPUI tree hierarchy.
     fn project_tree(
+        &self,
         host_index: usize,
         host: &HostItem,
         active: Option<&SessionSelection>,
@@ -8861,6 +9097,22 @@ impl RootView {
                         .truncate()
                         .child(project.name().to_owned()),
                 );
+            if let Some(trust) = project.config_trust().filter(|t| t.is_ignored()) {
+                row = row.child(kwt_directories::kwt_trust_badge_button(
+                    (
+                        gpui::ElementId::named_usize("project-trust-host", host_index),
+                        project_index.to_string(),
+                    ),
+                    kwt_directories::TrustBadgeTarget {
+                        trust,
+                        name: project.name().to_owned(),
+                        host_id: host.id().to_owned(),
+                        host_name: host.name().to_owned(),
+                        path: project.path().to_owned(),
+                    },
+                    cx,
+                ));
+            }
             if can_remove {
                 let create_host_id = host_id.clone();
                 let create_endpoint = endpoint.clone();
@@ -8997,7 +9249,7 @@ impl RootView {
                 ));
             }
         }
-        tree.children(Self::directory_workspace_rows(
+        tree.children(self.directory_browser_rows(
             host_index,
             host,
             active,
@@ -9006,86 +9258,6 @@ impl RootView {
             cx,
         ))
         .into_any_element()
-    }
-
-    fn directory_workspace_rows(
-        host_index: usize,
-        host: &HostItem,
-        active: Option<&SessionSelection>,
-        retained: &[SessionSelection],
-        preferences: &workspace::SidebarPreferences,
-        cx: &mut Context<Self>,
-    ) -> Vec<gpui::AnyElement> {
-        let mut rows = Vec::new();
-        if !host.directory_workspaces().is_empty() {
-            rows.push(
-                div()
-                    .h(px(SESSION_GROUP_ROW_HEIGHT))
-                    .flex()
-                    .items_center()
-                    .pl(px(SESSION_ROW_INSET))
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(0x73_7a87))
-                    .child("DIRECTORY WORKSPACES")
-                    .into_any_element(),
-            );
-        }
-        for (index, workspace) in host.directory_workspaces().iter().enumerate() {
-            let selection = SessionSelection::kwt_workspace(
-                host.id(),
-                host.endpoint(),
-                workspace.session_name(),
-                workspace.tmux_attach_mode(),
-                workspace.tmux_socket_name().map(str::to_owned),
-                workspace.path(),
-                None,
-            );
-            let is_active =
-                active.is_some_and(|active| kwt_selection_matches_presentation(&selection, active));
-            let is_retained = retained
-                .iter()
-                .any(|retained| kwt_selection_matches_presentation(&selection, retained));
-            let socket = if workspace.tmux_socket_name().is_some() {
-                WorktreeSocket::Custom
-            } else {
-                WorktreeSocket::Default
-            };
-            let host_can_attach = host.accepts_session_actions();
-            let supported = !host.is_ssh()
-                || (workspace.tmux_attach_mode() != KwtTmuxAttachMode::Protected
-                    && matches!(workspace.tmux_socket_name(), None | Some("kwt")));
-            let can_open = directory_row_can_open(host, workspace, is_active || is_retained);
-            let can_kill = supported
-                && can_kill_directory_workspace(
-                    host_can_attach,
-                    workspace.tmux_attach_mode(),
-                    socket,
-                    workspace.session_available(),
-                );
-            rows.push(Self::worktree_row(
-                host_index,
-                usize::MAX,
-                index,
-                workspace.name().to_owned(),
-                host.tmux_agent_activity(workspace.session_name(), workspace.tmux_socket_name()),
-                selection,
-                if is_active {
-                    WorktreeRowPresence::Active
-                } else if workspace.session_available() || is_retained {
-                    WorktreeRowPresence::Live
-                } else {
-                    WorktreeRowPresence::Idle
-                },
-                can_open,
-                can_kill,
-                None,
-                None,
-                preferences,
-                cx,
-            ));
-        }
-        rows
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -10071,6 +10243,8 @@ impl Render for RootView {
         if self.restore_focus {
             window.focus(if self.palette.is_some() {
                 &self.palette_focus
+            } else if self.kwt_trust_notice.is_some() {
+                &self.kwt_trust_focus
             } else if self.rex_rename.is_some() {
                 &self.create_focus
             } else if self.rex_close.is_some() {
@@ -10088,9 +10262,11 @@ impl Render for RootView {
         }
         if !self.ssh_prompts.is_empty() && !self.ssh_prompt_focus.is_focused(window) {
             self.palette = None;
+            self.directory_menu = None;
             self.t3.dismiss_modals();
             window.focus(&self.ssh_prompt_focus);
         }
+        self.directory_browser.sync_hosts(snapshot.hosts());
         let title = workspace_window_title(snapshot.content());
         window.set_window_title(&title);
         self.synchronize_render_state(&snapshot);
@@ -10101,9 +10277,11 @@ impl Render for RootView {
         let rex_rename_overlay = self.rex_rename_overlay(window, cx);
         let rex_tab_menu_overlay = self.rex_tab_menu_overlay(window, cx);
         let project_overlay = self.project_overlay(window, cx);
+        let kwt_trust_overlay = self.kwt_trust_notice_overlay(cx);
         let settings_overlay = self.settings_overlay(window, cx);
         let ssh_prompt_overlay = self.ssh_prompt_overlay(window, cx);
         let session_action_menu = self.session_action_menu_overlay(window, cx);
+        let directory_menu = self.directory_menu_overlay(window, cx);
         let sidebar_menu = self.sidebar_menu_overlay(window, cx);
         let t3_finder_overlay = self.t3_finder_overlay(window, cx);
         let t3_new_thread_overlay = self.t3_new_thread_overlay(window, cx);
@@ -10143,8 +10321,10 @@ impl Render for RootView {
             .children(rex_rename_overlay)
             .children(rex_tab_menu_overlay)
             .children(project_overlay)
+            .children(kwt_trust_overlay)
             .children(settings_overlay)
             .children(session_action_menu)
+            .children(directory_menu)
             .children(sidebar_menu)
             .children(t3_finder_overlay)
             .children(t3_new_thread_overlay)

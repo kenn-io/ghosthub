@@ -48,6 +48,7 @@ pub use last_session::{PendingSessionRestore, RestoreStep};
 pub use window_state::WindowFrame;
 mod font_zoom;
 mod keyboard;
+mod kwt_directory;
 mod pane_find;
 mod pane_split;
 pub use font_zoom::TerminalFontZoom;
@@ -85,6 +86,10 @@ mod update;
 
 pub use host::rex::Direction as RexDirection;
 pub use host::update::{UpdatePackage, UpdatePackageFormat};
+pub use host::{
+    KwtConfigTrust, KwtDirectoryEntry, KwtDirectoryListing, normalize_posix_path,
+    posix_path_contains,
+};
 pub use session_rename::{SessionRenameRequest, can_rename_session};
 pub use sidebar::session_order_id;
 pub use t3::project_sidebar_t3_threads;
@@ -671,6 +676,7 @@ pub struct ProjectItem {
     name: String,
     path: String,
     registration_fingerprint: String,
+    config_trust: Option<host::KwtConfigTrust>,
     worktrees: Vec<WorktreeItem>,
 }
 
@@ -688,8 +694,20 @@ impl ProjectItem {
             name: name.into(),
             path: path.into(),
             registration_fingerprint: registration_fingerprint.into(),
+            config_trust: None,
             worktrees,
         }
+    }
+
+    #[must_use]
+    pub const fn with_config_trust(mut self, trust: Option<host::KwtConfigTrust>) -> Self {
+        self.config_trust = trust;
+        self
+    }
+
+    #[must_use]
+    pub const fn config_trust(&self) -> Option<host::KwtConfigTrust> {
+        self.config_trust
     }
 
     #[must_use]
@@ -803,6 +821,7 @@ pub struct DirectoryWorkspaceItem {
     tmux_socket_name: Option<String>,
     tmux_attach_mode: host::KwtTmuxAttachMode,
     session_available: bool,
+    config_trust: Option<host::KwtConfigTrust>,
 }
 
 impl DirectoryWorkspaceItem {
@@ -822,7 +841,19 @@ impl DirectoryWorkspaceItem {
             tmux_socket_name,
             tmux_attach_mode,
             session_available,
+            config_trust: None,
         }
+    }
+
+    #[must_use]
+    pub const fn with_config_trust(mut self, trust: Option<host::KwtConfigTrust>) -> Self {
+        self.config_trust = trust;
+        self
+    }
+
+    #[must_use]
+    pub const fn config_trust(&self) -> Option<host::KwtConfigTrust> {
+        self.config_trust
     }
 
     #[must_use]
@@ -1742,6 +1773,14 @@ pub enum WorkspaceEvent {
         action: KwtProjectAction,
         message: String,
     },
+    KwtDirectoryBrowsed {
+        operation_id: u64,
+        host_id: String,
+        endpoint: String,
+        path: String,
+        route_identity: Option<String>,
+        result: Result<KwtDirectoryListing, String>,
+    },
     KwtBranchesLoaded {
         operation_id: u64,
         project_path: String,
@@ -1968,6 +2007,8 @@ impl KwtWorktreeTarget {
 pub enum KwtProjectAction {
     Add,
     Remove,
+    AddDirectory,
+    RemoveDirectory,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -4533,6 +4574,7 @@ impl Workspace {
                     kwt_publication: Mutex::new(()),
                     kwt_mutation_in_flight: AtomicBool::new(false),
                     kwt_worktree_listing: Mutex::new(None),
+                    kwt_directory_browses: Mutex::new(Vec::new()),
                     pending_kwt_creations: Mutex::new(Vec::new()),
                     discovery: Arc::new(SystemLocalDiscovery::new()),
                     refresh_runtime: Arc::new(ThreadRefreshRuntime),
@@ -4732,6 +4774,7 @@ impl Workspace {
                 kwt_publication: Mutex::new(()),
                 kwt_mutation_in_flight: AtomicBool::new(false),
                 kwt_worktree_listing: Mutex::new(None),
+                kwt_directory_browses: Mutex::new(Vec::new()),
                 pending_kwt_creations: Mutex::new(Vec::new()),
                 discovery,
                 refresh_runtime,
@@ -4802,6 +4845,7 @@ impl Workspace {
                     kwt_publication: Mutex::new(()),
                     kwt_mutation_in_flight: AtomicBool::new(false),
                     kwt_worktree_listing: Mutex::new(None),
+                    kwt_directory_browses: Mutex::new(Vec::new()),
                     pending_kwt_creations: Mutex::new(Vec::new()),
                     discovery: Arc::new(SystemLocalDiscovery::new()),
                     refresh_runtime: Arc::new(ThreadRefreshRuntime),
@@ -5309,6 +5353,7 @@ impl Workspace {
                 cancel_remote_attachment(entry);
                 agent_hooks::cancel_host(&self.scene.runtime, id);
                 remote_kwt::cancel_for_reconnect(entry);
+                kwt_directory::cancel_host(&self.scene.runtime, id);
                 rex::cancel(entry);
                 self.scene.runtime.saved_tmux_restores.cancel_listing(id);
                 if let Some(previous) = entry.cancellation.replace(cancellation.clone()) {
@@ -5676,6 +5721,7 @@ impl Workspace {
         );
         let _snapshot_write = begin_snapshot_write(&self.scene.runtime);
         agent_hooks::cancel_host(&self.scene.runtime, id);
+        kwt_directory::cancel_host(&self.scene.runtime, id);
         let removed = {
             let mut entries = self
                 .scene
@@ -5823,6 +5869,20 @@ impl Workspace {
         endpoint: &str,
         path: &str,
     ) -> Result<(), WorkspaceError> {
+        self.add_kwt_project_for_route(host_id, endpoint, path, None)
+    }
+
+    /// Register one explicit absolute checkout, optionally requiring an exact SSH route identity.
+    ///
+    /// # Errors
+    /// Returns an error when the path, host, route identity, or KWT state is invalid.
+    pub fn add_kwt_project_for_route(
+        &self,
+        host_id: &str,
+        endpoint: &str,
+        path: &str,
+        expected_route_identity: Option<&str>,
+    ) -> Result<(), WorkspaceError> {
         let path = path.trim();
         if !is_absolute_project_path_input(path) {
             return Err(WorkspaceError::new(
@@ -5834,8 +5894,83 @@ impl Workspace {
             endpoint,
             KwtProjectMutationRequest::Add {
                 path: path.to_owned(),
+                expected_route_identity: expected_route_identity.map(str::to_owned),
             },
         )
+    }
+
+    /// Register one explicit directory workspace on a local or SSH host through `kwt workspace add`.
+    ///
+    /// # Errors
+    /// Returns an error for invalid paths, `$` paths, stale route identity, or unavailable KWT.
+    pub fn add_kwt_directory(
+        &self,
+        host_id: &str,
+        endpoint: &str,
+        path: &str,
+        expected_route_identity: Option<&str>,
+    ) -> Result<(), WorkspaceError> {
+        let path = path.trim();
+        if !is_absolute_project_path_input(path) || path.contains('\0') {
+            return Err(WorkspaceError::new(
+                "Enter an absolute folder path beginning with /.",
+            ));
+        }
+        if path.contains('$') {
+            return Err(WorkspaceError::new(
+                "Folder paths with a dollar sign cannot be registered.",
+            ));
+        }
+        self.start_kwt_project_mutation(
+            host_id,
+            endpoint,
+            KwtProjectMutationRequest::AddDirectory {
+                path: path.to_owned(),
+                expected_route_identity: expected_route_identity.map(str::to_owned),
+            },
+        )
+    }
+
+    /// Unregister one confirmed directory workspace without deleting files or ending sessions.
+    ///
+    /// # Errors
+    /// Returns an error when the directory identity is stale or another KWT operation is active.
+    pub fn remove_kwt_directory(
+        &self,
+        host_id: &str,
+        endpoint: &str,
+        name: &str,
+        path: &str,
+    ) -> Result<(), WorkspaceError> {
+        self.start_kwt_project_mutation(
+            host_id,
+            endpoint,
+            KwtProjectMutationRequest::RemoveDirectory {
+                name: name.to_owned(),
+                path: path.to_owned(),
+            },
+        )
+    }
+
+    /// Return the copyable `kwt config trust` command for a project or directory path on `host_id`.
+    #[must_use]
+    pub fn kwt_config_trust_command(&self, host_id: &str, path: &str) -> String {
+        if is_local_host_id(host_id) {
+            let local = self.scene.runtime.local_config.as_ref();
+            host::local_config_trust_command(
+                local.and_then(LocalConfig::kwt_helper_root),
+                local.and_then(LocalConfig::kwt_bundle),
+                path,
+            )
+        } else {
+            let revision = self
+                .scene
+                .runtime
+                .remote_kwt_bundles
+                .first()
+                .map(|(_, bundle)| bundle.revision());
+            host::config_trust_command(revision, path)
+        }
     }
 
     /// Unregister one freshly identified local or SSH project through the pinned KWT helper.
@@ -9962,11 +10097,20 @@ struct KwtRefresh {
 enum KwtProjectMutationRequest {
     Add {
         path: String,
+        expected_route_identity: Option<String>,
     },
     Remove {
         repository: String,
         path: String,
         registration_fingerprint: String,
+    },
+    AddDirectory {
+        path: String,
+        expected_route_identity: Option<String>,
+    },
+    RemoveDirectory {
+        name: String,
+        path: String,
     },
 }
 
@@ -9975,6 +10119,8 @@ impl KwtProjectMutationRequest {
         match self {
             Self::Add { .. } => KwtProjectAction::Add,
             Self::Remove { .. } => KwtProjectAction::Remove,
+            Self::AddDirectory { .. } => KwtProjectAction::AddDirectory,
+            Self::RemoveDirectory { .. } => KwtProjectAction::RemoveDirectory,
         }
     }
 }

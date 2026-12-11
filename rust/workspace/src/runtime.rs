@@ -99,6 +99,7 @@ pub(crate) struct Runtime {
     pub(crate) kwt_publication: Mutex<()>,
     pub(crate) kwt_mutation_in_flight: AtomicBool,
     pub(crate) kwt_worktree_listing: Mutex<Option<KwtWorktreeListing>>,
+    pub(crate) kwt_directory_browses: Mutex<Vec<crate::kwt_directory::BrowseReservation>>,
     pub(crate) pending_kwt_creations: Mutex<Vec<PendingKwtCreation>>,
     pub(crate) discovery: Arc<dyn LocalDiscovery>,
     pub(crate) refresh_runtime: Arc<dyn RefreshRuntime>,

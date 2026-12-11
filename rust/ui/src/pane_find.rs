@@ -155,6 +155,7 @@ impl RootView {
             || self.rex_rename.is_some()
             || self.new_session.is_some()
             || self.project_dialog.is_some()
+            || self.kwt_trust_notice.is_some()
             || self.settings_dialog.is_some()
             || self.renaming_session.is_some()
             || self.palette.is_some()
