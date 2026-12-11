@@ -168,6 +168,13 @@ Key release safeguards:
   shaders with Xcode 16.4's bundled Metal compiler and compile/package Ghosthub
   with Xcode 26.0.1, then verify every packaged Mach-O deployment target and
   run the libghostty smoke suite on Sequoia.
+- **Linked SDK stamp:** `make debug-app` and `make release-app` rewrite the
+  app binary's `LC_BUILD_VERSION` SDK to `xcrun --show-sdk-version` and
+  re-sign it. Swift 6.4's default SwiftPM build system records the deployment
+  target (15.0) as the SDK, which puts WebKit and AppKit into macOS 15
+  compatibility mode, so local bundles would behave differently from CI releases
+  and from the Swift test host. Check a bundle with
+  `otool -l <app>/Contents/MacOS/Ghosthub | grep -A4 LC_BUILD_VERSION`.
 - **Notarization and stapling:** Apple rejection prints the detailed notary log
   and fails closed (never publishing an unnotarized artifact).
   `tools/stapler.sh` retries transient ticket-service failures (exit 68) up to

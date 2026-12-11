@@ -8689,6 +8689,1133 @@ struct T3CodeInventoryTests {
         #expect(iframeCancelled)
         #expect(presenterCalls == 0)
     }
+
+    @Test(
+        "Download navigation policy enforces same-origin boundaries for actions, responses, and redirects"
+    )
+    func downloadNavigationPolicyBoundaries() {
+        let serverOrigin = URL(string: "http://127.0.0.1:3773")!
+        let ipv6Origin = URL(string: "http://[::1]:3773")!
+        let sameSource = T3ThreadNavigationPolicy.SecurityOriginSnapshot(
+            scheme: "http",
+            host: "127.0.0.1",
+            port: 3773
+        )
+        let ipv6Source = T3ThreadNavigationPolicy.SecurityOriginSnapshot(
+            scheme: "http",
+            host: "::1",
+            port: 3773
+        )
+        let opaqueSource = T3ThreadNavigationPolicy.SecurityOriginSnapshot(
+            scheme: "",
+            host: "",
+            port: 0
+        )
+        let otherPortSource = T3ThreadNavigationPolicy.SecurityOriginSnapshot(
+            scheme: "http",
+            host: "127.0.0.1",
+            port: 3774
+        )
+
+        // Same-origin blob, http, and data downloads from a same-origin frame are allowed.
+        #expect(
+            T3ThreadNavigationPolicy.navigationDecision(
+                targetURL: URL(
+                    string: "blob:http://127.0.0.1:3773/550e8400-e29b-41d4-a716-446655440000"
+                ),
+                serverOrigin: serverOrigin,
+                isMainFrame: true,
+                isLinkActivated: false,
+                shouldPerformDownload: true,
+                sourceOrigin: sameSource
+            ) == .download
+        )
+        #expect(
+            T3ThreadNavigationPolicy.navigationDecision(
+                targetURL: URL(
+                    string: "blob:http://%5B::1%5D:3773/550e8400-e29b-41d4-a716-446655440000"
+                ),
+                serverOrigin: ipv6Origin,
+                isMainFrame: true,
+                isLinkActivated: false,
+                shouldPerformDownload: true,
+                sourceOrigin: ipv6Source
+            ) == .download
+        )
+        #expect(
+            T3ThreadNavigationPolicy.navigationDecision(
+                targetURL: URL(string: "http://127.0.0.1:3773/api/assets/media?id=1"),
+                serverOrigin: serverOrigin,
+                isMainFrame: true,
+                isLinkActivated: true,
+                shouldPerformDownload: true,
+                sourceOrigin: sameSource
+            ) == .download
+        )
+        #expect(
+            T3ThreadNavigationPolicy.navigationDecision(
+                targetURL: URL(string: "data:text/plain;base64,aGVsbG8="),
+                serverOrigin: serverOrigin,
+                isMainFrame: true,
+                isLinkActivated: false,
+                shouldPerformDownload: true,
+                sourceOrigin: sameSource
+            ) == .download
+        )
+
+        // Pairing route never downloads; it still triggers repair.
+        #expect(
+            T3ThreadNavigationPolicy.navigationDecision(
+                targetURL: URL(string: "http://127.0.0.1:3773/pair"),
+                serverOrigin: serverOrigin,
+                isMainFrame: true,
+                isLinkActivated: true,
+                shouldPerformDownload: true,
+                sourceOrigin: sameSource
+            ) == .triggerRepair
+        )
+
+        // Opaque, cross-origin, and other-loopback-port frames or targets are rejected.
+        #expect(
+            T3ThreadNavigationPolicy.navigationDecision(
+                targetURL: URL(string: "blob:null/550e8400-e29b-41d4-a716-446655440000"),
+                serverOrigin: serverOrigin,
+                isMainFrame: true,
+                isLinkActivated: false,
+                shouldPerformDownload: true,
+                sourceOrigin: opaqueSource
+            ) == .cancel
+        )
+        #expect(
+            T3ThreadNavigationPolicy.navigationDecision(
+                targetURL: URL(
+                    string: "blob:http://127.0.0.1:3774/550e8400-e29b-41d4-a716-446655440000"
+                ),
+                serverOrigin: serverOrigin,
+                isMainFrame: true,
+                isLinkActivated: false,
+                shouldPerformDownload: true,
+                sourceOrigin: sameSource
+            ) == .cancel
+        )
+        #expect(
+            T3ThreadNavigationPolicy.navigationDecision(
+                targetURL: URL(string: "http://127.0.0.1:3773/api/assets/media?id=1"),
+                serverOrigin: serverOrigin,
+                isMainFrame: true,
+                isLinkActivated: false,
+                shouldPerformDownload: true,
+                sourceOrigin: opaqueSource
+            ) == .cancel
+        )
+        #expect(
+            T3ThreadNavigationPolicy.navigationDecision(
+                targetURL: URL(string: "data:text/plain;base64,aGVsbG8="),
+                serverOrigin: serverOrigin,
+                isMainFrame: true,
+                isLinkActivated: false,
+                shouldPerformDownload: true,
+                sourceOrigin: otherPortSource
+            ) == .cancel
+        )
+        #expect(
+            T3ThreadNavigationPolicy.navigationDecision(
+                targetURL: URL(string: "file:///etc/passwd"),
+                serverOrigin: serverOrigin,
+                isMainFrame: true,
+                isLinkActivated: true,
+                shouldPerformDownload: true,
+                sourceOrigin: sameSource
+            ) == .cancel
+        )
+        #expect(
+            T3ThreadNavigationPolicy.navigationDecision(
+                targetURL: URL(string: "https://example.com/archive.zip"),
+                serverOrigin: serverOrigin,
+                isMainFrame: true,
+                isLinkActivated: true,
+                shouldPerformDownload: true,
+                sourceOrigin: sameSource
+            ) == .openExternal(URL(string: "https://example.com/archive.zip")!)
+        )
+        #expect(
+            T3ThreadNavigationPolicy.navigationDecision(
+                targetURL: URL(string: "https://example.com/archive.zip"),
+                serverOrigin: serverOrigin,
+                isMainFrame: true,
+                isLinkActivated: false,
+                shouldPerformDownload: true,
+                sourceOrigin: sameSource
+            ) == .cancel
+        )
+
+        // Response policy turns same-origin attachments and non-renderable types into downloads.
+        #expect(
+            T3ThreadNavigationPolicy.navigationResponseDecision(
+                responseURL: URL(string: "http://127.0.0.1:3773/api/media?path=clip.mp4"),
+                serverOrigin: serverOrigin,
+                isForMainFrame: true,
+                canShowMIMEType: true,
+                contentDisposition: "attachment; filename=\"sample-preview.mp4\""
+            ) == .download
+        )
+        #expect(
+            T3ThreadNavigationPolicy.navigationResponseDecision(
+                responseURL: URL(string: "http://127.0.0.1:3773/api/media?path=raw.bin"),
+                serverOrigin: serverOrigin,
+                isForMainFrame: true,
+                canShowMIMEType: false,
+                contentDisposition: nil
+            ) == .download
+        )
+        #expect(
+            T3ThreadNavigationPolicy.navigationResponseDecision(
+                responseURL: URL(string: "http://127.0.0.1:3773/env-1/thread-1"),
+                serverOrigin: serverOrigin,
+                isForMainFrame: true,
+                canShowMIMEType: true,
+                contentDisposition: "inline"
+            ) == .allow
+        )
+        #expect(
+            T3ThreadNavigationPolicy.navigationResponseDecision(
+                responseURL: URL(string: "http://127.0.0.1:3774/api/media?path=clip.mp4"),
+                serverOrigin: serverOrigin,
+                isForMainFrame: true,
+                canShowMIMEType: false,
+                contentDisposition: "attachment; filename=\"clip.mp4\""
+            ) == .cancel
+        )
+        #expect(
+            T3ThreadNavigationPolicy.navigationResponseDecision(
+                responseURL: URL(string: "http://127.0.0.1:3773/api/media?path=clip.mp4"),
+                serverOrigin: serverOrigin,
+                isForMainFrame: false,
+                canShowMIMEType: true,
+                contentDisposition: "attachment; filename=\"clip.mp4\""
+            ) == .cancel
+        )
+        #expect(
+            T3ThreadNavigationPolicy.navigationDecision(
+                targetURL: URL(string: "http://127.0.0.1:3773/api/media?path=clip.mp4"),
+                serverOrigin: serverOrigin,
+                isMainFrame: true,
+                isLinkActivated: false,
+                shouldPerformDownload: false,
+                sourceOrigin: opaqueSource,
+                sourceIsSubframe: true
+            ) == .cancel
+        )
+        // App-initiated `WKWebView.load(_:)` must load the thread under both
+        // WebKit behaviors: binaries linked against the macOS 15 SDK get a nil
+        // source frame, newer SDKs get a main frame with an empty origin.
+        #expect(
+            T3ThreadNavigationPolicy.navigationDecision(
+                targetURL: URL(string: "http://127.0.0.1:3773/env-1/thread-1"),
+                serverOrigin: serverOrigin,
+                isMainFrame: true,
+                isLinkActivated: false,
+                sourceOrigin: nil,
+                sourceIsSubframe: false
+            ) == .allow
+        )
+        #expect(
+            T3ThreadNavigationPolicy.navigationDecision(
+                targetURL: URL(string: "http://127.0.0.1:3773/env-1/thread-1"),
+                serverOrigin: serverOrigin,
+                isMainFrame: true,
+                isLinkActivated: false,
+                sourceOrigin: opaqueSource,
+                sourceIsSubframe: false
+            ) == .allow
+        )
+
+        // Redirects during a download must stay on the same origin and off /pair.
+        #expect(
+            T3ThreadNavigationPolicy.allowsDownloadRedirect(
+                targetURL: URL(string: "http://127.0.0.1:3773/api/media/redirected"),
+                serverOrigin: serverOrigin
+            )
+        )
+        #expect(
+            !T3ThreadNavigationPolicy.allowsDownloadRedirect(
+                targetURL: URL(string: "http://127.0.0.1:3773/pair"),
+                serverOrigin: serverOrigin
+            )
+        )
+        #expect(
+            !T3ThreadNavigationPolicy.allowsDownloadRedirect(
+                targetURL: URL(string: "http://127.0.0.1:3774/api/media"),
+                serverOrigin: serverOrigin
+            )
+        )
+        #expect(
+            !T3ThreadNavigationPolicy.allowsDownloadRedirect(
+                targetURL: URL(string: "https://example.com/file.mp4"),
+                serverOrigin: serverOrigin
+            )
+        )
+    }
+
+    @Test(
+        "Extracts navigation source context safely when WebKit returns nil sourceFrame or request"
+    )
+    @MainActor
+    func navigationSourceContextHandlesNilWebKitObjCProperties() {
+        final class FakeOrigin: NSObject {
+            @objc let `protocol`: String
+            @objc let host: String
+            @objc let port: Int
+
+            init(protocol scheme: String, host: String, port: Int) {
+                self.protocol = scheme
+                self.host = host
+                self.port = port
+            }
+        }
+
+        final class FakeFrame: NSObject {
+            @objc let isMainFrame: Bool
+            @objc let request: NSURLRequest?
+            @objc let securityOrigin: Any?
+
+            init(isMainFrame: Bool, request: NSURLRequest?, securityOrigin: Any?) {
+                self.isMainFrame = isMainFrame
+                self.request = request
+                self.securityOrigin = securityOrigin
+            }
+        }
+
+        final class FakeNavigationAction: NSObject {
+            @objc let request: NSURLRequest?
+            @objc let sourceFrame: Any?
+
+            init(request: NSURLRequest?, sourceFrame: Any?) {
+                self.request = request
+                self.sourceFrame = sourceFrame
+            }
+        }
+
+        let targetURL = URL(string: "http://127.0.0.1:3773/env-1/thread-1")!
+        let targetRequest = NSURLRequest(url: targetURL)
+
+        // Objective-C nil `sourceFrame`: app-initiated load in a macOS 15 SDK-linked binary.
+        let nilSourceAction = FakeNavigationAction(request: targetRequest, sourceFrame: nil)
+        let nilSourceContext = T3ThreadNavigationPolicy.navigationSourceContext(
+            from: nilSourceAction
+        )
+        #expect(nilSourceContext.targetURL == targetURL)
+        #expect(nilSourceContext.sourceOrigin == nil)
+        #expect(!nilSourceContext.sourceIsSubframe)
+
+        // Main source frame with Objective-C nil `request` and an empty origin:
+        // app-initiated load in a binary linked against a newer SDK.
+        let mainFrameAction = FakeNavigationAction(
+            request: targetRequest,
+            sourceFrame: FakeFrame(
+                isMainFrame: true,
+                request: nil,
+                securityOrigin: FakeOrigin(protocol: "", host: "", port: 0)
+            )
+        )
+        let mainFrameContext = T3ThreadNavigationPolicy.navigationSourceContext(
+            from: mainFrameAction
+        )
+        #expect(mainFrameContext.targetURL == targetURL)
+        #expect(!mainFrameContext.sourceIsSubframe)
+
+        // A non-main source frame without a URL or origin stays a subframe (fail closed).
+        let emptySubframeAction = FakeNavigationAction(
+            request: targetRequest,
+            sourceFrame: FakeFrame(isMainFrame: false, request: nil, securityOrigin: nil)
+        )
+        let emptySubframeContext = T3ThreadNavigationPolicy.navigationSourceContext(
+            from: emptySubframeAction
+        )
+        #expect(emptySubframeContext.sourceOrigin == nil)
+        #expect(emptySubframeContext.sourceIsSubframe)
+
+        // Real sandboxed `about:srcdoc` iframe still classifies as an untrusted subframe.
+        let srcdocFrameAction = FakeNavigationAction(
+            request: targetRequest,
+            sourceFrame: FakeFrame(
+                isMainFrame: false,
+                request: NSURLRequest(url: URL(string: "about:srcdoc")!),
+                securityOrigin: FakeOrigin(protocol: "", host: "", port: 0)
+            )
+        )
+        let srcdocContext = T3ThreadNavigationPolicy.navigationSourceContext(
+            from: srcdocFrameAction
+        )
+        #expect(srcdocContext.targetURL == targetURL)
+        #expect(
+            srcdocContext.sourceOrigin == T3ThreadNavigationPolicy.SecurityOriginSnapshot(
+                scheme: "",
+                host: "",
+                port: 0
+            )
+        )
+        #expect(srcdocContext.sourceIsSubframe)
+    }
+
+    @Test("Sanitizes download filenames and configures NSSavePanel defaults")
+    @MainActor
+    func downloadFilenameSanitizationAndSavePanelConfiguration() {
+        #expect(T3WebViewDownloadFilename
+            .sanitize("sample-preview.mp4") == "sample-preview.mp4")
+        #expect(T3WebViewDownloadFilename.sanitize("../../etc/passwd") == "passwd")
+        #expect(T3WebViewDownloadFilename.sanitize("C:\\temp\\clip.mp4") == "clip.mp4")
+        #expect(T3WebViewDownloadFilename.sanitize("clip:2026\u{0000}.mp4") == "clip_2026.mp4")
+        #expect(T3WebViewDownloadFilename.sanitize("   ") == "download")
+        #expect(T3WebViewDownloadFilename.sanitize(".") == "download")
+        #expect(T3WebViewDownloadFilename.sanitize("..") == "download")
+
+        @MainActor
+        final class StubSavePanel: T3SavePanelConfiguring {
+            var nameFieldStringValue = ""
+            var directoryURL: URL?
+            var canCreateDirectories = false
+            var isExtensionHidden = true
+        }
+
+        let downloadsDir = URL(fileURLWithPath: "/tmp/downloads", isDirectory: true)
+        let panel = StubSavePanel()
+        T3ThreadWebViewModel.configureSavePanel(
+            panel,
+            for: T3WebViewSavePanelRequest(
+                suggestedFilename: "sample-preview.mp4",
+                defaultDirectoryURL: downloadsDir
+            )
+        )
+        #expect(panel.nameFieldStringValue == "sample-preview.mp4")
+        #expect(panel.directoryURL == downloadsDir)
+        #expect(panel.canCreateDirectories)
+        #expect(!panel.isExtensionHidden)
+    }
+
+    @Test("commitDownloadedFile rejects unapproved overwrites and replaces only when approved")
+    @MainActor
+    func commitDownloadedFileRequiresApprovalToOverwrite() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent(
+                "ghosthub-t3-commit-\(UUID().uuidString)",
+                isDirectory: true
+            )
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let destination = tempDir.appendingPathComponent("clip.mp4")
+        let stagingA = tempDir.appendingPathComponent(".staging-a.tmp")
+        let stagingB = tempDir.appendingPathComponent(".staging-b.tmp")
+        try Data("first-completed-video".utf8).write(to: destination)
+        try Data("unapproved-overwrite".utf8).write(to: stagingA)
+        try Data("approved-replacement".utf8).write(to: stagingB)
+
+        #expect(throws: CocoaError.self) {
+            try T3ThreadWebViewModel.commitDownloadedFile(
+                from: stagingA,
+                to: destination,
+                allowReplacingExisting: false
+            )
+        }
+        #expect(try Data(contentsOf: destination) == Data("first-completed-video".utf8))
+
+        try T3ThreadWebViewModel.commitDownloadedFile(
+            from: stagingB,
+            to: destination,
+            allowReplacingExisting: true
+        )
+        #expect(try Data(contentsOf: destination) == Data("approved-replacement".utf8))
+        #expect(!FileManager.default.fileExists(atPath: stagingB.path))
+    }
+
+    @Test(
+        "Overlapping downloads targeting the same absent path reject the second transfer and preserve the first"
+    )
+    @MainActor
+    func overlappingDownloadsToSameAbsentDestinationRejectConflict() async throws {
+        let server = try LocalSPATestServer(mode: .mediaDownloadSPA)
+        defer {
+            server.releaseGatedDownload()
+            server.stop()
+        }
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent(
+                "ghosthub-t3-overlap-\(UUID().uuidString)",
+                isDirectory: true
+            )
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let sharedDestination = tempDir.appendingPathComponent("shared-clip.mp4")
+        var panelCount = 0
+        var reportedErrors: [String] = []
+
+        let selection = WorkspaceT3ThreadSelection(
+            hostID: UUID(),
+            environmentID: "env-1",
+            threadID: "thread-1"
+        )
+        let model = T3ThreadWebViewModel(
+            selection: selection,
+            hostKey: "download-overlap-\(UUID().uuidString)",
+            title: "Download overlap test",
+            websiteDataStoreProvider: { _ in .nonPersistent() },
+            savePanelPresenter: { _, _, completion in
+                panelCount += 1
+                completion(sharedDestination)
+                return {}
+            },
+            downloadErrorPresenter: { message, _ in
+                reportedErrors.append(message)
+            },
+            prepareEndpoint: { _ in
+                T3PreparedWebViewEndpoint(
+                    origin: server.origin,
+                    dataStoreIdentifier: T3CodeHostDataStoreIdentifier.uuid(
+                        forHostKey: "download-overlap",
+                        routeIdentity: "route-download-overlap",
+                        environmentID: "env-1"
+                    ),
+                    environmentID: "env-1"
+                )
+            }
+        )
+        defer { model.shutdown() }
+
+        model.ensureLoaded()
+        let loadDeadline = Date().addingTimeInterval(8)
+        while Date() < loadDeadline, model.loadState != .ready || model.webView == nil {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(model.loadState == .ready)
+        let webView = try #require(model.webView)
+
+        @MainActor
+        final class RecordingDownloadProxy: NSObject, WKNavigationDelegate, WKDownloadDelegate {
+            let upstream: any WKNavigationDelegate
+            var upstreamDownloads: [ObjectIdentifier: any WKDownloadDelegate] = [:]
+            var completedDestinations: [URL?] = []
+
+            init(upstream: any WKNavigationDelegate) {
+                self.upstream = upstream
+            }
+
+            func webView(
+                _ webView: WKWebView,
+                decidePolicyFor navigationAction: WKNavigationAction,
+                decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void
+            ) {
+                upstream.webView?(
+                    webView,
+                    decidePolicyFor: navigationAction,
+                    decisionHandler: decisionHandler
+                )
+            }
+
+            func webView(
+                _ webView: WKWebView,
+                decidePolicyFor navigationResponse: WKNavigationResponse,
+                decisionHandler: @escaping @MainActor (WKNavigationResponsePolicy) -> Void
+            ) {
+                upstream.webView?(
+                    webView,
+                    decidePolicyFor: navigationResponse,
+                    decisionHandler: decisionHandler
+                )
+            }
+
+            func webView(
+                _ webView: WKWebView,
+                navigationAction: WKNavigationAction,
+                didBecome download: WKDownload
+            ) {
+                upstream.webView?(webView, navigationAction: navigationAction, didBecome: download)
+                if let delegate = download.delegate {
+                    upstreamDownloads[ObjectIdentifier(download)] = delegate
+                    download.delegate = self
+                }
+            }
+
+            func webView(
+                _ webView: WKWebView,
+                navigationResponse: WKNavigationResponse,
+                didBecome download: WKDownload
+            ) {
+                upstream.webView?(
+                    webView,
+                    navigationResponse: navigationResponse,
+                    didBecome: download
+                )
+                if let delegate = download.delegate {
+                    upstreamDownloads[ObjectIdentifier(download)] = delegate
+                    download.delegate = self
+                }
+            }
+
+            func download(
+                _ download: WKDownload,
+                decideDestinationUsing response: URLResponse,
+                suggestedFilename: String,
+                completionHandler: @escaping @MainActor (URL?) -> Void
+            ) {
+                guard let delegate = upstreamDownloads[ObjectIdentifier(download)] else {
+                    completionHandler(nil)
+                    return
+                }
+                delegate.download(
+                    download,
+                    decideDestinationUsing: response,
+                    suggestedFilename: suggestedFilename
+                ) { [weak self] url in
+                    self?.completedDestinations.append(url)
+                    completionHandler(url)
+                }
+            }
+
+            func downloadDidFinish(_ download: WKDownload) {
+                upstreamDownloads.removeValue(forKey: ObjectIdentifier(download))?
+                    .downloadDidFinish?(download)
+            }
+
+            func download(
+                _ download: WKDownload,
+                didFailWithError error: Error,
+                resumeData: Data?
+            ) {
+                upstreamDownloads.removeValue(forKey: ObjectIdentifier(download))?
+                    .download?(download, didFailWithError: error, resumeData: resumeData)
+            }
+        }
+
+        let upstreamNav = try #require(webView.navigationDelegate)
+        let proxy = RecordingDownloadProxy(upstream: upstreamNav)
+        webView.navigationDelegate = proxy
+
+        // Start download 1 whose server response body stays paused behind a semaphore,
+        // and wait until its destination has been accepted and staged.
+        _ = try await webView.evaluateJavaScript("window.__triggerGatedDownload()")
+        let firstAcceptedDeadline = Date().addingTimeInterval(8)
+        while Date() < firstAcceptedDeadline, proxy.completedDestinations.count < 1 {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(proxy.completedDestinations.count == 1)
+        #expect(proxy.completedDestinations[0] != nil)
+
+        // Start download 2 choosing the exact same initially absent destination while
+        // download 1 is still transferring; it must be rejected without overwriting.
+        _ = try await webView.evaluateJavaScript("window.__triggerDirectDownload()")
+        let secondDecisionDeadline = Date().addingTimeInterval(8)
+        while Date() < secondDecisionDeadline, proxy.completedDestinations.count < 2 {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(panelCount == 2)
+        #expect(proxy.completedDestinations.count == 2)
+        #expect(proxy.completedDestinations[1] == nil)
+        #expect(reportedErrors.count == 1)
+        #expect(reportedErrors[0].contains("shared-clip.mp4"))
+
+        // Release download 1 and verify its bytes land intact with no leftover staging files.
+        server.releaseGatedDownload()
+        let finishDeadline = Date().addingTimeInterval(8)
+        while Date() < finishDeadline,
+              !FileManager.default.fileExists(atPath: sharedDestination.path) {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(try Data(contentsOf: sharedDestination) == Data("gated-first-download-bytes".utf8))
+        let entries = try FileManager.default.contentsOfDirectory(atPath: tempDir.path)
+        #expect(entries == ["shared-clip.mp4"])
+    }
+
+    @Test("Blob media download in embedded WKWebView saves file bytes and replaces existing files")
+    @MainActor
+    func embeddedBlobMediaDownloadSavesAndReplacesFile() async throws {
+        let server = try LocalSPATestServer(mode: .mediaDownloadSPA)
+        defer { server.stop() }
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent(
+                "ghosthub-t3-download-\(UUID().uuidString)",
+                isDirectory: true
+            )
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let firstDest = tempDir.appendingPathComponent("sample-preview.mp4")
+        let directDest = tempDir.appendingPathComponent("direct-clip.mp4")
+        let replaceDest = tempDir.appendingPathComponent("existing-preview.mp4")
+        try Data("stale-previous-content".utf8).write(to: replaceDest)
+
+        var destinationQueue = [firstDest, directDest, replaceDest]
+        var receivedRequests: [T3WebViewSavePanelRequest] = []
+        var receivedWindows: [NSWindow?] = []
+        var reportedErrors: [String] = []
+
+        let selection = WorkspaceT3ThreadSelection(
+            hostID: UUID(),
+            environmentID: "env-1",
+            threadID: "thread-1"
+        )
+        let model = T3ThreadWebViewModel(
+            selection: selection,
+            hostKey: "media-download-test-\(UUID().uuidString)",
+            title: "Media download test",
+            websiteDataStoreProvider: { _ in .nonPersistent() },
+            savePanelPresenter: { request, window, completion in
+                receivedRequests.append(request)
+                receivedWindows.append(window)
+                let nextURL = destinationQueue.isEmpty ? nil : destinationQueue.removeFirst()
+                // Complete asynchronously to mirror a user confirming NSSavePanel
+                // after the page already scheduled URL.revokeObjectURL.
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(50))
+                    completion(nextURL)
+                }
+                return {}
+            },
+            downloadErrorPresenter: { message, _ in
+                reportedErrors.append(message)
+            },
+            prepareEndpoint: { _ in
+                T3PreparedWebViewEndpoint(
+                    origin: server.origin,
+                    dataStoreIdentifier: T3CodeHostDataStoreIdentifier.uuid(
+                        forHostKey: "media-download-test",
+                        routeIdentity: "route-media-download",
+                        environmentID: "env-1"
+                    ),
+                    environmentID: "env-1"
+                )
+            }
+        )
+        defer { model.shutdown() }
+
+        model.ensureLoaded()
+        let loadDeadline = Date().addingTimeInterval(8)
+        while Date() < loadDeadline, model.loadState != .ready || model.webView == nil {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(model.loadState == .ready)
+        let webView = try #require(model.webView)
+
+        let window = NSWindow(
+            contentRect: NSRect(x: -10000, y: -10000, width: 320, height: 200),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = webView
+        webView.frame = NSRect(x: 0, y: 0, width: 320, height: 200)
+        window.orderBack(nil)
+        defer {
+            window.contentView = nil
+            window.orderOut(nil)
+        }
+
+        // Trigger T3 Code's exact blob download flow: fetch -> createObjectURL -> detached <a
+        // download>.click() -> revokeObjectURL.
+        _ = try await webView.evaluateJavaScript("void window.__triggerBlobDownload()")
+
+        let firstDeadline = Date().addingTimeInterval(8)
+        while Date() < firstDeadline, !FileManager.default.fileExists(atPath: firstDest.path) {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let expectedBytes = Data("ftypmp42-synthetic-media-payload".utf8)
+        #expect(try Data(contentsOf: firstDest) == expectedBytes)
+
+        // Trigger a direct same-origin <a href="..." download="direct-clip.mp4"> download.
+        _ = try await webView.evaluateJavaScript("window.__triggerDirectDownload()")
+
+        let directDeadline = Date().addingTimeInterval(8)
+        while Date() < directDeadline, !FileManager.default.fileExists(atPath: directDest.path) {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(try Data(contentsOf: directDest) == expectedBytes)
+
+        // Trigger a third download targeting an already-existing file via
+        // Content-Disposition: attachment to verify staging + atomic replacement
+        // succeeds without WKDownload file-exists failure.
+        _ = try await webView.evaluateJavaScript("window.__triggerAttachmentNavigation()")
+
+        let replaceDeadline = Date().addingTimeInterval(8)
+        while Date() < replaceDeadline {
+            if let current = try? Data(contentsOf: replaceDest), current == expectedBytes {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(try Data(contentsOf: replaceDest) == expectedBytes)
+
+        let entries = try FileManager.default.contentsOfDirectory(atPath: tempDir.path)
+        #expect(entries.sorted() == [
+            "direct-clip.mp4",
+            "existing-preview.mp4",
+            "sample-preview.mp4",
+        ])
+        #expect(receivedRequests.map(\.suggestedFilename) == [
+            "sample-preview.mp4",
+            "direct-clip.mp4",
+            "sample-preview.mp4",
+        ])
+        #expect(receivedWindows.count == 3)
+        #expect(receivedWindows[0] === window)
+        #expect(receivedWindows[1] === window)
+        #expect(receivedWindows[2] === window)
+        #expect(reportedErrors.isEmpty)
+        #expect(model.loadState == .ready)
+        #expect(webView.url?.path == "/env-1/thread-1")
+    }
+
+    @Test("Shutting down the webview cancels an active save panel and ignores late completion")
+    @MainActor
+    func shutdownCancelsActiveSavePanelAndIgnoresLateCompletion() async throws {
+        let server = try LocalSPATestServer(mode: .mediaDownloadSPA)
+        defer { server.stop() }
+
+        var panelOpened = false
+        var cancelCount = 0
+        var capturedCompletion: (@MainActor (URL?) -> Void)?
+        var reportedErrors: [String] = []
+
+        let selection = WorkspaceT3ThreadSelection(
+            hostID: UUID(),
+            environmentID: "env-1",
+            threadID: "thread-1"
+        )
+        let model = T3ThreadWebViewModel(
+            selection: selection,
+            hostKey: "download-cancel-\(UUID().uuidString)",
+            title: "Download cancel test",
+            websiteDataStoreProvider: { _ in .nonPersistent() },
+            savePanelPresenter: { _, _, completion in
+                panelOpened = true
+                capturedCompletion = completion
+                return {
+                    cancelCount += 1
+                }
+            },
+            downloadErrorPresenter: { message, _ in
+                reportedErrors.append(message)
+            },
+            prepareEndpoint: { _ in
+                T3PreparedWebViewEndpoint(
+                    origin: server.origin,
+                    dataStoreIdentifier: T3CodeHostDataStoreIdentifier.uuid(
+                        forHostKey: "download-cancel",
+                        routeIdentity: "route-download-cancel",
+                        environmentID: "env-1"
+                    ),
+                    environmentID: "env-1"
+                )
+            }
+        )
+        defer { model.shutdown() }
+
+        model.ensureLoaded()
+        let loadDeadline = Date().addingTimeInterval(8)
+        while Date() < loadDeadline, model.loadState != .ready || model.webView == nil {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(model.loadState == .ready)
+        let webView = try #require(model.webView)
+
+        @MainActor
+        final class RecordingDownloadDelegateProxy:
+            NSObject,
+            WKNavigationDelegate,
+            WKDownloadDelegate {
+            let upstream: any WKNavigationDelegate
+            var upstreamDownloads: [ObjectIdentifier: any WKDownloadDelegate] = [:]
+            var completedDestinations: [URL?] = []
+
+            init(upstream: any WKNavigationDelegate) {
+                self.upstream = upstream
+            }
+
+            func webView(
+                _ webView: WKWebView,
+                decidePolicyFor navigationAction: WKNavigationAction,
+                decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void
+            ) {
+                upstream.webView?(
+                    webView,
+                    decidePolicyFor: navigationAction,
+                    decisionHandler: decisionHandler
+                )
+            }
+
+            func webView(
+                _ webView: WKWebView,
+                decidePolicyFor navigationResponse: WKNavigationResponse,
+                decisionHandler: @escaping @MainActor (WKNavigationResponsePolicy) -> Void
+            ) {
+                upstream.webView?(
+                    webView,
+                    decidePolicyFor: navigationResponse,
+                    decisionHandler: decisionHandler
+                )
+            }
+
+            func webView(
+                _ webView: WKWebView,
+                navigationAction: WKNavigationAction,
+                didBecome download: WKDownload
+            ) {
+                upstream.webView?(webView, navigationAction: navigationAction, didBecome: download)
+                if let delegate = download.delegate {
+                    upstreamDownloads[ObjectIdentifier(download)] = delegate
+                    download.delegate = self
+                }
+            }
+
+            func webView(
+                _ webView: WKWebView,
+                navigationResponse: WKNavigationResponse,
+                didBecome download: WKDownload
+            ) {
+                upstream.webView?(
+                    webView,
+                    navigationResponse: navigationResponse,
+                    didBecome: download
+                )
+                if let delegate = download.delegate {
+                    upstreamDownloads[ObjectIdentifier(download)] = delegate
+                    download.delegate = self
+                }
+            }
+
+            func download(
+                _ download: WKDownload,
+                decideDestinationUsing response: URLResponse,
+                suggestedFilename: String,
+                completionHandler: @escaping @MainActor (URL?) -> Void
+            ) {
+                guard let delegate = upstreamDownloads[ObjectIdentifier(download)] else {
+                    completionHandler(nil)
+                    return
+                }
+                delegate.download(
+                    download,
+                    decideDestinationUsing: response,
+                    suggestedFilename: suggestedFilename
+                ) { [weak self] url in
+                    self?.completedDestinations.append(url)
+                    completionHandler(url)
+                }
+            }
+
+            func downloadDidFinish(_ download: WKDownload) {
+                upstreamDownloads.removeValue(forKey: ObjectIdentifier(download))?
+                    .downloadDidFinish?(download)
+            }
+
+            func download(
+                _ download: WKDownload,
+                didFailWithError error: Error,
+                resumeData: Data?
+            ) {
+                upstreamDownloads.removeValue(forKey: ObjectIdentifier(download))?
+                    .download?(download, didFailWithError: error, resumeData: resumeData)
+            }
+        }
+
+        let upstreamNavDelegate = try #require(webView.navigationDelegate)
+        let downloadProxy = RecordingDownloadDelegateProxy(upstream: upstreamNavDelegate)
+        webView.navigationDelegate = downloadProxy
+
+        _ = try await webView.evaluateJavaScript("void window.__triggerBlobDownload()")
+
+        let openDeadline = Date().addingTimeInterval(8)
+        while Date() < openDeadline, !panelOpened {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(panelOpened)
+        #expect(cancelCount == 0)
+        #expect(downloadProxy.completedDestinations.isEmpty)
+
+        // Tearing down the view while the save panel is active must cancel the panel
+        // and complete WebKit's WKDownload destination callback immediately with nil.
+        model.shutdown()
+        #expect(cancelCount == 1)
+        #expect(downloadProxy.completedDestinations.count == 1)
+        #expect(downloadProxy.completedDestinations[0] == nil)
+
+        // Late AppKit callbacks after cancel must be no-ops and leave WebKit's completion
+        // unchanged.
+        capturedCompletion?(nil)
+        capturedCompletion?(URL(fileURLWithPath: "/tmp/should-not-be-written.mp4"))
+        #expect(downloadProxy.completedDestinations.count == 1)
+        #expect(downloadProxy.completedDestinations[0] == nil)
+        #expect(reportedErrors.isEmpty)
+    }
+
+    @Test("Denies downloads initiated by sandboxed non-same-origin iframes")
+    @MainActor
+    func sandboxedIframeDownloadIsRejected() async throws {
+        let server = try LocalSPATestServer(mode: .sandboxedIframeDownloadSPA)
+        defer { server.stop() }
+
+        var presenterCalls = 0
+        let selection = WorkspaceT3ThreadSelection(
+            hostID: UUID(),
+            environmentID: "env-1",
+            threadID: "thread-1"
+        )
+        let model = T3ThreadWebViewModel(
+            selection: selection,
+            hostKey: "download-iframe-\(UUID().uuidString)",
+            title: "Sandboxed iframe download test",
+            websiteDataStoreProvider: { _ in .nonPersistent() },
+            savePanelPresenter: { _, _, completion in
+                presenterCalls += 1
+                completion(nil)
+                return {}
+            },
+            prepareEndpoint: { _ in
+                T3PreparedWebViewEndpoint(
+                    origin: server.origin,
+                    dataStoreIdentifier: T3CodeHostDataStoreIdentifier.uuid(
+                        forHostKey: "download-iframe",
+                        routeIdentity: "route-download-iframe",
+                        environmentID: "env-1"
+                    ),
+                    environmentID: "env-1"
+                )
+            }
+        )
+        defer { model.shutdown() }
+
+        model.ensureLoaded()
+        let loadDeadline = Date().addingTimeInterval(8)
+        while Date() < loadDeadline, model.loadState != .ready || model.webView == nil {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(model.loadState == .ready)
+        let webView = try #require(model.webView)
+
+        @MainActor
+        final class RecordingNavigationPolicyProxy: NSObject, WKNavigationDelegate {
+            struct RecordedAction {
+                let urlString: String
+                let shouldPerformDownload: Bool
+                let policy: WKNavigationActionPolicy
+            }
+
+            let upstream: any WKNavigationDelegate
+            var actions: [RecordedAction] = []
+
+            init(upstream: any WKNavigationDelegate) {
+                self.upstream = upstream
+            }
+
+            func webView(
+                _ webView: WKWebView,
+                decidePolicyFor navigationAction: WKNavigationAction,
+                decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void
+            ) {
+                let urlString = navigationAction.request.url?.absoluteString ?? ""
+                let shouldDownload = navigationAction.shouldPerformDownload
+                upstream
+                    .webView?(webView, decidePolicyFor: navigationAction) { [weak self] policy in
+                        self?.actions.append(
+                            RecordedAction(
+                                urlString: urlString,
+                                shouldPerformDownload: shouldDownload,
+                                policy: policy
+                            )
+                        )
+                        decisionHandler(policy)
+                    }
+            }
+
+            func webView(
+                _ webView: WKWebView,
+                decidePolicyFor navigationResponse: WKNavigationResponse,
+                decisionHandler: @escaping @MainActor (WKNavigationResponsePolicy) -> Void
+            ) {
+                upstream.webView?(
+                    webView,
+                    decidePolicyFor: navigationResponse,
+                    decisionHandler: decisionHandler
+                )
+            }
+
+            func webView(
+                _ webView: WKWebView,
+                navigationAction: WKNavigationAction,
+                didBecome download: WKDownload
+            ) {
+                upstream.webView?(webView, navigationAction: navigationAction, didBecome: download)
+            }
+
+            func webView(
+                _ webView: WKWebView,
+                navigationResponse: WKNavigationResponse,
+                didBecome download: WKDownload
+            ) {
+                upstream.webView?(
+                    webView,
+                    navigationResponse: navigationResponse,
+                    didBecome: download
+                )
+            }
+        }
+
+        let upstreamNavDelegate = try #require(webView.navigationDelegate)
+        let navProxy = RecordingNavigationPolicyProxy(upstream: upstreamNavDelegate)
+        webView.navigationDelegate = navProxy
+
+        // Wait until the sandboxed iframe finishes loading, then trigger its download
+        // attempts one by one while the forwarding delegate observes every policy decision.
+        let readyDeadline = Date().addingTimeInterval(8)
+        var iframeReady = false
+        while Date() < readyDeadline {
+            if let ready = try? await webView
+                .evaluateJavaScript("window.__iframeReady === true")
+                as? Bool, ready {
+                iframeReady = true
+                break
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(iframeReady)
+
+        _ = try await webView.evaluateJavaScript("window.__runIframeDownloads()")
+
+        let attemptDeadline = Date().addingTimeInterval(8)
+        var iframeAttempted = false
+        while Date() < attemptDeadline {
+            if let attempted = try? await webView
+                .evaluateJavaScript("window.__iframeAttempted === true")
+                as? Bool, attempted {
+                iframeAttempted = true
+                break
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(iframeAttempted)
+
+        let mediaURLString = "\(server.origin.absoluteString)/media/sample-preview.mp4"
+        let observeDeadline = Date().addingTimeInterval(8)
+        while Date() < observeDeadline {
+            let observedMedia = navProxy.actions.contains { $0.urlString == mediaURLString }
+            if observedMedia {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+
+        let mediaActions = navProxy.actions.filter { $0.urlString == mediaURLString }
+        #expect(!mediaActions.isEmpty)
+        #expect(mediaActions.allSatisfy { $0.policy == .cancel })
+
+        let blobActions = navProxy.actions.filter { $0.urlString.hasPrefix("blob:") }
+        #expect(blobActions.allSatisfy { $0.policy == .cancel })
+
+        #expect(!server.recordedRequestPaths.contains("/media/sample-preview.mp4"))
+        #expect(presenterCalls == 0)
+    }
 }
 
 private final class LoadCallCounter: @unchecked Sendable {
@@ -8730,6 +9857,8 @@ private final class LocalSPATestServer: @unchecked Sendable {
         case alwaysDelayedRedirectToPair
         case filePickerSPA
         case sandboxedIframeFilePickerSPA
+        case mediaDownloadSPA
+        case sandboxedIframeDownloadSPA
     }
 
     let origin: URL
@@ -8740,9 +9869,27 @@ private final class LocalSPATestServer: @unchecked Sendable {
     private var stopped = false
     private var droppingConnections: Bool
     private var requestCount = 0
+    private var requestPaths: [String] = []
+    private let gatedDownloadRelease = DispatchSemaphore(value: 0)
+    private var gatedDownloadReleased = false
 
     var totalRequests: Int {
         lock.withLock { requestCount }
+    }
+
+    var recordedRequestPaths: [String] {
+        lock.withLock { requestPaths }
+    }
+
+    func releaseGatedDownload() {
+        let shouldSignal = lock.withLock { () -> Bool in
+            guard !gatedDownloadReleased else { return false }
+            gatedDownloadReleased = true
+            return true
+        }
+        if shouldSignal {
+            gatedDownloadRelease.signal()
+        }
     }
 
     convenience init(redirectFirstRequestToPair: Bool = true) throws {
@@ -8836,9 +9983,18 @@ private final class LocalSPATestServer: @unchecked Sendable {
         guard bytesRead > 0 else {
             return
         }
+        let requestText = String(decoding: buffer[0 ..< bytesRead], as: UTF8.self)
+        let requestPath = requestText
+            .split(separator: "\r\n", maxSplits: 1)
+            .first?
+            .split(separator: " ")
+            .dropFirst()
+            .first
+            .map(String.init) ?? "/"
 
         let (count, shouldDrop) = lock.withLock { () -> (Int, Bool) in
             self.requestCount += 1
+            self.requestPaths.append(requestPath)
             return (self.requestCount, self.droppingConnections)
         }
         if shouldDrop {
@@ -8850,6 +10006,37 @@ private final class LocalSPATestServer: @unchecked Sendable {
                 &lingerOpt,
                 socklen_t(MemoryLayout<linger>.size)
             )
+            return
+        }
+        if requestPath == "/media/sample-preview.mp4" {
+            let mediaBytes = "ftypmp42-synthetic-media-payload"
+            let mediaResponse =
+                "HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Disposition: attachment; filename=\"sample-preview.mp4\"\r\nCache-Control: no-store\r\nContent-Length: \(mediaBytes.utf8.count)\r\nConnection: close\r\n\r\n\(mediaBytes)"
+            _ = mediaResponse.withCString { ptr in
+                Darwin.write(clientFD, ptr, strlen(ptr))
+            }
+            return
+        }
+        if requestPath == "/media/inline-clip.mp4" {
+            let mediaBytes = "ftypmp42-synthetic-media-payload"
+            let mediaResponse =
+                "HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nCache-Control: no-store\r\nContent-Length: \(mediaBytes.utf8.count)\r\nConnection: close\r\n\r\n\(mediaBytes)"
+            _ = mediaResponse.withCString { ptr in
+                Darwin.write(clientFD, ptr, strlen(ptr))
+            }
+            return
+        }
+        if requestPath == "/media/gated-first.mp4" {
+            let mediaBytes = "gated-first-download-bytes"
+            let headers =
+                "HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Disposition: attachment; filename=\"shared-clip.mp4\"\r\nCache-Control: no-store\r\nContent-Length: \(mediaBytes.utf8.count)\r\nConnection: close\r\n\r\n"
+            _ = headers.withCString { ptr in
+                Darwin.write(clientFD, ptr, strlen(ptr))
+            }
+            _ = gatedDownloadRelease.wait(timeout: .now() + .seconds(10))
+            _ = mediaBytes.withCString { ptr in
+                Darwin.write(clientFD, ptr, strlen(ptr))
+            }
             return
         }
         let body = switch mode {
@@ -8895,6 +10082,81 @@ private final class LocalSPATestServer: @unchecked Sendable {
               document.getElementById("attach").addEventListener("click", () => {
                 parent.postMessage("clicked", "*");
                 picker.click();
+              });
+              parent.postMessage("ready", "*");
+              </script></body></html>
+            '></iframe>
+            </body></html>
+            """
+        case .mediaDownloadSPA:
+            """
+            <!doctype html><html><body>
+            <script>
+            window.__triggerBlobDownload = async () => {
+              const response = await fetch("/media/sample-preview.mp4");
+              const blob = await response.blob();
+              const url = URL.createObjectURL(blob);
+              const link = document.createElement("a");
+              link.href = url;
+              link.download = "sample-preview.mp4";
+              link.click();
+              setTimeout(() => URL.revokeObjectURL(url), 0);
+            };
+            window.__triggerDirectDownload = () => {
+              const link = document.createElement("a");
+              link.href = "/media/inline-clip.mp4";
+              link.download = "direct-clip.mp4";
+              link.click();
+            };
+            window.__triggerAttachmentNavigation = () => {
+              const link = document.createElement("a");
+              link.href = "/media/sample-preview.mp4";
+              link.click();
+            };
+            window.__triggerGatedDownload = () => {
+              const link = document.createElement("a");
+              link.href = "/media/gated-first.mp4";
+              link.download = "shared-clip.mp4";
+              link.click();
+            };
+            </script></body></html>
+            """
+        case .sandboxedIframeDownloadSPA:
+            """
+            <!doctype html><html><body>
+            <script>
+            window.__iframeReady = false;
+            window.__iframeAttempted = false;
+            window.addEventListener("message", (event) => {
+              if (event.data === "ready") window.__iframeReady = true;
+              if (event.data === "attempted") window.__iframeAttempted = true;
+            });
+            window.__runIframeDownloads = () => {
+              document.getElementById("sandbox-frame").contentWindow.postMessage("run", "*");
+            };
+            </script>
+            <iframe id="sandbox-frame" sandbox="allow-scripts allow-downloads" srcdoc='
+              <!doctype html><html><body><script>
+              window.addEventListener("message", (event) => {
+                if (event.data !== "run") return;
+                const blobUrl = URL.createObjectURL(new Blob(["nope"], { type: "text/plain" }));
+                const a1 = document.createElement("a");
+                a1.href = blobUrl;
+                a1.download = "evil.txt";
+                a1.click();
+                setTimeout(() => {
+                  const a2 = document.createElement("a");
+                  a2.href = "\(origin.absoluteString)/media/sample-preview.mp4";
+                  a2.download = "evil.mp4";
+                  a2.click();
+                  setTimeout(() => {
+                    const a3 = document.createElement("a");
+                    a3.href = "\(origin.absoluteString)/media/sample-preview.mp4";
+                    a3.target = "_top";
+                    a3.click();
+                    parent.postMessage("attempted", "*");
+                  }, 25);
+                }, 25);
               });
               parent.postMessage("ready", "*");
               </script></body></html>

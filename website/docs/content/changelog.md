@@ -21,6 +21,9 @@ Windows packages ship.
 
 ### Fixed
 
+- Embedded T3 Code threads on macOS now open a native Save sheet when you
+  download media, attachments, or files via **Download** (supporting both blob
+  and same-origin HTTP downloads and safely replacing existing files).
 - Unfocused terminal panes on macOS, such as the second pane in a Rex split
   window, no longer occasionally stay blank on first open until clicked or
   focused.
