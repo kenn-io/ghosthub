@@ -54,7 +54,7 @@ struct FolderState {
 #[derive(Default)]
 pub(super) struct BrowserState {
     folders: BTreeMap<FolderKey, FolderState>,
-    host_ready: BTreeMap<String, bool>,
+    host_epochs: BTreeMap<String, (bool, Option<String>)>,
 }
 
 impl BrowserState {
@@ -63,12 +63,13 @@ impl BrowserState {
         for host in hosts {
             live.insert(host.id().to_owned());
             let ready = host.connection() == HostConnectionState::Ready;
-            let was_ready = self.host_ready.insert(host.id().to_owned(), ready);
-            if !ready || was_ready == Some(false) {
+            let epoch = (ready, host.route_identity().map(str::to_owned));
+            let previous = self.host_epochs.insert(host.id().to_owned(), epoch.clone());
+            if !ready || previous.as_ref().is_some_and(|prev| prev != &epoch) {
                 self.invalidate_host(host.id());
             }
         }
-        self.host_ready.retain(|id, _| live.contains(id));
+        self.host_epochs.retain(|id, _| live.contains(id));
         self.folders.retain(|key, _| live.contains(&key.host_id));
     }
 
@@ -90,13 +91,27 @@ impl BrowserState {
     }
 }
 
+fn selection_is_active_in_snapshot(
+    selection: &SessionSelection,
+    snapshot: &workspace::WorkspaceSnapshot,
+) -> bool {
+    snapshot
+        .active_selection()
+        .cloned()
+        .or_else(|| super::active_session_selection(snapshot.content()))
+        .as_ref()
+        .is_some_and(|current| kwt_selection_matches_presentation(selection, current))
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum FolderMenuKind {
     RegisteredDirectory {
         host_name: String,
         name: String,
         path: String,
-        kill_selection: Option<SessionSelection>,
+        route_identity: Option<String>,
+        active_selection: Option<Box<SessionSelection>>,
+        kill_selection: Option<Box<SessionSelection>>,
     },
     UnregisteredChild {
         path: String,
@@ -532,6 +547,7 @@ impl RootView {
         host_name: &str,
         name: &str,
         path: &str,
+        expected_route_identity: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -543,6 +559,7 @@ impl RootView {
             host_name: host_name.to_owned(),
             name: name.to_owned(),
             path: path.to_owned(),
+            expected_route_identity,
             submitting: false,
             error: None,
         });
@@ -774,7 +791,9 @@ impl RootView {
         let menu_host_name = host.name().to_owned();
         let menu_name = workspace.name().to_owned();
         let menu_path = path;
-        let kill_selection = can_kill.then_some(selection);
+        let menu_route_identity = host.route_identity().map(str::to_owned);
+        let active_selection = is_active.then(|| Box::new(selection.clone()));
+        let kill_selection = can_kill.then(|| Box::new(selection));
         row = row.child(
             div()
                 .id((
@@ -807,6 +826,8 @@ impl RootView {
                             host_name: menu_host_name.clone(),
                             name: menu_name.clone(),
                             path: menu_path.clone(),
+                            route_identity: menu_route_identity.clone(),
+                            active_selection: active_selection.clone(),
                             kill_selection: kill_selection.clone(),
                         },
                         position: event.position(),
@@ -1076,8 +1097,26 @@ impl RootView {
                 host_name,
                 name,
                 path,
+                route_identity,
+                active_selection,
                 kill_selection,
             } => {
+                if let Some(active) = active_selection.as_deref().cloned()
+                    && selection_is_active_in_snapshot(&active, &snapshot)
+                {
+                    items.push(Self::folder_menu_item(
+                        "dir-menu-detach",
+                        "Detach",
+                        false,
+                        cx.listener(move |this, _, window, cx| {
+                            this.directory_menu = None;
+                            let current = this.workspace.snapshot();
+                            if selection_is_active_in_snapshot(&active, &current) {
+                                this.detach_session(window, cx);
+                            }
+                        }),
+                    ));
+                }
                 let refresh_host = menu.host_id.clone();
                 let refresh_endpoint = menu.endpoint.clone();
                 let refresh_path = path.clone();
@@ -1095,7 +1134,7 @@ impl RootView {
                         );
                     }),
                 ));
-                if let Some(selection) = kill_selection.clone() {
+                if let Some(selection) = kill_selection.as_deref().cloned() {
                     items.push(Self::folder_menu_item(
                         "dir-menu-kill",
                         "Kill Session…",
@@ -1112,6 +1151,7 @@ impl RootView {
                     let remove_host_name = host_name.clone();
                     let remove_name = name.clone();
                     let remove_path = path.clone();
+                    let remove_route = route_identity.clone();
                     items.push(Self::folder_menu_item(
                         "dir-menu-remove",
                         "Remove Directory…",
@@ -1123,6 +1163,7 @@ impl RootView {
                                 &remove_host_name,
                                 &remove_name,
                                 &remove_path,
+                                remove_route.clone(),
                                 window,
                                 cx,
                             );
@@ -1338,6 +1379,47 @@ mod tests {
             None,
         );
         browser.sync_hosts(&[disconnected]);
+        let state = browser.folders.get(&key).unwrap();
+        assert!(state.listing.is_none());
+        assert!(state.route_identity.is_none());
+        assert!(state.expanded);
+    }
+
+    #[test]
+    fn browser_state_invalidates_cached_listings_when_route_changes_without_disconnect_frame() {
+        let mut browser = BrowserState::default();
+        let route_a = HostItem::ssh(
+            "ssh:studio",
+            "Studio",
+            "studio.example",
+            HostConnectionState::Ready,
+            Vec::new(),
+            None,
+        )
+        .with_route_identity("route-a");
+        browser.sync_hosts(&[route_a]);
+        let key = super::FolderKey::new("ssh:studio", "/srv/code");
+        browser.folders.insert(
+            key.clone(),
+            super::FolderState {
+                expanded: true,
+                loading_op: None,
+                listing: Some(KwtDirectoryListing::new("/srv/code", Vec::new(), false)),
+                route_identity: Some("route-a".into()),
+                error: None,
+            },
+        );
+
+        let route_b = HostItem::ssh(
+            "ssh:studio",
+            "Studio",
+            "studio.example",
+            HostConnectionState::Ready,
+            Vec::new(),
+            None,
+        )
+        .with_route_identity("route-b");
+        browser.sync_hosts(&[route_b]);
         let state = browser.folders.get(&key).unwrap();
         assert!(state.listing.is_none());
         assert!(state.route_identity.is_none());

@@ -626,6 +626,7 @@ pub struct HostItem {
     id: String,
     name: String,
     endpoint: String,
+    route_identity: Option<String>,
     socket_directory: Option<String>,
     connection: HostConnectionState,
     sessions: Vec<SessionItem>,
@@ -969,6 +970,7 @@ impl HostItem {
             }
             .to_owned(),
             endpoint: endpoint.name().to_owned(),
+            route_identity: None,
             socket_directory,
             connection,
             sessions,
@@ -1015,6 +1017,7 @@ impl HostItem {
             id: id.into(),
             name: name.into(),
             endpoint: endpoint.into(),
+            route_identity: None,
             socket_directory: None,
             connection,
             sessions,
@@ -1051,6 +1054,12 @@ impl HostItem {
     #[must_use]
     pub fn is_ssh(&self) -> bool {
         self.id.starts_with("ssh:")
+    }
+
+    #[must_use]
+    pub fn with_route_identity(mut self, route_identity: impl Into<String>) -> Self {
+        self.route_identity = Some(route_identity.into());
+        self
     }
 
     #[must_use]
@@ -1167,6 +1176,12 @@ impl HostItem {
     #[must_use]
     pub fn endpoint(&self) -> &str {
         &self.endpoint
+    }
+
+    /// Current verified SSH connection route identity for remote hosts.
+    #[must_use]
+    pub fn route_identity(&self) -> Option<&str> {
+        self.route_identity.as_deref()
     }
 
     #[must_use]
@@ -2112,12 +2127,9 @@ impl fmt::Display for WorkspaceError {
 
 impl std::error::Error for WorkspaceError {}
 
-/// Whether a user-entered project path is absolute in either the WSL or
-/// Windows namespace. Windows paths are resolved inside the selected distro
-/// before KWT receives them.
-#[must_use]
-pub fn is_absolute_project_path_input(path: &str) -> bool {
-    let path = path.trim();
+/// Whether a literal path (without trimming trailing spaces) is absolute in
+/// either the POSIX/WSL or Windows namespace.
+fn is_literal_absolute_project_path(path: &str) -> bool {
     if path.starts_with('/') || path.starts_with(r"\\") || path.starts_with("//") {
         return true;
     }
@@ -2126,6 +2138,14 @@ pub fn is_absolute_project_path_input(path: &str) -> bool {
         && bytes[0].is_ascii_alphabetic()
         && bytes[1] == b':'
         && matches!(bytes[2], b'\\' | b'/')
+}
+
+/// Whether a user-entered project path is absolute in either the WSL or
+/// Windows namespace. Windows paths are resolved inside the selected distro
+/// before KWT receives them.
+#[must_use]
+pub fn is_absolute_project_path_input(path: &str) -> bool {
+    is_literal_absolute_project_path(path.trim())
 }
 
 /// Validate the portable Git ref subset accepted by the worktree creation UI.
@@ -5883,8 +5903,7 @@ impl Workspace {
         path: &str,
         expected_route_identity: Option<&str>,
     ) -> Result<(), WorkspaceError> {
-        let path = path.trim();
-        if !is_absolute_project_path_input(path) {
+        if !is_literal_absolute_project_path(path) || path.contains('\0') {
             return Err(WorkspaceError::new(
                 "Choose a project folder or enter an absolute path.",
             ));
@@ -5910,8 +5929,7 @@ impl Workspace {
         path: &str,
         expected_route_identity: Option<&str>,
     ) -> Result<(), WorkspaceError> {
-        let path = path.trim();
-        if !is_absolute_project_path_input(path) || path.contains('\0') {
+        if !is_literal_absolute_project_path(path) || path.contains('\0') {
             return Err(WorkspaceError::new(
                 "Enter an absolute folder path beginning with /.",
             ));
@@ -5933,14 +5951,19 @@ impl Workspace {
 
     /// Unregister one confirmed directory workspace without deleting files or ending sessions.
     ///
+    /// For SSH hosts, `expected_route_identity` binds the confirmed removal to the
+    /// connection identity reviewed in the confirmation dialog so an alias switch
+    /// cannot unregister a matching folder on a replacement host.
+    ///
     /// # Errors
-    /// Returns an error when the directory identity is stale or another KWT operation is active.
+    /// Returns an error when the directory identity or host route is stale or another KWT operation is active.
     pub fn remove_kwt_directory(
         &self,
         host_id: &str,
         endpoint: &str,
         name: &str,
         path: &str,
+        expected_route_identity: Option<&str>,
     ) -> Result<(), WorkspaceError> {
         self.start_kwt_project_mutation(
             host_id,
@@ -5948,6 +5971,7 @@ impl Workspace {
             KwtProjectMutationRequest::RemoveDirectory {
                 name: name.to_owned(),
                 path: path.to_owned(),
+                expected_route_identity: expected_route_identity.map(str::to_owned),
             },
         )
     }
@@ -10111,6 +10135,7 @@ enum KwtProjectMutationRequest {
     RemoveDirectory {
         name: String,
         path: String,
+        expected_route_identity: Option<String>,
     },
 }
 

@@ -384,6 +384,7 @@ pub(crate) fn set_remote_host_snapshot(
         return;
     };
     host.connection = HostConnectionState::Ready;
+    host.route_identity = Some(snapshot.route_identity().to_owned());
     host.sessions = snapshot
         .sessions()
         .iter()
@@ -451,6 +452,9 @@ pub(crate) fn set_remote_host_state(
         return;
     };
     host.connection = connection;
+    if connection != HostConnectionState::Ready {
+        host.route_identity = None;
+    }
     if let Some(sessions) = sessions {
         host.sessions = sessions;
     }

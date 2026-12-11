@@ -1235,7 +1235,6 @@ impl<R: CommandRunner> LocalHost<R> {
         project_path: &str,
         cancellation: &CancellationToken,
     ) -> Result<KwtProject, HostError> {
-        let project_path = project_path.trim();
         if endpoint == &LocalEndpoint::Native && !is_posix_absolute(project_path) {
             return Err(HostError::new(
                 DiagnosticKind::MalformedOutput,
@@ -1305,7 +1304,7 @@ impl<R: CommandRunner> LocalHost<R> {
         }
         let stdout = decode(&output.stdout, "resolved WSL project path")?;
         let mut lines = stdout.lines();
-        let resolved = lines.next().map(str::trim).unwrap_or_default();
+        let resolved = lines.next().unwrap_or_default();
         if !is_posix_absolute(resolved) || lines.any(|line| !line.trim().is_empty()) {
             return Err(HostError::new(
                 DiagnosticKind::MalformedOutput,
@@ -1445,7 +1444,6 @@ impl<R: CommandRunner> LocalHost<R> {
         directory_path: &str,
         cancellation: &CancellationToken,
     ) -> Result<String, HostError> {
-        let directory_path = directory_path.trim();
         if endpoint == &LocalEndpoint::Native && !is_posix_absolute(directory_path) {
             return Err(HostError::new(
                 DiagnosticKind::MalformedOutput,
@@ -6523,7 +6521,8 @@ mod tests {
             } else if args.iter().any(|argument| {
                 matches!(
                     argument.as_str(),
-                    "/usr/bin/install"
+                    "workspace"
+                        | "/usr/bin/install"
                         | "/usr/bin/test"
                         | "/usr/bin/dd"
                         | "/usr/bin/chmod"
@@ -6713,6 +6712,37 @@ mod tests {
                 "--expected-registration".to_owned(),
                 "opaque-registration".to_owned(),
                 "--json".to_owned(),
+            ])
+        }));
+    }
+
+    #[test]
+    fn kwt_registration_preserves_literal_trailing_spaces() {
+        let (host, runner, endpoint, runtime) = kwt_mutation_host();
+        let cancellation = CancellationToken::new();
+        let _ = host
+            .register_kwt_project(&endpoint, &runtime, "/code/widget ", &cancellation)
+            .expect("register project with trailing space");
+        let resolved = host
+            .register_kwt_directory(&endpoint, &runtime, "/srv/notes ", &cancellation)
+            .expect("register directory with trailing space");
+        assert_eq!(resolved, "/srv/notes ");
+
+        let calls = runner.calls.lock().expect("calls");
+        assert!(calls.iter().any(|args| {
+            args.ends_with(&[
+                "projects".to_owned(),
+                "add".to_owned(),
+                "/code/widget ".to_owned(),
+                "--json".to_owned(),
+            ])
+        }));
+        assert!(calls.iter().any(|args| {
+            args.ends_with(&[
+                "workspace".to_owned(),
+                "add".to_owned(),
+                "--".to_owned(),
+                "/srv/notes ".to_owned(),
             ])
         }));
     }

@@ -1275,6 +1275,7 @@ enum ProjectDialog {
         endpoint: String,
         kind: AddProjectKind,
         path: String,
+        picked_path: bool,
         submitting: bool,
         error: Option<String>,
     },
@@ -1294,6 +1295,7 @@ enum ProjectDialog {
         host_name: String,
         name: String,
         path: String,
+        expected_route_identity: Option<String>,
         submitting: bool,
         error: Option<String>,
     },
@@ -3040,6 +3042,7 @@ impl RootView {
             endpoint: endpoint.to_owned(),
             kind: AddProjectKind::Project,
             path: String::new(),
+            picked_path: false,
             submitting: false,
             error: None,
         });
@@ -3072,6 +3075,7 @@ impl RootView {
             let _ignored = view.update(cx, |view, cx| {
                 let Some(ProjectDialog::Add {
                     path,
+                    picked_path,
                     submitting: false,
                     error,
                     ..
@@ -3083,6 +3087,7 @@ impl RootView {
                     Ok(Ok(Some(paths))) => {
                         if let Some(selected) = paths.into_iter().next() {
                             *path = selected.to_string_lossy().into_owned();
+                            *picked_path = true;
                             *error = None;
                         }
                     }
@@ -3416,23 +3421,37 @@ impl RootView {
                 endpoint,
                 kind: AddProjectKind::Project,
                 path,
+                picked_path,
                 submitting: false,
                 ..
-            }) => self
-                .workspace
-                .add_kwt_project(host_id, endpoint, path)
-                .map(|()| None),
+            }) => {
+                let target = if *picked_path {
+                    path.as_str()
+                } else {
+                    path.trim()
+                };
+                self.workspace
+                    .add_kwt_project(host_id, endpoint, target)
+                    .map(|()| None)
+            }
             Some(ProjectDialog::Add {
                 host_id,
                 endpoint,
                 kind: AddProjectKind::Directory,
                 path,
+                picked_path,
                 submitting: false,
                 ..
-            }) => self
-                .workspace
-                .add_kwt_directory(host_id, endpoint, path, None)
-                .map(|()| None),
+            }) => {
+                let target = if *picked_path {
+                    path.as_str()
+                } else {
+                    path.trim()
+                };
+                self.workspace
+                    .add_kwt_directory(host_id, endpoint, target, None)
+                    .map(|()| None)
+            }
             Some(ProjectDialog::Remove {
                 host_id,
                 endpoint,
@@ -3456,11 +3475,18 @@ impl RootView {
                 endpoint,
                 name,
                 path,
+                expected_route_identity,
                 submitting: false,
                 ..
             }) => self
                 .workspace
-                .remove_kwt_directory(host_id, endpoint, name, path)
+                .remove_kwt_directory(
+                    host_id,
+                    endpoint,
+                    name,
+                    path,
+                    expected_route_identity.as_deref(),
+                )
                 .map(|()| None),
             Some(ProjectDialog::NewWorktree {
                 host_id,
@@ -3631,10 +3657,14 @@ impl RootView {
         let (value, error) = match dialog {
             ProjectDialog::Add {
                 path,
+                picked_path,
                 submitting: false,
                 error,
                 ..
-            } => (path, error),
+            } => {
+                *picked_path = false;
+                (path, error)
+            }
             ProjectDialog::NewWorktree {
                 branch,
                 selected_source,
@@ -5516,6 +5546,7 @@ impl RootView {
                 endpoint,
                 kind,
                 path,
+                picked_path,
                 submitting,
                 error,
                 ..
@@ -5526,10 +5557,15 @@ impl RootView {
                     .hosts()
                     .iter()
                     .any(|host| host.id() == host_id && host.is_ssh());
+                let effective_path = if *picked_path {
+                    path.as_str()
+                } else {
+                    path.trim()
+                };
                 let is_directory = *kind == AddProjectKind::Directory;
-                let contains_dollar = is_directory && path.contains('$');
-                let valid = workspace::is_absolute_project_path_input(path)
-                    && (!remote || path.starts_with('/'))
+                let contains_dollar = is_directory && effective_path.contains('$');
+                let valid = workspace::is_absolute_project_path_input(effective_path)
+                    && (!remote || effective_path.starts_with('/'))
                     && !contains_dollar;
                 let text = if path.is_empty() && !focused {
                     if remote {

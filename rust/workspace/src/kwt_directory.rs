@@ -358,6 +358,107 @@ mod tests {
                 )
                 .is_err()
         );
+
+        // Literal paths with meaningful trailing spaces must survive workspace validation
+        // untouched instead of being silently trimmed.
+        let matching_route = workspace
+            .scene
+            .runtime
+            .remote_hosts
+            .lock()
+            .unwrap()
+            .get("ssh:studio")
+            .and_then(current_remote_context)
+            .expect("connected remote context")
+            .snapshot
+            .route_identity()
+            .to_owned();
+        workspace
+            .add_kwt_directory(
+                "ssh:studio",
+                "studio.example",
+                "/srv/notes ",
+                Some(&matching_route),
+            )
+            .expect("trailing space directory path must be accepted verbatim");
+        assert!(
+            workspace
+                .scene
+                .runtime
+                .remote_hosts
+                .lock()
+                .unwrap()
+                .get("ssh:studio")
+                .is_some_and(|entry| entry.kwt.has_operation()),
+            "accepted trailing-space add should schedule the remote KWT operation"
+        );
+        workspace.close();
+    }
+
+    #[test]
+    fn remote_directory_removal_rejects_route_change_leaving_replacement_intact() {
+        let refresh = Arc::new(crate::tests::ManualRefreshRuntime::default());
+        let workspace = crate::tests::remote_cadence_workspace(
+            None,
+            Arc::new(crate::SystemLocalDiscovery::new()),
+            Arc::clone(&refresh),
+            Vec::new(),
+        );
+        let inventory = KwtInventory::parse(
+            b"[]",
+            b"[]",
+            br#"[{"name":"notes","path":"/srv/notes","session_name":"notes","session_live":false,"tmux_socket_name":null,"tmux_attach_mode":"direct"}]"#,
+        )
+        .expect("parse directory inventory");
+        {
+            let mut entries = workspace.scene.runtime.remote_hosts.lock().unwrap();
+            let entry = entries.get_mut("ssh:studio").expect("studio host");
+            entry.kwt.set_inventory_for_test(inventory.clone());
+        }
+        {
+            let mut hosts = workspace.scene.runtime.hosts.write().unwrap();
+            let host = hosts
+                .iter_mut()
+                .find(|host| host.id() == "ssh:studio")
+                .expect("studio host item");
+            scene::apply_kwt_inventory(host, &inventory);
+        }
+
+        // Simulate confirmation captured on an older SSH route identity before the alias
+        // switched to another machine/account with the same directory name and path.
+        let error = workspace
+            .remove_kwt_directory(
+                "ssh:studio",
+                "studio.example",
+                "notes",
+                "/srv/notes",
+                Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
+            )
+            .expect_err("route change during confirmation must reject directory removal");
+        assert!(error.to_string().contains("connection changed"));
+        assert!(
+            workspace
+                .scene
+                .runtime
+                .remote_hosts
+                .lock()
+                .unwrap()
+                .get("ssh:studio")
+                .is_some_and(|entry| !entry.kwt.has_operation()),
+            "rejected removal must not start a remote KWT operation"
+        );
+        let host = workspace
+            .snapshot()
+            .hosts()
+            .iter()
+            .find(|host| host.id() == "ssh:studio")
+            .cloned()
+            .expect("studio host");
+        assert_eq!(
+            host.directory_workspaces().len(),
+            1,
+            "replacement host registration must remain intact"
+        );
         workspace.close();
     }
 

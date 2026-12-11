@@ -3885,7 +3885,7 @@ fn validate_local_kwt_mutation(
                 ));
             }
         }
-        KwtProjectMutationRequest::RemoveDirectory { name, path } => {
+        KwtProjectMutationRequest::RemoveDirectory { name, path, .. } => {
             if !item.can_remove_kwt_project() {
                 return Err(WorkspaceError::new(
                     "refresh KWT inventory before removing a directory",
@@ -4008,7 +4008,7 @@ fn execute_local_kwt_mutation(
             .host
             .register_kwt_directory(&task.endpoint, &task.runtime, path, &task.cancellation)
             .map(|_| None),
-        KwtProjectMutationRequest::RemoveDirectory { name, path } => task
+        KwtProjectMutationRequest::RemoveDirectory { name, path, .. } => task
             .host
             .remove_kwt_directory(
                 &task.endpoint,
@@ -4035,7 +4035,8 @@ pub(crate) fn run_kwt_project_mutation(scene: &Arc<Scene>, task: &KwtProjectMuta
                     action,
                     &project,
                 );
-            } else if let KwtProjectMutationRequest::RemoveDirectory { name, path } = &task.request
+            } else if let KwtProjectMutationRequest::RemoveDirectory { name, path, .. } =
+                &task.request
             {
                 let expected = host::normalize_posix_path(path);
                 publish_kwt(

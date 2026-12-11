@@ -20,6 +20,16 @@ impl State {
             .as_ref()
             .is_some_and(|operation| operation.mutation && !operation.removal)
     }
+
+    #[cfg(test)]
+    pub(crate) fn set_inventory_for_test(&mut self, inventory: host::KwtInventory) {
+        self.inventory = Some(inventory);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_operation(&self) -> bool {
+        self.operation.is_some()
+    }
 }
 
 struct Operation {
@@ -301,7 +311,18 @@ fn resolve_remote_mutation(
             }
             Ok(Mutation::AddDirectory(path))
         }
-        KwtProjectMutationRequest::RemoveDirectory { name, path } => {
+        KwtProjectMutationRequest::RemoveDirectory {
+            name,
+            path,
+            expected_route_identity,
+        } => {
+            if let Some(expected) = expected_route_identity
+                && snapshot.route_identity() != expected
+            {
+                return Err(WorkspaceError::new(
+                    "The host connection changed. Choose Remove Directory again.",
+                ));
+            }
             let expected = host::normalize_posix_path(&path);
             let matched = entry.kwt.inventory.as_ref().is_some_and(|inventory| {
                 inventory.directory_workspaces().iter().any(|directory| {
