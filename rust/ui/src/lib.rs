@@ -10280,8 +10280,16 @@ fn centered(text: impl Into<String>) -> gpui::AnyElement {
         .flex()
         .items_center()
         .justify_center()
+        .px_8()
         .text_color(rgb(0xb7_bc_c6))
-        .child(text.into())
+        .child(
+            div()
+                .w_full()
+                .max_w(px(640.0))
+                .min_w_0()
+                .text_center()
+                .child(text.into()),
+        )
         .into_any_element()
 }
 

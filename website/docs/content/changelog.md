@@ -868,6 +868,12 @@ from source; not yet packaged as public releases).
 
 ### Fixed
 
+- Connecting to SSH hosts in the Windows Rust app now works when a newer
+  OpenSSH (such as OpenSSH 10 under `C:\Program Files\OpenSSH`) appears
+  earlier on `PATH` than `C:\Windows\System32\OpenSSH\ssh.exe`. Ghosthub now
+  places its chosen `ssh` directory first on `PATH` for bundled `kwt`
+  controller commands so route resolution and execution use the same OpenSSH
+  version, and wraps long host status errors so they stay readable.
 - The Rust app now pairs with T3 Code when you start it from a terminal inside
   a linked Git worktree (one made with `git worktree add`). Before, the sidebar
   showed no T3 threads. A failed pairing now shows T3 Code's own error
