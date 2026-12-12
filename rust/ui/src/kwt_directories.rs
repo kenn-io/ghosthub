@@ -54,7 +54,7 @@ struct FolderState {
 #[derive(Default)]
 pub(super) struct BrowserState {
     folders: BTreeMap<FolderKey, FolderState>,
-    host_epochs: BTreeMap<String, (bool, Option<String>)>,
+    host_epochs: BTreeMap<String, (bool, Option<String>, Option<u64>)>,
 }
 
 impl BrowserState {
@@ -63,7 +63,11 @@ impl BrowserState {
         for host in hosts {
             live.insert(host.id().to_owned());
             let ready = host.connection() == HostConnectionState::Ready;
-            let epoch = (ready, host.route_identity().map(str::to_owned));
+            let epoch = (
+                ready,
+                host.route_identity().map(str::to_owned),
+                host.connection_generation(),
+            );
             let previous = self.host_epochs.insert(host.id().to_owned(), epoch.clone());
             if !ready || previous.as_ref().is_some_and(|prev| prev != &epoch) {
                 self.invalidate_host(host.id());
@@ -490,7 +494,7 @@ impl RootView {
         host_id: &str,
         path: &str,
         route_identity: Option<String>,
-        result: Result<KwtDirectoryListing, String>,
+        result: Option<Result<KwtDirectoryListing, String>>,
     ) {
         let key = FolderKey::new(host_id, path);
         let Some(state) = self.directory_browser.folders.get_mut(&key) else {
@@ -501,14 +505,15 @@ impl RootView {
         }
         state.loading_op = None;
         match result {
-            Ok(listing) => {
+            Some(Ok(listing)) => {
                 state.listing = Some(listing);
                 state.route_identity = route_identity;
                 state.error = None;
             }
-            Err(message) => {
+            Some(Err(message)) => {
                 state.error = Some(message);
             }
+            None => {}
         }
     }
 
@@ -1424,5 +1429,82 @@ mod tests {
         assert!(state.listing.is_none());
         assert!(state.route_identity.is_none());
         assert!(state.expanded);
+    }
+
+    #[test]
+    fn browser_state_clears_loading_when_generation_bumps_with_same_route() {
+        let mut browser = BrowserState::default();
+        let gen_1 = HostItem::ssh(
+            "ssh:studio",
+            "Studio",
+            "studio.example",
+            HostConnectionState::Ready,
+            Vec::new(),
+            None,
+        )
+        .with_route_identity("route-a")
+        .with_connection_generation(1);
+        browser.sync_hosts(&[gen_1]);
+        let key = super::FolderKey::new("ssh:studio", "/srv/code");
+        browser.folders.insert(
+            key.clone(),
+            super::FolderState {
+                expanded: true,
+                loading_op: Some(42),
+                listing: None,
+                route_identity: None,
+                error: None,
+            },
+        );
+
+        let gen_2 = HostItem::ssh(
+            "ssh:studio",
+            "Studio",
+            "studio.example",
+            HostConnectionState::Ready,
+            Vec::new(),
+            None,
+        )
+        .with_route_identity("route-a")
+        .with_connection_generation(2);
+        browser.sync_hosts(&[gen_2]);
+        let state = browser.folders.get(&key).unwrap();
+        assert_eq!(state.loading_op, None);
+        assert!(state.listing.is_none());
+        assert!(state.expanded);
+    }
+
+    #[test]
+    fn project_dialog_only_owns_matching_submitted_host_mutation() {
+        let unsubmitted = super::ProjectDialog::Add {
+            host_id: "ssh:host-b".to_owned(),
+            endpoint: "host-b".to_owned(),
+            kind: super::super::AddProjectKind::Directory,
+            path: "/srv/draft".to_owned(),
+            picked_path: false,
+            submitting: false,
+            error: None,
+        };
+        assert!(
+            !unsubmitted.owns_mutation("ssh:host-b", workspace::KwtProjectAction::AddDirectory)
+        );
+        assert!(
+            !unsubmitted.owns_mutation("ssh:host-a", workspace::KwtProjectAction::AddDirectory)
+        );
+
+        let submitted_b = super::ProjectDialog::Add {
+            host_id: "ssh:host-b".to_owned(),
+            endpoint: "host-b".to_owned(),
+            kind: super::super::AddProjectKind::Directory,
+            path: "/srv/draft".to_owned(),
+            picked_path: false,
+            submitting: true,
+            error: None,
+        };
+        assert!(
+            !submitted_b.owns_mutation("ssh:host-a", workspace::KwtProjectAction::AddDirectory)
+        );
+        assert!(submitted_b.owns_mutation("ssh:host-b", workspace::KwtProjectAction::AddDirectory));
+        assert!(!submitted_b.owns_mutation("ssh:host-b", workspace::KwtProjectAction::Add));
     }
 }

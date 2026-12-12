@@ -1332,19 +1332,32 @@ enum NewWorktreeMode {
 }
 
 impl ProjectDialog {
-    const fn action(&self) -> Option<KwtProjectAction> {
+    pub(crate) fn owns_mutation(&self, event_host_id: &str, action: KwtProjectAction) -> bool {
         match self {
             Self::Add {
-                kind: AddProjectKind::Project,
+                host_id,
+                kind,
+                submitting: true,
                 ..
-            } => Some(KwtProjectAction::Add),
-            Self::Add {
-                kind: AddProjectKind::Directory,
+            } => {
+                host_id == event_host_id
+                    && matches!(
+                        (kind, action),
+                        (AddProjectKind::Project, KwtProjectAction::Add)
+                            | (AddProjectKind::Directory, KwtProjectAction::AddDirectory)
+                    )
+            }
+            Self::Remove {
+                host_id,
+                submitting: true,
                 ..
-            } => Some(KwtProjectAction::AddDirectory),
-            Self::Remove { .. } => Some(KwtProjectAction::Remove),
-            Self::RemoveDirectory { .. } => Some(KwtProjectAction::RemoveDirectory),
-            Self::NewWorktree { .. } | Self::RemoveWorktree { .. } => None,
+            } => host_id == event_host_id && action == KwtProjectAction::Remove,
+            Self::RemoveDirectory {
+                host_id,
+                submitting: true,
+                ..
+            } => host_id == event_host_id && action == KwtProjectAction::RemoveDirectory,
+            _ => false,
         }
     }
 }
@@ -3654,17 +3667,14 @@ impl RootView {
         let Some(dialog) = &mut self.project_dialog else {
             return;
         };
-        let (value, error) = match dialog {
+        let (value, picked_path, error) = match dialog {
             ProjectDialog::Add {
                 path,
                 picked_path,
                 submitting: false,
                 error,
                 ..
-            } => {
-                *picked_path = false;
-                (path, error)
-            }
+            } => (path, Some(picked_path), error),
             ProjectDialog::NewWorktree {
                 branch,
                 selected_source,
@@ -3675,7 +3685,7 @@ impl RootView {
             } => {
                 *selected_source = None;
                 *selected_pull_request = None;
-                (branch, error)
+                (branch, None, error)
             }
             ProjectDialog::Remove { .. }
             | ProjectDialog::RemoveDirectory { .. }
@@ -3686,19 +3696,27 @@ impl RootView {
                 return;
             }
         };
-        *error = None;
+        let mut edited = false;
         if is_paste_shortcut(&event.keystroke) {
             if !event.is_held
                 && let Some(text) = cx.read_from_clipboard().and_then(|item| item.text())
             {
+                let before = value.len();
                 value.extend(text.chars().filter(|character| !character.is_control()));
-                cx.notify();
+                edited = value.len() != before;
             }
         } else if key == "backspace" {
-            value.pop();
-            cx.notify();
+            edited = value.pop().is_some();
         } else if let Some(text) = dialog_text(&event.keystroke) {
+            let before = value.len();
             value.extend(text.chars().filter(|character| !character.is_control()));
+            edited = value.len() != before;
+        }
+        if edited {
+            if let Some(picked) = picked_path {
+                *picked = false;
+            }
+            *error = None;
             cx.notify();
         }
         cx.stop_propagation();
@@ -4030,20 +4048,24 @@ impl RootView {
                         self.restore_focus = index == 0 && self.ssh_prompts.is_empty();
                     }
                 }
-                WorkspaceEvent::KwtProjectMutationFinished { action, .. } => {
+                WorkspaceEvent::KwtProjectMutationFinished { host_id, action } => {
                     if self
                         .project_dialog
                         .as_ref()
-                        .is_some_and(|dialog| dialog.action() == Some(action))
+                        .is_some_and(|dialog| dialog.owns_mutation(&host_id, action))
                     {
                         self.project_dialog = None;
                         self.restore_focus = true;
                     }
                     self.diagnostic = None;
                 }
-                WorkspaceEvent::KwtProjectMutationFailed { action, message } => {
+                WorkspaceEvent::KwtProjectMutationFailed {
+                    host_id,
+                    action,
+                    message,
+                } => {
                     if let Some(dialog) = &mut self.project_dialog
-                        && dialog.action() == Some(action)
+                        && dialog.owns_mutation(&host_id, action)
                     {
                         match dialog {
                             ProjectDialog::Add {
@@ -5563,7 +5585,8 @@ impl RootView {
                     path.trim()
                 };
                 let is_directory = *kind == AddProjectKind::Directory;
-                let contains_dollar = is_directory && effective_path.contains('$');
+                let contains_dollar = is_directory
+                    && workspace::directory_path_has_unsupported_dollar(effective_path, remote);
                 let valid = workspace::is_absolute_project_path_input(effective_path)
                     && (!remote || effective_path.starts_with('/'))
                     && !contains_dollar;

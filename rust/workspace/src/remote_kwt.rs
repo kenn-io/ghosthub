@@ -520,8 +520,12 @@ fn mutation_event(scene: &Scene, task: &Task, result: Result<(), WorkspaceError>
         scene::push_lossless_event(
             scene,
             match result {
-                Ok(()) => WorkspaceEvent::KwtProjectMutationFinished { action },
+                Ok(()) => WorkspaceEvent::KwtProjectMutationFinished {
+                    host_id: task.host_id.clone(),
+                    action,
+                },
                 Err(error) => WorkspaceEvent::KwtProjectMutationFailed {
+                    host_id: task.host_id.clone(),
                     action,
                     message: error.to_string(),
                 },

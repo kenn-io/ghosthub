@@ -328,6 +328,14 @@ impl RemoteTmuxSnapshot {
         }
     }
 
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_live_lease(mut self) -> Self {
+        self.lease = SshLease::test_live_fixture(&self.route_identity, self.lease_generation);
+        self
+    }
+
     #[must_use]
     pub fn endpoint(&self) -> &str {
         &self.endpoint

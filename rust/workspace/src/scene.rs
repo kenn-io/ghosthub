@@ -4084,13 +4084,20 @@ pub(crate) fn run_kwt_project_mutation(scene: &Arc<Scene>, task: &KwtProjectMuta
                     HostDiagnostic::new(error.kind(), error.to_string()),
                 ),
             }
-            push_lossless_event(scene, WorkspaceEvent::KwtProjectMutationFinished { action });
+            push_lossless_event(
+                scene,
+                WorkspaceEvent::KwtProjectMutationFinished {
+                    host_id: task.endpoint.host_id().to_owned(),
+                    action,
+                },
+            );
         }
         Err(error) => {
             publish_kwt_mutation_failure(scene, task.generation, &task.endpoint, &task.runtime);
             push_lossless_event(
                 scene,
                 WorkspaceEvent::KwtProjectMutationFailed {
+                    host_id: task.endpoint.host_id().to_owned(),
                     action,
                     message: error.to_string(),
                 },

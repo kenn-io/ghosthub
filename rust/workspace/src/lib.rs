@@ -627,6 +627,7 @@ pub struct HostItem {
     name: String,
     endpoint: String,
     route_identity: Option<String>,
+    connection_generation: Option<u64>,
     socket_directory: Option<String>,
     connection: HostConnectionState,
     sessions: Vec<SessionItem>,
@@ -971,6 +972,7 @@ impl HostItem {
             .to_owned(),
             endpoint: endpoint.name().to_owned(),
             route_identity: None,
+            connection_generation: None,
             socket_directory,
             connection,
             sessions,
@@ -1018,6 +1020,7 @@ impl HostItem {
             name: name.into(),
             endpoint: endpoint.into(),
             route_identity: None,
+            connection_generation: None,
             socket_directory: None,
             connection,
             sessions,
@@ -1059,6 +1062,12 @@ impl HostItem {
     #[must_use]
     pub fn with_route_identity(mut self, route_identity: impl Into<String>) -> Self {
         self.route_identity = Some(route_identity.into());
+        self
+    }
+
+    #[must_use]
+    pub const fn with_connection_generation(mut self, generation: u64) -> Self {
+        self.connection_generation = Some(generation);
         self
     }
 
@@ -1182,6 +1191,12 @@ impl HostItem {
     #[must_use]
     pub fn route_identity(&self) -> Option<&str> {
         self.route_identity.as_deref()
+    }
+
+    /// Monotonic lease generation for the current remote SSH connection.
+    #[must_use]
+    pub const fn connection_generation(&self) -> Option<u64> {
+        self.connection_generation
     }
 
     #[must_use]
@@ -1782,9 +1797,11 @@ pub enum WorkspaceEvent {
         generation: u64,
     },
     KwtProjectMutationFinished {
+        host_id: String,
         action: KwtProjectAction,
     },
     KwtProjectMutationFailed {
+        host_id: String,
         action: KwtProjectAction,
         message: String,
     },
@@ -1794,7 +1811,8 @@ pub enum WorkspaceEvent {
         endpoint: String,
         path: String,
         route_identity: Option<String>,
-        result: Result<KwtDirectoryListing, String>,
+        /// `None` indicates the browse was cancelled (e.g. by a reconnect) before completing.
+        result: Option<Result<KwtDirectoryListing, String>>,
     },
     KwtBranchesLoaded {
         operation_id: u64,
@@ -2138,6 +2156,31 @@ fn is_literal_absolute_project_path(path: &str) -> bool {
         && bytes[0].is_ascii_alphabetic()
         && bytes[1] == b':'
         && matches!(bytes[2], b'\\' | b'/')
+}
+
+/// Whether a directory workspace path contains `$` outside a Windows-to-WSL UNC prefix.
+///
+/// KWT expands environment variables in stored workspace paths, so literal `$` in the
+/// resolved POSIX path is unsupported. Local Windows paths using `\\wsl$\<distro>\...`
+/// (or `//wsl$/<distro>/...`) strip that prefix during resolution before KWT receives them.
+#[must_use]
+pub fn directory_path_has_unsupported_dollar(path: &str, remote: bool) -> bool {
+    let remainder = if remote {
+        path
+    } else {
+        let bytes = path.as_bytes();
+        if bytes.len() >= 7
+            && (bytes.starts_with(b"\\\\") || bytes.starts_with(b"//"))
+            && bytes[2..5].eq_ignore_ascii_case(b"wsl")
+            && bytes[5] == b'$'
+            && matches!(bytes[6], b'\\' | b'/')
+        {
+            &path[7..]
+        } else {
+            path
+        }
+    };
+    remainder.contains('$')
 }
 
 /// Whether a user-entered project path is absolute in either the WSL or
@@ -5934,7 +5977,7 @@ impl Workspace {
                 "Enter an absolute folder path beginning with /.",
             ));
         }
-        if path.contains('$') {
+        if directory_path_has_unsupported_dollar(path, !is_local_host_id(host_id)) {
             return Err(WorkspaceError::new(
                 "Folder paths with a dollar sign cannot be registered.",
             ));

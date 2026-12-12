@@ -197,6 +197,28 @@ fn capture_browse_target(
     ))
 }
 
+fn push_browse_event(
+    scene: &Arc<Scene>,
+    task: &BrowseTask,
+    route_identity: Option<String>,
+    result: Option<Result<host::KwtDirectoryListing, String>>,
+) {
+    if scene.closed.load(Ordering::Acquire) {
+        return;
+    }
+    scene::push_lossless_event(
+        scene,
+        WorkspaceEvent::KwtDirectoryBrowsed {
+            operation_id: task.operation_id,
+            host_id: task.host_id.clone(),
+            endpoint: task.endpoint.clone(),
+            path: task.path.clone(),
+            route_identity,
+            result,
+        },
+    );
+}
+
 fn run_browse(scene: &Arc<Scene>, task: &BrowseTask) {
     struct FinishGuard<'a> {
         runtime: &'a Runtime,
@@ -211,7 +233,11 @@ fn run_browse(scene: &Arc<Scene>, task: &BrowseTask) {
         runtime: &scene.runtime,
         id: task.operation_id,
     };
-    if scene.closed.load(Ordering::Acquire) || task.cancellation.is_cancelled() {
+    if scene.closed.load(Ordering::Acquire) {
+        return;
+    }
+    if task.cancellation.is_cancelled() {
+        push_browse_event(scene, task, None, None);
         return;
     }
     let result = match &task.target {
@@ -235,13 +261,18 @@ fn run_browse(scene: &Arc<Scene>, task: &BrowseTask) {
             )
             .is_err()
             {
+                push_browse_event(scene, task, None, None);
                 return;
             }
             host.browse_kwt_directory(snapshot, &task.path, &task.cancellation)
                 .map_err(|error| error.to_string())
         }
     };
-    if scene.closed.load(Ordering::Acquire) || task.cancellation.is_cancelled() {
+    if scene.closed.load(Ordering::Acquire) {
+        return;
+    }
+    if task.cancellation.is_cancelled() {
+        push_browse_event(scene, task, None, None);
         return;
     }
     if let BrowseTarget::Remote {
@@ -257,19 +288,10 @@ fn run_browse(scene: &Arc<Scene>, task: &BrowseTask) {
         )
         .is_err()
     {
+        push_browse_event(scene, task, None, None);
         return;
     }
-    scene::push_lossless_event(
-        scene,
-        WorkspaceEvent::KwtDirectoryBrowsed {
-            operation_id: task.operation_id,
-            host_id: task.host_id.clone(),
-            endpoint: task.endpoint.clone(),
-            path: task.path.clone(),
-            route_identity: task.route_identity.clone(),
-            result,
-        },
-    );
+    push_browse_event(scene, task, task.route_identity.clone(), Some(result));
 }
 
 #[cfg(test)]
@@ -324,15 +346,104 @@ mod tests {
         );
     }
 
+    struct RecordingRemoteKwtRunner {
+        commands: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl host::CommandRunner for RecordingRemoteKwtRunner {
+        fn run(
+            &self,
+            _program: &std::ffi::OsStr,
+            args: &[std::ffi::OsString],
+            _cancellation: &CancellationToken,
+            _timeout: std::time::Duration,
+        ) -> std::io::Result<host::CommandOutput> {
+            let command = args
+                .last()
+                .and_then(|value| value.to_str())
+                .unwrap_or_default();
+            let marker = command
+                .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .find(|word| word.starts_with("GHOSTHUB_KWT_") && word.contains("_BEGIN_"))
+                .expect("framed KWT command");
+            let end = marker.replace("_BEGIN_", "_END_");
+            let decoded = command.replace("'\\\\''", "'");
+            let (status, stdout) = if marker.starts_with("GHOSTHUB_KWT_TARGET_") {
+                (0, b"Linux\nx86_64\n/home/fixture\n".as_slice())
+            } else if marker.starts_with("GHOSTHUB_KWT_READY_") {
+                (0, b"".as_slice())
+            } else {
+                self.commands.lock().unwrap().push(decoded.clone());
+                if decoded.contains("'projects' 'add'") {
+                    (
+                        0,
+                        br#"{"status":"registered","project":{"repository":"github.com/acme/app","name":"app","path":"/srv/app ","last_touched":null,"registration_fingerprint":"fp-1"}}"#.as_slice(),
+                    )
+                } else if decoded.contains("'projects' 'list'")
+                    || decoded.contains("'worktrees' 'list'")
+                    || decoded.contains("'workspace' 'list'")
+                {
+                    (0, b"[]\n".as_slice())
+                } else {
+                    (0, b"".as_slice())
+                }
+            };
+            Ok(host::CommandOutput {
+                status: 0,
+                stdout: [
+                    format!("{marker}\n").as_bytes(),
+                    stdout,
+                    format!("{end}_STATUS_{status}\n{end}\n").as_bytes(),
+                ]
+                .concat(),
+                stderr: [
+                    format!("{marker}\n").as_bytes(),
+                    format!("{end}\n").as_bytes(),
+                ]
+                .concat(),
+            })
+        }
+    }
+
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn remote_directory_add_rejects_dollar_sign_and_route_mismatch() {
         let refresh = Arc::new(crate::tests::ManualRefreshRuntime::default());
+        let bundle =
+            host::KwtBundle::new("a".repeat(40), "b".repeat(64), vec![1_u8]).expect("bundle");
         let workspace = crate::tests::remote_cadence_workspace(
             None,
             Arc::new(crate::SystemLocalDiscovery::new()),
             Arc::clone(&refresh),
-            Vec::new(),
+            vec![(host::RemoteKwtTarget::LinuxAmd64, bundle.clone())],
         );
+        let runner = Arc::new(RecordingRemoteKwtRunner {
+            commands: std::sync::Mutex::default(),
+        });
+        let matching_route = {
+            let mut entries = workspace.scene.runtime.remote_hosts.lock().unwrap();
+            let entry = entries.get_mut("ssh:studio").expect("studio host");
+            let controller = host::KwtSshExecutable::from_absolute(
+                std::env::current_exe().expect("test executable path"),
+            )
+            .expect("controller");
+            let ssh = host::SshExecutable::system().expect("system ssh");
+            let recording_host = host::RemoteTmuxHost::new(
+                entry
+                    .config
+                    .clone()
+                    .with_kwt_bundles(vec![(host::RemoteKwtTarget::LinuxAmd64, bundle)]),
+                &controller,
+                &ssh,
+                &std::env::temp_dir().join("ghosthub-test-ssh-kwt"),
+                Arc::clone(&runner) as Arc<dyn host::CommandRunner>,
+            );
+            let context = entry.context.as_mut().expect("connected remote context");
+            context.host = recording_host;
+            context.snapshot = context.snapshot.clone().with_live_lease();
+            context.snapshot.route_identity().to_owned()
+        };
+
         assert!(
             workspace
                 .add_kwt_directory("ssh:studio", "studio.example", "/srv/$HOME", None)
@@ -358,21 +469,13 @@ mod tests {
                 )
                 .is_err()
         );
+        assert!(
+            runner.commands.lock().unwrap().is_empty(),
+            "rejected validations must not dispatch remote commands"
+        );
 
         // Literal paths with meaningful trailing spaces must survive workspace validation
-        // untouched instead of being silently trimmed.
-        let matching_route = workspace
-            .scene
-            .runtime
-            .remote_hosts
-            .lock()
-            .unwrap()
-            .get("ssh:studio")
-            .and_then(current_remote_context)
-            .expect("connected remote context")
-            .snapshot
-            .route_identity()
-            .to_owned();
+        // and reach the remote kwt helper verbatim without being trimmed.
         workspace
             .add_kwt_directory(
                 "ssh:studio",
@@ -381,16 +484,89 @@ mod tests {
                 Some(&matching_route),
             )
             .expect("trailing space directory path must be accepted verbatim");
+        refresh.run_next_work();
         assert!(
-            workspace
-                .scene
-                .runtime
-                .remote_hosts
+            runner
+                .commands
                 .lock()
                 .unwrap()
-                .get("ssh:studio")
-                .is_some_and(|entry| entry.kwt.has_operation()),
-            "accepted trailing-space add should schedule the remote KWT operation"
+                .iter()
+                .any(|command| command.contains("'workspace' 'add' '--' '/srv/notes '")),
+            "dispatched directory add must keep literal trailing space: {:?}",
+            runner.commands.lock().unwrap()
+        );
+
+        workspace
+            .add_kwt_project_for_route(
+                "ssh:studio",
+                "studio.example",
+                "/srv/app ",
+                Some(&matching_route),
+            )
+            .expect("trailing space project path must be accepted verbatim");
+        refresh.run_next_work();
+        assert!(
+            runner
+                .commands
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|command| command.contains("'projects' 'add' '/srv/app ' '--json'")),
+            "dispatched project add must keep literal trailing space: {:?}",
+            runner.commands.lock().unwrap()
+        );
+        workspace.close();
+    }
+
+    #[test]
+    fn dollar_sign_validation_allows_local_wsl_unc_prefix_only() {
+        assert!(!crate::directory_path_has_unsupported_dollar(
+            r"\\wsl$\Ubuntu\home\user\notes",
+            false
+        ));
+        assert!(!crate::directory_path_has_unsupported_dollar(
+            "//WSL$/Ubuntu/home/user/notes",
+            false
+        ));
+        assert!(crate::directory_path_has_unsupported_dollar(
+            r"\\wsl$\Ubuntu\home\$USER\notes",
+            false
+        ));
+        assert!(crate::directory_path_has_unsupported_dollar(
+            r"\\wsl$\Ubuntu\home\user\notes",
+            true
+        ));
+        assert!(crate::directory_path_has_unsupported_dollar(
+            "/srv/$HOME",
+            false
+        ));
+    }
+
+    #[test]
+    fn cancelled_browse_notifies_open_scene_to_clear_loading_state() {
+        let refresh = Arc::new(crate::tests::ManualRefreshRuntime::default());
+        let workspace = crate::tests::remote_cadence_workspace(
+            None,
+            Arc::new(crate::SystemLocalDiscovery::new()),
+            Arc::clone(&refresh),
+            Vec::new(),
+        );
+        let op = workspace
+            .browse_kwt_directory("ssh:studio", "studio.example", "/srv/code")
+            .expect("queue remote directory browse");
+        cancel_host(&workspace.scene.runtime, "ssh:studio");
+        refresh.run_next_work();
+        let (events, _) = workspace.drain_events();
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                WorkspaceEvent::KwtDirectoryBrowsed {
+                    operation_id,
+                    result: None,
+                    ..
+                } if *operation_id == op
+            )),
+            "open scene must receive cancellation settlement to clear loading state"
         );
         workspace.close();
     }
