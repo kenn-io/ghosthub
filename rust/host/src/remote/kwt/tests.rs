@@ -10,9 +10,11 @@ struct KwtRunner {
     mutation: CommandOutput,
     deadlines: Mutex<Vec<Duration>>,
     client_probes: Mutex<usize>,
+    workspace_commands: Mutex<Vec<String>>,
 }
 
 impl CommandRunner for KwtRunner {
+    #[allow(clippy::too_many_lines)]
     fn run(
         &self,
         _program: &OsStr,
@@ -79,7 +81,26 @@ impl CommandRunner for KwtRunner {
         } else {
             assert!(marker.starts_with("GHOSTHUB_KWT_COMMAND_"));
             self.deadlines.lock().unwrap().push(timeout);
-            if command.contains("--no-launch")
+            if command.contains("'workspace'") {
+                let decoded = command.replace("'\\\\''", "'");
+                self.workspace_commands
+                    .lock()
+                    .unwrap()
+                    .push(decoded.clone());
+                if decoded.contains("'workspace' 'remove'") {
+                    assert!(
+                        decoded.contains("'--if-path'") && decoded.contains("'--'"),
+                        "workspace remove must carry --if-path and -- guards: {decoded}"
+                    );
+                    (0, b"".as_slice(), b"".as_slice())
+                } else {
+                    (
+                        self.mutation.status,
+                        self.mutation.stdout.as_slice(),
+                        self.mutation.stderr.as_slice(),
+                    )
+                }
+            } else if command.contains("--no-launch")
                 || command.contains("--expected-registration")
                 || command.contains("'rex'")
             {
@@ -143,6 +164,7 @@ fn fixture(
         mutation: output,
         deadlines: Mutex::default(),
         client_probes: Mutex::default(),
+        workspace_commands: Mutex::default(),
     });
     let host = RemoteTmuxHost::with_commands(
         config,
@@ -865,4 +887,89 @@ fn rex_lifecycle_verbs_map_exit_codes_without_retrying_mutations() {
             .unwrap(),
         crate::rex::KillOutcome::AlreadyGone
     );
+}
+
+#[test]
+fn remote_directory_browse_register_and_remove_enforce_validation() {
+    let (host, snapshot, runner) = fixture(CommandOutput {
+        status: 0,
+        stdout: br#"{"path":"/srv/code","entries":[{"name":"api","path":"/srv/code/api","project_path":"/srv/code/api"},{"name":"notes ","path":"/srv/code/notes "}],"truncated":false}"#.to_vec(),
+        stderr: Vec::new(),
+    });
+    let listing = host
+        .browse_kwt_directory(&snapshot, "/srv/code", &CancellationToken::new())
+        .expect("browse remote directory");
+    assert_eq!(listing.entries().len(), 2);
+    assert_eq!(listing.entries()[0].project_path(), Some("/srv/code/api"));
+    assert_eq!(listing.entries()[1].path(), "/srv/code/notes ");
+    assert_eq!(runner.workspace_commands.lock().unwrap().len(), 1);
+    assert!(
+        runner.workspace_commands.lock().unwrap()[0]
+            .contains("'workspace' 'browse' '--' '/srv/code'")
+    );
+
+    // Reject dollar signs in directory registration paths (kwt expands env vars on load)
+    // and preserve meaningful trailing spaces in literal paths.
+    assert!(
+        host.register_kwt_directory(&snapshot, "/srv/$HOME/work", &CancellationToken::new())
+            .is_err()
+    );
+    assert!(
+        host.register_kwt_directory(&snapshot, "/srv/notes ", &CancellationToken::new())
+            .is_ok()
+    );
+    {
+        let commands = runner.workspace_commands.lock().unwrap();
+        assert_eq!(
+            commands.len(),
+            2,
+            "rejected dollar-sign path must not dispatch a remote workspace add"
+        );
+        assert!(commands[1].contains("'workspace' 'add' '--' '/srv/notes '"));
+    }
+
+    // Matching removal must run `workspace list --json` followed by one guarded `workspace remove`.
+    let (host, snapshot, runner) = fixture(CommandOutput {
+        status: 0,
+        stdout: br#"[{"name":"notes","path":"/srv/notes"}]"#.to_vec(),
+        stderr: Vec::new(),
+    });
+    host.remove_kwt_directory(&snapshot, "notes", "/srv/notes", &CancellationToken::new())
+        .expect("matching remote directory removal");
+    {
+        let commands = runner.workspace_commands.lock().unwrap();
+        assert_eq!(commands.len(), 2);
+        assert!(commands[0].contains("'workspace' 'list' '--json'"));
+        assert!(
+            commands[1].contains("'workspace' 'remove' '--if-path' '/srv/notes' '--' 'notes'"),
+            "unexpected remove command: {}",
+            commands[1]
+        );
+    }
+
+    // Mismatched path or mismatched name must list once and trigger zero removals.
+    let (host, snapshot, runner) = fixture(CommandOutput {
+        status: 0,
+        stdout: br#"[{"name":"notes","path":"/srv/notes"}]"#.to_vec(),
+        stderr: Vec::new(),
+    });
+    assert!(
+        host.remove_kwt_directory(&snapshot, "notes", "/srv/other", &CancellationToken::new())
+            .is_err()
+    );
+    assert!(
+        host.remove_kwt_directory(&snapshot, "other", "/srv/notes", &CancellationToken::new())
+            .is_err()
+    );
+    {
+        let commands = runner.workspace_commands.lock().unwrap();
+        assert_eq!(commands.len(), 2);
+        assert!(
+            commands
+                .iter()
+                .all(|command| command.contains("'workspace' 'list' '--json'")
+                    && !command.contains("'workspace' 'remove'")),
+            "mismatched directory removal must never dispatch workspace remove: {commands:?}"
+        );
+    }
 }

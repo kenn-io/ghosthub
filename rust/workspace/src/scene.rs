@@ -412,6 +412,7 @@ pub(crate) fn release_scene(scene: &Scene) {
         crate::window_state::flush(&scene.runtime);
     }
     crate::remote_kwt::cancel_scene(scene);
+    crate::kwt_directory::cancel_scene(&scene.runtime, scene.id);
     crate::rex::cancel_scene(scene);
     crate::runtime::cancel_scene_remote_renames(&scene.runtime, scene.id);
     crate::agent_hooks::cancel_scene(scene);
@@ -3852,6 +3853,57 @@ pub(crate) fn reserve_kwt_project_mutation(
     }
 }
 
+fn validate_local_kwt_mutation(
+    item: &HostItem,
+    request: &KwtProjectMutationRequest,
+) -> Result<(), WorkspaceError> {
+    match request {
+        KwtProjectMutationRequest::Add { .. } | KwtProjectMutationRequest::AddDirectory { .. } => {
+            if !item.can_add_kwt_project() {
+                return Err(WorkspaceError::new(
+                    "the pinned KWT helper is unavailable on this host",
+                ));
+            }
+        }
+        KwtProjectMutationRequest::Remove {
+            repository,
+            path,
+            registration_fingerprint,
+        } => {
+            if !item.can_remove_kwt_project() {
+                return Err(WorkspaceError::new(
+                    "refresh KWT inventory before removing a project",
+                ));
+            }
+            if !item.projects.iter().any(|project| {
+                project.repository == *repository
+                    && project.path == *path
+                    && project.registration_fingerprint == *registration_fingerprint
+            }) {
+                return Err(WorkspaceError::new(
+                    "the selected KWT project is no longer in the current inventory",
+                ));
+            }
+        }
+        KwtProjectMutationRequest::RemoveDirectory { name, path, .. } => {
+            if !item.can_remove_kwt_project() {
+                return Err(WorkspaceError::new(
+                    "refresh KWT inventory before removing a directory",
+                ));
+            }
+            let expected = host::normalize_posix_path(path);
+            if !item.directory_workspaces.iter().any(|directory| {
+                directory.name == *name && host::normalize_posix_path(&directory.path) == expected
+            }) {
+                return Err(WorkspaceError::new(
+                    "the selected directory workspace is no longer in the current inventory",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn capture_kwt_project_mutation(
     scene: &Arc<Scene>,
     endpoint: &str,
@@ -3882,35 +3934,7 @@ pub(crate) fn capture_kwt_project_mutation(
             .iter()
             .find(|item| is_local_host_id(&item.id) && item.endpoint == endpoint)
             .ok_or_else(|| WorkspaceError::new("the selected local host is no longer available"))?;
-        match &request {
-            KwtProjectMutationRequest::Add { .. } => {
-                if !item.can_add_kwt_project() {
-                    return Err(WorkspaceError::new(
-                        "the pinned KWT helper is unavailable on this host",
-                    ));
-                }
-            }
-            KwtProjectMutationRequest::Remove {
-                repository,
-                path,
-                registration_fingerprint,
-            } => {
-                if !item.can_remove_kwt_project() {
-                    return Err(WorkspaceError::new(
-                        "refresh KWT inventory before removing a project",
-                    ));
-                }
-                if !item.projects.iter().any(|project| {
-                    project.repository == *repository
-                        && project.path == *path
-                        && project.registration_fingerprint == *registration_fingerprint
-                }) {
-                    return Err(WorkspaceError::new(
-                        "the selected KWT project is no longer in the current inventory",
-                    ));
-                }
-            }
-        }
+        validate_local_kwt_mutation(item, &request)?;
     }
     let cancellation = CancellationToken::new();
     let generation = {
@@ -3957,36 +3981,78 @@ pub(crate) fn capture_kwt_project_mutation(
     })
 }
 
-pub(crate) fn run_kwt_project_mutation(scene: &Arc<Scene>, task: &KwtProjectMutationTask) {
-    let action = task.request.action();
-    let mutation = match &task.request {
-        KwtProjectMutationRequest::Add { path } => {
-            task.host
-                .register_kwt_project(&task.endpoint, &task.runtime, path, &task.cancellation)
-        }
+fn execute_local_kwt_mutation(
+    task: &KwtProjectMutationTask,
+) -> Result<Option<host::KwtProject>, host::HostError> {
+    match &task.request {
+        KwtProjectMutationRequest::Add { path, .. } => task
+            .host
+            .register_kwt_project(&task.endpoint, &task.runtime, path, &task.cancellation)
+            .map(Some),
         KwtProjectMutationRequest::Remove {
             repository,
             path,
             registration_fingerprint,
-        } => task.host.remove_kwt_project(
-            &task.endpoint,
-            &task.runtime,
-            path,
-            repository,
-            registration_fingerprint,
-            &task.cancellation,
-        ),
-    };
-    match mutation {
-        Ok(project) => {
-            publish_kwt_project_mutation(
-                scene,
-                task.generation,
+        } => task
+            .host
+            .remove_kwt_project(
                 &task.endpoint,
                 &task.runtime,
-                action,
-                &project,
-            );
+                path,
+                repository,
+                registration_fingerprint,
+                &task.cancellation,
+            )
+            .map(Some),
+        KwtProjectMutationRequest::AddDirectory { path, .. } => task
+            .host
+            .register_kwt_directory(&task.endpoint, &task.runtime, path, &task.cancellation)
+            .map(|_| None),
+        KwtProjectMutationRequest::RemoveDirectory { name, path, .. } => task
+            .host
+            .remove_kwt_directory(
+                &task.endpoint,
+                &task.runtime,
+                name,
+                path,
+                &task.cancellation,
+            )
+            .map(|()| None),
+    }
+}
+
+pub(crate) fn run_kwt_project_mutation(scene: &Arc<Scene>, task: &KwtProjectMutationTask) {
+    let action = task.request.action();
+    let outcome = execute_local_kwt_mutation(task);
+    match outcome {
+        Ok(project) => {
+            if let Some(project) = project {
+                publish_kwt_project_mutation(
+                    scene,
+                    task.generation,
+                    &task.endpoint,
+                    &task.runtime,
+                    action,
+                    &project,
+                );
+            } else if let KwtProjectMutationRequest::RemoveDirectory { name, path, .. } =
+                &task.request
+            {
+                let expected = host::normalize_posix_path(path);
+                publish_kwt(
+                    scene,
+                    task.generation,
+                    &task.endpoint,
+                    &task.runtime,
+                    |host| {
+                        host.directory_workspaces.retain(|item| {
+                            item.name != *name || host::normalize_posix_path(&item.path) != expected
+                        });
+                        host.kwt_state = KwtState::Ready;
+                        host.kwt_diagnostic = None;
+                    },
+                );
+            }
             let refreshed =
                 task.host
                     .discover_kwt(&task.endpoint, &task.runtime, &task.cancellation);
@@ -4018,13 +4084,20 @@ pub(crate) fn run_kwt_project_mutation(scene: &Arc<Scene>, task: &KwtProjectMuta
                     HostDiagnostic::new(error.kind(), error.to_string()),
                 ),
             }
-            push_lossless_event(scene, WorkspaceEvent::KwtProjectMutationFinished { action });
+            push_lossless_event(
+                scene,
+                WorkspaceEvent::KwtProjectMutationFinished {
+                    host_id: task.endpoint.host_id().to_owned(),
+                    action,
+                },
+            );
         }
         Err(error) => {
             publish_kwt_mutation_failure(scene, task.generation, &task.endpoint, &task.runtime);
             push_lossless_event(
                 scene,
                 WorkspaceEvent::KwtProjectMutationFailed {
+                    host_id: task.endpoint.host_id().to_owned(),
                     action,
                     message: error.to_string(),
                 },
@@ -4063,13 +4136,16 @@ pub(crate) fn apply_kwt_project_mutation(
             host.projects.retain(|item| {
                 item.repository != project.repository() && item.path != project.path()
             });
-            host.projects.push(ProjectItem::new(
-                project.repository(),
-                project.name(),
-                project.path(),
-                project.registration_fingerprint(),
-                worktrees,
-            ));
+            host.projects.push(
+                ProjectItem::new(
+                    project.repository(),
+                    project.name(),
+                    project.path(),
+                    project.registration_fingerprint(),
+                    worktrees,
+                )
+                .with_config_trust(project.config_trust()),
+            );
             host.projects.sort_by(|left, right| {
                 left.name
                     .cmp(&right.name)
@@ -4081,6 +4157,7 @@ pub(crate) fn apply_kwt_project_mutation(
                 item.repository != project.repository() || item.path != project.path()
             });
         }
+        KwtProjectAction::AddDirectory | KwtProjectAction::RemoveDirectory => {}
     }
     host.kwt_state = KwtState::Ready;
     host.kwt_diagnostic = None;
@@ -4432,6 +4509,7 @@ fn cancel_dropped_event(scene: &Scene, event: WorkspaceEvent) {
         | WorkspaceEvent::SessionRenamed { .. }
         | WorkspaceEvent::KwtProjectMutationFinished { .. }
         | WorkspaceEvent::KwtProjectMutationFailed { .. }
+        | WorkspaceEvent::KwtDirectoryBrowsed { .. }
         | WorkspaceEvent::KwtWorktreeRemovalReady { .. }
         | WorkspaceEvent::KwtWorktreeRemoved { .. }
         | WorkspaceEvent::KwtWorktreeCreationPending { .. }
@@ -4646,6 +4724,7 @@ pub(crate) fn apply_kwt_inventory(host: &mut HostItem, inventory: &KwtInventory)
                     })
                     .collect(),
             )
+            .with_config_trust(project.project().config_trust())
         })
         .collect();
     host.directory_workspaces = inventory
@@ -4664,6 +4743,7 @@ pub(crate) fn apply_kwt_inventory(host: &mut HostItem, inventory: &KwtInventory)
                     && (workspace.tmux_socket_name().is_some()
                         || session_names.contains(workspace.session_name())),
             )
+            .with_config_trust(workspace.config_trust())
         })
         .collect();
     if host.is_ssh() {

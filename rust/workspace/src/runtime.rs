@@ -99,6 +99,7 @@ pub(crate) struct Runtime {
     pub(crate) kwt_publication: Mutex<()>,
     pub(crate) kwt_mutation_in_flight: AtomicBool,
     pub(crate) kwt_worktree_listing: Mutex<Option<KwtWorktreeListing>>,
+    pub(crate) kwt_directory_browses: Mutex<Vec<crate::kwt_directory::BrowseReservation>>,
     pub(crate) pending_kwt_creations: Mutex<Vec<PendingKwtCreation>>,
     pub(crate) discovery: Arc<dyn LocalDiscovery>,
     pub(crate) refresh_runtime: Arc<dyn RefreshRuntime>,
@@ -383,6 +384,8 @@ pub(crate) fn set_remote_host_snapshot(
         return;
     };
     host.connection = HostConnectionState::Ready;
+    host.route_identity = Some(snapshot.route_identity().to_owned());
+    host.connection_generation = Some(snapshot.lease_generation());
     host.sessions = snapshot
         .sessions()
         .iter()
@@ -450,6 +453,10 @@ pub(crate) fn set_remote_host_state(
         return;
     };
     host.connection = connection;
+    if connection != HostConnectionState::Ready {
+        host.route_identity = None;
+        host.connection_generation = None;
+    }
     if let Some(sessions) = sessions {
         host.sessions = sessions;
     }

@@ -550,6 +550,7 @@ impl RootView {
             || self.rex_rename.is_some()
             || self.new_session.is_some()
             || self.project_dialog.is_some()
+            || self.kwt_trust_notice.is_some()
             || self.settings_dialog.is_some()
             || self.renaming_session.is_some()
             || self.t3.modal_open()
@@ -565,6 +566,7 @@ impl RootView {
         }
         self.sidebar_menu = None;
         self.session_action_menu = None;
+        self.directory_menu = None;
         self.dismiss_pane_find();
         self.rex_tab_menu = None;
         self.palette = Some(Dialog::new(&self.palette_entries()));

@@ -19,16 +19,22 @@ rules live in [architecture.md](architecture.md) and
   sessions in a WSL2 distro and discovers optional Herdr and Zellij sessions
   there.
 - **Native Linux (local):** discovers, attaches to, creates, and confirms kills
-  of local tmux sessions; registers KWT projects, imports branches and GitHub
-  pull requests, opens worktrees, and removes worktrees with confirmation;
-  supports local Herdr (running and stopped inventory, create, attach, restart,
-  and confirmed stop/delete) and local Zellij (active discovery, create,
-  attach, and confirmed kill).
+  of local tmux sessions; registers KWT Git projects and plain directories,
+  browses one level of unregistered subfolders on demand with explicit
+  registration (**Add Project**, **Add Directory**) and confirmed **Remove
+  Directory**, flags untrusted or unsafe `.kwt.toml` files with a copyable
+  `kwt config trust` command, imports branches and GitHub pull requests, opens
+  worktrees, and removes worktrees with confirmation; supports local Herdr
+  (running and stopped inventory, create, attach, restart, and confirmed
+  stop/delete) and local Zellij (active discovery, create, attach, and
+  confirmed kill).
 - **Connected SSH hosts:** supports tmux (create, attach, and confirmed kill
   bound to live session identity), Herdr (create, attach, restart, and
   confirmed stop/delete), Zellij (create, attach, and confirmed active kill),
-  KWT projects/worktrees/PR imports, and remote Rex sessions on Linux (window
-  tabs, rename, close window, and confirmed session kill).
+  KWT projects/worktrees/PR imports, directory registration, on-demand folder
+  browsing, confirmed directory removal, untrusted `.kwt.toml` notices, and
+  remote Rex sessions on Linux (window tabs, rename, close window, and
+  confirmed session kill).
 - **Saved tmux sessions:** on the local host and connected SSH hosts, lists
   the tmux sessions kwt saved from a server that has since stopped, restores
   them (optionally continuing interrupted agents), and dismisses them. See
