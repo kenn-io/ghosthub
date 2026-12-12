@@ -835,6 +835,210 @@ impl KwtWorktree {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
+pub struct KwtDirectoryEntry {
+    name: String,
+    path: String,
+    #[serde(default)]
+    project_path: Option<String>,
+}
+
+impl KwtDirectoryEntry {
+    #[must_use]
+    pub fn new(
+        name: impl Into<String>,
+        path: impl Into<String>,
+        project_path: Option<String>,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            path: path.into(),
+            project_path,
+        }
+    }
+
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    #[must_use]
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    #[must_use]
+    pub fn project_path(&self) -> Option<&str> {
+        self.project_path.as_deref()
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct KwtDirectoryListing {
+    path: String,
+    entries: Vec<KwtDirectoryEntry>,
+    #[serde(default)]
+    truncated: bool,
+}
+
+impl KwtDirectoryListing {
+    #[must_use]
+    pub fn new(path: impl Into<String>, entries: Vec<KwtDirectoryEntry>, truncated: bool) -> Self {
+        Self {
+            path: path.into(),
+            entries,
+            truncated,
+        }
+    }
+
+    #[must_use]
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    #[must_use]
+    pub fn entries(&self) -> &[KwtDirectoryEntry] {
+        &self.entries
+    }
+
+    #[must_use]
+    pub const fn truncated(&self) -> bool {
+        self.truncated
+    }
+}
+
+/// Normalize a host POSIX path lexically without touching the local filesystem.
+#[must_use]
+pub fn normalize_posix_path(path: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    for segment in path.split('/') {
+        if segment.is_empty() || segment == "." {
+            continue;
+        }
+        if segment == ".." {
+            parts.pop();
+        } else {
+            parts.push(segment);
+        }
+    }
+    format!("/{}", parts.join("/"))
+}
+
+/// Report whether `parent` lexically contains `child` as a strict descendant.
+#[must_use]
+pub fn posix_path_contains(parent: &str, child: &str) -> bool {
+    let parent = normalize_posix_path(parent);
+    let child = normalize_posix_path(child);
+    if parent == child {
+        return false;
+    }
+    if parent == "/" {
+        return child.starts_with('/');
+    }
+    child
+        .strip_prefix(&parent)
+        .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// Validate a single-level folder listing returned by `kwt workspace browse`.
+///
+/// # Errors
+/// Rejects invalid JSON, non-absolute or NUL-containing paths, duplicate or
+/// non-child entries, and listings exceeding 1,000 entries.
+pub(crate) fn parse_directory_listing(bytes: &[u8]) -> Result<KwtDirectoryListing, String> {
+    const MAX_ENTRIES: usize = 1_000;
+    let listing: KwtDirectoryListing =
+        serde_json::from_slice(bytes).map_err(|_| "The folder list is invalid.".to_owned())?;
+    if !listing.path.starts_with('/')
+        || listing.path.contains('\0')
+        || listing.entries.len() > MAX_ENTRIES
+    {
+        return Err("The folder list is invalid.".to_owned());
+    }
+    let parent = normalize_posix_path(&listing.path);
+    let mut seen = std::collections::BTreeSet::new();
+    for entry in &listing.entries {
+        if entry.name.is_empty()
+            || entry.name.contains('/')
+            || entry.name == "."
+            || entry.name == ".."
+            || !entry.path.starts_with('/')
+            || entry.path.contains('\0')
+            || entry
+                .project_path
+                .as_deref()
+                .is_some_and(|p| !p.starts_with('/') || p.contains('\0'))
+            || !seen.insert(entry.path.as_str())
+        {
+            return Err("The folder list is invalid.".to_owned());
+        }
+        let expected = if parent == "/" {
+            format!("/{}", entry.name)
+        } else {
+            format!("{parent}/{}", entry.name)
+        };
+        if normalize_posix_path(&entry.path) != normalize_posix_path(&expected) {
+            return Err("The folder list is invalid.".to_owned());
+        }
+    }
+    Ok(listing)
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+pub(crate) struct KwtDirectoryRegistrationRecord {
+    pub(crate) name: String,
+    pub(crate) path: String,
+}
+
+pub(crate) fn parse_directory_registrations(
+    bytes: &[u8],
+) -> Result<Vec<KwtDirectoryRegistrationRecord>, String> {
+    serde_json::from_slice(bytes)
+        .map_err(|error| format!("KWT returned invalid directory workspace inventory: {error}"))
+}
+
+/// Build the copyable `kwt config trust` command for a remote SSH host's pinned helper.
+#[must_use]
+pub fn config_trust_command(kwt_revision: Option<&str>, path: &str) -> String {
+    let quoted_path = crate::remote::shell_quoted_argument(path);
+    if let Some(revision) = kwt_revision
+        && revision.len() == 40
+        && revision.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        format!("~/.ghosthub/helpers/kwt/{revision}/kwt config trust {quoted_path}")
+    } else {
+        format!("kwt config trust {quoted_path}")
+    }
+}
+
+/// Build the copyable `kwt config trust` command for a local Linux/WSL host's pinned helper.
+#[must_use]
+pub fn local_config_trust_command(
+    helper_root: Option<&str>,
+    bundle: Option<&KwtBundle>,
+    path: &str,
+) -> String {
+    let quoted_path = crate::remote::shell_quoted_argument(path);
+    let Some(bundle) = bundle else {
+        return format!("kwt config trust {quoted_path}");
+    };
+    if let Some(root) = helper_root {
+        let helper = format!("{root}/kwt/{}/{}/kwt", bundle.revision(), bundle.sha256());
+        format!(
+            "{} config trust {quoted_path}",
+            crate::remote::shell_quoted_argument(&helper)
+        )
+    } else {
+        format!(
+            "~/.ghosthub/helpers/kwt/{}/{}/kwt config trust {quoted_path}",
+            bundle.revision(),
+            bundle.sha256()
+        )
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct KwtDirectoryWorkspace {
     name: String,
     path: String,
@@ -1151,5 +1355,77 @@ mod tests {
     fn pull_request_import_rejects_missing_protected_socket() {
         let result = parse_pull_request_import(br#"{"status":"created","pull_request":{"id":"github:github.com/acme/widget#17","provider":"github","repository":{"provider":"github","identity":"github.com/acme/widget","host":"github.com","owner":"acme","name":"widget"},"number":17,"url":"https://github.com/acme/widget/pull/17","title":"Improve rendering","author":"octocat","source":{"branch":"feature/rendering","repository":{"provider":"github","identity":"github.com/octocat/widget","host":"github.com","owner":"octocat","name":"widget"},"is_fork":true},"target":{"branch":"main","repository":{"provider":"github","identity":"github.com/acme/widget","host":"github.com","owner":"acme","name":"widget"},"is_fork":false},"draft":false,"state":"open","head_sha":"0123456789abcdef0123456789abcdef01234567","imported":true},"project":{"identity":"github.com/acme/widget","name":"widget","path":"/code/widget"},"workspace":{"id":"workspace","repository":"github.com/acme/widget","branch":"pr-17","path":"/worktrees/pr-17","generation":"11111111111111111111111111111111","state":"ready","session_name":"widget-pr-17"}}"#);
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn parse_directory_listing_accepts_valid_entries_and_rejects_escape_paths() {
+        let valid = super::parse_directory_listing(
+            br#"{"path":"/srv/code","entries":[{"name":"app","path":"/srv/code/app","project_path":"/srv/code/app"},{"name":"notes","path":"/srv/code/notes"}],"truncated":true}"#,
+        )
+        .expect("valid browse listing");
+        assert_eq!(valid.path(), "/srv/code");
+        assert!(valid.truncated());
+        assert_eq!(valid.entries().len(), 2);
+        assert_eq!(valid.entries()[0].project_path(), Some("/srv/code/app"));
+        assert_eq!(valid.entries()[1].project_path(), None);
+
+        assert!(
+            super::parse_directory_listing(
+                br#"{"path":"/srv/code","entries":[{"name":"escape","path":"/etc/escape"}],"truncated":false}"#,
+            )
+            .is_err()
+        );
+        assert!(
+            super::parse_directory_listing(
+                br#"{"path":"/srv/code","entries":[{"name":"..","path":"/srv"}],"truncated":false}"#,
+            )
+            .is_err()
+        );
+        assert!(
+            super::parse_directory_listing(
+                br#"{"path":"/srv/code","entries":[{"name":"dup","path":"/srv/code/dup"},{"name":"dup","path":"/srv/code/dup"}],"truncated":false}"#,
+            )
+            .is_err()
+        );
+        assert!(
+            super::parse_directory_listing(
+                br#"{"path":"/srv/code","entries":[{"name":"app","path":"/srv/code/app","project_path":"relative"}],"truncated":false}"#,
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn posix_path_normalization_and_trust_command_match_contract() {
+        assert_eq!(super::normalize_posix_path("/a//b/./c/../d/"), "/a/b/d");
+        assert_eq!(super::normalize_posix_path("/"), "/");
+        assert!(super::posix_path_contains("/srv", "/srv/app"));
+        assert!(!super::posix_path_contains("/srv", "/srv"));
+        assert!(!super::posix_path_contains("/srv", "/srv2/app"));
+        assert!(super::posix_path_contains("/", "/srv"));
+
+        let rev = "a".repeat(40);
+        assert_eq!(
+            super::config_trust_command(Some(&rev), "/srv/my 'repo'"),
+            format!("~/.ghosthub/helpers/kwt/{rev}/kwt config trust '/srv/my '\\''repo'\\'''")
+        );
+        let sha = "b".repeat(64);
+        let bundle = KwtBundle::new(rev.clone(), sha.clone(), [1_u8, 2, 3]).expect("bundle");
+        assert_eq!(
+            super::local_config_trust_command(None, Some(&bundle), "/srv/api"),
+            format!("~/.ghosthub/helpers/kwt/{rev}/{sha}/kwt config trust '/srv/api'")
+        );
+        assert_eq!(
+            super::local_config_trust_command(Some("/opt/ghost hub"), Some(&bundle), "/srv/api"),
+            format!("'/opt/ghost hub/kwt/{rev}/{sha}/kwt' config trust '/srv/api'")
+        );
+        assert_eq!(
+            super::local_config_trust_command(None, None, "/srv/api"),
+            "kwt config trust '/srv/api'"
+        );
+        assert_eq!(
+            super::config_trust_command(None, "/srv/repo"),
+            "kwt config trust '/srv/repo'"
+        );
     }
 }

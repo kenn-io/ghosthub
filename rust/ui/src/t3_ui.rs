@@ -786,6 +786,7 @@ impl RootView {
             || self.rex_rename.is_some()
             || self.new_session.is_some()
             || self.project_dialog.is_some()
+            || self.kwt_trust_notice.is_some()
             || self.settings_dialog.is_some()
             || self.renaming_session.is_some()
             || !self.ssh_prompts.is_empty()
@@ -813,6 +814,7 @@ impl RootView {
         }
         self.palette = None;
         self.sidebar_menu = None;
+        self.directory_menu = None;
         self.session_action_menu = None;
         self.t3.action_menu = None;
         self.t3.new_thread = None;

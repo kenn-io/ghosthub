@@ -20,6 +20,16 @@ impl State {
             .as_ref()
             .is_some_and(|operation| operation.mutation && !operation.removal)
     }
+
+    #[cfg(test)]
+    pub(crate) fn set_inventory_for_test(&mut self, inventory: host::KwtInventory) {
+        self.inventory = Some(inventory);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_operation(&self) -> bool {
+        self.operation.is_some()
+    }
 }
 
 struct Operation {
@@ -35,6 +45,8 @@ struct Operation {
 enum Mutation {
     Add(String),
     Remove(host::KwtProject),
+    AddDirectory(String),
+    RemoveDirectory { name: String, path: String },
 }
 
 #[derive(Clone)]
@@ -203,7 +215,7 @@ pub(crate) fn mutate(
     host_id: &str,
     endpoint: &str,
     request: KwtProjectMutationRequest,
-) -> Result<(), WorkspaceError> {
+) -> Result<u64, WorkspaceError> {
     let task = {
         // Publication reconciles scenes under their navigation locks. Keep
         // that order when reserving a project mutation as well.
@@ -215,10 +227,116 @@ pub(crate) fn mutate(
         let _navigation = scene::lock_live_navigation(scene)?;
         reserve(scene, &publication, host_id, Some((endpoint, request)))?
     };
+    let operation_id = task.id;
     // Close or host removal can now cancel the registered task. Scheduling
     // outside the fences also lets spawn-failure cleanup publish its result.
     schedule(scene, &task);
-    Ok(())
+    Ok(operation_id)
+}
+
+fn resolve_remote_mutation(
+    entry: &RemoteEntry,
+    snapshot: &host::RemoteTmuxSnapshot,
+    endpoint: &str,
+    request: KwtProjectMutationRequest,
+) -> Result<Mutation, WorkspaceError> {
+    if snapshot.endpoint() != endpoint {
+        return Err(WorkspaceError::new(
+            "SSH endpoint changed; refresh and try again",
+        ));
+    }
+    match request {
+        KwtProjectMutationRequest::Add {
+            path,
+            expected_route_identity,
+        } => {
+            if let Some(expected) = expected_route_identity
+                && snapshot.route_identity() != expected
+            {
+                return Err(WorkspaceError::new(
+                    "The host connection changed. Refresh the parent folder.",
+                ));
+            }
+            if !path.starts_with('/') || path.chars().any(char::is_control) {
+                return Err(WorkspaceError::new(
+                    "Enter an absolute path on the SSH host.",
+                ));
+            }
+            Ok(Mutation::Add(path))
+        }
+        KwtProjectMutationRequest::Remove {
+            repository,
+            path,
+            registration_fingerprint,
+        } => {
+            let project = entry
+                .kwt
+                .inventory
+                .as_ref()
+                .and_then(|inventory| {
+                    inventory
+                        .projects()
+                        .iter()
+                        .map(host::KwtProjectInventory::project)
+                        .find(|project| {
+                            project.repository() == repository
+                                && project.path() == path
+                                && project.registration_fingerprint() == registration_fingerprint
+                        })
+                })
+                .ok_or_else(|| {
+                    WorkspaceError::new("The project registration changed; refresh and try again")
+                })?;
+            Ok(Mutation::Remove(project.clone()))
+        }
+        KwtProjectMutationRequest::AddDirectory {
+            path,
+            expected_route_identity,
+        } => {
+            if let Some(expected) = expected_route_identity
+                && snapshot.route_identity() != expected
+            {
+                return Err(WorkspaceError::new(
+                    "The host connection changed. Refresh the parent folder.",
+                ));
+            }
+            if !path.starts_with('/') || path.contains('\0') {
+                return Err(WorkspaceError::new(
+                    "Enter an absolute folder path beginning with /.",
+                ));
+            }
+            if path.contains('$') {
+                return Err(WorkspaceError::new(
+                    "Folder paths with a dollar sign cannot be registered.",
+                ));
+            }
+            Ok(Mutation::AddDirectory(path))
+        }
+        KwtProjectMutationRequest::RemoveDirectory {
+            name,
+            path,
+            expected_route_identity,
+        } => {
+            if expected_route_identity.as_deref() != Some(snapshot.route_identity()) {
+                return Err(WorkspaceError::new(
+                    "The host connection changed. Choose Remove Directory again.",
+                ));
+            }
+            let expected = host::normalize_posix_path(&path);
+            let matched = entry.kwt.inventory.as_ref().is_some_and(|inventory| {
+                inventory.directory_workspaces().iter().any(|directory| {
+                    directory.name() == name
+                        && host::normalize_posix_path(directory.path()) == expected
+                })
+            });
+            if !matched {
+                return Err(WorkspaceError::new(
+                    "The directory registration changed. Choose Remove Directory again.",
+                ));
+            }
+            Ok(Mutation::RemoveDirectory { name, path })
+        }
+    }
 }
 
 fn reserve(
@@ -244,49 +362,7 @@ fn reserve(
         .ok_or_else(|| WorkspaceError::new("Connect this SSH host before changing projects"))?;
     let mutation = mutation
         .map(|(endpoint, request)| {
-            if context.snapshot.endpoint() != endpoint {
-                return Err(WorkspaceError::new(
-                    "SSH endpoint changed; refresh and try again",
-                ));
-            }
-            match request {
-                KwtProjectMutationRequest::Add { path } => {
-                    if !path.starts_with('/') || path.chars().any(char::is_control) {
-                        return Err(WorkspaceError::new(
-                            "Enter an absolute path on the SSH host.",
-                        ));
-                    }
-                    Ok(Mutation::Add(path))
-                }
-                KwtProjectMutationRequest::Remove {
-                    repository,
-                    path,
-                    registration_fingerprint,
-                } => {
-                    let project = entry
-                        .kwt
-                        .inventory
-                        .as_ref()
-                        .and_then(|inventory| {
-                            inventory
-                                .projects()
-                                .iter()
-                                .map(host::KwtProjectInventory::project)
-                                .find(|project| {
-                                    project.repository() == repository
-                                        && project.path() == path
-                                        && project.registration_fingerprint()
-                                            == registration_fingerprint
-                                })
-                        })
-                        .ok_or_else(|| {
-                            WorkspaceError::new(
-                                "The project registration changed; refresh and try again",
-                            )
-                        })?;
-                    Ok(Mutation::Remove(project.clone()))
-                }
-            }
+            resolve_remote_mutation(entry, &context.snapshot, endpoint, request)
         })
         .transpose()?;
     let task = Task {
@@ -350,27 +426,67 @@ fn run(scene: &Arc<Scene>, task: &Task) {
             ));
         }
         if let Some(mutation) = &task.mutation {
-            let (action, project) = match mutation {
-                Mutation::Add(path) => (
-                    crate::KwtProjectAction::Add,
+            match mutation {
+                Mutation::Add(path) => {
+                    let project = task
+                        .host
+                        .register_kwt_project(&task.snapshot, path, &task.cancellation)
+                        .map_err(|error| WorkspaceError::new(error.to_string()))?;
+                    committed = true;
+                    // Publish the mutation receipt before reconciliation, so a failed read
+                    // cannot hide a successful add or restore a removed registration.
+                    publish(scene, task, |state, host| {
+                        state.inventory = None;
+                        scene::apply_kwt_project_mutation(
+                            host,
+                            crate::KwtProjectAction::Add,
+                            &project,
+                        );
+                        host.kwt_state = KwtState::Mutating;
+                    });
+                }
+                Mutation::Remove(project) => {
+                    let project = task
+                        .host
+                        .remove_kwt_project(&task.snapshot, project, &task.cancellation)
+                        .map_err(|error| WorkspaceError::new(error.to_string()))?;
+                    committed = true;
+                    publish(scene, task, |state, host| {
+                        state.inventory = None;
+                        scene::apply_kwt_project_mutation(
+                            host,
+                            crate::KwtProjectAction::Remove,
+                            &project,
+                        );
+                        host.kwt_state = KwtState::Mutating;
+                    });
+                }
+                Mutation::AddDirectory(path) => {
                     task.host
-                        .register_kwt_project(&task.snapshot, path, &task.cancellation),
-                ),
-                Mutation::Remove(project) => (
-                    crate::KwtProjectAction::Remove,
+                        .register_kwt_directory(&task.snapshot, path, &task.cancellation)
+                        .map_err(|error| WorkspaceError::new(error.to_string()))?;
+                    committed = true;
+                    publish(scene, task, |state, host| {
+                        state.inventory = None;
+                        host.kwt_state = KwtState::Mutating;
+                    });
+                }
+                Mutation::RemoveDirectory { name, path } => {
                     task.host
-                        .remove_kwt_project(&task.snapshot, project, &task.cancellation),
-                ),
-            };
-            let project = project.map_err(|error| WorkspaceError::new(error.to_string()))?;
-            committed = true;
-            // Publish the mutation receipt before reconciliation, so a failed read
-            // cannot hide a successful add or restore a removed registration.
-            publish(scene, task, |state, host| {
-                state.inventory = None;
-                scene::apply_kwt_project_mutation(host, action, &project);
-                host.kwt_state = KwtState::Mutating;
-            });
+                        .remove_kwt_directory(&task.snapshot, name, path, &task.cancellation)
+                        .map_err(|error| WorkspaceError::new(error.to_string()))?;
+                    committed = true;
+                    let expected = host::normalize_posix_path(path);
+                    publish(scene, task, |state, host| {
+                        state.inventory = None;
+                        host.directory_workspaces.retain(|item| {
+                            item.name() != name
+                                || host::normalize_posix_path(item.path()) != expected
+                        });
+                        host.kwt_state = KwtState::Mutating;
+                    });
+                }
+            }
         }
         let inventory = task
             .host
@@ -397,12 +513,20 @@ fn mutation_event(scene: &Scene, task: &Task, result: Result<(), WorkspaceError>
         let action = match mutation {
             Mutation::Add(_) => crate::KwtProjectAction::Add,
             Mutation::Remove(_) => crate::KwtProjectAction::Remove,
+            Mutation::AddDirectory(_) => crate::KwtProjectAction::AddDirectory,
+            Mutation::RemoveDirectory { .. } => crate::KwtProjectAction::RemoveDirectory,
         };
         scene::push_lossless_event(
             scene,
             match result {
-                Ok(()) => WorkspaceEvent::KwtProjectMutationFinished { action },
+                Ok(()) => WorkspaceEvent::KwtProjectMutationFinished {
+                    operation_id: task.id,
+                    host_id: task.host_id.clone(),
+                    action,
+                },
                 Err(error) => WorkspaceEvent::KwtProjectMutationFailed {
+                    operation_id: task.id,
+                    host_id: task.host_id.clone(),
                     action,
                     message: error.to_string(),
                 },
@@ -570,6 +694,7 @@ mod tests {
                 "studio.example",
                 KwtProjectMutationRequest::Add {
                     path: "/projects/orbit".to_owned(),
+                    expected_route_identity: None,
                 },
             )),
         )

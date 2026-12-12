@@ -17,15 +17,16 @@ use session::{
 
 use crate::herdr::{self, ExecutableProbe};
 use crate::kwt::{
-    parse_branches, parse_command_failure, parse_project_mutation, parse_pull_request_import,
-    parse_pull_requests, validate_project_removal,
+    local_config_trust_command, normalize_posix_path, parse_branches, parse_command_failure,
+    parse_directory_listing, parse_directory_registrations, parse_project_mutation,
+    parse_pull_request_import, parse_pull_requests, validate_project_removal,
 };
 use crate::zellij;
 use crate::{
     CancellationToken, CommandOutput, CommandPrefix, CommandRunner, KwtBranchCandidate, KwtBundle,
-    KwtDirectoryWorkspaceOpen, KwtInventory, KwtProject, KwtProtectedWorktreeOpen, KwtPullRequest,
-    KwtPullRequestImport, KwtPullRequestImportRequest, KwtWorktreeCreate, KwtWorktreeOpen,
-    RemoteTmuxConfig, RemoteTmuxHost,
+    KwtDirectoryListing, KwtDirectoryWorkspaceOpen, KwtInventory, KwtProject,
+    KwtProtectedWorktreeOpen, KwtPullRequest, KwtPullRequestImport, KwtPullRequestImportRequest,
+    KwtWorktreeCreate, KwtWorktreeOpen, RemoteTmuxConfig, RemoteTmuxHost,
 };
 
 const DEFAULT_TMUX: &str = "/usr/bin/tmux";
@@ -140,6 +141,12 @@ impl LocalConfig {
         }
         self.kwt_helper_root = Some(root);
         Ok(self)
+    }
+
+    /// Configured local helper root directory when overriding `~/.ghosthub/helpers`.
+    #[must_use]
+    pub fn kwt_helper_root(&self) -> Option<&str> {
+        self.kwt_helper_root.as_deref()
     }
 
     #[doc(hidden)]
@@ -1228,7 +1235,6 @@ impl<R: CommandRunner> LocalHost<R> {
         project_path: &str,
         cancellation: &CancellationToken,
     ) -> Result<KwtProject, HostError> {
-        let project_path = project_path.trim();
         if endpoint == &LocalEndpoint::Native && !is_posix_absolute(project_path) {
             return Err(HostError::new(
                 DiagnosticKind::MalformedOutput,
@@ -1298,7 +1304,7 @@ impl<R: CommandRunner> LocalHost<R> {
         }
         let stdout = decode(&output.stdout, "resolved WSL project path")?;
         let mut lines = stdout.lines();
-        let resolved = lines.next().map(str::trim).unwrap_or_default();
+        let resolved = lines.next().unwrap_or_default();
         if !is_posix_absolute(resolved) || lines.any(|line| !line.trim().is_empty()) {
             return Err(HostError::new(
                 DiagnosticKind::MalformedOutput,
@@ -1377,6 +1383,170 @@ impl<R: CommandRunner> LocalHost<R> {
         })?;
         self.require_runtime(endpoint, runtime, cancellation)?;
         Ok(project)
+    }
+
+    /// Build the copyable `kwt config trust` command for this local host.
+    #[must_use]
+    pub fn kwt_trust_command(&self, path: &str) -> String {
+        local_config_trust_command(
+            self.config.kwt_helper_root.as_deref(),
+            self.config.kwt_bundle(),
+            path,
+        )
+    }
+
+    /// List one level of visible child folders under `path` without registering them.
+    ///
+    /// # Errors
+    /// Returns a classified error for invalid paths, missing helper, or malformed output.
+    pub fn browse_kwt_directory(
+        &self,
+        endpoint: &LocalEndpoint,
+        runtime: &LinuxRuntimeIdentity,
+        path: &str,
+        cancellation: &CancellationToken,
+    ) -> Result<KwtDirectoryListing, HostError> {
+        if !is_posix_absolute(path) || path.contains('\0') {
+            return Err(HostError::new(
+                DiagnosticKind::MalformedOutput,
+                "Enter an absolute folder path beginning with /.",
+            ));
+        }
+        let bundle = self.config.kwt_bundle().ok_or_else(|| {
+            HostError::new(
+                DiagnosticKind::ExecutableNotFound,
+                "The pinned KWT helper is unavailable in this build",
+            )
+        })?;
+        self.require_runtime(endpoint, runtime, cancellation)?;
+        let helper = self.ensure_kwt_helper(endpoint, runtime, bundle, cancellation)?;
+        let output = self.run_scrubbed(
+            endpoint,
+            &[&helper, "workspace", "browse", "--", path],
+            cancellation,
+        )?;
+        require_kwt_project_command(&output, "browse the folder")?;
+        let listing = parse_directory_listing(&output.stdout)
+            .map_err(|error| HostError::new(DiagnosticKind::MalformedOutput, error))?;
+        self.require_runtime(endpoint, runtime, cancellation)?;
+        Ok(listing)
+    }
+
+    /// Register one explicit directory workspace through `kwt workspace add`.
+    ///
+    /// # Errors
+    /// Returns a classified error for invalid paths, `$` paths, unavailable helper,
+    /// or rejected registration.
+    pub fn register_kwt_directory(
+        &self,
+        endpoint: &LocalEndpoint,
+        runtime: &LinuxRuntimeIdentity,
+        directory_path: &str,
+        cancellation: &CancellationToken,
+    ) -> Result<String, HostError> {
+        if endpoint == &LocalEndpoint::Native && !is_posix_absolute(directory_path) {
+            return Err(HostError::new(
+                DiagnosticKind::MalformedOutput,
+                "Enter an absolute folder path beginning with /.",
+            ));
+        }
+        if !is_project_path_input_absolute(directory_path) || directory_path.contains('\0') {
+            return Err(HostError::new(
+                DiagnosticKind::MalformedOutput,
+                "Enter an absolute folder path beginning with /.",
+            ));
+        }
+        let bundle = self.config.kwt_bundle().ok_or_else(|| {
+            HostError::new(
+                DiagnosticKind::ExecutableNotFound,
+                "The pinned KWT helper is unavailable in this build",
+            )
+        })?;
+        self.require_runtime(endpoint, runtime, cancellation)?;
+        let helper = self.ensure_kwt_helper(endpoint, runtime, bundle, cancellation)?;
+        let resolved = self.resolve_kwt_project_path(endpoint, directory_path, cancellation)?;
+        if resolved.contains('$') {
+            return Err(HostError::new(
+                DiagnosticKind::MalformedOutput,
+                "Folder paths with a dollar sign cannot be registered.",
+            ));
+        }
+        self.require_runtime(endpoint, runtime, cancellation)?;
+        let output = self.run_scrubbed(
+            endpoint,
+            &[&helper, "workspace", "add", "--", &resolved],
+            cancellation,
+        )?;
+        require_kwt_project_command(&output, "register the directory")?;
+        self.require_runtime(endpoint, runtime, cancellation)?;
+        Ok(resolved)
+    }
+
+    /// Unregister one freshly revalidated directory workspace without deleting files or sessions.
+    ///
+    /// # Errors
+    /// Returns a classified error when the registration changed, helper is unavailable,
+    /// or removal fails.
+    pub fn remove_kwt_directory(
+        &self,
+        endpoint: &LocalEndpoint,
+        runtime: &LinuxRuntimeIdentity,
+        expected_name: &str,
+        expected_path: &str,
+        cancellation: &CancellationToken,
+    ) -> Result<(), HostError> {
+        if expected_name.is_empty()
+            || expected_name.contains('\0')
+            || !is_posix_absolute(expected_path)
+            || expected_path.contains('\0')
+        {
+            return Err(HostError::new(
+                DiagnosticKind::MalformedOutput,
+                "The directory registration is invalid.",
+            ));
+        }
+        let bundle = self.config.kwt_bundle().ok_or_else(|| {
+            HostError::new(
+                DiagnosticKind::ExecutableNotFound,
+                "The pinned KWT helper is unavailable in this build",
+            )
+        })?;
+        self.require_runtime(endpoint, runtime, cancellation)?;
+        let helper = self.ensure_kwt_helper(endpoint, runtime, bundle, cancellation)?;
+        let listed = self.run_kwt(
+            endpoint,
+            &helper,
+            &["workspace", "list", "--json"],
+            cancellation,
+        )?;
+        let records = parse_directory_registrations(&listed.stdout)
+            .map_err(|error| HostError::new(DiagnosticKind::MalformedOutput, error))?;
+        let target_key = normalize_posix_path(expected_path);
+        if !records.iter().any(|record| {
+            record.name == expected_name && normalize_posix_path(&record.path) == target_key
+        }) {
+            return Err(HostError::new(
+                DiagnosticKind::MalformedOutput,
+                "The directory registration changed. Choose Remove Directory again.",
+            ));
+        }
+        self.require_runtime(endpoint, runtime, cancellation)?;
+        let output = self.run_scrubbed(
+            endpoint,
+            &[
+                &helper,
+                "workspace",
+                "remove",
+                "--if-path",
+                expected_path,
+                "--",
+                expected_name,
+            ],
+            cancellation,
+        )?;
+        require_kwt_project_command(&output, "unregister the directory")?;
+        self.require_runtime(endpoint, runtime, cancellation)?;
+        Ok(())
     }
 
     fn ensure_kwt_helper(
@@ -6351,7 +6521,8 @@ mod tests {
             } else if args.iter().any(|argument| {
                 matches!(
                     argument.as_str(),
-                    "/usr/bin/install"
+                    "workspace"
+                        | "/usr/bin/install"
                         | "/usr/bin/test"
                         | "/usr/bin/dd"
                         | "/usr/bin/chmod"
@@ -6541,6 +6712,37 @@ mod tests {
                 "--expected-registration".to_owned(),
                 "opaque-registration".to_owned(),
                 "--json".to_owned(),
+            ])
+        }));
+    }
+
+    #[test]
+    fn kwt_registration_preserves_literal_trailing_spaces() {
+        let (host, runner, endpoint, runtime) = kwt_mutation_host();
+        let cancellation = CancellationToken::new();
+        let _ = host
+            .register_kwt_project(&endpoint, &runtime, "/code/widget ", &cancellation)
+            .expect("register project with trailing space");
+        let resolved = host
+            .register_kwt_directory(&endpoint, &runtime, "/srv/notes ", &cancellation)
+            .expect("register directory with trailing space");
+        assert_eq!(resolved, "/srv/notes ");
+
+        let calls = runner.calls.lock().expect("calls");
+        assert!(calls.iter().any(|args| {
+            args.ends_with(&[
+                "projects".to_owned(),
+                "add".to_owned(),
+                "/code/widget ".to_owned(),
+                "--json".to_owned(),
+            ])
+        }));
+        assert!(calls.iter().any(|args| {
+            args.ends_with(&[
+                "workspace".to_owned(),
+                "add".to_owned(),
+                "--".to_owned(),
+                "/srv/notes ".to_owned(),
             ])
         }));
     }

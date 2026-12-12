@@ -7,8 +7,11 @@ use super::{
     payload_markers, posix_command, require_absolute, shell_quoted_argument, ssh_arguments,
     tmux_command,
 };
-use crate::kwt::{parse_command_failure, parse_project_mutation, validate_project_removal};
-use crate::{CommandOutput, KwtBundle, KwtInventory, KwtProject};
+use crate::kwt::{
+    config_trust_command, normalize_posix_path, parse_command_failure, parse_directory_listing,
+    parse_directory_registrations, parse_project_mutation, validate_project_removal,
+};
+use crate::{CommandOutput, KwtBundle, KwtDirectoryListing, KwtInventory, KwtProject};
 
 #[cfg(test)]
 mod tests;
@@ -909,6 +912,122 @@ impl<R: CommandRunner + Clone> RemoteTmuxHost<R> {
         validate_project_removal(&output.stdout, expected)
             .map_err(|error| RemoteTmuxError::new(DiagnosticKind::MalformedOutput, error))?;
         Ok(expected.clone())
+    }
+
+    /// Build the copyable `kwt config trust` command for this remote SSH host.
+    #[must_use]
+    pub fn kwt_trust_command(&self, path: &str) -> String {
+        let revision = self
+            .config
+            .kwt_bundles
+            .first()
+            .map(|(_, bundle)| bundle.revision());
+        config_trust_command(revision, path)
+    }
+
+    /// List one level of visible child folders on the SSH host without registering them.
+    ///
+    /// # Errors
+    /// Returns an error for invalid paths, unavailable helper, or malformed output.
+    pub fn browse_kwt_directory(
+        &self,
+        snapshot: &RemoteTmuxSnapshot,
+        path: &str,
+        cancellation: &CancellationToken,
+    ) -> Result<KwtDirectoryListing, RemoteTmuxError> {
+        require_absolute("remote folder path", path)?;
+        let helper = self.ensure_kwt(snapshot.lease(), cancellation)?;
+        let output = self.kwt_command(
+            snapshot.lease(),
+            &helper,
+            &["workspace", "browse", "--", path],
+            CommandKind::Inventory,
+            cancellation,
+        )?;
+        parse_directory_listing(&output.stdout)
+            .map_err(|error| RemoteTmuxError::new(DiagnosticKind::MalformedOutput, error))
+    }
+
+    /// Register one explicit remote folder path through `kwt workspace add`.
+    ///
+    /// # Errors
+    /// Returns an error for invalid paths, `$` paths, unavailable helper, or rejected registration.
+    pub fn register_kwt_directory(
+        &self,
+        snapshot: &RemoteTmuxSnapshot,
+        path: &str,
+        cancellation: &CancellationToken,
+    ) -> Result<(), RemoteTmuxError> {
+        require_absolute("remote folder path", path)?;
+        if path.contains('$') {
+            return Err(RemoteTmuxError::new(
+                DiagnosticKind::MalformedOutput,
+                "Folder paths with a dollar sign cannot be registered.",
+            ));
+        }
+        let helper = self.ensure_kwt(snapshot.lease(), cancellation)?;
+        let _ = self.kwt_command(
+            snapshot.lease(),
+            &helper,
+            &["workspace", "add", "--", path],
+            CommandKind::Mutation,
+            cancellation,
+        )?;
+        Ok(())
+    }
+
+    /// Unregister one freshly revalidated remote directory workspace without deleting files or sessions.
+    ///
+    /// # Errors
+    /// Returns an error when the registration changed or the removal command fails.
+    pub fn remove_kwt_directory(
+        &self,
+        snapshot: &RemoteTmuxSnapshot,
+        expected_name: &str,
+        expected_path: &str,
+        cancellation: &CancellationToken,
+    ) -> Result<(), RemoteTmuxError> {
+        if expected_name.is_empty() || expected_name.contains('\0') {
+            return Err(RemoteTmuxError::new(
+                DiagnosticKind::MalformedOutput,
+                "The directory registration is invalid.",
+            ));
+        }
+        require_absolute("remote folder path", expected_path)?;
+        let helper = self.ensure_kwt(snapshot.lease(), cancellation)?;
+        let listed = self.kwt_command(
+            snapshot.lease(),
+            &helper,
+            &["workspace", "list", "--json"],
+            CommandKind::Inventory,
+            cancellation,
+        )?;
+        let records = parse_directory_registrations(&listed.stdout)
+            .map_err(|error| RemoteTmuxError::new(DiagnosticKind::MalformedOutput, error))?;
+        let target_key = normalize_posix_path(expected_path);
+        if !records.iter().any(|record| {
+            record.name == expected_name && normalize_posix_path(&record.path) == target_key
+        }) {
+            return Err(RemoteTmuxError::new(
+                DiagnosticKind::MalformedOutput,
+                "The directory registration changed. Choose Remove Directory again.",
+            ));
+        }
+        let _ = self.kwt_command(
+            snapshot.lease(),
+            &helper,
+            &[
+                "workspace",
+                "remove",
+                "--if-path",
+                expected_path,
+                "--",
+                expected_name,
+            ],
+            CommandKind::Mutation,
+            cancellation,
+        )?;
+        Ok(())
     }
 
     /// Build one interactive KWT open on the reviewed SSH connection.

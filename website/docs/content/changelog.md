@@ -794,6 +794,16 @@ from source; not yet packaged as public releases).
 
 ### Added
 
+- Register plain folders alongside Git projects from **Add Project** in the Rust
+  app (locally, in WSL, and over SSH), expand registered directories in the
+  sidebar to browse unregistered subfolders one level at a time, promote a
+  folder with **Add Project** or **Add Directory**, or unregister a directory
+  with confirmation (**Remove Directory…**) without deleting files or stopping
+  sessions.
+- An amber `!` badge now marks any project or directory in the Rust app whose
+  `.kwt.toml` kwt ignored because it is untrusted or unsafe. Clicking the badge
+  opens a notice with a copyable `kwt config trust` command for that host (or
+  explains why an unsafe symlink/non-regular file is never applied).
 - Remote Rex sessions on Linux now appear as one sidebar row per session with a
   window tab strip inside the open view, plus **New Rex Window** (including on
   windowless sessions), **Next Rex Window** and **Previous Rex Window**,
