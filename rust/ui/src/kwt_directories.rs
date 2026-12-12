@@ -532,9 +532,11 @@ impl RootView {
             let target = project_path.unwrap_or(path);
             self.workspace
                 .add_kwt_project_for_route(host_id, endpoint, target, route_identity)
+                .map(|_| ())
         } else {
             self.workspace
                 .add_kwt_directory(host_id, endpoint, path, route_identity)
+                .map(|_| ())
         };
         if let Err(error) = result {
             self.diagnostic = Some(error.to_string());
@@ -565,6 +567,7 @@ impl RootView {
             name: name.to_owned(),
             path: path.to_owned(),
             expected_route_identity,
+            operation_id: None,
             submitting: false,
             error: None,
         });
@@ -1150,7 +1153,9 @@ impl RootView {
                         }),
                     ));
                 }
-                if host.is_some_and(HostItem::can_remove_kwt_project) {
+                if host.is_some_and(|h| {
+                    h.can_remove_kwt_project() && (!h.is_ssh() || route_identity.is_some())
+                }) {
                     let remove_host = menu.host_id.clone();
                     let remove_endpoint = menu.endpoint.clone();
                     let remove_host_name = host_name.clone();
@@ -1482,15 +1487,20 @@ mod tests {
             kind: super::super::AddProjectKind::Directory,
             path: "/srv/draft".to_owned(),
             picked_path: false,
+            operation_id: None,
             submitting: false,
             error: None,
         };
-        assert!(
-            !unsubmitted.owns_mutation("ssh:host-b", workspace::KwtProjectAction::AddDirectory)
-        );
-        assert!(
-            !unsubmitted.owns_mutation("ssh:host-a", workspace::KwtProjectAction::AddDirectory)
-        );
+        assert!(!unsubmitted.owns_mutation(
+            10,
+            "ssh:host-b",
+            workspace::KwtProjectAction::AddDirectory
+        ));
+        assert!(!unsubmitted.owns_mutation(
+            10,
+            "ssh:host-a",
+            workspace::KwtProjectAction::AddDirectory
+        ));
 
         let submitted_b = super::ProjectDialog::Add {
             host_id: "ssh:host-b".to_owned(),
@@ -1498,13 +1508,25 @@ mod tests {
             kind: super::super::AddProjectKind::Directory,
             path: "/srv/draft".to_owned(),
             picked_path: false,
+            operation_id: Some(11),
             submitting: true,
             error: None,
         };
-        assert!(
-            !submitted_b.owns_mutation("ssh:host-a", workspace::KwtProjectAction::AddDirectory)
-        );
-        assert!(submitted_b.owns_mutation("ssh:host-b", workspace::KwtProjectAction::AddDirectory));
-        assert!(!submitted_b.owns_mutation("ssh:host-b", workspace::KwtProjectAction::Add));
+        assert!(!submitted_b.owns_mutation(
+            10,
+            "ssh:host-b",
+            workspace::KwtProjectAction::AddDirectory
+        ));
+        assert!(!submitted_b.owns_mutation(
+            11,
+            "ssh:host-a",
+            workspace::KwtProjectAction::AddDirectory
+        ));
+        assert!(submitted_b.owns_mutation(
+            11,
+            "ssh:host-b",
+            workspace::KwtProjectAction::AddDirectory
+        ));
+        assert!(!submitted_b.owns_mutation(11, "ssh:host-b", workspace::KwtProjectAction::Add));
     }
 }

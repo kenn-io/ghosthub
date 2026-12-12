@@ -215,7 +215,7 @@ pub(crate) fn mutate(
     host_id: &str,
     endpoint: &str,
     request: KwtProjectMutationRequest,
-) -> Result<(), WorkspaceError> {
+) -> Result<u64, WorkspaceError> {
     let task = {
         // Publication reconciles scenes under their navigation locks. Keep
         // that order when reserving a project mutation as well.
@@ -227,10 +227,11 @@ pub(crate) fn mutate(
         let _navigation = scene::lock_live_navigation(scene)?;
         reserve(scene, &publication, host_id, Some((endpoint, request)))?
     };
+    let operation_id = task.id;
     // Close or host removal can now cancel the registered task. Scheduling
     // outside the fences also lets spawn-failure cleanup publish its result.
     schedule(scene, &task);
-    Ok(())
+    Ok(operation_id)
 }
 
 fn resolve_remote_mutation(
@@ -316,9 +317,7 @@ fn resolve_remote_mutation(
             path,
             expected_route_identity,
         } => {
-            if let Some(expected) = expected_route_identity
-                && snapshot.route_identity() != expected
-            {
+            if expected_route_identity.as_deref() != Some(snapshot.route_identity()) {
                 return Err(WorkspaceError::new(
                     "The host connection changed. Choose Remove Directory again.",
                 ));
@@ -521,10 +520,12 @@ fn mutation_event(scene: &Scene, task: &Task, result: Result<(), WorkspaceError>
             scene,
             match result {
                 Ok(()) => WorkspaceEvent::KwtProjectMutationFinished {
+                    operation_id: task.id,
                     host_id: task.host_id.clone(),
                     action,
                 },
                 Err(error) => WorkspaceEvent::KwtProjectMutationFailed {
+                    operation_id: task.id,
                     host_id: task.host_id.clone(),
                     action,
                     message: error.to_string(),

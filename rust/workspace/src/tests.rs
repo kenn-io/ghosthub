@@ -14850,6 +14850,7 @@ fn kwt_mutation_outcome_survives_a_flooded_inbox_and_reaches_drain() {
     push_lossless_event(
         &workspace.scene,
         WorkspaceEvent::KwtProjectMutationFinished {
+            operation_id: 1,
             host_id: "local".to_owned(),
             action: KwtProjectAction::Add,
         },
@@ -15466,6 +15467,7 @@ fn close_cancels_queued_addressed_requests_and_drops_lossless_settlements() {
     push_lossless_event(
         &workspace.scene,
         WorkspaceEvent::KwtProjectMutationFinished {
+            operation_id: 1,
             host_id: "local".to_owned(),
             action: KwtProjectAction::Add,
         },
@@ -15521,6 +15523,7 @@ fn close_cancels_queued_addressed_requests_and_drops_lossless_settlements() {
     push_lossless_event(
         &workspace.scene,
         WorkspaceEvent::KwtProjectMutationFinished {
+            operation_id: 1,
             host_id: "local".to_owned(),
             action: KwtProjectAction::Add,
         },

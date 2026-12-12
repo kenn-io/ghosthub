@@ -600,6 +600,12 @@ mod tests {
             scene::apply_kwt_inventory(host, &inventory);
         }
 
+        // Confirmations without a recorded SSH route identity must also be rejected.
+        let missing_route = workspace
+            .remove_kwt_directory("ssh:studio", "studio.example", "notes", "/srv/notes", None)
+            .expect_err("missing SSH route identity must reject directory removal");
+        assert!(missing_route.to_string().contains("connection changed"));
+
         // Simulate confirmation captured on an older SSH route identity before the alias
         // switched to another machine/account with the same directory name and path.
         let error = workspace

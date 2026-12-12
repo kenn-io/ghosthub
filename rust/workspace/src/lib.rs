@@ -1797,10 +1797,12 @@ pub enum WorkspaceEvent {
         generation: u64,
     },
     KwtProjectMutationFinished {
+        operation_id: u64,
         host_id: String,
         action: KwtProjectAction,
     },
     KwtProjectMutationFailed {
+        operation_id: u64,
         host_id: String,
         action: KwtProjectAction,
         message: String,
@@ -5933,9 +5935,13 @@ impl Workspace {
         path: &str,
     ) -> Result<(), WorkspaceError> {
         self.add_kwt_project_for_route(host_id, endpoint, path, None)
+            .map(|_| ())
     }
 
     /// Register one explicit absolute checkout, optionally requiring an exact SSH route identity.
+    ///
+    /// Returns the unique operation identifier emitted on the matching
+    /// [`WorkspaceEvent::KwtProjectMutationFinished`] or [`WorkspaceEvent::KwtProjectMutationFailed`].
     ///
     /// # Errors
     /// Returns an error when the path, host, route identity, or KWT state is invalid.
@@ -5945,7 +5951,7 @@ impl Workspace {
         endpoint: &str,
         path: &str,
         expected_route_identity: Option<&str>,
-    ) -> Result<(), WorkspaceError> {
+    ) -> Result<u64, WorkspaceError> {
         if !is_literal_absolute_project_path(path) || path.contains('\0') {
             return Err(WorkspaceError::new(
                 "Choose a project folder or enter an absolute path.",
@@ -5963,6 +5969,8 @@ impl Workspace {
 
     /// Register one explicit directory workspace on a local or SSH host through `kwt workspace add`.
     ///
+    /// Returns the unique operation identifier emitted on the matching completion event.
+    ///
     /// # Errors
     /// Returns an error for invalid paths, `$` paths, stale route identity, or unavailable KWT.
     pub fn add_kwt_directory(
@@ -5971,7 +5979,7 @@ impl Workspace {
         endpoint: &str,
         path: &str,
         expected_route_identity: Option<&str>,
-    ) -> Result<(), WorkspaceError> {
+    ) -> Result<u64, WorkspaceError> {
         if !is_literal_absolute_project_path(path) || path.contains('\0') {
             return Err(WorkspaceError::new(
                 "Enter an absolute folder path beginning with /.",
@@ -5994,8 +6002,8 @@ impl Workspace {
 
     /// Unregister one confirmed directory workspace without deleting files or ending sessions.
     ///
-    /// For SSH hosts, `expected_route_identity` binds the confirmed removal to the
-    /// connection identity reviewed in the confirmation dialog so an alias switch
+    /// For SSH hosts, `expected_route_identity` is required and binds the confirmed removal
+    /// to the connection identity reviewed in the confirmation dialog so an alias switch
     /// cannot unregister a matching folder on a replacement host.
     ///
     /// # Errors
@@ -6007,7 +6015,7 @@ impl Workspace {
         name: &str,
         path: &str,
         expected_route_identity: Option<&str>,
-    ) -> Result<(), WorkspaceError> {
+    ) -> Result<u64, WorkspaceError> {
         self.start_kwt_project_mutation(
             host_id,
             endpoint,
@@ -6057,6 +6065,29 @@ impl Workspace {
         path: &str,
         registration_fingerprint: &str,
     ) -> Result<(), WorkspaceError> {
+        self.remove_kwt_project_tracked(
+            host_id,
+            endpoint,
+            repository,
+            path,
+            registration_fingerprint,
+        )
+        .map(|_| ())
+    }
+
+    /// Unregister one freshly identified local or SSH project and return its operation ID.
+    ///
+    /// # Errors
+    /// Returns an error when the host or project identity is stale, another
+    /// project mutation is running, or the task cannot be scheduled.
+    pub fn remove_kwt_project_tracked(
+        &self,
+        host_id: &str,
+        endpoint: &str,
+        repository: &str,
+        path: &str,
+        registration_fingerprint: &str,
+    ) -> Result<u64, WorkspaceError> {
         self.start_kwt_project_mutation(
             host_id,
             endpoint,
@@ -6517,7 +6548,7 @@ impl Workspace {
         host_id: &str,
         endpoint: &str,
         request: KwtProjectMutationRequest,
-    ) -> Result<(), WorkspaceError> {
+    ) -> Result<u64, WorkspaceError> {
         if !is_local_host_id(host_id) {
             return remote_kwt::mutate(&self.scene, host_id, endpoint, request);
         }
@@ -6526,6 +6557,7 @@ impl Workspace {
         // after it.
         let _navigation = lock_live_navigation(&self.scene)?;
         let task = reserve_kwt_project_mutation(&self.scene, host_id, endpoint, request)?;
+        let operation_id = task.operation_id;
         let task_scene = Arc::clone(&self.scene);
         if let Err(error) = self.scene.runtime.refresh_runtime.spawn(
             "ghosthub-kwt-project-mutation",
@@ -6536,7 +6568,7 @@ impl Workspace {
                 "start KWT project operation: {error}"
             )));
         }
-        Ok(())
+        Ok(operation_id)
     }
 
     /// Start the runtime event pump and the application-owned inventory
@@ -10194,6 +10226,7 @@ impl KwtProjectMutationRequest {
 }
 
 struct KwtProjectMutationTask {
+    operation_id: u64,
     host: RuntimeHost,
     endpoint: host::LocalEndpoint,
     runtime: host::LinuxRuntimeIdentity,

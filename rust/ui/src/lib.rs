@@ -1276,6 +1276,7 @@ enum ProjectDialog {
         kind: AddProjectKind,
         path: String,
         picked_path: bool,
+        operation_id: Option<u64>,
         submitting: bool,
         error: Option<String>,
     },
@@ -1286,6 +1287,7 @@ enum ProjectDialog {
         repository: String,
         path: String,
         registration_fingerprint: String,
+        operation_id: Option<u64>,
         submitting: bool,
         error: Option<String>,
     },
@@ -1296,6 +1298,7 @@ enum ProjectDialog {
         name: String,
         path: String,
         expected_route_identity: Option<String>,
+        operation_id: Option<u64>,
         submitting: bool,
         error: Option<String>,
     },
@@ -1332,15 +1335,22 @@ enum NewWorktreeMode {
 }
 
 impl ProjectDialog {
-    pub(crate) fn owns_mutation(&self, event_host_id: &str, action: KwtProjectAction) -> bool {
+    pub(crate) fn owns_mutation(
+        &self,
+        event_operation_id: u64,
+        event_host_id: &str,
+        action: KwtProjectAction,
+    ) -> bool {
         match self {
             Self::Add {
                 host_id,
                 kind,
+                operation_id,
                 submitting: true,
                 ..
             } => {
-                host_id == event_host_id
+                *operation_id == Some(event_operation_id)
+                    && host_id == event_host_id
                     && matches!(
                         (kind, action),
                         (AddProjectKind::Project, KwtProjectAction::Add)
@@ -1349,14 +1359,24 @@ impl ProjectDialog {
             }
             Self::Remove {
                 host_id,
+                operation_id,
                 submitting: true,
                 ..
-            } => host_id == event_host_id && action == KwtProjectAction::Remove,
+            } => {
+                *operation_id == Some(event_operation_id)
+                    && host_id == event_host_id
+                    && action == KwtProjectAction::Remove
+            }
             Self::RemoveDirectory {
                 host_id,
+                operation_id,
                 submitting: true,
                 ..
-            } => host_id == event_host_id && action == KwtProjectAction::RemoveDirectory,
+            } => {
+                *operation_id == Some(event_operation_id)
+                    && host_id == event_host_id
+                    && action == KwtProjectAction::RemoveDirectory
+            }
             _ => false,
         }
     }
@@ -3056,6 +3076,7 @@ impl RootView {
             kind: AddProjectKind::Project,
             path: String::new(),
             picked_path: false,
+            operation_id: None,
             submitting: false,
             error: None,
         });
@@ -3131,6 +3152,7 @@ impl RootView {
             repository: project.repository().to_owned(),
             path: project.path().to_owned(),
             registration_fingerprint: project.registration_fingerprint().to_owned(),
+            operation_id: None,
             submitting: false,
             error: None,
         });
@@ -3353,6 +3375,11 @@ impl RootView {
         reason = "dialog submission keeps one exhaustive mapping from UI state to workspace capabilities"
     )]
     fn submit_project_dialog(&mut self, cx: &mut Context<Self>) {
+        enum DialogSubmission {
+            Mutation(u64),
+            WorktreeNavigation(u64),
+            RemoveWorktree,
+        }
         if self
             .project_dialog
             .as_ref()
@@ -3444,8 +3471,8 @@ impl RootView {
                     path.trim()
                 };
                 self.workspace
-                    .add_kwt_project(host_id, endpoint, target)
-                    .map(|()| None)
+                    .add_kwt_project_for_route(host_id, endpoint, target, None)
+                    .map(DialogSubmission::Mutation)
             }
             Some(ProjectDialog::Add {
                 host_id,
@@ -3463,7 +3490,7 @@ impl RootView {
                 };
                 self.workspace
                     .add_kwt_directory(host_id, endpoint, target, None)
-                    .map(|()| None)
+                    .map(DialogSubmission::Mutation)
             }
             Some(ProjectDialog::Remove {
                 host_id,
@@ -3475,14 +3502,14 @@ impl RootView {
                 ..
             }) => self
                 .workspace
-                .remove_kwt_project(
+                .remove_kwt_project_tracked(
                     host_id,
                     endpoint,
                     repository,
                     path,
                     registration_fingerprint,
                 )
-                .map(|()| None),
+                .map(DialogSubmission::Mutation),
             Some(ProjectDialog::RemoveDirectory {
                 host_id,
                 endpoint,
@@ -3500,7 +3527,7 @@ impl RootView {
                     path,
                     expected_route_identity.as_deref(),
                 )
-                .map(|()| None),
+                .map(DialogSubmission::Mutation),
             Some(ProjectDialog::NewWorktree {
                 host_id,
                 endpoint,
@@ -3537,7 +3564,7 @@ impl RootView {
                         exact.first().map(|candidate| candidate.source()),
                         exact.is_empty(),
                     )
-                    .map(Some)
+                    .map(DialogSubmission::WorktreeNavigation)
             }
             Some(ProjectDialog::NewWorktree {
                 host_id,
@@ -3569,7 +3596,7 @@ impl RootView {
                         registration_fingerprint,
                         &selector,
                     )
-                    .map(Some)
+                    .map(DialogSubmission::WorktreeNavigation)
             }
             Some(ProjectDialog::RemoveWorktree {
                 target,
@@ -3603,32 +3630,50 @@ impl RootView {
                         authority,
                         target.force_required,
                     )
-                    .map(|()| None)
+                    .map(|()| DialogSubmission::RemoveWorktree)
             }
             _ => return,
         };
         match result {
-            Ok(navigation_generation) => {
-                if let Some(navigation_generation) = navigation_generation {
-                    self.pending_worktree_navigation = Some(navigation_generation);
-                    if let Some(ProjectDialog::NewWorktree { operation_id, .. }) =
-                        &mut self.project_dialog
-                    {
-                        *operation_id = Some(navigation_generation);
+            Ok(submission) => {
+                let mutation_id = match submission {
+                    DialogSubmission::Mutation(id) => Some(id),
+                    DialogSubmission::WorktreeNavigation(navigation_generation) => {
+                        self.pending_worktree_navigation = Some(navigation_generation);
+                        if let Some(ProjectDialog::NewWorktree { operation_id, .. }) =
+                            &mut self.project_dialog
+                        {
+                            *operation_id = Some(navigation_generation);
+                        }
+                        None
                     }
-                }
+                    DialogSubmission::RemoveWorktree => None,
+                };
                 if let Some(dialog) = &mut self.project_dialog {
                     match dialog {
                         ProjectDialog::Add {
-                            submitting, error, ..
+                            operation_id,
+                            submitting,
+                            error,
+                            ..
                         }
                         | ProjectDialog::Remove {
-                            submitting, error, ..
+                            operation_id,
+                            submitting,
+                            error,
+                            ..
                         }
                         | ProjectDialog::RemoveDirectory {
-                            submitting, error, ..
+                            operation_id,
+                            submitting,
+                            error,
+                            ..
+                        } => {
+                            *operation_id = mutation_id;
+                            *submitting = true;
+                            *error = None;
                         }
-                        | ProjectDialog::NewWorktree {
+                        ProjectDialog::NewWorktree {
                             submitting, error, ..
                         }
                         | ProjectDialog::RemoveWorktree {
@@ -4048,11 +4093,15 @@ impl RootView {
                         self.restore_focus = index == 0 && self.ssh_prompts.is_empty();
                     }
                 }
-                WorkspaceEvent::KwtProjectMutationFinished { host_id, action } => {
+                WorkspaceEvent::KwtProjectMutationFinished {
+                    operation_id,
+                    host_id,
+                    action,
+                } => {
                     if self
                         .project_dialog
                         .as_ref()
-                        .is_some_and(|dialog| dialog.owns_mutation(&host_id, action))
+                        .is_some_and(|dialog| dialog.owns_mutation(operation_id, &host_id, action))
                     {
                         self.project_dialog = None;
                         self.restore_focus = true;
@@ -4060,23 +4109,34 @@ impl RootView {
                     self.diagnostic = None;
                 }
                 WorkspaceEvent::KwtProjectMutationFailed {
+                    operation_id,
                     host_id,
                     action,
                     message,
                 } => {
                     if let Some(dialog) = &mut self.project_dialog
-                        && dialog.owns_mutation(&host_id, action)
+                        && dialog.owns_mutation(operation_id, &host_id, action)
                     {
                         match dialog {
                             ProjectDialog::Add {
-                                submitting, error, ..
+                                operation_id: dialog_op,
+                                submitting,
+                                error,
+                                ..
                             }
                             | ProjectDialog::Remove {
-                                submitting, error, ..
+                                operation_id: dialog_op,
+                                submitting,
+                                error,
+                                ..
                             }
                             | ProjectDialog::RemoveDirectory {
-                                submitting, error, ..
+                                operation_id: dialog_op,
+                                submitting,
+                                error,
+                                ..
                             } => {
+                                *dialog_op = None;
                                 *submitting = false;
                                 *error = Some(message);
                             }

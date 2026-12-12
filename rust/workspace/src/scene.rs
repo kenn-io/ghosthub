@@ -3972,6 +3972,7 @@ pub(crate) fn capture_kwt_project_mutation(
         generation
     };
     Ok(KwtProjectMutationTask {
+        operation_id: next_operation_id(&scene.runtime),
         host,
         endpoint: resolved_endpoint,
         runtime,
@@ -4087,6 +4088,7 @@ pub(crate) fn run_kwt_project_mutation(scene: &Arc<Scene>, task: &KwtProjectMuta
             push_lossless_event(
                 scene,
                 WorkspaceEvent::KwtProjectMutationFinished {
+                    operation_id: task.operation_id,
                     host_id: task.endpoint.host_id().to_owned(),
                     action,
                 },
@@ -4097,6 +4099,7 @@ pub(crate) fn run_kwt_project_mutation(scene: &Arc<Scene>, task: &KwtProjectMuta
             push_lossless_event(
                 scene,
                 WorkspaceEvent::KwtProjectMutationFailed {
+                    operation_id: task.operation_id,
                     host_id: task.endpoint.host_id().to_owned(),
                     action,
                     message: error.to_string(),
