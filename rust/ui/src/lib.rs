@@ -3885,7 +3885,7 @@ impl RootView {
     }
 
     fn navigation_width(&self, snapshot: &workspace::WorkspaceSnapshot) -> f32 {
-        application_navigation_width(self.sidebar_visible, !snapshot.hosts().is_empty())
+        application_navigation_width(self.sidebar_visible, snapshot.has_sidebar_hosts())
     }
 
     fn request_session_kill(&mut self, selection: &SessionSelection, cx: &mut Context<Self>) {
@@ -5281,7 +5281,7 @@ impl RootView {
         snapshot: &workspace::WorkspaceSnapshot,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        if !snapshot.hosts().is_empty() {
+        if snapshot.has_sidebar_hosts() {
             return self.application_shell(snapshot, cx);
         }
         match snapshot.content() {
@@ -5381,6 +5381,7 @@ impl RootView {
                 } => Self::session_ended_element(hosts, host_id, session, cx),
                 WorkspaceContent::Loading => centered("Starting WSL and discovering sessions…"),
                 WorkspaceContent::Error { message } => centered(message.clone()),
+                WorkspaceContent::Shell if hosts.is_empty() => centered("Choose a T3 thread."),
                 WorkspaceContent::Shell | WorkspaceContent::Ready { .. } => selected.map_or_else(
                     || centered("No terminal hosts are available."),
                     |host| Self::host_landing_element(host, cx),
@@ -8900,7 +8901,8 @@ impl RootView {
             .min_h_0()
             .overflow_y_scroll()
             .overflow_x_hidden();
-        for (host_index, host) in snapshot.hosts().iter().enumerate() {
+        let local_t3 = snapshot.local_t3_sidebar_host();
+        for (host_index, host) in local_t3.into_iter().chain(snapshot.hosts()).enumerate() {
             body = body.child(self.host_tree(host_index, host, snapshot, active.as_ref(), cx));
         }
 
@@ -8943,10 +8945,12 @@ impl RootView {
     ) -> gpui::AnyElement {
         let is_selected = snapshot.selected_host() == Some(host.id());
         let retained = snapshot.retained_selections();
+        let t3_only = host.id() == "local" && snapshot.local_t3_sidebar_host().is_some();
         let mut tree = div().flex().flex_col().mb_2().child(self.host_header(
             host_index,
             host,
             is_selected,
+            t3_only,
             cx,
         ));
         if self.collapsed_hosts.contains(host.id()) {
@@ -8977,7 +8981,11 @@ impl RootView {
                     .py_1()
                     .text_xs()
                     .text_color(rgb(0x73_7a87))
-                    .child("No sessions"),
+                    .child(if t3_only {
+                        "No watched threads"
+                    } else {
+                        "No sessions"
+                    }),
             );
         }
         for (id, diagnostic) in [
@@ -9013,9 +9021,11 @@ impl RootView {
         host_index: usize,
         host: &HostItem,
         is_selected: bool,
+        t3_only: bool,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let status_color = match host.connection() {
+            _ if t3_only && !host.t3_available() => 0x8f_96_a3,
             HostConnectionState::Ready => 0x62_c0_7a,
             HostConnectionState::Connecting => 0xd3_a4_4a,
             HostConnectionState::Disconnected => 0x8f_96_a3,
@@ -9057,6 +9067,10 @@ impl RootView {
             .on_mouse_down(
                 GpuiMouseButton::Right,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    if t3_only {
+                        this.trigger_host_t3_refresh(&menu_host_id);
+                        return;
+                    }
                     this.open_sidebar_menu(
                         SidebarMenu::Host(menu_host_id.clone()),
                         event.position,
@@ -9119,7 +9133,9 @@ impl RootView {
                     })
                     .child(if collapsed { "▸" } else { "▾" }),
             )
-            .child(Self::host_create_button(host, cx))
+            .when(!t3_only || host.t3_available(), |el| {
+                el.child(Self::host_create_button(host, t3_only, cx))
+            })
             .into_any_element()
     }
 

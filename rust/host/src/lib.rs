@@ -371,7 +371,14 @@ impl CommandRunner for StdCommandRunner {
         cancellation: &CancellationToken,
         timeout: Duration,
     ) -> io::Result<CommandOutput> {
-        run_command(program, args, &[], None, cancellation, timeout)
+        run_command(
+            Command::new(program),
+            args,
+            &[],
+            None,
+            cancellation,
+            timeout,
+        )
     }
 
     fn run_with_env(
@@ -382,7 +389,14 @@ impl CommandRunner for StdCommandRunner {
         cancellation: &CancellationToken,
         timeout: Duration,
     ) -> io::Result<CommandOutput> {
-        run_command(program, args, environment, None, cancellation, timeout)
+        run_command(
+            Command::new(program),
+            args,
+            environment,
+            None,
+            cancellation,
+            timeout,
+        )
     }
 
     fn run_with_input(
@@ -393,24 +407,36 @@ impl CommandRunner for StdCommandRunner {
         cancellation: &CancellationToken,
         timeout: Duration,
     ) -> io::Result<CommandOutput> {
-        run_command(program, args, &[], Some(input), cancellation, timeout)
+        run_command(
+            Command::new(program),
+            args,
+            &[],
+            Some(input),
+            cancellation,
+            timeout,
+        )
     }
 }
 
 #[allow(clippy::too_many_lines)]
 fn run_command(
-    program: &OsStr,
+    mut command: Command,
     args: &[OsString],
     environment: &[(OsString, OsString)],
     input: Option<&[u8]>,
     cancellation: &CancellationToken,
     timeout: Duration,
 ) -> io::Result<CommandOutput> {
-    let mut command = Command::new(program);
     command_process::prepare(&mut command);
     command.envs(environment.iter().map(|(key, value)| (key, value)));
     if input.is_some() {
         command.stdin(Stdio::piped());
+    }
+    // A hidden Windows OpenSSH process can wait on inherited console input
+    // after the remote command has exited. Background probes need EOF.
+    #[cfg(windows)]
+    if input.is_none() {
+        command.stdin(Stdio::null());
     }
     let mut child = command
         .args(args)
@@ -696,6 +722,35 @@ fn join_readers(stdout: thread::JoinHandle<()>, stderr: thread::JoinHandle<()>) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn background_commands_only_receive_explicit_input() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("read.cmd");
+        let inherited = dir.path().join("inherited.txt");
+        std::fs::write(
+            &script,
+            b"@echo off\r\nset line=empty\r\nset /p line=\r\necho %line%\r\n",
+        )
+        .unwrap();
+        std::fs::write(&inherited, b"unrelated\r\n").unwrap();
+        for (input, expected) in [(None, "empty"), (Some(&b"explicit\r\n"[..]), "explicit")] {
+            let mut command = Command::new(&script);
+            command.stdin(std::fs::File::open(&inherited).unwrap());
+            let output = run_command(
+                command,
+                &[],
+                &[],
+                input,
+                &CancellationToken::new(),
+                Duration::from_secs(5),
+            )
+            .unwrap();
+            assert_eq!(output.status, 0);
+            assert_eq!(String::from_utf8(output.stdout).unwrap().trim(), expected);
+        }
+    }
 
     #[test]
     fn captured_output_has_a_hard_limit() {

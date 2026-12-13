@@ -299,7 +299,7 @@ fn append_t3_entries(
         action: Action::T3ThreadFinder,
     });
     let watched = snapshot.t3_watched_threads();
-    for host in snapshot.hosts() {
+    for host in snapshot.t3_hosts() {
         if host.t3_available() {
             rows.push(Entry {
                 title: format!("New T3 Thread on {}", host.name()),

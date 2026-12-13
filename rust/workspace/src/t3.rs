@@ -486,11 +486,28 @@ pub(crate) fn start_watchlist_loader(runtime: &Arc<Runtime>) {
         });
 }
 
+/// Without a native terminal host (Windows with or without WSL), T3 still
+/// runs on the desktop. Only project this host into T3 workflows.
+pub(crate) fn local_only_host(runtime: &Runtime, hosts: &[HostItem]) -> Option<Box<HostItem>> {
+    if runtime.t3.endpoints().is_none() || hosts.iter().any(|host| host.id() == "local") {
+        return None;
+    }
+    let mut host = HostItem::local(
+        &host::LocalEndpoint::Native,
+        None,
+        HostConnectionState::Ready,
+        Vec::new(),
+        None,
+    );
+    host.tmux_available = false;
+    Some(Box::new(host))
+}
+
 /// Projects cached T3 Code discovery results onto `hosts` and computes the
 /// current watched thread list and unwatched attention count.
-pub(crate) fn project_inventory(
+pub(crate) fn project_inventory<'a>(
     runtime: &Runtime,
-    hosts: &mut [HostItem],
+    hosts: impl Iterator<Item = &'a mut HostItem>,
 ) -> (Vec<WatchedT3Thread>, usize) {
     let watched = runtime
         .t3
@@ -506,8 +523,8 @@ pub(crate) fn project_inventory(
             settings.config.t3_code().sidebar_visibility
         });
 
-    let mut catalogs = Vec::with_capacity(hosts.len());
-    for host in hosts.iter_mut() {
+    let mut catalogs = Vec::with_capacity(hosts.size_hint().0);
+    for host in hosts {
         let host_is_connected = !host.is_ssh() || host.connection() == HostConnectionState::Ready;
         if let Some(t3_state) = runtime.t3.host_snapshot(host.id()) {
             let online = host_is_connected && t3_state.available;
@@ -605,21 +622,6 @@ fn resolve_command_host(
         ));
     }
     if host_id == "local" {
-        let targets_wsl = runtime
-            .local_executable
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
-            .is_some_and(|exec| !exec.is_native())
-            || runtime
-                .local_config
-                .as_ref()
-                .is_some_and(|cfg| cfg.distro().is_some());
-        if targets_wsl {
-            return Err(WorkspaceError::new(
-                "T3 Code over WSL is not supported yet.",
-            ));
-        }
         return Ok(("local".to_owned(), T3CommandHost::Local));
     }
     let entries = runtime
@@ -771,8 +773,7 @@ impl Workspace {
     ) -> Vec<T3ThreadFinderItem> {
         let snapshot = self.snapshot();
         let catalogs: Vec<T3HostCatalog> = snapshot
-            .hosts()
-            .iter()
+            .t3_hosts()
             .map(|host| T3HostCatalog {
                 host_id: host.id().to_owned(),
                 host_key: host_key_for_host(host.id() == "local", host.id()),
@@ -866,8 +867,7 @@ impl Workspace {
         };
         let snapshot = self.snapshot();
         let targets: Vec<T3SearchTarget> = snapshot
-            .hosts()
-            .iter()
+            .t3_hosts()
             .filter(|host| host.t3_available())
             .map(|host| T3SearchTarget {
                 host_id: host.id().to_owned(),
@@ -1000,9 +1000,8 @@ impl Workspace {
         }
         let host_ids: Vec<String> = self
             .snapshot()
-            .hosts()
-            .iter()
-            .filter(|host| host.id() != "wsl" && (!host.is_ssh() || host.accepts_session_actions()))
+            .t3_hosts()
+            .filter(|host| !host.is_ssh() || host.accepts_session_actions())
             .map(|host| host.id().to_owned())
             .collect();
         for host_id in host_ids {

@@ -521,7 +521,7 @@ impl T3WebViews {
     /// Reconciles retained views against the latest host discovery snapshot
     /// (tunnel-origin reconnects, environment changes, unavailable servers, and
     /// `/pair` settle timers).
-    pub(crate) fn reconcile_hosts(&self, hosts: &[HostItem], now: Instant) {
+    pub(crate) fn reconcile_hosts(&self, snapshot: &workspace::WorkspaceSnapshot, now: Instant) {
         let mut retired = Vec::new();
         {
             let mut state = self.state.borrow_mut();
@@ -544,7 +544,7 @@ impl T3WebViews {
                     .tick_repair_settle(now, current_url.as_deref());
 
                 let host_id = view.lifecycle.host_id.clone();
-                let host = hosts.iter().find(|h| h.id() == host_id);
+                let host = snapshot.t3_hosts().find(|h| h.id() == host_id);
                 let host_connected = host
                     .is_some_and(|h| !h.is_ssh() || h.connection() == HostConnectionState::Ready);
                 let available = host.is_some_and(HostItem::t3_available);
@@ -602,7 +602,7 @@ impl T3WebViews {
             }
 
             if !had_retained_active {
-                self.reconcile_detached_active(&mut state, hosts);
+                self.reconcile_detached_active(&mut state, snapshot);
             }
         }
         // Retire removed WebViews AFTER releasing the RefCell borrow because
@@ -612,14 +612,18 @@ impl T3WebViews {
         }
     }
 
-    fn reconcile_detached_active(&self, state: &mut State, hosts: &[HostItem]) {
+    fn reconcile_detached_active(
+        &self,
+        state: &mut State,
+        snapshot: &workspace::WorkspaceSnapshot,
+    ) {
         let Some(active) = &mut state.active else {
             return;
         };
         if state.views.contains_key(&active.host_key) {
             return;
         }
-        let host = hosts.iter().find(|h| h.id() == active.host_id);
+        let host = snapshot.t3_hosts().find(|h| h.id() == active.host_id);
         let host_connected =
             host.is_some_and(|h| !h.is_ssh() || h.connection() == HostConnectionState::Ready);
         let available = host.is_some_and(HostItem::t3_available);

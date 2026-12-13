@@ -227,7 +227,11 @@ impl RootView {
             .into_any_element()
     }
 
-    pub(crate) fn host_create_button(host: &HostItem, cx: &mut Context<Self>) -> gpui::AnyElement {
+    pub(crate) fn host_create_button(
+        host: &HostItem,
+        t3_only: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
         let host_id = host.id().to_owned();
         div()
             .id(gpui::SharedString::from(format!("create-on-{}", host.id())))
@@ -241,9 +245,24 @@ impl RootView {
             .text_color(rgb(0xad_b8c8))
             .child("+")
             .hover(|style| style.bg(rgb(0x25_2d39)))
-            .tooltip(|_, cx| tooltip("New session or project".to_owned(), cx))
+            .tooltip(move |_, cx| {
+                tooltip(
+                    if t3_only {
+                        "New T3 Thread"
+                    } else {
+                        "New session or project"
+                    }
+                    .to_owned(),
+                    cx,
+                )
+            })
             .on_click(
                 cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                    if t3_only {
+                        this.open_new_t3_thread_dialog(Some(&host_id), window, cx);
+                        cx.stop_propagation();
+                        return;
+                    }
                     this.open_sidebar_menu(
                         SidebarMenu::Create(host_id.clone()),
                         event.position(),
@@ -316,7 +335,7 @@ impl RootView {
             }
             (SidebarMenu::Options, SidebarMenuAction::OpenT3ThreadsSubmenu) => {
                 let snapshot = self.workspace.snapshot();
-                let shows_t3 = snapshot.hosts().iter().any(HostItem::t3_available)
+                let shows_t3 = snapshot.t3_hosts().any(HostItem::t3_available)
                     || !snapshot.t3_watched_threads().is_empty();
                 if !shows_t3 {
                     return;
@@ -465,7 +484,7 @@ impl RootView {
                 }]
             }
             SidebarMenu::Options => {
-                let shows_t3 = snapshot.hosts().iter().any(HostItem::t3_available)
+                let shows_t3 = snapshot.t3_hosts().any(HostItem::t3_available)
                     || !snapshot.t3_watched_threads().is_empty();
                 Self::sidebar_options_menu_rows(&preferences, shows_t3)
             }

@@ -121,14 +121,19 @@ server or an OpenSSH ControlMaster loopback forward (`-F /dev/null -S <socket>
 
 ### T3 Code threads in a system browser (Rust port)
 
-Until the Windows and Linux Rust app has per-host embedded views, it opens T3
-Code threads in the user's system browser only for the local host.
+Windows opens local and SSH threads in WebView2. Each host has a separate
+profile. Ghosthub restricts loopback requests to the selected server origin
+and reserves retired proxy ports so another listener cannot inherit requests
+from an old view.
 
-- **SSH-host threads never open in a browser.** Desktop browsers send a
+Linux opens only local threads in the system browser. The browser pairs
+independently. Ghosthub keeps its own paired cookies in `t3-sessions.json`.
+
+- **SSH-host threads never open in the system browser.** Desktop browsers send a
   `127.0.0.1` cookie to every loopback port. A remote T3 session cookie paired
   through Ghosthub's SSH forward could reach another local account's listener,
   which could then replay it through the forward. Ghosthub would have widened
-  remote access to that account, so the Rust app lists, searches, creates,
+  remote access to that account, so the Linux app lists, searches, creates,
   settles, and watches SSH-host threads but does not open them.
 - **Known limit: local threads share T3 Code's own browser exposure.** The
   browser pairs with the local T3 Code server and stores its session cookie for

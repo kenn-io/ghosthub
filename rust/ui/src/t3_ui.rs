@@ -526,8 +526,7 @@ impl RootView {
         }
         let snapshot = self.workspace.snapshot();
         let ready = snapshot
-            .hosts()
-            .iter()
+            .t3_hosts()
             .find(|host| host.id() == host_id)
             .is_some_and(|host| !host.is_ssh() || host.connection() == HostConnectionState::Ready);
         if ready {
@@ -555,7 +554,7 @@ impl RootView {
         let snapshot = self.workspace.snapshot();
         #[cfg(windows)]
         {
-            self.t3_views.reconcile_hosts(snapshot.hosts(), now);
+            self.t3_views.reconcile_hosts(&snapshot, now);
             changed |= self.t3_views.has_pending_changes();
         }
 
@@ -564,10 +563,7 @@ impl RootView {
         // until application exit so freed ports cannot be hijacked after
         // disconnect or endpoint replacement.
         let mut active_host_ids = HashSet::new();
-        for host in snapshot.hosts() {
-            if host.id() == "wsl" {
-                continue;
-            }
+        for host in snapshot.t3_hosts() {
             let ready = !host.is_ssh() || host.connection() == HostConnectionState::Ready;
             if ready {
                 active_host_ids.insert(host.id().to_owned());
@@ -865,9 +861,9 @@ impl RootView {
         }
         let snapshot = self.workspace.snapshot();
         let target_host = preferred_host_id
-            .and_then(|id| snapshot.hosts().iter().find(|h| h.id() == id))
+            .and_then(|id| snapshot.t3_hosts().find(|h| h.id() == id))
             .filter(|h| h.t3_available())
-            .or_else(|| snapshot.hosts().iter().find(|h| h.t3_available()));
+            .or_else(|| snapshot.t3_hosts().find(|h| h.t3_available()));
         let Some(host) = target_host else {
             self.diagnostic = Some("No connected host is running T3 Code.".to_owned());
             cx.notify();
@@ -912,7 +908,7 @@ impl RootView {
         cx: &mut Context<Self>,
     ) {
         let snapshot = self.workspace.snapshot();
-        let host = snapshot.hosts().iter().find(|h| h.id() == host_id);
+        let host = snapshot.t3_hosts().find(|h| h.id() == host_id);
         let host_key = t3_host_key(host_id);
         let watch_entry = host
             .and_then(|h| {
@@ -1025,8 +1021,7 @@ impl RootView {
         let snapshot = self.workspace.snapshot();
         let host_key = t3_host_key(host_id);
         let entry = snapshot
-            .hosts()
-            .iter()
+            .t3_hosts()
             .find(|h| h.id() == host_id)
             .and_then(|host| {
                 host.t3_threads()
@@ -1072,7 +1067,7 @@ impl RootView {
         let (active_generation, observed_available, observed_discovery_origin) = {
             self.t3_pending_view = None;
             let snapshot = self.workspace.snapshot();
-            let host = snapshot.hosts().iter().find(|h| h.id() == host_id);
+            let host = snapshot.t3_hosts().find(|h| h.id() == host_id);
             let available = host.is_some_and(HostItem::t3_available);
             let observed = host.and_then(HostItem::t3_server_origin).map(str::to_owned);
             let host_key = t3_host_key(host_id);
@@ -1201,8 +1196,7 @@ impl RootView {
             return;
         }
         let Some(host) = snapshot
-            .hosts()
-            .iter()
+            .t3_hosts()
             .find(|h| h.id() == dialog.host_id && h.t3_available())
         else {
             dialog.error = Some("Selected host is no longer running T3 Code.".to_owned());
@@ -1265,7 +1259,7 @@ impl RootView {
         snapshot: &WorkspaceSnapshot,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
-        let any_available = snapshot.hosts().iter().any(HostItem::t3_available);
+        let any_available = snapshot.t3_hosts().any(HostItem::t3_available);
         let has_watched = !snapshot.t3_watched_threads().is_empty();
         if !any_available && !has_watched {
             return None;
@@ -1636,7 +1630,7 @@ impl RootView {
             .workspace
             .t3_finder_items(&finder.query, &finder.server_hits);
         let selected = finder.selected_index(&items);
-        let any_t3_available = snapshot.hosts().iter().any(HostItem::t3_available);
+        let any_t3_available = snapshot.t3_hosts().any(HostItem::t3_available);
         let preferred_host_id = snapshot.selected_host().map(str::to_owned);
 
         let left = (APP_NAVIGATION_WIDTH + 12.0)
@@ -2005,11 +1999,8 @@ impl RootView {
     ) -> Option<gpui::AnyElement> {
         let dialog = self.t3.new_thread.as_ref()?;
         let snapshot = self.workspace.snapshot();
-        let available_hosts: Vec<&HostItem> = snapshot
-            .hosts()
-            .iter()
-            .filter(|h| h.t3_available())
-            .collect();
+        let available_hosts: Vec<&HostItem> =
+            snapshot.t3_hosts().filter(|h| h.t3_available()).collect();
         let current_host = available_hosts
             .iter()
             .copied()
@@ -2317,11 +2308,7 @@ impl RootView {
 
     fn cycle_new_t3_thread_host(&mut self, reverse: bool) {
         let snapshot = self.workspace.snapshot();
-        let hosts: Vec<&HostItem> = snapshot
-            .hosts()
-            .iter()
-            .filter(|h| h.t3_available())
-            .collect();
+        let hosts: Vec<&HostItem> = snapshot.t3_hosts().filter(|h| h.t3_available()).collect();
         if hosts.is_empty() {
             return;
         }
@@ -2354,8 +2341,7 @@ impl RootView {
             return;
         }
         let projects = snapshot
-            .hosts()
-            .iter()
+            .t3_hosts()
             .find(|h| h.id() == dialog.host_id)
             .map_or(&[][..], HostItem::t3_projects);
         let mut choices: Vec<Option<String>> =

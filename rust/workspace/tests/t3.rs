@@ -240,6 +240,15 @@ fn serve_websocket(stream: TcpStream, settled: &Mutex<Vec<String>>) {
 }
 
 fn build_test_workspace(server: &LoopbackT3Server) -> (tempfile::TempDir, Roots, Workspace) {
+    let spec =
+        LocalHostSpec::native(LocalConfig::native("/usr/bin/tmux", None).expect("local config"));
+    workspace_with_host(server, Some(spec))
+}
+
+fn workspace_with_host(
+    server: &LoopbackT3Server,
+    local_spec: Option<LocalHostSpec>,
+) -> (tempfile::TempDir, Roots, Workspace) {
     let temp = tempfile::tempdir().expect("tempdir");
     let roots = Roots {
         ghosthub_home: temp.path().join("home").to_string_lossy().into_owned(),
@@ -294,11 +303,9 @@ fn build_test_workspace(server: &LoopbackT3Server) -> (tempfile::TempDir, Roots,
         }),
     ));
 
-    let local_spec =
-        LocalHostSpec::native(LocalConfig::native("/usr/bin/tmux", None).expect("local config"));
     let workspace = Workspace::with_t3_components_for_tests(
         TerminalAppearance::default(),
-        Some(local_spec),
+        local_spec,
         ApplicationConfig::default(),
         roots.clone(),
         endpoints,
@@ -418,6 +425,72 @@ fn workspace_t3_create_unwatch_and_settle_lifecycle() {
         .expect("thr-1 in catalog");
     assert!(settled_row.is_settled);
     assert!(!settled_row.is_running);
+}
+
+#[test]
+fn desktop_t3_works_without_a_native_terminal_host() {
+    let server = LoopbackT3Server::start();
+    let wsl = LocalHostSpec::available(
+        LocalConfig::configured(Some("Example".into()), "/usr/bin/tmux", None).unwrap(),
+        host::WslExecutable::from_absolute("C:\\Windows\\System32\\wsl.exe").unwrap(),
+    );
+    for spec in [None, Some(wsl)] {
+        let has_wsl = spec.is_some();
+        let (_temp, _roots, workspace) = workspace_with_host(&server, spec);
+        let snapshot = workspace.snapshot();
+        assert_eq!(snapshot.has_sidebar_hosts(), has_wsl);
+        assert!(snapshot.local_t3_sidebar_host().is_none());
+        let target = snapshot.t3_hosts().next().expect("native discovery target");
+        workspace.refresh_t3_host(target.id(), true).unwrap();
+        let snapshot = workspace.snapshot();
+        assert!(snapshot.has_sidebar_hosts());
+        assert_eq!(snapshot.hosts().len(), usize::from(has_wsl));
+        assert!(snapshot.hosts().iter().all(|host| host.id() == "wsl"));
+        let local = snapshot.local_t3_sidebar_host().unwrap();
+        assert!(local.t3_available());
+        assert_eq!(local.t3_environment_id(), Some("env-ws"));
+        assert_eq!(snapshot.t3_hosts().count(), 1);
+        assert!(
+            workspace
+                .t3_finder_items("", &[])
+                .iter()
+                .any(|item| item.host_id == "local" && item.thread.thread_id == "thr-1")
+        );
+        let prepared = workspace
+            .prepare_t3_endpoint("local", false, false)
+            .unwrap();
+        assert_eq!(prepared.environment_id, "env-ws");
+    }
+}
+
+#[test]
+fn watched_desktop_thread_keeps_the_sidebar_visible_while_offline() {
+    let server = LoopbackT3Server::start();
+    let (_temp, _roots, workspace) = workspace_with_host(&server, None);
+    let _ = workspace.watch_t3_thread(WatchedT3Thread::new(
+        "local",
+        "env-ws",
+        "thr-1",
+        "Working thread",
+        None,
+        None,
+        "2026-12-06T12:00:00Z",
+    ));
+    let snapshot = workspace.snapshot();
+    assert!(snapshot.has_sidebar_hosts());
+    assert!(snapshot.hosts().is_empty());
+    assert!(snapshot.selected_host().is_none());
+    let local = snapshot.local_t3_sidebar_host().unwrap();
+    assert!(!local.t3_available());
+    let rows = local.sidebar_t3_threads(
+        snapshot.t3_watched_threads(),
+        SidebarT3ThreadVisibility::WatchedOnly,
+    );
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].thread_id, "thr-1");
+
+    let _ = workspace.unwatch_t3_thread("local", "env-ws", "thr-1");
+    assert!(!workspace.snapshot().has_sidebar_hosts());
 }
 
 #[test]
