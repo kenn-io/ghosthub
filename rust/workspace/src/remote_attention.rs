@@ -170,11 +170,22 @@ fn publish(
             }
         }
     }
+    drop(hosts);
+    drop(entries);
+    changed |=
+        crate::agent_attention::record_discovered(runtime, host_id, None, updated.sessions());
+    changed |= crate::agent_attention::record_discovered(
+        runtime,
+        host_id,
+        Some("kwt"),
+        updated.sessions_on(host::RemoteTmuxServer::Kwt),
+    );
     if changed {
         runtime
             .revision
             .fetch_add(1, std::sync::atomic::Ordering::Release);
     }
+    crate::agent_attention::refresh_focused_scenes_for_host(runtime, host_id);
 }
 
 #[cfg(test)]

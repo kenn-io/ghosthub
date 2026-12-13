@@ -516,6 +516,7 @@ fn attention_sort_keeps_manual_ties_backend_identity_and_stopped_rows() {
         vec![
             activity("approve", "approval 100 codex"),
             activity("input", "input 101 claude"),
+            activity("done", "done 103 codex"),
             activity("working", "working 102 gemini"),
             workspace::SessionItem::new("plain", 0),
         ],
@@ -529,7 +530,7 @@ fn attention_sort_keeps_manual_ties_backend_identity_and_stopped_rows() {
     )]);
     let preferences = SidebarPreferences {
         session_sort: SidebarSort::Attention,
-        session_order: ["plain", "working", "input", "approve"]
+        session_order: ["plain", "working", "done", "input", "approve"]
             .map(|name| order_id(&SessionSelection::new("studio", "studio.example", name)))
             .to_vec(),
         ..SidebarPreferences::default()
@@ -538,14 +539,18 @@ fn attention_sort_keeps_manual_ties_backend_identity_and_stopped_rows() {
     let titles: Vec<_> = rows.iter().map(|row| row.selection().session()).collect();
     assert_eq!(
         titles,
-        ["input", "approve", "working", "plain", "approve", "stopped"]
+        [
+            "done", "input", "approve", "working", "plain", "approve", "stopped"
+        ]
     );
+    assert_eq!(rows[0].activity().unwrap().label(), "Codex finished");
+    assert_eq!(rows[0].activity().unwrap().title(), "Done");
     assert_eq!(
-        rows[0].activity().unwrap().label(),
+        rows[1].activity().unwrap().label(),
         "Claude is waiting for input"
     );
     assert!(
-        rows[4].activity().is_none(),
+        rows[5].activity().is_none(),
         "same-name Zellij row has no tmux hook"
     );
     let elsewhere = SessionSelection::new("studio", "elsewhere.example", "input");

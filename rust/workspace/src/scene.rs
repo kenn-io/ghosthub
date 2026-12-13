@@ -81,6 +81,9 @@ pub(crate) fn presentation_is_open(scene: &Scene, key: &PresentationKey) -> bool
 /// exists per `Workspace`; it reaches shared state through `runtime`.
 pub(crate) struct Scene {
     pub(crate) id: SceneId,
+    /// Weak self-reference for lock-free scheduling of per-scene background
+    /// probes without touching `Runtime::scenes`.
+    pub(crate) self_weak: std::sync::OnceLock<std::sync::Weak<Self>>,
     /// Whether this scene has been closed. Set exactly once by
     /// `release_scene`; after that every event push cancels instead of
     /// enqueueing, the blocked SSH prompt loop fails closed, and no new
@@ -101,6 +104,11 @@ pub(crate) struct Scene {
     /// Whether this scene's client wants automatic inventory reads; the
     /// shared cadence runs while any live scene wants them.
     pub(crate) inventory_polling_enabled: AtomicBool,
+    /// Whether this scene's window is currently focused (required before
+    /// acknowledging completed agent turns).
+    pub(crate) window_focused: AtomicBool,
+    /// Cached active-client tmux session probe state for Done acknowledgement.
+    pub(crate) shown_tmux: Mutex<crate::agent_attention::ShownTmuxState>,
     pub(crate) navigation: Mutex<()>,
     #[cfg(test)]
     pub(crate) before_navigation_lock: Mutex<Option<Box<dyn FnOnce() + Send>>>,
@@ -171,6 +179,7 @@ pub(crate) fn attach_scene(
     let window = crate::window_state::SceneWindow::new(&runtime.window_state);
     let scene = Arc::new(Scene {
         id,
+        self_weak: std::sync::OnceLock::new(),
         closed: AtomicBool::new(false),
         revision: AtomicU64::new(0),
         runtime,
@@ -179,6 +188,8 @@ pub(crate) fn attach_scene(
         navigation_generation: AtomicU64::new(0),
         saved_restore_intent: AtomicU64::new(0),
         inventory_polling_enabled: AtomicBool::new(false),
+        window_focused: AtomicBool::new(false),
+        shown_tmux: Mutex::new(crate::agent_attention::ShownTmuxState::default()),
         navigation: Mutex::new(()),
         #[cfg(test)]
         before_navigation_lock: Mutex::new(None),
@@ -209,6 +220,7 @@ pub(crate) fn attach_scene(
         terminal_notice: RwLock::new(notice),
         window,
     });
+    let _ = scene.self_weak.set(Arc::downgrade(&scene));
     register_scene(&scene.runtime, &scene);
     scene
 }
@@ -2319,6 +2331,13 @@ pub(crate) fn publish_discovered_host(
         invalidate_kwt_inventory(&scene.runtime);
     }
     let state = ready_content(&context.snapshot);
+    let local_host_id = context.snapshot.endpoint().host_id().to_owned();
+    crate::agent_attention::record_discovered(
+        &scene.runtime,
+        &local_host_id,
+        None,
+        context.snapshot.sessions(),
+    );
     let reconciliation =
         reconcile_herdr_lifecycle_fences(&scene.runtime, &context.snapshot, generation, true);
     set_herdr_inventory(&scene.runtime, context.snapshot.herdr());
@@ -2330,6 +2349,7 @@ pub(crate) fn publish_discovered_host(
         .unwrap_or_else(std::sync::PoisonError::into_inner) =
         Some(Published::new(context, generation));
     set_inventory_state(&scene.runtime, &state);
+    crate::agent_attention::refresh_focused_scenes_for_host(&scene.runtime, &local_host_id);
     reconciliation.recoveries
 }
 
@@ -7038,7 +7058,12 @@ pub(crate) fn set_remote_tmux_client(
         .as_mut()
         .filter(|active| active.presentation_id == presentation_id)
     {
+        let has_client = client.is_some();
         active.attached_tmux_client = client;
+        drop(remote_active);
+        if has_client {
+            crate::agent_attention::schedule_shown_session_refresh_for_scene(scene);
+        }
         return;
     }
     drop(remote_active);
@@ -7746,6 +7771,13 @@ pub(crate) fn merge_constructive_inventory(
     let inventory_generation = publication_generation;
 
     let inventory_state = ready_content(&snapshot);
+    let local_host_id = snapshot.endpoint().host_id().to_owned();
+    crate::agent_attention::record_discovered(
+        &scene.runtime,
+        &local_host_id,
+        None,
+        snapshot.sessions(),
+    );
     reconcile_herdr_lifecycle_fences(&scene.runtime, &snapshot, publication_generation, false);
     set_herdr_inventory(&scene.runtime, snapshot.herdr());
     set_zellij_inventory(&scene.runtime, snapshot.zellij());
@@ -7762,6 +7794,7 @@ pub(crate) fn merge_constructive_inventory(
         inventory_generation,
     ));
     set_inventory_state(&scene.runtime, &inventory_state);
+    crate::agent_attention::refresh_focused_scenes_for_host(&scene.runtime, &local_host_id);
     Ok(inventory_generation)
 }
 
@@ -7777,6 +7810,13 @@ pub(crate) fn publish_attach_inventory(
 
 pub(crate) fn set_attach_inventory(scene: &Scene, request: &AttachRequest, snapshot: HostSnapshot) {
     let inventory_state = ready_content(&snapshot);
+    let local_host_id = snapshot.endpoint().host_id().to_owned();
+    crate::agent_attention::record_discovered(
+        &scene.runtime,
+        &local_host_id,
+        None,
+        snapshot.sessions(),
+    );
     set_herdr_inventory(&scene.runtime, snapshot.herdr());
     set_zellij_inventory(&scene.runtime, snapshot.zellij());
     reconcile_retained_session_names(&scene.runtime, &snapshot, request.host.socket_directory());
@@ -7792,6 +7832,7 @@ pub(crate) fn set_attach_inventory(scene: &Scene, request: &AttachRequest, snaps
         request.inventory_generation,
     ));
     set_inventory_state(&scene.runtime, &inventory_state);
+    crate::agent_attention::refresh_focused_scenes_for_host(&scene.runtime, &local_host_id);
 }
 
 /// Propagate refreshed session names into every registered scene's active
@@ -9351,11 +9392,20 @@ pub(crate) fn bump_scene_revision(scene: &Scene) {
 }
 
 pub(crate) fn set_scene_state(scene: &Scene, state: WorkspaceContent) {
+    let active_tmux_host = match &state {
+        WorkspaceContent::Terminal {
+            host_id,
+            kind: SessionKind::Tmux,
+            ..
+        } => Some(host_id.clone()),
+        _ => None,
+    };
     *scene
         .state
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = state;
     bump_scene_revision(scene);
+    crate::agent_attention::on_scene_tmux_host_changed(scene, active_tmux_host);
 }
 
 /// Publish one inventory transition to the runtime host list and project it

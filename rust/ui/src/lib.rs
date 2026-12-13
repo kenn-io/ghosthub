@@ -2153,14 +2153,16 @@ impl RootView {
         .detach();
 
         cx.observe_window_activation(window, |view, window, _cx| {
-            view.workspace
-                .set_inventory_polling_enabled(window.is_window_active());
+            let active = window.is_window_active();
+            view.workspace.set_inventory_polling_enabled(active);
+            view.workspace.set_window_focused(active);
         })
         .detach();
 
         cx.on_next_frame(window, |view, window, cx| {
-            view.workspace
-                .set_inventory_polling_enabled(window.is_window_active());
+            let active = window.is_window_active();
+            view.workspace.set_inventory_polling_enabled(active);
+            view.workspace.set_window_focused(active);
             if let Err(error) = view.workspace.connect_enabled_hosts() {
                 view.diagnostic = Some(error.to_string());
             }

@@ -1,0 +1,1173 @@
+//! Tmux agent `Done` acknowledgement tracking and active-client session
+//! observation.
+//!
+//! A completed agent turn (`Done`) stays visible in the sidebar until the user
+//! actually views the session in a focused window and tmux confirms the active
+//! connected client is displaying that exact session identity. Acknowledged
+//! stamps persist across launches in the local store, bounded to the newest
+//! 512 entries so the table cannot grow without limit.
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use host::CancellationToken;
+use session::{DiscoveredSession, SessionAgentAttention, SessionIdentity, TmuxClientIdentity};
+use store::{DurableRecord, DurableWrite};
+
+use crate::{
+    AttachTarget, HostItem, RemoteSessionIdentity, RuntimeHost, RuntimeRemoteHost, SessionKind,
+    WorkspaceContent, is_local_host_id,
+    runtime::{Runtime, live_scenes},
+    scene::Scene,
+};
+
+const STORE_NAMESPACE: &str = "agent_attention_done_v1";
+const STORE_RECORD_KEY: &str = "acknowledged";
+const MAX_ACKNOWLEDGED_ENTRIES: usize = 512;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct DiscoveredTmuxAttention {
+    name: String,
+    identity: SessionIdentity,
+    attention: SessionAgentAttention,
+}
+
+#[derive(Default)]
+pub(crate) struct State {
+    loaded: bool,
+    acknowledged: BTreeMap<String, u64>,
+    discovered: HashMap<(String, Option<String>), Vec<DiscoveredTmuxAttention>>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct VerifiedShownSession {
+    presentation_id: u64,
+    host_id: String,
+    socket_name: Option<String>,
+    session_identity: SessionIdentity,
+}
+
+#[derive(Default)]
+pub(crate) struct ShownTmuxState {
+    active_tmux_host: Option<String>,
+    verified: Option<VerifiedShownSession>,
+    probe_in_flight: bool,
+    needs_reprobe: bool,
+}
+
+#[derive(Clone)]
+enum ClientProbeTarget {
+    Local {
+        presentation_id: u64,
+        host_id: String,
+        host: RuntimeHost,
+        endpoint: host::LocalEndpoint,
+        runtime: host::LinuxRuntimeIdentity,
+        socket_name: Option<String>,
+        client: TmuxClientIdentity,
+    },
+    Remote {
+        presentation_id: u64,
+        host_id: String,
+        route_identity: String,
+        lease_generation: u64,
+        host: RuntimeRemoteHost,
+        snapshot: Box<host::RemoteTmuxSnapshot>,
+        socket_name: Option<String>,
+        client: TmuxClientIdentity,
+    },
+}
+
+impl ClientProbeTarget {
+    fn presentation_id(&self) -> u64 {
+        match self {
+            Self::Local {
+                presentation_id, ..
+            }
+            | Self::Remote {
+                presentation_id, ..
+            } => *presentation_id,
+        }
+    }
+
+    fn host_id(&self) -> &str {
+        match self {
+            Self::Local { host_id, .. } | Self::Remote { host_id, .. } => host_id,
+        }
+    }
+
+    fn socket_name(&self) -> Option<&str> {
+        match self {
+            Self::Local { socket_name, .. } | Self::Remote { socket_name, .. } => {
+                socket_name.as_deref()
+            }
+        }
+    }
+
+    fn probe(&self) -> Option<SessionIdentity> {
+        let cancel = CancellationToken::new();
+        match self {
+            Self::Local {
+                host,
+                endpoint,
+                runtime,
+                socket_name,
+                client,
+                ..
+            } => host
+                .attached_client_session(endpoint, runtime, socket_name.as_deref(), client, &cancel)
+                .ok()
+                .flatten(),
+            Self::Remote {
+                host,
+                snapshot,
+                socket_name,
+                client,
+                ..
+            } => host
+                .attached_client_session(snapshot, socket_name.as_deref(), client, &cancel)
+                .ok()
+                .flatten(),
+        }
+    }
+}
+
+fn ensure_loaded(runtime: &Runtime, state: &mut State) {
+    if state.loaded {
+        return;
+    }
+    state.loaded = true;
+    let Some(store) = runtime.window_state.store() else {
+        return;
+    };
+    let Ok(Some(record)) = store.load_durable_record(STORE_NAMESPACE, STORE_RECORD_KEY) else {
+        return;
+    };
+    let Ok(parsed) = serde_json::from_str::<BTreeMap<String, u64>>(&record.value_json) else {
+        return;
+    };
+    state.acknowledged = parsed
+        .into_iter()
+        .filter(|(key, stamp)| !key.is_empty() && *stamp > 0)
+        .collect();
+    prune_acknowledged(&mut state.acknowledged);
+}
+
+fn prune_acknowledged(entries: &mut BTreeMap<String, u64>) {
+    if entries.len() <= MAX_ACKNOWLEDGED_ENTRIES {
+        return;
+    }
+    let mut ranked: Vec<(u64, String)> = entries
+        .iter()
+        .map(|(key, stamp)| (*stamp, key.clone()))
+        .collect();
+    ranked.sort();
+    let drop_count = entries.len() - MAX_ACKNOWLEDGED_ENTRIES;
+    for (_, key) in ranked.into_iter().take(drop_count) {
+        entries.remove(&key);
+    }
+}
+
+fn persist_acknowledged(runtime: &Runtime, entries: &BTreeMap<String, u64>) {
+    let Some(store) = runtime.window_state.store() else {
+        return;
+    };
+    let Ok(value_json) = serde_json::to_string(entries) else {
+        return;
+    };
+    let updated_at_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|duration| i64::try_from(duration.as_millis()).ok())
+        .unwrap_or(0);
+    let _ = store.try_enqueue_durable(DurableWrite::UpsertRecord(DurableRecord {
+        namespace: STORE_NAMESPACE.to_owned(),
+        record_key: STORE_RECORD_KEY.to_owned(),
+        value_json,
+        updated_at_ms,
+    }));
+}
+
+/// Record fresh discovered tmux session identities and raw attention for one
+/// host and tmux server socket. Returns `true` when the recorded entries
+/// changed.
+pub(crate) fn record_discovered(
+    runtime: &Runtime,
+    host_id: &str,
+    socket_name: Option<&str>,
+    sessions: &[DiscoveredSession],
+) -> bool {
+    let entries: Vec<DiscoveredTmuxAttention> = sessions
+        .iter()
+        .map(|session| DiscoveredTmuxAttention {
+            name: session.name().to_owned(),
+            identity: session.identity().clone(),
+            attention: session.agent_attention().clone(),
+        })
+        .collect();
+    let mut state = runtime
+        .agent_attention
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let key = (host_id.to_owned(), socket_name.map(str::to_owned));
+    if state.discovered.get(&key) == Some(&entries) {
+        return false;
+    }
+    state.discovered.insert(key, entries);
+    true
+}
+
+/// Drop cached discovered tmux attention when a remote host disconnects or is
+/// removed.
+pub(crate) fn clear_host(runtime: &Runtime, host_id: &str) {
+    let mut state = runtime
+        .agent_attention
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    state
+        .discovered
+        .retain(|(discovered_host, _), _| discovered_host != host_id);
+}
+
+/// Resolve every tmux session's visible attention against the persisted `Done`
+/// acknowledgement stamps while building a workspace snapshot.
+pub(crate) fn project_inventory(
+    runtime: &Runtime,
+    hosts: &mut [HostItem],
+    content: &mut WorkspaceContent,
+) {
+    let mut state = runtime
+        .agent_attention
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    ensure_loaded(runtime, &mut state);
+    for host in hosts.iter_mut() {
+        let host_id = host.id.clone();
+        resolve_session_items(&state, &host_id, None, &mut host.sessions);
+        if host.is_ssh() {
+            resolve_session_items(&state, &host_id, Some("kwt"), &mut host.kwt_sessions);
+        }
+    }
+    if let WorkspaceContent::Ready { sessions, .. } = content
+        && let Some(local_id) = hosts
+            .iter()
+            .find(|host| is_local_host_id(host.id()))
+            .map(|host| host.id().to_owned())
+    {
+        resolve_session_items(&state, &local_id, None, sessions);
+    }
+}
+
+fn resolve_session_items(
+    state: &State,
+    host_id: &str,
+    socket_name: Option<&str>,
+    items: &mut [crate::SessionItem],
+) {
+    let Some(discovered) = state
+        .discovered
+        .get(&(host_id.to_owned(), socket_name.map(str::to_owned)))
+    else {
+        return;
+    };
+    for item in items.iter_mut() {
+        let Some(entry) = discovered.iter().find(|entry| entry.name == item.name) else {
+            continue;
+        };
+        let key = session::agent_attention_key(host_id, socket_name, &entry.name, &entry.identity);
+        let acknowledged = state.acknowledged.get(&key).copied();
+        item.agent_activity = entry.attention.resolve(acknowledged).cloned();
+    }
+}
+
+/// Acknowledge a completed agent turn if its stamp is newer than what was
+/// already recorded, persisting the bounded map and advancing runtime revision.
+pub(crate) fn acknowledge(runtime: &Runtime, key: String, stamp: u64) -> bool {
+    if key.is_empty() || stamp == 0 {
+        return false;
+    }
+    let snapshot_to_persist = {
+        let mut state = runtime
+            .agent_attention
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        ensure_loaded(runtime, &mut state);
+        if state.acknowledged.get(&key).copied().unwrap_or(0) >= stamp {
+            return false;
+        }
+        state.acknowledged.insert(key, stamp);
+        prune_acknowledged(&mut state.acknowledged);
+        state.acknowledged.clone()
+    };
+    persist_acknowledged(runtime, &snapshot_to_persist);
+    runtime.revision.fetch_add(1, Ordering::Release);
+    true
+}
+
+fn acknowledge_verified_session(
+    runtime: &Runtime,
+    host_id: &str,
+    socket_name: Option<&str>,
+    session_identity: &SessionIdentity,
+) -> bool {
+    let done_target = {
+        let state = runtime
+            .agent_attention
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state
+            .discovered
+            .get(&(host_id.to_owned(), socket_name.map(str::to_owned)))
+            .and_then(|entries| {
+                entries
+                    .iter()
+                    .find(|entry| &entry.identity == session_identity)
+            })
+            .and_then(|entry| {
+                let done = entry.attention.latest_done()?;
+                let key = session::agent_attention_key(
+                    host_id,
+                    socket_name,
+                    &entry.name,
+                    &entry.identity,
+                );
+                Some((key, done.stamp()))
+            })
+    };
+    let Some((key, stamp)) = done_target else {
+        return false;
+    };
+    acknowledge(runtime, key, stamp)
+}
+
+/// Update the scene's active tmux host metadata whenever scene content changes,
+/// scheduling an active-client probe when a focused scene displays tmux.
+pub(crate) fn on_scene_tmux_host_changed(scene: &Scene, active_tmux_host: Option<String>) {
+    let has_tmux_host = active_tmux_host.is_some();
+    {
+        let mut shown = scene
+            .shown_tmux
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        shown.active_tmux_host = active_tmux_host;
+        if !has_tmux_host {
+            shown.verified = None;
+        }
+    }
+    if has_tmux_host {
+        schedule_shown_session_refresh_for_scene(scene);
+    }
+}
+
+/// Trigger a coalesced active-client re-probe for every focused live scene
+/// currently presenting a tmux session on `host_id`.
+pub(crate) fn refresh_focused_scenes_for_host(runtime: &Runtime, host_id: &str) {
+    for scene in live_scenes(runtime) {
+        if scene.closed.load(Ordering::Acquire) || !scene.window_focused.load(Ordering::Acquire) {
+            continue;
+        }
+        let matches_host = scene
+            .shown_tmux
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .active_tmux_host
+            .as_deref()
+            == Some(host_id);
+        if matches_host {
+            schedule_shown_session_refresh(&scene);
+        }
+    }
+}
+
+/// Trigger a coalesced active-client re-probe for one `&Scene` without
+/// touching `runtime.scenes` (safe to call while scene locks are held).
+pub(crate) fn schedule_shown_session_refresh_for_scene(scene: &Scene) {
+    let Some(arc) = scene.self_weak.get().and_then(std::sync::Weak::upgrade) else {
+        return;
+    };
+    schedule_shown_session_refresh(&arc);
+}
+
+/// Spawn or coalesce one background `list-clients` probe for `scene`.
+/// Unfocused or closed scenes never probe or acknowledge.
+pub(crate) fn schedule_shown_session_refresh(scene: &Arc<Scene>) {
+    if scene.closed.load(Ordering::Acquire) || !scene.window_focused.load(Ordering::Acquire) {
+        return;
+    }
+    {
+        let mut shown = scene
+            .shown_tmux
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if shown.active_tmux_host.is_none() {
+            shown.verified = None;
+            return;
+        }
+        if shown.probe_in_flight {
+            shown.needs_reprobe = true;
+            return;
+        }
+        shown.probe_in_flight = true;
+        shown.needs_reprobe = false;
+    }
+    let weak = Arc::downgrade(scene);
+    if scene
+        .runtime
+        .refresh_runtime
+        .spawn(
+            "ghosthub-tmux-client-session",
+            Box::new(move || {
+                let Some(scene) = weak.upgrade() else {
+                    return;
+                };
+                run_shown_session_probe_loop(&scene);
+            }),
+        )
+        .is_err()
+    {
+        let mut shown = scene
+            .shown_tmux
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        shown.probe_in_flight = false;
+        shown.needs_reprobe = false;
+    }
+}
+
+fn run_shown_session_probe_loop(scene: &Scene) {
+    loop {
+        if scene.closed.load(Ordering::Acquire) || !scene.window_focused.load(Ordering::Acquire) {
+            let mut shown = scene
+                .shown_tmux
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            shown.probe_in_flight = false;
+            shown.needs_reprobe = false;
+            return;
+        }
+        let Some(target) = capture_client_probe_target(scene) else {
+            let mut shown = scene
+                .shown_tmux
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            shown.verified = None;
+            if shown.needs_reprobe {
+                shown.needs_reprobe = false;
+                continue;
+            }
+            shown.probe_in_flight = false;
+            return;
+        };
+        let observed = target.probe();
+        // A change during the probe may postdate tmux's answer, so only a
+        // probe that finishes with no pending recheck may publish or
+        // acknowledge a turn.
+        {
+            let mut shown = scene
+                .shown_tmux
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if shown.needs_reprobe {
+                shown.needs_reprobe = false;
+                continue;
+            }
+            shown.probe_in_flight = false;
+            if !probe_target_still_active(scene, &target) {
+                shown.verified = None;
+                return;
+            }
+            shown.verified = observed.as_ref().map(|identity| VerifiedShownSession {
+                presentation_id: target.presentation_id(),
+                host_id: target.host_id().to_owned(),
+                socket_name: target.socket_name().map(str::to_owned),
+                session_identity: identity.clone(),
+            });
+        }
+        if let Some(session_identity) = observed
+            && !scene.closed.load(Ordering::Acquire)
+            && scene.window_focused.load(Ordering::Acquire)
+        {
+            acknowledge_verified_session(
+                &scene.runtime,
+                target.host_id(),
+                target.socket_name(),
+                &session_identity,
+            );
+        }
+        return;
+    }
+}
+
+fn capture_client_probe_target(scene: &Scene) -> Option<ClientProbeTarget> {
+    let (host_id, presentation_id) = match &*scene
+        .state
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    {
+        WorkspaceContent::Terminal {
+            host_id,
+            kind: SessionKind::Tmux,
+            presentation_id,
+            ..
+        } => (host_id.clone(), *presentation_id),
+        _ => return None,
+    };
+    if let Some(remote) = capture_remote_probe_target(scene, presentation_id) {
+        return Some(remote);
+    }
+    capture_local_probe_target(scene, &host_id, presentation_id)
+}
+
+fn capture_remote_probe_target(scene: &Scene, presentation_id: u64) -> Option<ClientProbeTarget> {
+    let (host_id, route_identity, session_identity, client) = {
+        let remote_active = scene
+            .remote_active
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let active = remote_active
+            .as_ref()
+            .filter(|active| active.presentation_id == presentation_id)?;
+        let client = active.attached_tmux_client.clone()?;
+        (
+            active.key.host_id.clone(),
+            active.key.route_identity.clone(),
+            active.key.session_identity.clone(),
+            client,
+        )
+    };
+    let socket_name = match session_identity {
+        RemoteSessionIdentity::Tmux(_) => None,
+        RemoteSessionIdentity::KwtTmux(_) => Some("kwt".to_owned()),
+        RemoteSessionIdentity::ProtectedWorktree { selection, .. } => {
+            selection.tmux_socket_name().map(str::to_owned)
+        }
+        RemoteSessionIdentity::Herdr { .. } | RemoteSessionIdentity::Zellij(_) => return None,
+    };
+    let entries = scene
+        .runtime
+        .remote_hosts
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let context = entries
+        .get(&host_id)
+        .and_then(|entry| entry.context.as_ref())
+        .filter(|context| context.snapshot.route_identity() == route_identity)?;
+    Some(ClientProbeTarget::Remote {
+        presentation_id,
+        host_id,
+        route_identity,
+        lease_generation: context.snapshot.lease_generation(),
+        host: context.host.clone(),
+        snapshot: Box::new(context.snapshot.clone()),
+        socket_name,
+        client,
+    })
+}
+
+fn capture_local_probe_target(
+    scene: &Scene,
+    host_id: &str,
+    presentation_id: u64,
+) -> Option<ClientProbeTarget> {
+    let request = {
+        let attachment = scene
+            .attachment
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        attachment.active()?.request.clone()
+    };
+    if request.host_id != host_id {
+        return None;
+    }
+    let socket_name = match &request.target {
+        AttachTarget::Tmux(_) | AttachTarget::DiscoveredWorktree { .. } => None,
+        AttachTarget::Worktree {
+            tmux_socket_name, ..
+        }
+        | AttachTarget::DirectoryWorkspace {
+            tmux_socket_name, ..
+        } => tmux_socket_name.clone(),
+        AttachTarget::ProtectedWorktree {
+            tmux_socket_name, ..
+        } => Some(tmux_socket_name.clone()),
+        AttachTarget::Herdr { .. } | AttachTarget::Zellij { .. } => return None,
+    };
+    let client = request.attached_tmux_client?.client()?.clone();
+    Some(ClientProbeTarget::Local {
+        presentation_id,
+        host_id: request.host_id,
+        host: request.host,
+        endpoint: request.endpoint,
+        runtime: request.runtime,
+        socket_name,
+        client,
+    })
+}
+
+fn probe_target_still_active(scene: &Scene, target: &ClientProbeTarget) -> bool {
+    let current_id = match &*scene
+        .state
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    {
+        WorkspaceContent::Terminal {
+            kind: SessionKind::Tmux,
+            presentation_id,
+            ..
+        } => Some(*presentation_id),
+        _ => None,
+    };
+    if current_id != Some(target.presentation_id()) {
+        return false;
+    }
+    match target {
+        ClientProbeTarget::Local {
+            endpoint, runtime, ..
+        } => scene
+            .runtime
+            .host
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .is_none_or(|published| {
+                published.value.snapshot.endpoint() == endpoint
+                    && published.value.snapshot.runtime() == runtime
+            }),
+        ClientProbeTarget::Remote {
+            host_id,
+            route_identity,
+            lease_generation,
+            ..
+        } => scene
+            .runtime
+            .remote_hosts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(host_id)
+            .and_then(|entry| entry.context.as_ref())
+            .is_some_and(|context| {
+                context.snapshot.route_identity() == route_identity
+                    && context.snapshot.lease_generation() == *lease_generation
+            }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::SystemLocalDiscovery;
+    use crate::tests::{ManualRefreshRuntime, remote_kill_refresh_fixture};
+    use host::{
+        CommandOutput, CommandRunner, HostSnapshot, LocalConfig, LocalEndpoint, LocalHost,
+        RemoteTmuxSnapshot, WslExecutable,
+    };
+    use session::apply_agent_activity;
+    use std::collections::VecDeque;
+    use std::ffi::{OsStr, OsString};
+    use std::path::Path;
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    struct QueueRunner {
+        responses: Mutex<VecDeque<std::io::Result<CommandOutput>>>,
+    }
+
+    impl QueueRunner {
+        fn new(responses: Vec<std::io::Result<CommandOutput>>) -> Self {
+            Self {
+                responses: Mutex::new(responses.into()),
+            }
+        }
+    }
+
+    impl CommandRunner for QueueRunner {
+        fn run(
+            &self,
+            _program: &OsStr,
+            _args: &[OsString],
+            _cancellation: &CancellationToken,
+            _timeout: Duration,
+        ) -> std::io::Result<CommandOutput> {
+            self.responses
+                .lock()
+                .unwrap()
+                .pop_front()
+                .expect("unexpected command invocation")
+        }
+    }
+
+    fn dummy_surface_handle() -> Arc<surface::SurfaceStore> {
+        Arc::new(surface::SurfaceStore::new(surface::SurfaceFrame::blank(
+            1,
+            surface::GridSize::new(80, 24).expect("grid"),
+        )))
+    }
+
+    fn discovered_session(
+        name: &str,
+        pid: u32,
+        session_id: &str,
+        created_at: u64,
+        panes: &[u8],
+    ) -> DiscoveredSession {
+        let mut sessions = vec![DiscoveredSession::new(
+            name,
+            SessionIdentity::new(pid, session_id, created_at),
+            0,
+        )];
+        apply_agent_activity(&mut sessions, panes);
+        sessions.pop().expect("single session")
+    }
+
+    fn temp_state_root(label: &str) -> std::path::PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "ghosthub-agent-attention-{label}-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&path).expect("create temp state dir");
+        path
+    }
+
+    fn workspace_with_store(
+        state_root: &Path,
+        refresh: Arc<ManualRefreshRuntime>,
+    ) -> crate::Workspace {
+        let workspace = crate::Workspace::application_with_services(
+            config::TerminalAppearance::default(),
+            None,
+            Arc::new(SystemLocalDiscovery::new()),
+            refresh,
+        );
+        let crate::Workspace { scene } = workspace;
+        let runtime = Arc::clone(&scene.runtime);
+        drop(scene);
+        let mut runtime = Arc::try_unwrap(runtime).ok().expect("single runtime owner");
+        runtime.window_state =
+            crate::window_state::WindowState::under(state_root.to_str().expect("utf-8 temp path"));
+        crate::Workspace {
+            scene: crate::scene::attach_scene(
+                Arc::new(runtime),
+                WorkspaceContent::Shell,
+                None,
+                None,
+            ),
+        }
+    }
+
+    #[test]
+    fn done_acknowledgements_reveal_working_distinguish_replacements_and_persist() {
+        let state_root = temp_state_root("persist");
+        let refresh = Arc::new(ManualRefreshRuntime::default());
+        let workspace = workspace_with_store(&state_root, refresh);
+
+        let work = discovered_session(
+            "work",
+            20,
+            "$1",
+            30,
+            b"20|$1|30|%0|done 100 codex\n20|$1|30|%1|working 90 claude\n",
+        );
+        let host = HostItem::local(
+            &LocalEndpoint::Native,
+            None,
+            crate::HostConnectionState::Ready,
+            vec![crate::SessionItem::from_discovered(&work)],
+            None,
+        );
+        *workspace.scene.runtime.hosts.write().unwrap() = vec![host];
+        record_discovered(
+            &workspace.scene.runtime,
+            "local",
+            None,
+            std::slice::from_ref(&work),
+        );
+
+        // Unacknowledged Done outranks Working.
+        let before = workspace.snapshot();
+        assert_eq!(
+            before.hosts()[0].sessions()[0]
+                .agent_activity()
+                .expect("unseen done")
+                .label(),
+            "Codex finished"
+        );
+
+        // Acknowledging the exact identity reveals the concurrent Working pane.
+        let key = session::agent_attention_key("local", None, "work", work.identity());
+        assert!(acknowledge(&workspace.scene.runtime, key, 100));
+        let after = workspace.snapshot();
+        assert_eq!(
+            after.hosts()[0].sessions()[0]
+                .agent_activity()
+                .expect("fallback working")
+                .label(),
+            "Claude is working"
+        );
+
+        // Same-named replacement session gets a fresh identity and shows Done.
+        let replacement = discovered_session("work", 20, "$1", 31, b"20|$1|31|%0|done 100 codex\n");
+        workspace.scene.runtime.hosts.write().unwrap()[0].sessions =
+            vec![crate::SessionItem::from_discovered(&replacement)];
+        record_discovered(&workspace.scene.runtime, "local", None, &[replacement]);
+        assert_eq!(
+            workspace.snapshot().hosts()[0].sessions()[0]
+                .agent_activity()
+                .expect("replacement done")
+                .label(),
+            "Codex finished"
+        );
+
+        // Flush store and reopen in a fresh runtime: the original identity
+        // remains acknowledged across restarts.
+        let report = workspace
+            .scene
+            .runtime
+            .window_state
+            .store()
+            .expect("store")
+            .shutdown(Duration::from_secs(2));
+        assert!(report.completed_before_deadline);
+        assert!(report.uncommitted_durable_writes.is_empty());
+        let reopened = workspace_with_store(&state_root, Arc::new(ManualRefreshRuntime::default()));
+        *reopened.scene.runtime.hosts.write().unwrap() = vec![HostItem::local(
+            &LocalEndpoint::Native,
+            None,
+            crate::HostConnectionState::Ready,
+            vec![crate::SessionItem::from_discovered(&work)],
+            None,
+        )];
+        record_discovered(&reopened.scene.runtime, "local", None, &[work]);
+        assert_eq!(
+            reopened.snapshot().hosts()[0].sessions()[0]
+                .agent_activity()
+                .expect("persisted ack reveals working")
+                .label(),
+            "Claude is working"
+        );
+        let _ = std::fs::remove_dir_all(&state_root);
+    }
+
+    #[test]
+    fn acknowledged_map_prunes_oldest_stamps_at_capacity() {
+        let mut entries = BTreeMap::new();
+        for index in 0..(MAX_ACKNOWLEDGED_ENTRIES + 5) {
+            entries.insert(
+                format!("local|default|s-{index:04}|1|${index}|100"),
+                (index as u64) + 1,
+            );
+        }
+        prune_acknowledged(&mut entries);
+        assert_eq!(entries.len(), MAX_ACKNOWLEDGED_ENTRIES);
+        for dropped in 0..5 {
+            assert!(
+                !entries.contains_key(&format!("local|default|s-{dropped:04}|1|${dropped}|100"))
+            );
+        }
+        assert!(entries.contains_key("local|default|s-0005|1|$5|100"));
+        assert!(entries.contains_key(&format!(
+            "local|default|s-{:04}|1|${}|100",
+            MAX_ACKNOWLEDGED_ENTRIES + 4,
+            MAX_ACKNOWLEDGED_ENTRIES + 4
+        )));
+    }
+
+    const TEST_BOOT_ID: &str = "11111111-2222-3333-4444-555555555555";
+    const TEST_RUNTIME_STDOUT: &[u8] = b"Linux version 6.6.0-microsoft-standard-WSL2\n\
+11111111-2222-3333-4444-555555555555\n\
+1 (init) S 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 42 0\n";
+
+    fn install_local_tmux_scene(
+        workspace: &crate::Workspace,
+        sessions: &[DiscoveredSession],
+        active_session: &DiscoveredSession,
+        runner: crate::SharedCommandRunner,
+        client: TmuxClientIdentity,
+    ) {
+        let host_snapshot =
+            HostSnapshot::test_fixture("Ubuntu", TEST_BOOT_ID, 42, sessions.to_vec());
+        let host = LocalHost::wsl(
+            LocalConfig::with_distro("Ubuntu").expect("valid WSL config"),
+            runner,
+            WslExecutable::from_absolute(r"C:\Windows\System32\wsl.exe").expect("wsl path"),
+        );
+        *workspace.scene.runtime.host.lock().unwrap() = Some(crate::Published::new(
+            crate::HostContext {
+                host: host.clone(),
+                snapshot: host_snapshot.clone(),
+            },
+            1,
+        ));
+        *workspace.scene.runtime.hosts.write().unwrap() = vec![HostItem::local(
+            host_snapshot.endpoint(),
+            None,
+            crate::HostConnectionState::Ready,
+            sessions
+                .iter()
+                .map(crate::SessionItem::from_discovered)
+                .collect(),
+            None,
+        )];
+        record_discovered(&workspace.scene.runtime, "wsl", None, sessions);
+        let request = crate::AttachRequest {
+            host_id: "wsl".to_owned(),
+            host,
+            endpoint: host_snapshot.endpoint().clone(),
+            runtime: host_snapshot.runtime().clone(),
+            name: active_session.name().to_owned(),
+            target: AttachTarget::Tmux(active_session.identity().clone()),
+            attached_tmux_client: Some(session::AttachedTmuxClient::new(
+                active_session.identity().clone(),
+                client,
+            )),
+            exact_worktree_attach: false,
+            inventory_generation: 1,
+        };
+        workspace
+            .scene
+            .attachment
+            .lock()
+            .unwrap()
+            .reserve_with_fallback(request, host::AttachTerm::Xterm256Color, None);
+        crate::scene::set_scene_state(
+            &workspace.scene,
+            WorkspaceContent::Terminal {
+                host_id: "wsl".to_owned(),
+                endpoint: "Ubuntu".to_owned(),
+                session: active_session.name().to_owned(),
+                kind: SessionKind::Tmux,
+                presentation_id: 7,
+                surface: dummy_surface_handle(),
+            },
+        );
+    }
+
+    #[test]
+    fn focused_local_client_probe_acknowledges_switched_session_only() {
+        let refresh = Arc::new(ManualRefreshRuntime::default());
+        let workspace = crate::Workspace::application_with_services(
+            config::TerminalAppearance::default(),
+            None,
+            Arc::new(SystemLocalDiscovery::new()),
+            refresh.clone(),
+        );
+        let session_a =
+            discovered_session("alpha", 42, "$1", 100, b"42|$1|100|%0|done 200 codex\n");
+        let session_b =
+            discovered_session("beta", 42, "$2", 101, b"42|$2|101|%1|done 205 claude\n");
+        let sessions = vec![session_a.clone(), session_b];
+        let ok = |stdout: &[u8]| {
+            Ok(CommandOutput {
+                status: 0,
+                stdout: stdout.to_vec(),
+                stderr: Vec::new(),
+            })
+        };
+        let runner: crate::SharedCommandRunner = Arc::new(QueueRunner::new(vec![
+            ok(TEST_RUNTIME_STDOUT),
+            // list-clients reports the client switched inside tmux to $2 (beta).
+            ok(b"42|99|1700000001|/dev/pts/7|$2|101|%1\n"),
+            ok(TEST_RUNTIME_STDOUT),
+        ]));
+        install_local_tmux_scene(
+            &workspace,
+            &sessions,
+            &session_a,
+            runner,
+            TmuxClientIdentity::new(99, 1_700_000_001, "/dev/pts/7"),
+        );
+
+        // While unfocused, nothing probes and neither session is acknowledged.
+        assert!(refresh.work.lock().unwrap().is_empty());
+        let unfocused = workspace.snapshot();
+        assert_eq!(
+            unfocused.hosts()[0].sessions()[0]
+                .agent_activity()
+                .unwrap()
+                .title(),
+            "Done"
+        );
+        assert_eq!(
+            unfocused.hosts()[0].sessions()[1]
+                .agent_activity()
+                .unwrap()
+                .title(),
+            "Done"
+        );
+
+        // Focusing the window schedules the probe; tmux confirms client is
+        // showing beta ($2), so beta clears and alpha stays Done.
+        workspace.set_window_focused(true);
+        assert_eq!(refresh.work.lock().unwrap().len(), 1);
+        refresh.run_next_work();
+
+        let after = workspace.snapshot();
+        assert_eq!(
+            after.hosts()[0].sessions()[0]
+                .agent_activity()
+                .expect("alpha still unseen")
+                .label(),
+            "Codex finished"
+        );
+        assert!(after.hosts()[0].sessions()[1].agent_activity().is_none());
+    }
+
+    #[test]
+    fn recheck_during_in_flight_probe_discards_stale_result_and_reprobes() {
+        struct ReprobeHookRunner {
+            scene: Arc<Scene>,
+            calls: std::sync::atomic::AtomicUsize,
+        }
+
+        impl CommandRunner for ReprobeHookRunner {
+            fn run(
+                &self,
+                _program: &OsStr,
+                _args: &[OsString],
+                _cancellation: &CancellationToken,
+                _timeout: Duration,
+            ) -> std::io::Result<CommandOutput> {
+                let step = self.calls.fetch_add(1, Ordering::AcqRel);
+                let stdout = match step {
+                    // Probe #1 returns stale $1 (alpha), but mid-probe a recheck
+                    // arrives (for example an inventory update after switch-client).
+                    1 => {
+                        schedule_shown_session_refresh(&self.scene);
+                        b"42|99|1700000001|/dev/pts/7|$1|100|%0\n".as_slice()
+                    }
+                    // Probe #2 returns fresh $2 (beta).
+                    4 => b"42|99|1700000001|/dev/pts/7|$2|101|%1\n".as_slice(),
+                    // require_runtime calls
+                    _ => TEST_RUNTIME_STDOUT,
+                };
+                Ok(CommandOutput {
+                    status: 0,
+                    stdout: stdout.to_vec(),
+                    stderr: Vec::new(),
+                })
+            }
+        }
+
+        let refresh = Arc::new(ManualRefreshRuntime::default());
+        let workspace = crate::Workspace::application_with_services(
+            config::TerminalAppearance::default(),
+            None,
+            Arc::new(SystemLocalDiscovery::new()),
+            refresh.clone(),
+        );
+        let session_a =
+            discovered_session("alpha", 42, "$1", 100, b"42|$1|100|%0|done 200 codex\n");
+        let session_b =
+            discovered_session("beta", 42, "$2", 101, b"42|$2|101|%1|done 205 claude\n");
+        let sessions = vec![session_a.clone(), session_b];
+        let runner: crate::SharedCommandRunner = Arc::new(ReprobeHookRunner {
+            scene: Arc::clone(&workspace.scene),
+            calls: std::sync::atomic::AtomicUsize::new(0),
+        });
+        install_local_tmux_scene(
+            &workspace,
+            &sessions,
+            &session_a,
+            runner,
+            TmuxClientIdentity::new(99, 1_700_000_001, "/dev/pts/7"),
+        );
+
+        workspace.set_window_focused(true);
+        assert_eq!(refresh.work.lock().unwrap().len(), 1);
+        refresh.run_next_work();
+
+        // Probe #1's stale answer ($1) was discarded; only Probe #2 ($2) was acknowledged.
+        let after = workspace.snapshot();
+        assert_eq!(
+            after.hosts()[0].sessions()[0]
+                .agent_activity()
+                .expect("stale probe must not acknowledge alpha")
+                .label(),
+            "Codex finished"
+        );
+        assert!(after.hosts()[0].sessions()[1].agent_activity().is_none());
+    }
+
+    #[test]
+    fn remote_done_acknowledgement_clears_peer_scene() {
+        let (source, request) = remote_kill_refresh_fixture();
+        let refresh = Arc::new(ManualRefreshRuntime::default());
+        let workspace = crate::Workspace::application_with_services(
+            config::TerminalAppearance::default(),
+            None,
+            Arc::new(SystemLocalDiscovery::new()),
+            refresh,
+        );
+        let peer = workspace.open_scene();
+
+        let done_session =
+            discovered_session("review", 77, "$9", 500, b"77|$9|500|%3|done 300 gemini\n");
+        let mut entry = source
+            .scene
+            .runtime
+            .remote_hosts
+            .lock()
+            .unwrap()
+            .remove(&request.host_id)
+            .unwrap();
+        let host = crate::tests::remote_host_fixture(&entry.config);
+        let snapshot = RemoteTmuxSnapshot::test_fixture(
+            request.snapshot.endpoint(),
+            request.snapshot.route_identity(),
+            request.snapshot.lease_generation(),
+            vec![done_session.clone()],
+            host::HerdrInventory::Unavailable,
+            host::ZellijInventory::Unavailable,
+        );
+        entry.native_host = Some(host.clone());
+        entry.context = Some(crate::RemoteHostContext {
+            generation: entry.generation,
+            host,
+            snapshot,
+        });
+        workspace
+            .scene
+            .runtime
+            .remote_hosts
+            .lock()
+            .unwrap()
+            .insert(request.host_id.clone(), entry);
+        *workspace.scene.runtime.hosts.write().unwrap() = vec![HostItem::ssh(
+            &request.host_id,
+            "Dev",
+            request.snapshot.endpoint(),
+            crate::HostConnectionState::Ready,
+            vec![crate::SessionItem::from_discovered(&done_session)],
+            None,
+        )];
+        record_discovered(
+            &workspace.scene.runtime,
+            &request.host_id,
+            None,
+            std::slice::from_ref(&done_session),
+        );
+        assert_eq!(
+            peer.snapshot().hosts()[0].sessions()[0]
+                .agent_activity()
+                .unwrap()
+                .label(),
+            "Gemini finished"
+        );
+        assert!(acknowledge_verified_session(
+            &workspace.scene.runtime,
+            &request.host_id,
+            None,
+            done_session.identity()
+        ));
+        assert!(
+            peer.snapshot().hosts()[0].sessions()[0]
+                .agent_activity()
+                .is_none()
+        );
+    }
+}
