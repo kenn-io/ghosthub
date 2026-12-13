@@ -662,7 +662,7 @@ fn run(
         let server = request.validate(&inventory)?;
         let (worker, term, attached_client) =
             launch(scene, &request, server, navigation, cancellation)?;
-        let (identity, tmux_client) = attached_client.into_parts();
+        let identity = attached_client.session().clone();
         let inventory = request
             .host
             .discover_kwt(&request.snapshot, cancellation)
@@ -741,7 +741,7 @@ fn run(
             next_presentation_id(&scene.runtime),
             term,
             None,
-            tmux_client,
+            Some(attached_client),
             Some(&RemotePublicationFence {
                 host_id: &host_id,
                 connection_generation: request.connection_generation,

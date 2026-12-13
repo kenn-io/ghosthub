@@ -114,7 +114,7 @@ pub(crate) fn confirm_restoration(
     let Ok(_navigation) = lock_live_navigation(scene) else {
         return;
     };
-    crate::scene::set_remote_tmux_client(scene, presentation_id, attached.client().cloned());
+    crate::scene::set_remote_tmux_client(scene, presentation_id, Some(attached));
     if cancellation.is_cancelled()
         || scene.navigation_generation.load(Ordering::Acquire) != navigation_generation
     {

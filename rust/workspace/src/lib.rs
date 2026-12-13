@@ -2480,7 +2480,7 @@ struct RemoteActive {
     term: AttachTerm,
     retainable: bool,
     identity_mismatch_marker: Option<String>,
-    attached_tmux_client: Option<session::TmuxClientIdentity>,
+    attached_tmux_client: Option<session::AttachedTmuxClient>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -6688,10 +6688,7 @@ impl Workspace {
     /// window observes tmux's active client and acknowledges completed (`Done`)
     /// agent turns.
     pub fn set_window_focused(&self, focused: bool) {
-        self.scene.window_focused.store(focused, Ordering::Release);
-        if focused {
-            agent_attention::schedule_shown_session_refresh(&self.scene);
-        }
+        agent_attention::on_window_focus_changed(&self.scene, focused);
     }
 
     fn refresh_if_ready(&self) -> Result<bool, WorkspaceError> {
@@ -6773,7 +6770,10 @@ impl Workspace {
             .map(|active| {
                 (
                     active.selection.clone(),
-                    active.attached_tmux_client.is_some(),
+                    active
+                        .attached_tmux_client
+                        .as_ref()
+                        .is_some_and(|attached| attached.client().is_some()),
                 )
             });
         remote

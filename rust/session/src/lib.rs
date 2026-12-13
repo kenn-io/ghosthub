@@ -138,13 +138,16 @@ impl TmuxClientIdentity {
 
 /// Combined session and client identity captured when a tmux client attaches.
 ///
-/// The client identity is present only when the tmux server can verify one
-/// exact client atomically (tmux 3.4 or newer); older servers attach normally
-/// but cannot run client-guarded commands such as pane splits.
+/// The client identity is always retained when observed so read-only
+/// `list-clients` inspection works on tmux 3.2 and newer. `supports_client_guard`
+/// tracks whether the tmux server can verify one exact client atomically inside
+/// a hook (tmux 3.4 or newer) for mutating commands such as pane splits and
+/// copy-mode Find.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AttachedTmuxClient {
     session: SessionIdentity,
     client: Option<TmuxClientIdentity>,
+    supports_client_guard: bool,
 }
 
 impl AttachedTmuxClient {
@@ -153,6 +156,22 @@ impl AttachedTmuxClient {
         Self {
             session,
             client: Some(client),
+            supports_client_guard: true,
+        }
+    }
+
+    /// An attachment whose client identity was observed for read-only session
+    /// checks on tmux 3.2/3.3, where atomic client-guarded mutations are
+    /// unavailable.
+    #[must_use]
+    pub const fn with_observed_client_only(
+        session: SessionIdentity,
+        client: TmuxClientIdentity,
+    ) -> Self {
+        Self {
+            session,
+            client: Some(client),
+            supports_client_guard: false,
         }
     }
 
@@ -162,6 +181,7 @@ impl AttachedTmuxClient {
         Self {
             session,
             client: None,
+            supports_client_guard: false,
         }
     }
 
@@ -170,14 +190,30 @@ impl AttachedTmuxClient {
         &self.session
     }
 
+    /// The observed client identity for read-only `list-clients` probes (tmux
+    /// 3.2 and newer).
+    #[must_use]
+    pub const fn observed_client(&self) -> Option<&TmuxClientIdentity> {
+        self.client.as_ref()
+    }
+
+    /// The client identity for atomic client-guarded mutations (tmux 3.4 and
+    /// newer). Returns `None` on tmux 3.2/3.3 so guarded mutations fail closed.
     #[must_use]
     pub const fn client(&self) -> Option<&TmuxClientIdentity> {
-        self.client.as_ref()
+        if self.supports_client_guard {
+            self.client.as_ref()
+        } else {
+            None
+        }
     }
 
     #[must_use]
     pub fn into_parts(self) -> (SessionIdentity, Option<TmuxClientIdentity>) {
-        (self.session, self.client)
+        (
+            self.session,
+            self.supports_client_guard.then_some(self.client).flatten(),
+        )
     }
 }
 

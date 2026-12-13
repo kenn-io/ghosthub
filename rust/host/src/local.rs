@@ -5752,7 +5752,8 @@ pub(crate) fn parse_creation_receipt(
     ))
 }
 
-/// Keep the exact client identity only where the server can verify it.
+/// Keep the observed client identity for read-only probes on tmux 3.2+, while
+/// gating atomic client-guarded mutations to servers that support them (3.4+).
 fn attached_tmux_client(
     session: SessionIdentity,
     client: session::TmuxClientIdentity,
@@ -5761,7 +5762,7 @@ fn attached_tmux_client(
     if session::tmux_supports_exact_client_guard(version) {
         session::AttachedTmuxClient::new(session, client)
     } else {
-        session::AttachedTmuxClient::without_client_guard(session)
+        session::AttachedTmuxClient::with_observed_client_only(session, client)
     }
 }
 
@@ -7387,6 +7388,10 @@ mod tests {
             .expect("recorded client is attached");
         assert_eq!(pre_guard.session(), &SessionIdentity::new(42, "$3", 99));
         assert_eq!(pre_guard.client(), None);
+        assert_eq!(
+            pre_guard.observed_client(),
+            Some(&session::TmuxClientIdentity::new(7, 101, "/dev/pts/2"))
+        );
         assert!(
             parse_kwt_client_identity(b"8|40|$1|90|95|/dev/pts/1|3.6\n", 7)
                 .expect("unrelated clients are valid")

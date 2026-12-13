@@ -6010,7 +6010,7 @@ pub(crate) fn create_remote_tmux_fresh(
         TerminalWorker,
         RemoteSessionInventory,
         session::DiscoveredSession,
-        Option<session::TmuxClientIdentity>,
+        Option<session::AttachedTmuxClient>,
         TerminalGeometry,
         AttachTerm,
     ),
@@ -6079,7 +6079,7 @@ pub(crate) fn create_remote_tmux_fresh(
             CREATE_IDENTITY_TIMEOUT,
         )
         .map_err(|error| WorkspaceError::new(error.to_string()))?;
-    let (identity, tmux_client) = attached_client.into_parts();
+    let identity = attached_client.session().clone();
     let discovered = poll_session_startup("tmux", cancellation, &HERDR_STARTUP_BACKOFF, || {
         let inventory = request
             .host
@@ -6093,7 +6093,14 @@ pub(crate) fn create_remote_tmux_fresh(
         Ok(session.map(|session| (inventory, session)))
     })?;
     match discovered {
-        Some((inventory, session)) => Ok((worker, inventory, session, tmux_client, geometry, term)),
+        Some((inventory, session)) => Ok((
+            worker,
+            inventory,
+            session,
+            Some(attached_client),
+            geometry,
+            term,
+        )),
         None => Err(WorkspaceError::new(
             "the tmux client started, but its exact remote session did not appear; refresh before trying again",
         )),
@@ -7048,7 +7055,7 @@ pub(crate) fn run_attach(
 pub(crate) fn set_remote_tmux_client(
     scene: &Scene,
     presentation_id: u64,
-    client: Option<session::TmuxClientIdentity>,
+    client: Option<session::AttachedTmuxClient>,
 ) {
     let mut remote_active = scene
         .remote_active
@@ -7058,7 +7065,9 @@ pub(crate) fn set_remote_tmux_client(
         .as_mut()
         .filter(|active| active.presentation_id == presentation_id)
     {
-        let has_client = client.is_some();
+        let has_client = client
+            .as_ref()
+            .is_some_and(|attached| attached.observed_client().is_some());
         active.attached_tmux_client = client;
         drop(remote_active);
         if has_client {
@@ -7094,7 +7103,7 @@ pub(crate) fn publish_remote_worker(
     presentation_id: u64,
     term: AttachTerm,
     identity_mismatch_marker: Option<String>,
-    attached_tmux_client: Option<session::TmuxClientIdentity>,
+    attached_tmux_client: Option<session::AttachedTmuxClient>,
     fence: Option<&RemotePublicationFence<'_>>,
 ) -> Result<(), Box<RemotePublishError>> {
     let surface = worker.surface_handle();
