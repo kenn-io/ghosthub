@@ -48,8 +48,8 @@ rules live in [architecture.md](architecture.md) and
   Windows discovers the native desktop server independently of WSL. When
   there is no native terminal host, the **Local** group only contains T3
   threads. Local and SSH threads open in per-host WebView2 profiles.
-  Linux opens local threads in the system browser and only watches SSH
-  threads when selected. See the
+  Linux opens local threads in the system browser and SSH threads in
+  [separate WebKitGTK windows](#linux-t3-code-windows). See the
   [browser cookie limits](threat-model.md#t3-code-threads-in-a-system-browser-rust-port).
 
 ### Package availability
@@ -264,6 +264,23 @@ a private `/tmp` mount (for example with Bubblewrap), because KWT owns its
 named sockets and ignores `TMUX_TMPDIR` for them. Attaching to an existing
 server preserves its config; test fixtures start private servers with
 `-f /dev/null` and a controlled shell.
+
+#### Linux T3 Code windows
+
+SSH thread viewing uses the system Python at `/usr/bin/python3` with PyGObject,
+GTK 3 and the WebKitGTK 4.1 API. Ghosthub embeds the helper script in the
+executable and starts it in a separate process for each window. The Rust
+binary has no link-time WebKit dependency. Local threads and SSH thread
+management work without these packages.
+
+On Debian or Ubuntu, run the optional viewer tests with a virtual display.
+They check that Ctrl+R can interrupt a reload, a failed load reports an
+error, and fetch, image, and WebSocket requests cannot reach a second port.
+
+```sh
+sudo apt-get install python3-gi gir1.2-gtk-3.0 gir1.2-webkit2-4.1 xvfb xauth xdotool
+GHOSTHUB_TEST_WEBKIT=1 xvfb-run -a uv run --frozen pytest tools/tests/test_t3_linux.py
+```
 
 #### Live Linux acceptance suites
 

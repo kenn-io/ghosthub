@@ -832,6 +832,9 @@ None of those paths runs `kill-session`.
   emit a host-scoped warning (or log entry for T3 Code) without affecting other
   backends. See [T3 Code threads](terminal-sessions.md#t3-code-threads) for the
   macOS embedded webview, SSH port-forwarding, and watchlist design.
+  On Linux, each [SSH thread window](rust-port.md#linux-t3-code-windows)
+  runs its own GTK event loop in a child process. Ghosthub closes the
+  control socket when the owning scene closes or the tunnel detaches.
 - **macOS process-wide inventory cache:** owns kwt and tmux inventory keyed by
   resolved command host. Scenes subscribe by stable host ID; one cadence
   refreshes every 30s while active and immediately on reactivation, keeping

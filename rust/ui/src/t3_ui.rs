@@ -22,7 +22,16 @@ use super::{
 const T3_BACKEND_TINT: u32 = 0x68_b5f6;
 const T3_FINDER_SEARCH_DEBOUNCE: Duration = Duration::from_millis(150);
 const T3_PERIODIC_POLL_INTERVAL: Duration = Duration::from_secs(15);
-const REMOTE_T3_BROWSER_UNSUPPORTED: &str = "Threads on SSH hosts can't be opened here yet.";
+
+// Only a single pane (or the local browser handoff) supersedes an earlier
+// selection. Each Linux SSH window belongs to the connection that opened it.
+enum OpenScope {
+    Selection(u64),
+    SshWindow {
+        route: Option<String>,
+        connection: Option<u64>,
+    },
+}
 
 enum T3AsyncEvent {
     SearchCompleted {
@@ -30,7 +39,7 @@ enum T3AsyncEvent {
         result: T3ServerSearchResult,
     },
     OpenReady {
-        generation: u64,
+        scope: OpenScope,
         host_id: String,
         #[cfg(windows)]
         environment_id: String,
@@ -48,7 +57,7 @@ enum T3AsyncEvent {
         url: String,
     },
     OpenFailed {
-        generation: u64,
+        scope: OpenScope,
         host_id: String,
         #[cfg(windows)]
         active_generation: u64,
@@ -75,6 +84,8 @@ pub(super) struct T3UiState {
     next_search_generation: u64,
     latest_open_generation: u64,
     next_create_request_id: u64,
+    #[cfg(target_os = "linux")]
+    windows: Vec<super::t3_linux::ThreadWindow>,
 }
 
 impl Default for T3UiState {
@@ -91,6 +102,8 @@ impl Default for T3UiState {
             next_search_generation: 1,
             latest_open_generation: 0,
             next_create_request_id: 1,
+            #[cfg(target_os = "linux")]
+            windows: Vec::new(),
         }
     }
 }
@@ -110,6 +123,33 @@ impl T3UiState {
     pub(super) fn bump_open_generation(&mut self) -> u64 {
         self.latest_open_generation = self.latest_open_generation.wrapping_add(1).max(1);
         self.latest_open_generation
+    }
+
+    fn begin_open(&mut self, host: Option<&HostItem>) -> OpenScope {
+        if cfg!(target_os = "linux")
+            && let Some(host) = host.filter(|h| h.is_ssh())
+        {
+            return OpenScope::SshWindow {
+                route: host.route_identity().map(str::to_owned),
+                connection: host.connection_generation(),
+            };
+        }
+        OpenScope::Selection(self.bump_open_generation())
+    }
+
+    fn accepts_open(&self, scope: &OpenScope, host: Option<&HostItem>) -> bool {
+        let Some(host) = host else { return false };
+        if host.is_ssh() && host.connection() != HostConnectionState::Ready {
+            return false;
+        }
+        match scope {
+            OpenScope::Selection(generation) => *generation == self.latest_open_generation,
+            OpenScope::SshWindow { route, connection } => {
+                host.is_ssh()
+                    && host.route_identity() == route.as_deref()
+                    && host.connection_generation() == *connection
+            }
+        }
     }
 
     fn due_host_refresh(&mut self, host_id: &str, now: Instant) -> Option<bool> {
@@ -360,7 +400,7 @@ pub(super) struct T3ThreadActionMenu {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum T3RowMenuAction {
-    OpenInBrowser,
+    Open,
     Settle,
     Unwatch,
 }
@@ -368,10 +408,10 @@ enum T3RowMenuAction {
 impl T3ThreadActionMenu {
     fn actions(&self) -> Vec<(T3RowMenuAction, &'static str)> {
         let mut items = Vec::new();
-        if cfg!(windows) {
-            items.push((T3RowMenuAction::OpenInBrowser, "Open Thread"));
-        } else if self.host_id == "local" {
-            items.push((T3RowMenuAction::OpenInBrowser, "Open in Browser"));
+        if cfg!(windows) || self.host_id != "local" {
+            items.push((T3RowMenuAction::Open, "Open Thread"));
+        } else {
+            items.push((T3RowMenuAction::Open, "Open in Browser"));
         }
         if !self.thread.is_settled && !self.thread.environment_id.trim().is_empty() {
             items.push((T3RowMenuAction::Settle, "Settle Thread"));
@@ -578,6 +618,10 @@ impl RootView {
                 }
             }
         }
+        #[cfg(target_os = "linux")]
+        self.t3
+            .windows
+            .retain(|window| window.is_active(&active_host_ids));
         self.t3
             .polled_hosts
             .retain(|id, _| active_host_ids.contains(id));
@@ -610,20 +654,20 @@ impl RootView {
 
         while let Ok(event) = self.t3.rx.try_recv() {
             changed = true;
-            self.handle_t3_async_event(event, &active_host_ids, cx);
+            self.handle_t3_async_event(event, &snapshot, &active_host_ids, cx);
         }
         changed
     }
 
     fn accepts_t3_open_result(
         &self,
-        generation: u64,
+        scope: &OpenScope,
         host_id: &str,
         #[cfg(windows)] active_generation: u64,
-        active_host_ids: &HashSet<String>,
+        snapshot: &WorkspaceSnapshot,
     ) -> bool {
-        let base =
-            generation == self.t3.latest_open_generation && active_host_ids.contains(host_id);
+        let host = snapshot.t3_hosts().find(|host| host.id() == host_id);
+        let base = self.t3.accepts_open(scope, host);
         #[cfg(windows)]
         {
             base && self.t3_views.is_active_host(host_id)
@@ -678,6 +722,7 @@ impl RootView {
     fn handle_t3_async_event(
         &mut self,
         event: T3AsyncEvent,
+        snapshot: &WorkspaceSnapshot,
         active_host_ids: &HashSet<String>,
         cx: &mut Context<Self>,
     ) {
@@ -686,7 +731,7 @@ impl RootView {
                 self.handle_t3_search_completed(generation, result);
             }
             T3AsyncEvent::OpenReady {
-                generation,
+                scope,
                 host_id,
                 #[cfg(windows)]
                 environment_id,
@@ -704,15 +749,15 @@ impl RootView {
                 url,
             } => {
                 if self.accepts_t3_open_result(
-                    generation,
+                    &scope,
                     &host_id,
                     #[cfg(windows)]
                     active_generation,
-                    active_host_ids,
+                    snapshot,
                 ) {
-                    self.diagnostic = None;
                     #[cfg(windows)]
                     {
+                        self.diagnostic = None;
                         self.t3_pending_view = Some(embedded_view_load(
                             &host_id,
                             &environment_id,
@@ -730,24 +775,29 @@ impl RootView {
                     }
                     #[cfg(not(windows))]
                     {
-                        self.workspace.retain_t3_browser_lease(*prepared);
-                        cx.open_url(&url);
+                        if host_id == "local" {
+                            self.workspace.retain_t3_browser_lease(*prepared);
+                            cx.open_url(&url);
+                        } else {
+                            #[cfg(target_os = "linux")]
+                            self.open_linux_t3_window(host_id, scope, *prepared, url);
+                        }
                     }
                 }
             }
             T3AsyncEvent::OpenFailed {
-                generation,
+                scope,
                 host_id,
                 #[cfg(windows)]
                 active_generation,
                 message,
             } => {
                 if self.accepts_t3_open_result(
-                    generation,
+                    &scope,
                     &host_id,
                     #[cfg(windows)]
                     active_generation,
-                    active_host_ids,
+                    snapshot,
                 ) && message != "Cancelled."
                 {
                     #[cfg(windows)]
@@ -891,7 +941,7 @@ impl RootView {
     ) {
         let host_key = t3_host_key(host_id);
         let watch_entry = Some(watched_entry_for_thread(&host_key, thread));
-        self.launch_t3_thread_in_browser(
+        self.launch_t3_thread(
             host_id,
             &thread.environment_id,
             &thread.thread_id,
@@ -917,10 +967,39 @@ impl RootView {
                     .find(|t| t.environment_id == environment_id && t.thread_id == thread_id)
             })
             .map(|summary| watched_entry_for_thread(&host_key, summary));
-        self.launch_t3_thread_in_browser(host_id, environment_id, thread_id, watch_entry, cx);
+        self.launch_t3_thread(host_id, environment_id, thread_id, watch_entry, cx);
     }
 
-    fn launch_t3_thread_in_browser(
+    #[cfg(target_os = "linux")]
+    fn open_linux_t3_window(
+        &mut self,
+        host_id: String,
+        scope: OpenScope,
+        prepared: T3PreparedEndpoint,
+        url: String,
+    ) {
+        let tx = self.t3.tx.clone();
+        let id = host_id.clone();
+        let workspace = self.workspace.clone();
+        match super::t3_linux::ThreadWindow::open(
+            host_id,
+            prepared,
+            url,
+            workspace,
+            move |message| {
+                let _ = tx.send(T3AsyncEvent::OpenFailed {
+                    scope,
+                    host_id: id,
+                    message,
+                });
+            },
+        ) {
+            Ok(window) => self.t3.windows.push(window),
+            Err(error) => self.diagnostic = Some(format!("Could not open the T3 window: {error}")),
+        }
+    }
+
+    fn launch_t3_thread(
         &mut self,
         host_id: &str,
         environment_id: &str,
@@ -928,24 +1007,6 @@ impl RootView {
         watch_entry: Option<WatchedT3Thread>,
         cx: &mut Context<Self>,
     ) {
-        if cfg!(not(windows)) && host_id != "local" {
-            self.t3.bump_open_generation();
-            // A system browser stores the remote T3 session cookie for
-            // `127.0.0.1`, which it then sends to every loopback port, including
-            // listeners owned by other local accounts. SSH-host threads wait for
-            // per-host embedded views; selecting one still adds it to the sidebar.
-            if let Some(entry) = watch_entry {
-                let workspace = self.workspace.clone();
-                let _ = thread::Builder::new()
-                    .name("ghosthub-t3-watch".to_owned())
-                    .spawn(move || {
-                        let _ = workspace.watch_t3_thread(entry);
-                    });
-            }
-            self.diagnostic = Some(REMOTE_T3_BROWSER_UNSUPPORTED.to_owned());
-            cx.notify();
-            return;
-        }
         #[cfg(windows)]
         {
             // Explicit T3 thread selection supersedes any pending startup,
@@ -975,12 +1036,15 @@ impl RootView {
                 return;
             }
         }
+        // A new Linux window has no retained view to repair a cached session.
+        // Recheck the tunnel and validate the cookie before handing it off.
+        let verify_session = cfg!(target_os = "linux") && host_id != "local";
         self.spawn_t3_open(
             host_id,
             environment_id,
             thread_id,
             watch_entry,
-            false,
+            verify_session,
             false,
             true,
             cx,
@@ -1062,12 +1126,18 @@ impl RootView {
         reset_repair_guards: bool,
         cx: &mut Context<Self>,
     ) {
-        let generation = self.t3.bump_open_generation();
+        let snapshot = self.workspace.snapshot();
+        let host = snapshot.t3_hosts().find(|h| h.id() == host_id);
+        let scope = self.t3.begin_open(host);
+        // Clear the previous notice on user intent. Completing a different
+        // window must not erase an error received while this one was opening.
+        #[cfg(target_os = "linux")]
+        {
+            self.diagnostic = None;
+        }
         #[cfg(windows)]
         let (active_generation, observed_available, observed_discovery_origin) = {
             self.t3_pending_view = None;
-            let snapshot = self.workspace.snapshot();
-            let host = snapshot.t3_hosts().find(|h| h.id() == host_id);
             let available = host.is_some_and(HostItem::t3_available);
             let observed = host.and_then(HostItem::t3_server_origin).map(str::to_owned);
             let host_key = t3_host_key(host_id);
@@ -1106,7 +1176,7 @@ impl RootView {
                             Workspace::t3_thread_url(prepared.origin.as_str(), &env, &thread_id)
                         {
                             let _ = tx.send(T3AsyncEvent::OpenReady {
-                                generation,
+                                scope,
                                 host_id,
                                 #[cfg(windows)]
                                 environment_id: env,
@@ -1125,7 +1195,7 @@ impl RootView {
                             });
                         } else {
                             let _ = tx.send(T3AsyncEvent::OpenFailed {
-                                generation,
+                                scope,
                                 host_id,
                                 #[cfg(windows)]
                                 active_generation,
@@ -1135,7 +1205,7 @@ impl RootView {
                     }
                     Err(error) => {
                         let _ = tx.send(T3AsyncEvent::OpenFailed {
-                            generation,
+                            scope,
                             host_id,
                             #[cfg(windows)]
                             active_generation,
@@ -1495,7 +1565,7 @@ impl RootView {
             return;
         };
         match action {
-            T3RowMenuAction::OpenInBrowser => {
+            T3RowMenuAction::Open => {
                 self.open_t3_thread_summary(&menu.host_id, &menu.thread, cx);
             }
             T3RowMenuAction::Settle => {
@@ -2554,7 +2624,7 @@ mod tests {
     }
 
     #[test]
-    fn row_action_menu_offers_browser_open_only_for_local_threads() {
+    fn row_action_menu_opens_ssh_threads_in_an_app_window() {
         let menu_for = |host_id: &str| T3ThreadActionMenu {
             host_id: host_id.to_owned(),
             host_key: t3_host_key(host_id),
@@ -2573,26 +2643,19 @@ mod tests {
         assert_eq!(
             actions(&menu_for("local")),
             vec![
-                T3RowMenuAction::OpenInBrowser,
+                T3RowMenuAction::Open,
                 T3RowMenuAction::Settle,
                 T3RowMenuAction::Unwatch
             ]
         );
-        if cfg!(windows) {
-            assert_eq!(
-                actions(&menu_for("devbox")),
-                vec![
-                    T3RowMenuAction::OpenInBrowser,
-                    T3RowMenuAction::Settle,
-                    T3RowMenuAction::Unwatch
-                ]
-            );
-        } else {
-            assert_eq!(
-                actions(&menu_for("devbox")),
-                vec![T3RowMenuAction::Settle, T3RowMenuAction::Unwatch]
-            );
-        }
+        assert_eq!(
+            menu_for("devbox").actions(),
+            vec![
+                (T3RowMenuAction::Open, "Open Thread"),
+                (T3RowMenuAction::Settle, "Settle Thread"),
+                (T3RowMenuAction::Unwatch, "Remove from Sidebar"),
+            ]
+        );
     }
 
     #[test]
@@ -2831,6 +2894,50 @@ mod tests {
         assert!(newer.as_ref().unwrap().submitting);
         assert!(newer.as_ref().unwrap().error.is_none());
         assert!(diagnostic.is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn ssh_windows_accept_out_of_order_opens_and_late_failures_only_on_the_original_connection() {
+        let mut ui = T3UiState::default();
+        let host = HostItem::ssh(
+            "ssh:studio",
+            "Studio",
+            "studio.example",
+            HostConnectionState::Ready,
+            vec![],
+            None,
+        )
+        .with_route_identity("route-a")
+        .with_connection_generation(4);
+        let first = ui.begin_open(Some(&host));
+        let second = ui.begin_open(Some(&host));
+        assert!(ui.accepts_open(&second, Some(&host)));
+        assert!(ui.accepts_open(&first, Some(&host)));
+
+        // A later selection cannot discard a running viewer's failure.
+        let _third = ui.begin_open(Some(&host));
+        assert!(ui.accepts_open(&first, Some(&host)));
+        assert!(!ui.accepts_open(&first, None));
+        assert!(!ui.accepts_open(&first, Some(&host.clone().with_connection_generation(5))));
+        assert!(!ui.accepts_open(&first, Some(&host.with_route_identity("route-b"))));
+    }
+
+    #[test]
+    fn only_the_latest_single_view_selection_can_complete() {
+        let mut ui = T3UiState::default();
+        let local = HostItem::ssh(
+            "local",
+            "Local",
+            "localhost",
+            HostConnectionState::Ready,
+            vec![],
+            None,
+        );
+        let first = ui.begin_open(Some(&local));
+        let second = ui.begin_open(Some(&local));
+        assert!(!ui.accepts_open(&first, Some(&local)));
+        assert!(ui.accepts_open(&second, Some(&local)));
     }
 
     #[test]
