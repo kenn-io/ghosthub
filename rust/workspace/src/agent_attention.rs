@@ -56,6 +56,8 @@ pub(crate) struct ShownTmuxState {
     verified: Option<VerifiedShownSession>,
     probe_in_flight: bool,
     needs_reprobe: bool,
+    #[cfg(test)]
+    before_acknowledge: Option<Box<dyn FnOnce() + Send>>,
 }
 
 #[derive(Clone)]
@@ -494,7 +496,7 @@ fn run_shown_session_probe_loop(scene: &Scene) {
         // A change during the probe may postdate tmux's answer, so only a
         // probe that finishes on the same generation with no pending recheck
         // may publish or acknowledge its captured stamp.
-        let confirmed_done = {
+        let (confirmed_done, before_acknowledge) = {
             let mut shown = scene
                 .shown_tmux
                 .lock()
@@ -514,8 +516,18 @@ fn run_shown_session_probe_loop(scene: &Scene) {
                 socket_name: target.socket_name().map(str::to_owned),
                 session_identity: identity.clone(),
             });
-            candidate_done
+            #[cfg(test)]
+            let hook = shown.before_acknowledge.take();
+            #[cfg(not(test))]
+            let hook: Option<()> = None;
+            (candidate_done, hook)
         };
+        #[cfg(test)]
+        if let Some(hook) = before_acknowledge {
+            hook();
+        }
+        #[cfg(not(test))]
+        let _ = before_acknowledge;
         if let Some((key, stamp)) = confirmed_done {
             acknowledge(&scene.runtime, key, stamp);
         }
@@ -1475,6 +1487,84 @@ mod tests {
                 .expect("new Done turn after leaving must stay visible")
                 .label(),
             "Codex finished"
+        );
+    }
+
+    #[test]
+    fn switching_away_after_display_validation_does_not_clear_new_done_turn() {
+        let refresh = Arc::new(ManualRefreshRuntime::default());
+        let workspace = crate::Workspace::application_with_services(
+            config::TerminalAppearance::default(),
+            None,
+            Arc::new(SystemLocalDiscovery::new()),
+            refresh.clone(),
+        );
+        let initial = discovered_session("alpha", 42, "$1", 100, b"42|$1|100|%0|done 200 codex\n");
+        let ok = |stdout: &[u8]| {
+            Ok(CommandOutput {
+                status: 0,
+                stdout: stdout.to_vec(),
+                stderr: Vec::new(),
+            })
+        };
+        let runner: crate::SharedCommandRunner = Arc::new(QueueRunner::new(vec![
+            ok(TEST_RUNTIME_STDOUT),
+            ok(b"42|99|1700000001|/dev/pts/7|$1|100|%0\n"),
+            ok(TEST_RUNTIME_STDOUT),
+        ]));
+        install_local_tmux_scene(
+            &workspace,
+            std::slice::from_ref(&initial),
+            &initial,
+            runner,
+            TmuxClientIdentity::new(99, 1_700_000_001, "/dev/pts/7"),
+        );
+
+        // Pause after display validation succeeds (before acknowledge runs),
+        // switch away from alpha, and publish a newer Done turn (stamp 300).
+        let hook_scene = Arc::clone(&workspace.scene);
+        workspace
+            .scene
+            .shown_tmux
+            .lock()
+            .unwrap()
+            .before_acknowledge = Some(Box::new(move || {
+            crate::scene::set_scene_state(&hook_scene, WorkspaceContent::Shell);
+            let newer =
+                discovered_session("alpha", 42, "$1", 100, b"42|$1|100|%0|done 300 claude\n");
+            record_discovered(
+                &hook_scene.runtime,
+                "wsl",
+                None,
+                std::slice::from_ref(&newer),
+            );
+        }));
+
+        workspace.set_window_focused(true);
+        assert_eq!(refresh.work.lock().unwrap().len(), 1);
+        refresh.run_next_work();
+
+        // Only stamp 200 (verified while alpha was shown) was acknowledged;
+        // stamp 300 (discovered after leaving alpha) remains visible.
+        let key = session::agent_attention_key("wsl", None, "alpha", initial.identity());
+        assert_eq!(
+            workspace
+                .scene
+                .runtime
+                .agent_attention
+                .lock()
+                .unwrap()
+                .acknowledged
+                .get(&key)
+                .copied(),
+            Some(200)
+        );
+        assert_eq!(
+            workspace.snapshot().hosts()[0].sessions()[0]
+                .agent_activity()
+                .expect("post-switch Done turn must remain visible")
+                .label(),
+            "Claude finished"
         );
     }
 
