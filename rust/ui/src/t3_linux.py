@@ -82,6 +82,19 @@ def key_pressed(_, event):
     return True
 
 
+def load_failed(_view, _event, _uri, error):
+    # A replacement load and a navigation we deliberately ignored both
+    # interrupt the old load. Suppress WebKit's default error page too.
+    if error.matches(WebKit2.NetworkError.quark(), WebKit2.NetworkError.CANCELLED):
+        return True
+    if error.matches(
+        WebKit2.PolicyError.quark(),
+        WebKit2.PolicyError.FRAME_LOAD_INTERRUPTED_BY_POLICY_CHANGE,
+    ):
+        return True
+    return failed()
+
+
 def failed(*_):
     global exit_code
     exit_code = 1
@@ -102,7 +115,7 @@ def signed_in(manager, result):
 
 window.connect("key-press-event", key_pressed)
 view.connect("web-process-terminated", failed)
-view.connect("load-failed", failed)
+view.connect("load-failed", load_failed)
 view.connect("decide-policy", decide_policy)
 view.connect("notify::uri", location_changed)
 session = request["cookie"]

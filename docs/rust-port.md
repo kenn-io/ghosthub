@@ -273,12 +273,12 @@ executable and starts it in a separate process for each window. The Rust
 binary has no link-time WebKit dependency. Local threads and SSH thread
 management work without these packages.
 
-On Debian or Ubuntu, install the runtime and run the optional viewer check
-with a virtual display. It loads a page with a synthetic session and checks
-that fetch, image, and WebSocket requests cannot reach a second port.
+On Debian or Ubuntu, run the optional viewer tests with a virtual display.
+They check that Ctrl+R can interrupt a reload, a failed load reports an
+error, and fetch, image, and WebSocket requests cannot reach a second port.
 
 ```sh
-sudo apt-get install python3-gi gir1.2-gtk-3.0 gir1.2-webkit2-4.1
+sudo apt-get install python3-gi gir1.2-gtk-3.0 gir1.2-webkit2-4.1 xvfb xauth xdotool
 GHOSTHUB_TEST_WEBKIT=1 xvfb-run -a uv run --frozen pytest tools/tests/test_t3_linux.py
 ```
 
