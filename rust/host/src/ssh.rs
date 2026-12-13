@@ -1282,6 +1282,7 @@ impl KwtSshLeaseClient {
             stdout_reader: Some(stdout_reader),
             stderr_reader: Some(stderr_reader),
             diagnostics,
+            transport_error: None,
             released: false,
         };
         self.drive_acquisition(process, route, cancellation, &mut prompt, &mut status)
@@ -1496,7 +1497,8 @@ impl SshLease {
         &self.result
     }
 
-    /// Confirm that the KWT controller still owns this lease.
+    /// Confirm that the KWT controller still owns this lease and its
+    /// transport has not been reported lost.
     ///
     /// # Errors
     ///
@@ -1504,6 +1506,24 @@ impl SshLease {
     /// when its status can no longer be inspected.
     pub fn ensure_live(&self) -> Result<(), SshError> {
         self.process.ensure_live()
+    }
+
+    /// A kwt lease can outlive its OpenSSH master. Invalidate just this
+    /// lease, leaving release to its last owner even if another connection
+    /// has already taken over the same route.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn mark_control_socket_lost(&self) -> SshError {
+        let error = SshError::interrupted("SSH connection closed. Retry to reconnect.");
+        if let Some(active) = self
+            .process
+            .process
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_mut()
+        {
+            active.transport_error = Some(error.clone());
+        }
+        error
     }
 
     /// Release the lease when this is its final owner.
@@ -1576,6 +1596,9 @@ impl LeaseState {
                 "SSH lease controller is no longer active",
             ));
         };
+        if let Some(error) = &active.transport_error {
+            return Err(error.clone());
+        }
         match active.child.try_wait() {
             Ok(None) => Ok(()),
             Ok(Some(_status)) => {
@@ -1631,6 +1654,7 @@ struct LeaseProcess {
     stdout_reader: Option<JoinHandle<()>>,
     stderr_reader: Option<JoinHandle<()>>,
     diagnostics: Arc<Mutex<Vec<u8>>>,
+    transport_error: Option<SshError>,
     released: bool,
 }
 
@@ -2702,6 +2726,93 @@ mod tests {
         assert_eq!(error.to_string(), "route changed");
         assert!(error.retryable());
         assert_eq!(error.kind(), DiagnosticKind::UnsupportedEnvironment);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn t3_probe_marks_only_the_lease_with_a_lost_control_socket_unavailable() {
+        use crate::t3::{
+            T3CommandHost, T3DiscoveryResult, T3EndpointConfig, T3HostEndpoint,
+            T3SessionCookieStore, T3SshHostContext,
+        };
+        use std::os::unix::net::UnixListener;
+
+        let temp = tempfile::tempdir().unwrap();
+        let socket = temp.path().join("master.sock");
+        let _master = UnixListener::bind(&socket).unwrap();
+        let route = route();
+        let complete = serde_json::json!({
+            "operation_id": "op-1", "sequence": 1, "kind": "complete",
+            "result": {
+                "lease_id": "lease-1", "route_identity": route.route_identity(),
+                "generation": 7, "mode": "multiplexed",
+                "arguments": ["-S", socket, "-o", "ProxyCommand=/usr/bin/false"]
+            }
+        });
+        // The controller stays alive even when OpenSSH removes its socket.
+        let command = CommandPrefix::new(
+            "/bin/sh",
+            vec![
+                "-c".into(),
+                r#"echo "$1"; cat >/dev/null"#.into(),
+                "lease".into(),
+                complete.to_string().into(),
+            ],
+        );
+        let cancellation = CancellationToken::new();
+        let client = KwtSshLeaseClient::with_command(command);
+        let acquire = || {
+            client
+                .acquire(&route, &cancellation, |_| unreachable!(), |_| {})
+                .unwrap()
+        };
+        let lease = acquire();
+        let endpoint = T3HostEndpoint::new(
+            "ssh:final.example",
+            T3EndpointConfig::production(Arc::new(T3SessionCookieStore::in_state_root(
+                temp.path(),
+            ))),
+        );
+        let probe = T3CommandHost::Ssh(T3SshHostContext {
+            target: route.logical_target().clone(),
+            ssh_executable: crate::SshExecutable::from_absolute("/bin/sh").unwrap(),
+            lease: lease.clone(),
+            runner: Arc::new(ProbeExit),
+        });
+        let discover = || endpoint.discover_threads(&probe, true, &cancellation);
+        assert!(matches!(discover(), T3DiscoveryResult::Failure(_)));
+        lease
+            .ensure_live()
+            .expect("exit 255 alone cannot retire a host");
+        fs::remove_file(&socket).unwrap();
+        assert!(matches!(discover(), T3DiscoveryResult::Failure(_)));
+        assert!(lease.ensure_live().unwrap_err().retryable());
+        let _replacement = UnixListener::bind(&socket).unwrap();
+        acquire().ensure_live().expect("fresh lease is independent");
+        assert!(
+            lease.ensure_live().is_err(),
+            "socket reuse cannot revive the old lease"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    struct ProbeExit;
+
+    #[cfg(target_os = "linux")]
+    impl CommandRunner for ProbeExit {
+        fn run(
+            &self,
+            _: &OsStr,
+            _: &[OsString],
+            _: &CancellationToken,
+            _: Duration,
+        ) -> io::Result<CommandOutput> {
+            Ok(CommandOutput {
+                status: 255,
+                stdout: vec![],
+                stderr: vec![],
+            })
+        }
     }
 
     #[test]

@@ -2776,9 +2776,20 @@ fn run_remote_shell(
         crate::remote::account_shell_command(command)
     };
     args.push(OsString::from(remote_cmd));
-    ssh.runner
+    let output = ssh
+        .runner
         .run(ssh.ssh_executable.as_os_str(), &args, cancellation, timeout)
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+    // A remote command can also return 255. Only retire the shared lease
+    // when OpenSSH's control socket is demonstrably gone.
+    #[cfg(target_os = "linux")]
+    if output.status == 255
+        && let Some(socket) = T3SshTunnelCommand::control_socket(ssh.lease.result().arguments())
+        && matches!(Path::new(socket).try_exists(), Ok(false))
+    {
+        return Err(ssh.lease.mark_control_socket_lost().to_string());
+    }
+    Ok(output)
 }
 
 /// Target descriptor for parallel cross-host `search_threads`.

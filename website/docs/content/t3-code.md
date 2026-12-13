@@ -225,7 +225,8 @@ On **Linux**, local threads open in your default browser, which pairs with
 T3 Code separately. Choose an SSH thread to open it in a separate Ghosthub
 window. Each window has its own cookie store and opens with your T3 appearance
 settings. Press ++ctrl+r++ to reload or ++ctrl+w++ to close it. If the SSH
-connection drops, reopen the thread from the sidebar after reconnecting.
+connection drops, click **Retry** beside the host and reopen the thread
+from the sidebar after reconnecting.
 
 SSH thread windows require Python 3, PyGObject, GTK 3 and WebKitGTK 4.1.
 On Debian or Ubuntu, install `python3-gi`, `gir1.2-gtk-3.0` and
