@@ -815,10 +815,9 @@ from source; not yet packaged as public releases).
   attention badges) or the Command Palette to search threads by title or
   message text, create new threads from a host's **+** menu or Finder, settle
   or remove rows from each thread's `⋯` / context menu or the Command Palette,
-  and configure sidebar thread visibility in **Settings → T3 Code**. Local
-  threads open in your system browser, which pairs with T3 Code on its own.
-  Threads on SSH hosts can be listed, searched, created, and settled but not
-  opened until embedded per-host views land.
+  and configure sidebar thread visibility in **Settings → T3 Code**. On Linux,
+  local threads open in your system browser, which pairs with T3 Code on its
+  own. You can manage SSH threads on Linux but cannot open them yet.
 - Search the active pane's full scrollback in POSIX tmux 3.4+ sessions in the
   Rust app—locally, in WSL, and over SSH—with **Ctrl+Shift+F** (configurable in
   **Settings → Keyboard**) or **Find in Terminal** in the Command Palette.
@@ -884,6 +883,9 @@ from source; not yet packaged as public releases).
   places its chosen `ssh` directory first on `PATH` for bundled `kwt`
   controller commands so route resolution and execution use the same OpenSSH
   version, and wraps long host status errors so they stay readable.
+- Ghosthub on Windows now finds and opens threads from the T3 Code desktop
+  app, with or without a WSL terminal host. Background SSH checks no longer
+  wait for keyboard input after a remote command exits.
 - The Rust app now pairs with T3 Code when you start it from a terminal inside
   a linked Git worktree (one made with `git worktree add`). Before, the sidebar
   showed no T3 threads. A failed pairing now shows T3 Code's own error

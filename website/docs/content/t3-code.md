@@ -5,10 +5,9 @@ icon: lucide/message-square
 
 # T3 Code
 
-> **macOS (experimental):** Native T3 Code thread hosting is available on macOS.
-> The in-development Windows and Linux app lists, searches, creates, and
-> settles threads, and opens local threads in your browser. See
-> [Windows and Linux](#windows-and-linux).
+> T3 Code support is experimental on macOS. The in-development Windows app
+> also opens local and SSH threads inside Ghosthub. Linux opens local threads
+> in your browser. See [Windows and Linux](#windows-and-linux).
 
 Ghosthub is not just a terminal—it is a native hub for local and remote
 multiplexers. [T3 Code](https://github.com/pingdotgg/t3code) multiplexes
@@ -216,10 +215,14 @@ are not checked.
   remove it from the sidebar. **Settings → T3 Code** switches the sidebar
   between **Watched only** and **Active & watched**.
 
-Threads on your own computer open in your default browser, which pairs with
-T3 Code the same way as T3 Code's own web app. Threads on SSH hosts cannot be
-opened yet. Choosing one adds it to the sidebar. Opening them needs a web view
-inside Ghosthub with its own cookie storage: a browser would send the remote
-host's login to any program listening on a `127.0.0.1` port.
+On **Windows**, select a local or SSH thread to open it inside Ghosthub.
+Each host has its own WebView2 profile. Ghosthub finds T3 Code running on
+Windows even if you use WSL for terminal sessions. The **Local** group's
+**+** button starts a new thread on Windows.
+
+On **Linux**, local threads open in your default browser, which pairs with
+T3 Code separately. Selecting an SSH thread adds it to the sidebar. You can
+manage it there, but opening it in a browser could expose its login cookie
+to other programs listening on your computer.
 
 ![Ghosthub on Linux listing watched T3 Code threads with their status, and the T3 Thread Finder searching across hosts](/docs/assets/guide-rust-t3.png)

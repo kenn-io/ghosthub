@@ -689,6 +689,7 @@ mod tests {
                 retained_selections: Vec::new(),
                 rex_window: None,
                 tmux_client_guard: false,
+                local_t3: None,
                 t3_watched_threads: Vec::new(),
                 unwatched_t3_attention_count: 0,
             }

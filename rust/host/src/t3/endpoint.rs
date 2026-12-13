@@ -38,10 +38,7 @@ use crate::t3::storage::{T3SessionCookie, T3SessionCookieStore};
 use crate::t3::tunnel::{
     T3LocalServerProxy, T3SshTunnel, T3SshTunnelCommand, T3Tunnel, T3TunnelViewLeaseResult,
 };
-use crate::{
-    CancellationToken, CommandOutput, CommandRunner, SshExecutable, SshLease, SshTarget,
-    StdCommandRunner,
-};
+use crate::{CancellationToken, CommandOutput, CommandRunner, SshExecutable, SshLease, SshTarget};
 
 const DEFAULT_UNAVAILABLE_PROBE_COOLDOWN: Duration = Duration::from_mins(5);
 
@@ -2642,7 +2639,6 @@ fn default_local_pair_runner(
     runtime: &T3RuntimeState,
     cancellation: &CancellationToken,
 ) -> Result<CommandOutput, String> {
-    let runner = StdCommandRunner;
     #[cfg(unix)]
     {
         let script = T3RuntimeProbe::pair_command(runtime);
@@ -2651,47 +2647,106 @@ fn default_local_pair_runner(
         // as fish or csh/tcsh) still supply login PATH/environment before running it.
         let wrapped = crate::remote::account_shell_command(&script);
         let args = vec![OsString::from("-lc"), OsString::from(wrapped)];
-        runner
+        crate::StdCommandRunner
             .run(&shell, &args, cancellation, Duration::from_secs(15))
             .map_err(|error| error.to_string())
     }
     #[cfg(windows)]
     {
-        let t3_home = std::env::var_os("T3CODE_HOME")
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join(".t3")));
-        let mut candidate: Option<OsString> = None;
-        if let (Some(home), Some(version)) = (
-            t3_home,
+        let profile = std::env::var_os("USERPROFILE").map(PathBuf::from);
+        let home = std::env::var_os("T3CODE_HOME")
+            .map(std::path::absolute)
+            .transpose()
+            .map_err(|error| error.to_string())?;
+        run_windows_pair(
+            home.as_deref(),
+            profile.as_deref(),
             sanitized_version(runtime.server_version.as_deref()),
-        ) {
-            let versioned = home
-                .join("runtime")
-                .join("versions")
-                .join(version)
-                .join("t3.exe");
-            if versioned.is_file() {
-                candidate = Some(versioned.into_os_string());
-            }
-        }
-        let program = candidate.unwrap_or_else(|| OsString::from("t3.exe"));
-        let args = vec![
-            OsString::from("pair"),
-            OsString::from("--ttl"),
-            OsString::from("5m"),
-            OsString::from("--label"),
-            OsString::from("ghosthub"),
-        ];
-        match runner.run(&program, &args, cancellation, Duration::from_secs(15)) {
-            Ok(output) => Ok(output),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(CommandOutput {
-                status: 127,
-                stdout: Vec::new(),
-                stderr: Vec::new(),
-            }),
-            Err(error) => Err(error.to_string()),
-        }
+            cancellation,
+        )
     }
+}
+
+#[cfg(windows)]
+fn run_windows_pair(
+    home: Option<&Path>,
+    profile: Option<&Path>,
+    version: Option<&str>,
+    cancellation: &CancellationToken,
+) -> Result<CommandOutput, String> {
+    let desktop = profile.map(|path| path.join(".t3"));
+    let program = home
+        .or(desktop.as_deref())
+        .zip(version)
+        .map(|(root, version)| root.join("runtime/versions").join(version).join("t3.exe"))
+        .filter(|exe| exe.is_file())
+        // The desktop app installs its CLI here even with a custom T3CODE_HOME.
+        .or_else(|| {
+            desktop
+                .map(|root| root.join("bin/t3.cmd"))
+                .filter(|cmd| cmd.is_file())
+        })
+        .unwrap_or_else(|| PathBuf::from("t3.exe"));
+    let mut command = std::process::Command::new(program);
+    // Like the POSIX launcher, avoid T3's linked-worktree home override.
+    command
+        .current_dir(crate::windows_system::system_directory().map_err(|error| error.to_string())?);
+    if let Some(home) = home {
+        command.env("T3CODE_HOME", home);
+    }
+    let args = vec![
+        OsString::from("pair"),
+        OsString::from("--ttl"),
+        OsString::from("5m"),
+        OsString::from("--label"),
+        OsString::from("ghosthub"),
+    ];
+    match crate::run_command(
+        command,
+        &args,
+        &[],
+        None,
+        cancellation,
+        Duration::from_secs(15),
+    ) {
+        Ok(output) => Ok(output),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(CommandOutput {
+            status: 127,
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+        }),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn desktop_launcher_pairs_outside_the_checkout_with_the_configured_home() {
+    let profile = tempfile::tempdir().unwrap();
+    let bin = profile.path().join(".t3/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(
+        bin.join("t3.cmd"),
+        concat!(
+            "@echo off\r\n",
+            "if /i not \"%CD%\"==\"%SystemRoot%\\System32\" exit /b 2\r\n",
+            "if not exist \"%T3CODE_HOME%\\marker\" exit /b 3\r\n",
+            "echo %~1\r\n",
+        ),
+    )
+    .unwrap();
+    let home = profile.path().join("custom home");
+    std::fs::create_dir(&home).unwrap();
+    std::fs::write(home.join("marker"), b"").unwrap();
+    let result = run_windows_pair(
+        Some(&home),
+        Some(profile.path()),
+        None,
+        &CancellationToken::new(),
+    )
+    .unwrap();
+    assert_eq!(result.status, 0);
+    assert_eq!(String::from_utf8(result.stdout).unwrap().trim(), "pair");
 }
 
 fn run_remote_shell(

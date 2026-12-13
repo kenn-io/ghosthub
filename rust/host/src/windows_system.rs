@@ -307,7 +307,7 @@ fn system_executable(name: &str) -> io::Result<OsString> {
     Ok(path.into_os_string())
 }
 
-fn system_directory() -> io::Result<OsString> {
+pub(crate) fn system_directory() -> io::Result<OsString> {
     let mut buffer = vec![0_u16; 260];
     loop {
         let capacity = u32::try_from(buffer.len()).map_err(|_| {

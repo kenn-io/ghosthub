@@ -1482,6 +1482,7 @@ pub struct WorkspaceSnapshot {
     /// The active tmux attachment can verify its exact client, so
     /// client-guarded commands such as pane splits are available.
     tmux_client_guard: bool,
+    local_t3: Option<Box<HostItem>>,
     t3_watched_threads: Vec<WatchedT3Thread>,
     unwatched_t3_attention_count: usize,
 }
@@ -1507,6 +1508,7 @@ impl WorkspaceSnapshot {
             retained_selections: Vec::new(),
             rex_window: None,
             tmux_client_guard: false,
+            local_t3: None,
             t3_watched_threads: Vec::new(),
             unwatched_t3_attention_count: 0,
         }
@@ -1526,6 +1528,7 @@ impl WorkspaceSnapshot {
             retained_selections: Vec::new(),
             rex_window: None,
             tmux_client_guard: false,
+            local_t3: None,
             t3_watched_threads: Vec::new(),
             unwatched_t3_attention_count: 0,
         }
@@ -1549,6 +1552,33 @@ impl WorkspaceSnapshot {
     #[must_use]
     pub fn hosts(&self) -> &[HostItem] {
         &self.hosts
+    }
+
+    /// Terminal hosts always have a sidebar group. The separate desktop
+    /// discovery target only needs one when it has a server or saved threads.
+    #[must_use]
+    pub fn has_sidebar_hosts(&self) -> bool {
+        !self.hosts.is_empty() || self.local_t3_sidebar_host().is_some()
+    }
+
+    #[must_use]
+    pub fn local_t3_sidebar_host(&self) -> Option<&HostItem> {
+        self.local_t3.as_deref().filter(|host| {
+            host.t3_available()
+                || self
+                    .t3_watched_threads
+                    .iter()
+                    .any(|entry| entry.host_key == "local")
+        })
+    }
+
+    /// The native T3 service is independent of an optional WSL terminal host.
+    /// Keep it out of terminal selection, session creation and host settings.
+    pub fn t3_hosts(&self) -> impl Iterator<Item = &HostItem> {
+        self.local_t3
+            .iter()
+            .map(Box::as_ref)
+            .chain(self.hosts.iter().filter(|host| host.id() != "wsl"))
     }
 
     #[must_use]
@@ -4575,6 +4605,7 @@ impl Workspace {
             retained_selections: Vec::new(),
             rex_window: None,
             tmux_client_guard: false,
+            local_t3: None,
             t3_watched_threads: Vec::new(),
             unwatched_t3_attention_count: 0,
         })
@@ -6822,8 +6853,11 @@ impl Workspace {
                 selections
             };
             rex::project_inventory(&self.scene, &mut hosts);
-            let (t3_watched_threads, unwatched_t3_attention_count) =
-                t3::project_inventory(&self.scene.runtime, &mut hosts);
+            let mut local_t3 = t3::local_only_host(&self.scene.runtime, &hosts);
+            let (t3_watched_threads, unwatched_t3_attention_count) = t3::project_inventory(
+                &self.scene.runtime,
+                local_t3.iter_mut().map(Box::as_mut).chain(&mut hosts),
+            );
             let rex_window = rex::snapshot(&self.scene);
             let active_selection = rex_window
                 .as_ref()
@@ -6840,6 +6874,7 @@ impl Workspace {
                 retained_selections,
                 rex_window,
                 tmux_client_guard,
+                local_t3,
                 t3_watched_threads,
                 unwatched_t3_attention_count,
             }
