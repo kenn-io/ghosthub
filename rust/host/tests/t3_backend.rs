@@ -950,6 +950,27 @@ fn loopback_proxy_retains_port_while_leased_and_enforces_ownership_guard() {
     );
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn viewer_reserves_the_original_port_and_cannot_join_a_detached_tunnel() {
+    let proxy = T3LocalForwardListener::start(T3ProxyUpstream::LoopbackIpv4(1), None).unwrap();
+    let lease = proxy.retain_view_lease().unwrap();
+    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, proxy.local_port()));
+    let reservation = TcpListener::from(lease.reserve_viewer_port().unwrap());
+    assert_eq!(reservation.local_addr().unwrap(), address);
+    assert!(lease.is_attached());
+
+    proxy.detach_upstream();
+    assert!(!lease.is_attached());
+    assert!(lease.reserve_viewer_port().is_err());
+    drop(lease);
+    drop(proxy);
+    assert_eq!(
+        TcpListener::bind(address).unwrap_err().kind(),
+        std::io::ErrorKind::AddrInUse
+    );
+}
+
 #[test]
 fn endpoint_enforces_protocol_v2_before_pairing() {
     let server = MockT3Server::start(Some(1), "env-v1");

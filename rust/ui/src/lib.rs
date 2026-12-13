@@ -1,5 +1,7 @@
 //! GPUI presentation for the Rust Ghosthub application.
 
+#[cfg(target_os = "linux")]
+mod t3_linux;
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod t3_webview;

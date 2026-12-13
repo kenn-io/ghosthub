@@ -126,15 +126,18 @@ profile. Ghosthub restricts loopback requests to the selected server origin
 and reserves retired proxy ports so another listener cannot inherit requests
 from an old view.
 
-Linux opens only local threads in the system browser. The browser pairs
-independently. Ghosthub keeps its own paired cookies in `t3-sessions.json`.
+Linux opens local threads in the system browser, which pairs independently.
+Ghosthub keeps its own paired cookies in `t3-sessions.json`.
 
-- **SSH-host threads never open in the system browser.** Desktop browsers send a
-  `127.0.0.1` cookie to every loopback port. A remote T3 session cookie paired
-  through Ghosthub's SSH forward could reach another local account's listener,
-  which could then replay it through the forward. Ghosthub would have widened
-  remote access to that account, so the Linux app lists, searches, creates,
-  settles, and watches SSH-host threads but does not open them.
+- **SSH threads on Linux** open in separate, ephemeral WebKitGTK contexts.
+  Ghosthub sends the session through a private socket to the viewer. The
+  viewer derives the allowed host and port from a duplicate of the tunnel's
+  listening socket. Holding that descriptor keeps the port reserved if
+  Ghosthub exits first. The viewer blocks off-origin navigation and popups.
+  Only the selected address and port bypass a proxy bound to a socket that
+  never listens. This also covers subresources and WebSockets, because
+  cookies alone do not distinguish ports. If the runtime is missing, the
+  thread stays on the watchlist and Ghosthub reports the missing dependency.
 - **Known limit: local threads share T3 Code's own browser exposure.** The
   browser pairs with the local T3 Code server and stores its session cookie for
   `127.0.0.1`. If another local account lures the user to its own loopback

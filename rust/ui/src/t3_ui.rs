@@ -22,7 +22,6 @@ use super::{
 const T3_BACKEND_TINT: u32 = 0x68_b5f6;
 const T3_FINDER_SEARCH_DEBOUNCE: Duration = Duration::from_millis(150);
 const T3_PERIODIC_POLL_INTERVAL: Duration = Duration::from_secs(15);
-const REMOTE_T3_BROWSER_UNSUPPORTED: &str = "Threads on SSH hosts can't be opened here yet.";
 
 enum T3AsyncEvent {
     SearchCompleted {
@@ -75,6 +74,8 @@ pub(super) struct T3UiState {
     next_search_generation: u64,
     latest_open_generation: u64,
     next_create_request_id: u64,
+    #[cfg(target_os = "linux")]
+    windows: Vec<super::t3_linux::ThreadWindow>,
 }
 
 impl Default for T3UiState {
@@ -91,6 +92,8 @@ impl Default for T3UiState {
             next_search_generation: 1,
             latest_open_generation: 0,
             next_create_request_id: 1,
+            #[cfg(target_os = "linux")]
+            windows: Vec::new(),
         }
     }
 }
@@ -360,7 +363,7 @@ pub(super) struct T3ThreadActionMenu {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum T3RowMenuAction {
-    OpenInBrowser,
+    Open,
     Settle,
     Unwatch,
 }
@@ -368,10 +371,10 @@ enum T3RowMenuAction {
 impl T3ThreadActionMenu {
     fn actions(&self) -> Vec<(T3RowMenuAction, &'static str)> {
         let mut items = Vec::new();
-        if cfg!(windows) {
-            items.push((T3RowMenuAction::OpenInBrowser, "Open Thread"));
-        } else if self.host_id == "local" {
-            items.push((T3RowMenuAction::OpenInBrowser, "Open in Browser"));
+        if cfg!(windows) || self.host_id != "local" {
+            items.push((T3RowMenuAction::Open, "Open Thread"));
+        } else {
+            items.push((T3RowMenuAction::Open, "Open in Browser"));
         }
         if !self.thread.is_settled && !self.thread.environment_id.trim().is_empty() {
             items.push((T3RowMenuAction::Settle, "Settle Thread"));
@@ -578,6 +581,10 @@ impl RootView {
                 }
             }
         }
+        #[cfg(target_os = "linux")]
+        self.t3
+            .windows
+            .retain(|window| window.is_active(&active_host_ids));
         self.t3
             .polled_hosts
             .retain(|id, _| active_host_ids.contains(id));
@@ -730,8 +737,13 @@ impl RootView {
                     }
                     #[cfg(not(windows))]
                     {
-                        self.workspace.retain_t3_browser_lease(*prepared);
-                        cx.open_url(&url);
+                        if host_id == "local" {
+                            self.workspace.retain_t3_browser_lease(*prepared);
+                            cx.open_url(&url);
+                        } else {
+                            #[cfg(target_os = "linux")]
+                            self.open_linux_t3_window(host_id, generation, *prepared, url);
+                        }
                     }
                 }
             }
@@ -891,7 +903,7 @@ impl RootView {
     ) {
         let host_key = t3_host_key(host_id);
         let watch_entry = Some(watched_entry_for_thread(&host_key, thread));
-        self.launch_t3_thread_in_browser(
+        self.launch_t3_thread(
             host_id,
             &thread.environment_id,
             &thread.thread_id,
@@ -917,10 +929,39 @@ impl RootView {
                     .find(|t| t.environment_id == environment_id && t.thread_id == thread_id)
             })
             .map(|summary| watched_entry_for_thread(&host_key, summary));
-        self.launch_t3_thread_in_browser(host_id, environment_id, thread_id, watch_entry, cx);
+        self.launch_t3_thread(host_id, environment_id, thread_id, watch_entry, cx);
     }
 
-    fn launch_t3_thread_in_browser(
+    #[cfg(target_os = "linux")]
+    fn open_linux_t3_window(
+        &mut self,
+        host_id: String,
+        generation: u64,
+        prepared: T3PreparedEndpoint,
+        url: String,
+    ) {
+        let tx = self.t3.tx.clone();
+        let id = host_id.clone();
+        let workspace = self.workspace.clone();
+        match super::t3_linux::ThreadWindow::open(
+            host_id,
+            prepared,
+            url,
+            workspace,
+            move |message| {
+                let _ = tx.send(T3AsyncEvent::OpenFailed {
+                    generation,
+                    host_id: id,
+                    message,
+                });
+            },
+        ) {
+            Ok(window) => self.t3.windows.push(window),
+            Err(error) => self.diagnostic = Some(format!("Could not open the T3 window: {error}")),
+        }
+    }
+
+    fn launch_t3_thread(
         &mut self,
         host_id: &str,
         environment_id: &str,
@@ -928,24 +969,6 @@ impl RootView {
         watch_entry: Option<WatchedT3Thread>,
         cx: &mut Context<Self>,
     ) {
-        if cfg!(not(windows)) && host_id != "local" {
-            self.t3.bump_open_generation();
-            // A system browser stores the remote T3 session cookie for
-            // `127.0.0.1`, which it then sends to every loopback port, including
-            // listeners owned by other local accounts. SSH-host threads wait for
-            // per-host embedded views; selecting one still adds it to the sidebar.
-            if let Some(entry) = watch_entry {
-                let workspace = self.workspace.clone();
-                let _ = thread::Builder::new()
-                    .name("ghosthub-t3-watch".to_owned())
-                    .spawn(move || {
-                        let _ = workspace.watch_t3_thread(entry);
-                    });
-            }
-            self.diagnostic = Some(REMOTE_T3_BROWSER_UNSUPPORTED.to_owned());
-            cx.notify();
-            return;
-        }
         #[cfg(windows)]
         {
             // Explicit T3 thread selection supersedes any pending startup,
@@ -975,12 +998,15 @@ impl RootView {
                 return;
             }
         }
+        // A new Linux window has no retained view to repair a cached session.
+        // Recheck the tunnel and validate the cookie before handing it off.
+        let verify_session = cfg!(target_os = "linux") && host_id != "local";
         self.spawn_t3_open(
             host_id,
             environment_id,
             thread_id,
             watch_entry,
-            false,
+            verify_session,
             false,
             true,
             cx,
@@ -1495,7 +1521,7 @@ impl RootView {
             return;
         };
         match action {
-            T3RowMenuAction::OpenInBrowser => {
+            T3RowMenuAction::Open => {
                 self.open_t3_thread_summary(&menu.host_id, &menu.thread, cx);
             }
             T3RowMenuAction::Settle => {
@@ -2554,7 +2580,7 @@ mod tests {
     }
 
     #[test]
-    fn row_action_menu_offers_browser_open_only_for_local_threads() {
+    fn row_action_menu_opens_ssh_threads_in_an_app_window() {
         let menu_for = |host_id: &str| T3ThreadActionMenu {
             host_id: host_id.to_owned(),
             host_key: t3_host_key(host_id),
@@ -2573,26 +2599,19 @@ mod tests {
         assert_eq!(
             actions(&menu_for("local")),
             vec![
-                T3RowMenuAction::OpenInBrowser,
+                T3RowMenuAction::Open,
                 T3RowMenuAction::Settle,
                 T3RowMenuAction::Unwatch
             ]
         );
-        if cfg!(windows) {
-            assert_eq!(
-                actions(&menu_for("devbox")),
-                vec![
-                    T3RowMenuAction::OpenInBrowser,
-                    T3RowMenuAction::Settle,
-                    T3RowMenuAction::Unwatch
-                ]
-            );
-        } else {
-            assert_eq!(
-                actions(&menu_for("devbox")),
-                vec![T3RowMenuAction::Settle, T3RowMenuAction::Unwatch]
-            );
-        }
+        assert_eq!(
+            menu_for("devbox").actions(),
+            vec![
+                (T3RowMenuAction::Open, "Open Thread"),
+                (T3RowMenuAction::Settle, "Settle Thread"),
+                (T3RowMenuAction::Unwatch, "Remove from Sidebar"),
+            ]
+        );
     }
 
     #[test]

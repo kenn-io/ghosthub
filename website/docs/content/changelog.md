@@ -817,7 +817,9 @@ from source; not yet packaged as public releases).
   or remove rows from each thread's `⋯` / context menu or the Command Palette,
   and configure sidebar thread visibility in **Settings → T3 Code**. On Linux,
   local threads open in your system browser, which pairs with T3 Code on its
-  own. You can manage SSH threads on Linux but cannot open them yet.
+  own. SSH threads open in separate Ghosthub windows on Linux with
+  WebKitGTK 4.1 and PyGObject installed. You can use the remote T3 terminal
+  without pairing a second time.
 - Search the active pane's full scrollback in POSIX tmux 3.4+ sessions in the
   Rust app—locally, in WSL, and over SSH—with **Ctrl+Shift+F** (configurable in
   **Settings → Keyboard**) or **Find in Terminal** in the Command Palette.

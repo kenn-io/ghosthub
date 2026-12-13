@@ -49,6 +49,8 @@ struct ListenerState {
 }
 
 struct ListenerInner {
+    #[cfg(target_os = "linux")]
+    listener: std::sync::Weak<TcpListener>,
     local_port: u16,
     local_origin: Url,
     upstream_guard: Option<UpstreamGuard>,
@@ -119,6 +121,44 @@ impl T3ViewLease {
         &self.origin
     }
 
+    /// Whether the original tunnel is still forwarding this view's traffic.
+    #[must_use]
+    #[cfg(target_os = "linux")]
+    pub fn is_attached(&self) -> bool {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(|inner| !*inner.detach_tx.borrow())
+    }
+
+    /// Keep the port bound in the Linux viewer even if Ghosthub exits first.
+    ///
+    /// # Errors
+    /// Returns an error if this lease has been released or the tunnel detached.
+    #[cfg(target_os = "linux")]
+    pub fn reserve_viewer_port(&self) -> io::Result<std::os::fd::OwnedFd> {
+        use std::os::fd::AsFd;
+        let inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let inner = inner.as_ref().ok_or(io::ErrorKind::NotConnected)?;
+        let state = inner
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.upstream.is_none() {
+            return Err(io::ErrorKind::NotConnected.into());
+        }
+        inner
+            .listener
+            .upgrade()
+            .ok_or(io::ErrorKind::NotConnected)?
+            .as_fd()
+            .try_clone_to_owned()
+    }
+
     pub fn release(&self) {
         let inner = self
             .inner
@@ -166,7 +206,12 @@ impl T3LocalForwardListener {
         let (detach_tx, detach_rx) = watch::channel(false);
         let (close_tx, close_rx) = watch::channel(false);
 
+        let runtime = t3_tokio_runtime();
+        let _guard = runtime.enter();
+        let tokio_listener = Arc::new(TcpListener::from_std(std_listener)?);
         let inner = Arc::new(ListenerInner {
+            #[cfg(target_os = "linux")]
+            listener: Arc::downgrade(&tokio_listener),
             local_port,
             local_origin,
             upstream_guard,
@@ -179,9 +224,6 @@ impl T3LocalForwardListener {
             close_tx,
         });
 
-        let runtime = t3_tokio_runtime();
-        let _guard = runtime.enter();
-        let tokio_listener = TcpListener::from_std(std_listener)?;
         let accept_inner = Arc::clone(&inner);
         runtime.spawn(async move {
             run_accept_loop(tokio_listener, accept_inner, detach_rx, close_rx).await;
@@ -255,7 +297,7 @@ impl Drop for T3LocalForwardListener {
 }
 
 async fn run_accept_loop(
-    listener: TcpListener,
+    listener: Arc<TcpListener>,
     inner: Arc<ListenerInner>,
     detach_rx: watch::Receiver<bool>,
     mut close_rx: watch::Receiver<bool>,

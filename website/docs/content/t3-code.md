@@ -7,7 +7,8 @@ icon: lucide/message-square
 
 > T3 Code support is experimental on macOS. The in-development Windows app
 > also opens local and SSH threads inside Ghosthub. Linux opens local threads
-> in your browser. See [Windows and Linux](#windows-and-linux).
+> in your browser and SSH threads in separate windows. See
+> [Windows and Linux](#windows-and-linux).
 
 Ghosthub is not just a terminal—it is a native hub for local and remote
 multiplexers. [T3 Code](https://github.com/pingdotgg/t3code) multiplexes
@@ -221,8 +222,14 @@ Windows even if you use WSL for terminal sessions. The **Local** group's
 **+** button starts a new thread on Windows.
 
 On **Linux**, local threads open in your default browser, which pairs with
-T3 Code separately. Selecting an SSH thread adds it to the sidebar. You can
-manage it there, but opening it in a browser could expose its login cookie
-to other programs listening on your computer.
+T3 Code separately. Choose an SSH thread to open it in a separate Ghosthub
+window. Each window has its own cookie store and opens with your T3 appearance
+settings. Press ++ctrl+r++ to reload or ++ctrl+w++ to close it. If the SSH
+connection drops, reopen the thread from the sidebar after reconnecting.
+
+SSH thread windows require Python 3, PyGObject, GTK 3 and WebKitGTK 4.1.
+On Debian or Ubuntu, install `python3-gi`, `gir1.2-gtk-3.0` and
+`gir1.2-webkit2-4.1`. Without them you can still find, watch, create and
+settle threads. Links to other sites stay blocked in SSH thread windows.
 
 ![Ghosthub on Linux listing watched T3 Code threads with their status, and the T3 Thread Finder searching across hosts](/docs/assets/guide-rust-t3.png)
