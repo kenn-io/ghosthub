@@ -6,8 +6,8 @@
 # release that renders, and let `shot` in capture.sh catch a blank frame.
 
 # Multi-architecture index, so arm64 and x86_64 hosts build the same release.
-ARG UBUNTU_BASE=sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
-FROM ubuntu@${UBUNTU_BASE}
+ARG UBUNTU_BASE=ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
+FROM ${UBUNTU_BASE}
 
 # Must be no older than the base image, or its packages are ahead of the archive.
 ARG APT_SNAPSHOT=20261201T000000Z
