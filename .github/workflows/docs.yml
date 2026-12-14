@@ -36,6 +36,6 @@ jobs:
         working-directory: docs
         run: uv run --frozen ./zensical-docs.sh build
       - name: Check that pages paint with their stylesheets and fonts
-        uses: kenn-io/actions/first-paint@2d44d8f8e20625fe5616d6c088bfcd4118c6aa6a # main
+        uses: kenn-io/actions/first-paint@0a1630fb25ac6f90585de8be78a6f1f5fecbc1a5 # main
         with:
           dist: docs/site
