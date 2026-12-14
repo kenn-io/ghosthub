@@ -5,5 +5,5 @@
 zig = "0.17.0"
 go = "latest"
 node = "lts"
-prek = "0.5.7"
-swiftformat = "0.63.1"
+prek = "0.6.0"
+swiftformat = "0.64.8"
