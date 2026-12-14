@@ -20,8 +20,8 @@ url.workspace = true
 [target.'cfg(windows)'.dependencies]
 gpui = { workspace = true, features = ["windows-manifest"] }
 webview2-com = "=0.39.1"
-windows-core = "=0.62.2"
-windows-sys = { version = "=0.61.2", features = [
+windows-core = "=0.101.0"
+windows-sys = { version = "=0.101.0", features = [
     "Win32_Foundation",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
