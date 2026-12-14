@@ -712,3 +712,54 @@ fn several_stores_can_open_a_current_database_at_once() {
         opener.join().unwrap().unwrap();
     }
 }
+
+#[test]
+fn enqueue_durable_blocking_waits_for_full_queue_and_commits() {
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("blocking-backpressure.db");
+    let gate = Gate::new();
+    let store = PersistenceStore::open_with_hooks(
+        &db_path,
+        StoreConfig {
+            durable_queue_capacity: 1,
+            ..StoreConfig::default()
+        },
+        stalling(None, Some(&gate)),
+    )
+    .unwrap();
+
+    // First write enters the writer and blocks at the gate; second fills the
+    // single durable queue slot.
+    let first = store
+        .try_enqueue_durable(durable_upsert("agent_ack", "k", "{\"a\":1}", 1))
+        .unwrap();
+    gate.wait_entered(1);
+    let second = store
+        .try_enqueue_durable(durable_upsert("agent_ack", "k", "{\"a\":2}", 2))
+        .unwrap();
+    assert!(matches!(
+        store.try_enqueue_durable(durable_upsert("agent_ack", "k", "{\"a\":3}", 3)),
+        Err(TryEnqueueError::Full(_))
+    ));
+
+    // Blocking enqueue waits for a slot and commits after the gate releases.
+    let producer_store = store.clone();
+    let producer = std::thread::spawn(move || {
+        producer_store
+            .enqueue_durable_blocking(durable_upsert("agent_ack", "k", "{\"a\":3}", 3))
+            .unwrap()
+            .wait_blocking()
+            .unwrap();
+    });
+    gate.release();
+    first.wait_blocking().unwrap();
+    second.wait_blocking().unwrap();
+    producer.join().unwrap();
+
+    let saved = store
+        .load_durable_record("agent_ack", "k")
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.value_json, "{\"a\":3}");
+    assert!(store.shutdown(GENEROUS).completed_before_deadline);
+}

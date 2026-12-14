@@ -377,6 +377,8 @@ struct Shared {
     work: Condvar,
     /// Wakes shutdown: the writer has closed the database and stopped.
     finished: Condvar,
+    /// Wakes blocking durable producers when a queue slot frees or closes.
+    slot_freed: Condvar,
     /// Free slots in the durable queue. Closing it wakes every producer
     /// waiting for a slot.
     capacity: Semaphore,
@@ -461,6 +463,7 @@ impl StoreInner {
                 .map_or(deadline, |earlier| earlier.min(deadline)),
         );
         self.shared.capacity.close();
+        self.shared.slot_freed.notify_all();
         self.shared.work.notify_all();
 
         while !state.writer_finished {
@@ -559,6 +562,7 @@ impl PersistenceStore {
             state: Mutex::new(State::new(config.max_coalesced_keys)),
             work: Condvar::new(),
             finished: Condvar::new(),
+            slot_freed: Condvar::new(),
             capacity: Semaphore::new(config.durable_queue_capacity),
         });
 
@@ -646,6 +650,43 @@ impl PersistenceStore {
         Ok(handle)
     }
 
+    /// Enqueue a durable low-frequency write from a background thread,
+    /// blocking off the UI thread until a queue slot frees, and return its
+    /// commit acknowledgement handle.
+    ///
+    /// # Errors
+    /// Returns `StoreError::Closed` if the store closes before the write
+    /// enters the queue, including while waiting for a slot.
+    pub fn enqueue_durable_blocking(
+        &self,
+        write: DurableWrite,
+    ) -> Result<DurableWriteHandle, StoreError> {
+        let mut state = self.inner.shared.lock();
+        loop {
+            if state.closing {
+                return Err(StoreError::Closed);
+            }
+            match self.inner.shared.capacity.try_acquire() {
+                Ok(slot) => {
+                    let handle = Self::push_durable_locked(&mut state, write);
+                    drop(state);
+                    self.inner.shared.work.notify_one();
+                    slot.forget();
+                    return Ok(handle);
+                }
+                Err(TryAcquireError::NoPermits) => {
+                    state = self
+                        .inner
+                        .shared
+                        .slot_freed
+                        .wait(state)
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                }
+                Err(TryAcquireError::Closed) => return Err(StoreError::Closed),
+            }
+        }
+    }
+
     /// Queue a durable write whose slot the caller already holds. Returns the
     /// write when the store has closed.
     fn push_durable(&self, write: DurableWrite) -> Result<DurableWriteHandle, DurableWrite> {
@@ -653,6 +694,13 @@ impl PersistenceStore {
         if state.closing {
             return Err(write);
         }
+        let handle = Self::push_durable_locked(&mut state, write);
+        drop(state);
+        self.inner.shared.work.notify_one();
+        Ok(handle)
+    }
+
+    fn push_durable_locked(state: &mut State, write: DurableWrite) -> DurableWriteHandle {
         let seq = state.alloc_seq();
         let id = DurableWriteId(seq);
         let (ack_tx, ack_rx) = oneshot::channel();
@@ -662,9 +710,7 @@ impl PersistenceStore {
             write,
             ack_tx,
         });
-        drop(state);
-        self.inner.shared.work.notify_one();
-        Ok(DurableWriteHandle { id, ack_rx })
+        DurableWriteHandle { id, ack_rx }
     }
 
     /// Snapshot current queue lengths and coalescing/commit counters without
@@ -946,6 +992,7 @@ impl Drop for WriterExit {
         state.writer_finished = true;
         drop(state);
         self.0.capacity.close();
+        self.0.slot_freed.notify_all();
         self.0.finished.notify_all();
     }
 }
@@ -1025,6 +1072,7 @@ fn next_work(shared: &Shared, max_coalesced_batch: usize) -> Option<Work> {
         }
         if let Some(durable) = state.durable.pop_front() {
             shared.capacity.add_permits(1);
+            shared.slot_freed.notify_one();
             state.in_flight = InFlight::Durable(durable.id);
             return Some(Work::Durable(durable));
         }

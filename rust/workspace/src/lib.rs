@@ -4623,6 +4623,7 @@ impl Workspace {
         Self {
             scene: attach_scene(
                 Arc::new(Runtime {
+                    self_weak: std::sync::OnceLock::new(),
                     cursor_default: CursorDefault::new(snapshot.appearance.cursor_style()),
                     appearance: RwLock::new(snapshot.appearance),
                     host_scoped_inventory: false,
@@ -4826,6 +4827,7 @@ impl Workspace {
         let local_executable = wsl.and_then(|spec| spec.executable);
         (
             Runtime {
+                self_weak: std::sync::OnceLock::new(),
                 cursor_default: CursorDefault::new(appearance.cursor_style()),
                 appearance: RwLock::new(appearance.into()),
                 host_scoped_inventory: true,
@@ -4890,6 +4892,7 @@ impl Workspace {
         let workspace = Self {
             scene: attach_scene(
                 Arc::new(Runtime {
+                    self_weak: std::sync::OnceLock::new(),
                     cursor_default: CursorDefault::new(appearance.cursor_style()),
                     appearance: RwLock::new(appearance.into()),
                     host_scoped_inventory: false,

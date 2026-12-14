@@ -34,9 +34,19 @@ struct DiscoveredTmuxAttention {
     attention: SessionAgentAttention,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum LoadState {
+    #[default]
+    Unloaded,
+    Loaded,
+}
+
 #[derive(Default)]
 pub(crate) struct State {
-    loaded: bool,
+    loaded: LoadState,
+    store_worker_running: bool,
+    mutation_seq: u64,
+    persisted_seq: u64,
     acknowledged: BTreeMap<String, u64>,
     discovered: HashMap<(String, Option<String>), Vec<DiscoveredTmuxAttention>>,
 }
@@ -137,25 +147,18 @@ impl ClientProbeTarget {
     }
 }
 
-fn ensure_loaded(runtime: &Runtime, state: &mut State) {
-    if state.loaded {
-        return;
-    }
-    state.loaded = true;
-    let Some(store) = runtime.window_state.store() else {
-        return;
-    };
-    let Ok(Some(record)) = store.load_durable_record(STORE_NAMESPACE, STORE_RECORD_KEY) else {
-        return;
-    };
-    let Ok(parsed) = serde_json::from_str::<BTreeMap<String, u64>>(&record.value_json) else {
-        return;
-    };
-    state.acknowledged = parsed
+fn load_persisted_map(runtime: &Runtime) -> Option<BTreeMap<String, u64>> {
+    let store = runtime.window_state.store()?;
+    let record = store
+        .load_durable_record(STORE_NAMESPACE, STORE_RECORD_KEY)
+        .ok()??;
+    let parsed = serde_json::from_str::<BTreeMap<String, u64>>(&record.value_json).ok()?;
+    let mut entries: BTreeMap<String, u64> = parsed
         .into_iter()
         .filter(|(key, stamp)| !key.is_empty() && *stamp > 0)
         .collect();
-    prune_acknowledged(&mut state.acknowledged);
+    prune_acknowledged(&mut entries);
+    Some(entries)
 }
 
 fn prune_acknowledged(entries: &mut BTreeMap<String, u64>) {
@@ -173,24 +176,217 @@ fn prune_acknowledged(entries: &mut BTreeMap<String, u64>) {
     }
 }
 
-fn persist_acknowledged(runtime: &Runtime, entries: &BTreeMap<String, u64>) {
-    let Some(store) = runtime.window_state.store() else {
-        return;
-    };
-    let Ok(value_json) = serde_json::to_string(entries) else {
-        return;
-    };
+fn build_upsert_record(value_json: String) -> DurableWrite {
     let updated_at_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .ok()
         .and_then(|duration| i64::try_from(duration.as_millis()).ok())
         .unwrap_or(0);
-    let _ = store.try_enqueue_durable(DurableWrite::UpsertRecord(DurableRecord {
+    DurableWrite::UpsertRecord(DurableRecord {
         namespace: STORE_NAMESPACE.to_owned(),
         record_key: STORE_RECORD_KEY.to_owned(),
         value_json,
         updated_at_ms,
-    }));
+    })
+}
+
+/// Schedule the single serialized background worker that loads saved `Done`
+/// acknowledgements from `SQLite` (once) and persists dirty in-memory updates
+/// with blocking queue backpressure. Never touches `SQLite` on the caller's
+/// thread.
+fn schedule_store_sync(runtime: &Runtime) {
+    if !runtime.window_state.is_configured() {
+        let mut state = runtime
+            .agent_attention
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.loaded = LoadState::Loaded;
+        state.persisted_seq = state.mutation_seq;
+        return;
+    }
+    let Some(weak) = runtime.self_weak.get().cloned() else {
+        return;
+    };
+    {
+        let mut state = runtime
+            .agent_attention
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.store_worker_running {
+            return;
+        }
+        if state.loaded == LoadState::Loaded && state.persisted_seq == state.mutation_seq {
+            return;
+        }
+        state.store_worker_running = true;
+    }
+    if runtime
+        .refresh_runtime
+        .spawn(
+            "ghosthub-agent-attention-store",
+            Box::new(move || {
+                let Some(runtime) = weak.upgrade() else {
+                    return;
+                };
+                run_store_sync_loop(&runtime);
+            }),
+        )
+        .is_err()
+    {
+        runtime
+            .agent_attention
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .store_worker_running = false;
+    }
+}
+
+fn run_store_sync_loop(runtime: &Runtime) {
+    // 1. Load once off the UI thread and merge with any in-memory
+    //    acknowledgements recorded before load completed.
+    let needs_load = runtime
+        .agent_attention
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .loaded
+        == LoadState::Unloaded;
+    if needs_load {
+        let loaded = load_persisted_map(runtime);
+        let merged_changed = {
+            let mut state = runtime
+                .agent_attention
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.loaded = LoadState::Loaded;
+            let mut changed = false;
+            if let Some(entries) = loaded {
+                for (key, stamp) in entries {
+                    let current = state.acknowledged.get(&key).copied().unwrap_or(0);
+                    if stamp > current {
+                        state.acknowledged.insert(key, stamp);
+                        changed = true;
+                    }
+                }
+                prune_acknowledged(&mut state.acknowledged);
+            }
+            changed
+        };
+        if merged_changed {
+            runtime.revision.fetch_add(1, Ordering::Release);
+        }
+    }
+
+    // 2. Drain dirty acknowledgement updates in exact mutation order, waiting
+    //    for durable queue capacity off the shared lock.
+    loop {
+        let pending = {
+            let mut state = runtime
+                .agent_attention
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if state.persisted_seq == state.mutation_seq {
+                state.store_worker_running = false;
+                return;
+            }
+            let target_seq = state.mutation_seq;
+            let json = serde_json::to_string(&state.acknowledged).ok();
+            (target_seq, json)
+        };
+        let (target_seq, Some(value_json)) = pending else {
+            runtime
+                .agent_attention
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .store_worker_running = false;
+            return;
+        };
+        let Some(store) = runtime.window_state.store() else {
+            runtime
+                .agent_attention
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .store_worker_running = false;
+            return;
+        };
+        let Ok(handle) = store.enqueue_durable_blocking(build_upsert_record(value_json)) else {
+            runtime
+                .agent_attention
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .store_worker_running = false;
+            return;
+        };
+        if handle.wait_blocking().is_err() {
+            runtime
+                .agent_attention
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .store_worker_running = false;
+            return;
+        }
+        let mut state = runtime
+            .agent_attention
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.persisted_seq = state.persisted_seq.max(target_seq);
+    }
+}
+
+/// Enqueue any unsaved in-memory `Done` acknowledgements before the last
+/// window closes and shuts down `ghosthub.db`. Never opens the database if no
+/// acknowledgements need saving.
+pub(crate) fn flush_before_shutdown(runtime: &Runtime) {
+    if !runtime.window_state.is_configured() {
+        return;
+    }
+    let needs_flush = {
+        let state = runtime
+            .agent_attention
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.persisted_seq != state.mutation_seq
+    };
+    if !needs_flush {
+        return;
+    }
+    let needs_load = runtime
+        .agent_attention
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .loaded
+        == LoadState::Unloaded;
+    if needs_load {
+        let loaded = load_persisted_map(runtime);
+        let mut state = runtime
+            .agent_attention
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.loaded = LoadState::Loaded;
+        if let Some(entries) = loaded {
+            for (key, stamp) in entries {
+                let current = state.acknowledged.get(&key).copied().unwrap_or(0);
+                if stamp > current {
+                    state.acknowledged.insert(key, stamp);
+                }
+            }
+            prune_acknowledged(&mut state.acknowledged);
+        }
+    }
+    let pending_json = {
+        let state = runtime
+            .agent_attention
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.persisted_seq == state.mutation_seq {
+            return;
+        }
+        serde_json::to_string(&state.acknowledged).ok()
+    };
+    if let Some(value_json) = pending_json
+        && let Some(store) = runtime.window_state.store()
+    {
+        let _ = store.enqueue_durable_blocking(build_upsert_record(value_json));
+    }
 }
 
 /// Record fresh discovered tmux session identities and raw attention for one
@@ -210,16 +406,25 @@ pub(crate) fn record_discovered(
             attention: session.agent_attention().clone(),
         })
         .collect();
-    let mut state = runtime
-        .agent_attention
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let key = (host_id.to_owned(), socket_name.map(str::to_owned));
-    if state.discovered.get(&key) == Some(&entries) {
-        return false;
+    let (changed, should_load) = {
+        let mut state = runtime
+            .agent_attention
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let key = (host_id.to_owned(), socket_name.map(str::to_owned));
+        let changed = if state.discovered.get(&key) == Some(&entries) {
+            false
+        } else {
+            state.discovered.insert(key, entries);
+            true
+        };
+        let should_load = !sessions.is_empty() && state.loaded == LoadState::Unloaded;
+        (changed, should_load)
+    };
+    if should_load {
+        schedule_store_sync(runtime);
     }
-    state.discovered.insert(key, entries);
-    true
+    changed
 }
 
 /// Drop cached discovered tmux attention when a remote host disconnects or is
@@ -234,18 +439,18 @@ pub(crate) fn clear_host(runtime: &Runtime, host_id: &str) {
         .retain(|(discovered_host, _), _| discovered_host != host_id);
 }
 
-/// Resolve every tmux session's visible attention against the persisted `Done`
-/// acknowledgement stamps while building a workspace snapshot.
+/// Resolve every tmux session's visible attention against the in-memory `Done`
+/// acknowledgement stamps while building a workspace snapshot. Never performs
+/// disk or `SQLite` I/O on the UI thread.
 pub(crate) fn project_inventory(
     runtime: &Runtime,
     hosts: &mut [HostItem],
     content: &mut WorkspaceContent,
 ) {
-    let mut state = runtime
+    let state = runtime
         .agent_attention
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    ensure_loaded(runtime, &mut state);
     for host in hosts.iter_mut() {
         let host_id = host.id.clone();
         resolve_session_items(&state, &host_id, None, &mut host.sessions);
@@ -286,8 +491,8 @@ fn resolve_session_items(
 }
 
 /// Acknowledge a completed agent turn if its stamp is newer than what was
-/// already recorded, persisting the bounded map in exact mutation order and
-/// advancing runtime revision.
+/// already recorded, updating in-memory state immediately and scheduling the
+/// serialized background persistence worker.
 pub(crate) fn acknowledge(runtime: &Runtime, key: String, stamp: u64) -> bool {
     if key.is_empty() || stamp == 0 {
         return false;
@@ -297,17 +502,15 @@ pub(crate) fn acknowledge(runtime: &Runtime, key: String, stamp: u64) -> bool {
             .agent_attention
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        ensure_loaded(runtime, &mut state);
         if state.acknowledged.get(&key).copied().unwrap_or(0) >= stamp {
             return false;
         }
         state.acknowledged.insert(key, stamp);
         prune_acknowledged(&mut state.acknowledged);
-        // Enqueue the durable upsert under the same lock so concurrent
-        // acknowledgements cannot write an older map snapshot after a newer one.
-        persist_acknowledged(runtime, &state.acknowledged);
+        state.mutation_seq = state.mutation_seq.wrapping_add(1);
     }
     runtime.revision.fetch_add(1, Ordering::Release);
+    schedule_store_sync(runtime);
     true
 }
 
@@ -787,6 +990,7 @@ mod tests {
         let runtime = Arc::clone(&scene.runtime);
         drop(scene);
         let mut runtime = Arc::try_unwrap(runtime).ok().expect("single runtime owner");
+        runtime.self_weak = std::sync::OnceLock::new();
         runtime.window_state =
             crate::window_state::WindowState::under(state_root.to_str().expect("utf-8 temp path"));
         crate::Workspace {
@@ -803,7 +1007,12 @@ mod tests {
     fn done_acknowledgements_reveal_working_distinguish_replacements_and_persist() {
         let state_root = temp_state_root("persist");
         let refresh = Arc::new(ManualRefreshRuntime::default());
-        let workspace = workspace_with_store(&state_root, refresh);
+        let workspace = workspace_with_store(&state_root, Arc::clone(&refresh));
+
+        // Taking a snapshot before any tmux sessions exist must never open
+        // `ghosthub.db` on the UI thread.
+        let _ = workspace.snapshot();
+        assert!(!state_root.join("ghosthub.db").exists());
 
         let work = discovered_session(
             "work",
@@ -862,8 +1071,11 @@ mod tests {
             "Codex finished"
         );
 
-        // Flush store and reopen in a fresh runtime: the original identity
-        // remains acknowledged across restarts.
+        // Run the background store worker, flush store, and reopen in a fresh
+        // runtime: the original identity remains acknowledged across restarts.
+        while !refresh.work.lock().unwrap().is_empty() {
+            refresh.run_next_work();
+        }
         let report = workspace
             .scene
             .runtime
@@ -873,7 +1085,8 @@ mod tests {
             .shutdown(Duration::from_secs(2));
         assert!(report.completed_before_deadline);
         assert!(report.uncommitted_durable_writes.is_empty());
-        let reopened = workspace_with_store(&state_root, Arc::new(ManualRefreshRuntime::default()));
+        let reopen_refresh = Arc::new(ManualRefreshRuntime::default());
+        let reopened = workspace_with_store(&state_root, Arc::clone(&reopen_refresh));
         *reopened.scene.runtime.hosts.write().unwrap() = vec![HostItem::local(
             &LocalEndpoint::Native,
             None,
@@ -882,12 +1095,101 @@ mod tests {
             None,
         )];
         record_discovered(&reopened.scene.runtime, "local", None, &[work]);
+        // Before the background load runs, snapshot() does zero SQLite I/O.
+        let revision_before_load = reopened.snapshot().revision();
+        assert_eq!(reopen_refresh.work.lock().unwrap().len(), 1);
+        reopen_refresh.run_next_work();
+        let after_load = reopened.snapshot();
+        assert!(after_load.revision() > revision_before_load);
         assert_eq!(
-            reopened.snapshot().hosts()[0].sessions()[0]
+            after_load.hosts()[0].sessions()[0]
                 .agent_activity()
                 .expect("persisted ack reveals working")
                 .label(),
             "Claude is working"
+        );
+        assert!(
+            reopened
+                .scene
+                .runtime
+                .window_state
+                .store()
+                .expect("store")
+                .shutdown(Duration::from_secs(2))
+                .completed_before_deadline
+        );
+        let _ = std::fs::remove_dir_all(&state_root);
+    }
+
+    #[test]
+    fn background_load_preserves_acknowledgements_made_while_loading_and_saves_merged_map() {
+        let state_root = temp_state_root("merge-load");
+        let first_refresh = Arc::new(ManualRefreshRuntime::default());
+        let first = workspace_with_store(&state_root, Arc::clone(&first_refresh));
+        let old_key = "local|default|prior|1|$1|10".to_owned();
+        let newer_key = "local|default|fresh|1|$2|20".to_owned();
+        assert!(acknowledge(&first.scene.runtime, old_key.clone(), 100));
+        while !first_refresh.work.lock().unwrap().is_empty() {
+            first_refresh.run_next_work();
+        }
+        assert!(
+            first
+                .scene
+                .runtime
+                .window_state
+                .store()
+                .expect("store")
+                .shutdown(Duration::from_secs(2))
+                .completed_before_deadline
+        );
+
+        // Reopen: acknowledge a newer stamp AND a brand-new key BEFORE the
+        // background load runs.
+        let second_refresh = Arc::new(ManualRefreshRuntime::default());
+        let second = workspace_with_store(&state_root, Arc::clone(&second_refresh));
+        let work = discovered_session("prior", 1, "$1", 10, b"1|$1|10|%0|done 100 codex\n");
+        record_discovered(
+            &second.scene.runtime,
+            "local",
+            None,
+            std::slice::from_ref(&work),
+        );
+        // Load task is queued, not yet run; user acknowledges `fresh` while
+        // load is pending.
+        assert!(acknowledge(&second.scene.runtime, newer_key.clone(), 250));
+        assert_eq!(second_refresh.work.lock().unwrap().len(), 1);
+        second_refresh.run_next_work();
+
+        assert!(
+            second
+                .scene
+                .runtime
+                .window_state
+                .store()
+                .expect("store")
+                .shutdown(Duration::from_secs(2))
+                .completed_before_deadline
+        );
+
+        // Reopen a third time: BOTH `prior` (from initial disk state) and
+        // `fresh` (acknowledged while loading) must be present on disk.
+        let third_refresh = Arc::new(ManualRefreshRuntime::default());
+        let third = workspace_with_store(&state_root, Arc::clone(&third_refresh));
+        schedule_store_sync(&third.scene.runtime);
+        third_refresh.run_next_work();
+        let state = third.scene.runtime.agent_attention.lock().unwrap();
+        assert_eq!(state.acknowledged.get(&old_key), Some(&100));
+        assert_eq!(state.acknowledged.get(&newer_key), Some(&250));
+        drop(state);
+        assert!(
+            third
+                .scene
+                .runtime
+                .window_state
+                .store()
+                .expect("store")
+                .shutdown(Duration::from_secs(2))
+                .completed_before_deadline
         );
         let _ = std::fs::remove_dir_all(&state_root);
     }
@@ -1571,8 +1873,8 @@ mod tests {
     #[test]
     fn concurrent_acknowledgements_preserve_all_entries_across_reopen() {
         let state_root = temp_state_root("concurrent-ack");
-        let workspace =
-            workspace_with_store(&state_root, Arc::new(ManualRefreshRuntime::default()));
+        let refresh = Arc::new(ManualRefreshRuntime::default());
+        let workspace = workspace_with_store(&state_root, Arc::clone(&refresh));
         let barrier = Arc::new(std::sync::Barrier::new(2));
 
         let runtime_a = Arc::clone(&workspace.scene.runtime);
@@ -1602,6 +1904,9 @@ mod tests {
         });
         thread_a.join().expect("thread_a");
         thread_b.join().expect("thread_b");
+        while !refresh.work.lock().unwrap().is_empty() {
+            refresh.run_next_work();
+        }
 
         let report = workspace
             .scene
@@ -1613,9 +1918,11 @@ mod tests {
         assert!(report.completed_before_deadline);
         assert!(report.uncommitted_durable_writes.is_empty());
 
-        let reopened = workspace_with_store(&state_root, Arc::new(ManualRefreshRuntime::default()));
-        let mut state = reopened.scene.runtime.agent_attention.lock().unwrap();
-        ensure_loaded(&reopened.scene.runtime, &mut state);
+        let reopen_refresh = Arc::new(ManualRefreshRuntime::default());
+        let reopened = workspace_with_store(&state_root, Arc::clone(&reopen_refresh));
+        schedule_store_sync(&reopened.scene.runtime);
+        reopen_refresh.run_next_work();
+        let state = reopened.scene.runtime.agent_attention.lock().unwrap();
         for i in 0..20_u64 {
             assert_eq!(
                 state
@@ -1631,6 +1938,16 @@ mod tests {
             );
         }
         drop(state);
+        assert!(
+            reopened
+                .scene
+                .runtime
+                .window_state
+                .store()
+                .expect("store")
+                .shutdown(Duration::from_secs(2))
+                .completed_before_deadline
+        );
         let _ = std::fs::remove_dir_all(&state_root);
     }
 

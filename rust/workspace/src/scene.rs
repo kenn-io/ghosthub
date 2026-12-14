@@ -175,6 +175,7 @@ pub(crate) fn attach_scene(
     selected_host: Option<String>,
     notice: Option<WorkspaceNotice>,
 ) -> Arc<Scene> {
+    let _ = runtime.self_weak.set(Arc::downgrade(&runtime));
     let id = next_scene_id(&runtime);
     let window = crate::window_state::SceneWindow::new(&runtime.window_state);
     let scene = Arc::new(Scene {

@@ -42,6 +42,9 @@ pub(crate) fn equivalent_tmux_presentation_key(
     reason = "`refresh_runtime` keeps the established RefreshRuntime service name"
 )]
 pub(crate) struct Runtime {
+    /// Weak self-reference for scheduling runtime-scoped background workers
+    /// without threading `&Arc<Runtime>` through every publication helper.
+    pub(crate) self_weak: std::sync::OnceLock<Weak<Self>>,
     pub(crate) appearance: RwLock<Appearance>,
     pub(crate) cursor_default: crate::CursorDefault,
     pub(crate) host_scoped_inventory: bool,
