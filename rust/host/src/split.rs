@@ -59,6 +59,19 @@ pub(crate) fn is_valid_tmux_client_tty(client_tty: &str) -> bool {
         })
 }
 
+pub(crate) fn validate_client_identity(
+    expected_client: &TmuxClientIdentity,
+) -> Result<(), HostError> {
+    if expected_client.client_pid() == 0 || !is_valid_tmux_client_tty(expected_client.client_tty())
+    {
+        return Err(HostError::new(
+            DiagnosticKind::MalformedOutput,
+            "Invalid tmux client identifier",
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn validate_split_identities(
     expected_session: &SessionIdentity,
     expected_client: &TmuxClientIdentity,
@@ -71,23 +84,13 @@ pub(crate) fn validate_split_identities(
             "Invalid tmux session identifier for pane split",
         ));
     }
-    if expected_client.client_pid() == 0 || !is_valid_tmux_client_tty(expected_client.client_tty())
-    {
-        return Err(HostError::new(
-            DiagnosticKind::MalformedOutput,
-            "Invalid tmux client identifier for pane split",
-        ));
-    }
-    Ok(())
+    validate_client_identity(expected_client)
 }
 
-/// Find the live active pane ID for the exact attached tmux client, rejecting
-/// missing, replaced, or switched-session clients.
-pub(crate) fn parse_attached_client_pane(
+fn parse_attached_client_record(
     bytes: &[u8],
-    expected_session: &SessionIdentity,
     expected_client: &TmuxClientIdentity,
-) -> Result<String, HostError> {
+) -> Result<Option<(SessionIdentity, String)>, HostError> {
     let text = std::str::from_utf8(bytes).map_err(|_| {
         HostError::new(
             DiagnosticKind::MalformedOutput,
@@ -160,7 +163,27 @@ pub(crate) fn parse_attached_client_pane(
             pane_id.to_owned(),
         ));
     }
-    let Some((live_session, pane_id)) = matched else {
+    Ok(matched)
+}
+
+/// Find the live session identity currently shown by the exact attached tmux
+/// client, returning `Ok(None)` when the client is not present.
+pub(crate) fn parse_attached_client_session(
+    bytes: &[u8],
+    expected_client: &TmuxClientIdentity,
+) -> Result<Option<SessionIdentity>, HostError> {
+    Ok(parse_attached_client_record(bytes, expected_client)?.map(|(session, _)| session))
+}
+
+/// Find the live active pane ID for the exact attached tmux client, rejecting
+/// missing, replaced, or switched-session clients.
+pub(crate) fn parse_attached_client_pane(
+    bytes: &[u8],
+    expected_session: &SessionIdentity,
+    expected_client: &TmuxClientIdentity,
+) -> Result<String, HostError> {
+    let Some((live_session, pane_id)) = parse_attached_client_record(bytes, expected_client)?
+    else {
         return Err(HostError::new(
             DiagnosticKind::Transport,
             "The attached tmux client is unavailable.",
@@ -361,6 +384,32 @@ mod tests {
         let different_client = b"42|100|1700000002|/dev/pts/8|$1|1700000000|%5\n";
         let err = parse_attached_client_pane(different_client, &session_a, &client).unwrap_err();
         assert!(err.to_string().contains("client is unavailable"));
+    }
+
+    #[test]
+    fn parse_attached_client_session_reports_switched_session_and_missing_client() {
+        let client = TmuxClientIdentity::new(99, 1_700_000_001, "/dev/pts/7");
+        let switched_to_b = b"42|100|1700000002|/dev/pts/8|$1|1700000000|%5\n\
+42|99|1700000001|/dev/pts/7|$2|1700000050|%8\n";
+        assert_eq!(
+            parse_attached_client_session(switched_to_b, &client).unwrap(),
+            Some(SessionIdentity::new(42, "$2", 1_700_000_050))
+        );
+        let different_client = b"42|100|1700000002|/dev/pts/8|$1|1700000000|%5\n";
+        assert_eq!(
+            parse_attached_client_session(different_client, &client).unwrap(),
+            None
+        );
+        let wrong_tty = b"42|99|1700000001|/dev/pts/9|$2|1700000050|%8\n";
+        assert_eq!(
+            parse_attached_client_session(wrong_tty, &client).unwrap(),
+            None
+        );
+        let wrong_created = b"42|99|1700000099|/dev/pts/7|$2|1700000050|%8\n";
+        assert_eq!(
+            parse_attached_client_session(wrong_created, &client).unwrap(),
+            None
+        );
     }
 
     #[test]

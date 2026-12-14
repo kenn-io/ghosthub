@@ -794,6 +794,12 @@ from source; not yet packaged as public releases).
 
 ### Added
 
+- Unseen **Done** agent badges now appear in the Rust sidebar (for local
+  Linux/WSL and SSH tmux sessions) and sort alongside **Approval** and **Input**
+  in **Needs Attention** order. A **Done** badge clears only once a focused
+  Ghosthub window confirms through tmux that its active client is showing that
+  exact session, reveals any other **Working** pane in the same session, and
+  remembers acknowledged turns across restarts.
 - Register plain folders alongside Git projects from **Add Project** in the Rust
   app (locally, in WSL, and over SSH), expand registered directories in the
   sidebar to browse unregistered subfolders one level at a time, promote a

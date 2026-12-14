@@ -110,7 +110,11 @@ impl SidebarSession {
 
     fn attention_rank(&self) -> u8 {
         match self.activity().map(workspace::AgentActivity::state) {
-            Some(workspace::AgentState::Approval | workspace::AgentState::Input) => 0,
+            Some(
+                workspace::AgentState::Approval
+                | workspace::AgentState::Input
+                | workspace::AgentState::Done,
+            ) => 0,
             Some(workspace::AgentState::Working) => 1,
             None => 2,
         }
@@ -390,10 +394,11 @@ fn label(kind: workspace::SessionKind, style: BackendLabel) -> gpui::AnyElement 
 }
 
 pub(super) fn activity_badge(activity: &workspace::AgentActivity) -> gpui::Div {
-    let color = match activity.state() {
-        workspace::AgentState::Approval => 0xe8_ad66,
-        workspace::AgentState::Input => 0xc0_9be8,
-        workspace::AgentState::Working => 0x79_c9a3,
+    let (color, dot_size, dot_color) = match activity.state() {
+        workspace::AgentState::Approval => (0xe8_ad66, 5.0, rgba(0xe8ad_66ff)),
+        workspace::AgentState::Input => (0xc0_9be8, 5.0, rgba(0xc09b_e8ff)),
+        workspace::AgentState::Done => (0x79_c9a3, 4.0, rgba(0x79c9_a3b3)),
+        workspace::AgentState::Working => (0x79_c9a3, 5.0, rgba(0x79c9_a3ff)),
     };
     div()
         .flex_none()
@@ -403,7 +408,7 @@ pub(super) fn activity_badge(activity: &workspace::AgentActivity) -> gpui::Div {
         .text_size(px(10.0))
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .text_color(rgb(color))
-        .child(div().size(px(5.0)).rounded_full().bg(rgb(color)))
+        .child(div().size(px(dot_size)).rounded_full().bg(dot_color))
         .child(activity.title())
 }
 

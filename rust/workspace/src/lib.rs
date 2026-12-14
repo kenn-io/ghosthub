@@ -40,6 +40,7 @@ use terminal::{
     TerminalEvent, TerminalStartup, TerminalWorker, WorkerError,
 };
 
+mod agent_attention;
 mod agent_hooks;
 mod ended_session;
 mod last_session;
@@ -2479,7 +2480,7 @@ struct RemoteActive {
     term: AttachTerm,
     retainable: bool,
     identity_mismatch_marker: Option<String>,
-    attached_tmux_client: Option<session::TmuxClientIdentity>,
+    attached_tmux_client: Option<session::AttachedTmuxClient>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -4622,6 +4623,7 @@ impl Workspace {
         Self {
             scene: attach_scene(
                 Arc::new(Runtime {
+                    self_weak: std::sync::OnceLock::new(),
                     cursor_default: CursorDefault::new(snapshot.appearance.cursor_style()),
                     appearance: RwLock::new(snapshot.appearance),
                     host_scoped_inventory: false,
@@ -4662,6 +4664,7 @@ impl Workspace {
                     refresh_publication: Mutex::new(()),
                     inventory_cadence_started: AtomicBool::new(false),
                     attention_polls: Mutex::new(remote_attention::Polls::default()),
+                    agent_attention: Mutex::new(agent_attention::State::default()),
                     agent_hooks: Mutex::new(agent_hooks::State::default()),
                     app_update: Mutex::new(update::State::default()),
                     kwt_cadence_started: AtomicBool::new(false),
@@ -4824,6 +4827,7 @@ impl Workspace {
         let local_executable = wsl.and_then(|spec| spec.executable);
         (
             Runtime {
+                self_weak: std::sync::OnceLock::new(),
                 cursor_default: CursorDefault::new(appearance.cursor_style()),
                 appearance: RwLock::new(appearance.into()),
                 host_scoped_inventory: true,
@@ -4862,6 +4866,7 @@ impl Workspace {
                 refresh_publication: Mutex::new(()),
                 inventory_cadence_started: AtomicBool::new(false),
                 attention_polls: Mutex::new(remote_attention::Polls::default()),
+                agent_attention: Mutex::new(agent_attention::State::default()),
                 agent_hooks: Mutex::new(agent_hooks::State::default()),
                 app_update: Mutex::new(update::State::default()),
                 kwt_cadence_started: AtomicBool::new(false),
@@ -4887,6 +4892,7 @@ impl Workspace {
         let workspace = Self {
             scene: attach_scene(
                 Arc::new(Runtime {
+                    self_weak: std::sync::OnceLock::new(),
                     cursor_default: CursorDefault::new(appearance.cursor_style()),
                     appearance: RwLock::new(appearance.into()),
                     host_scoped_inventory: false,
@@ -4933,6 +4939,7 @@ impl Workspace {
                     refresh_publication: Mutex::new(()),
                     inventory_cadence_started: AtomicBool::new(false),
                     attention_polls: Mutex::new(remote_attention::Polls::default()),
+                    agent_attention: Mutex::new(agent_attention::State::default()),
                     agent_hooks: Mutex::new(agent_hooks::State::default()),
                     app_update: Mutex::new(update::State::default()),
                     kwt_cadence_started: AtomicBool::new(false),
@@ -5447,6 +5454,7 @@ impl Workspace {
                 }
                 cancel_remote_constructive(entry);
                 cancel_remote_attachment(entry);
+                agent_attention::clear_host(&self.scene.runtime, id);
                 agent_hooks::cancel_host(&self.scene.runtime, id);
                 remote_kwt::cancel_for_reconnect(entry);
                 kwt_directory::cancel_host(&self.scene.runtime, id);
@@ -5816,6 +5824,7 @@ impl Workspace {
             "the fence must belong to the initiating scene"
         );
         let _snapshot_write = begin_snapshot_write(&self.scene.runtime);
+        agent_attention::clear_host(&self.scene.runtime, id);
         agent_hooks::cancel_host(&self.scene.runtime, id);
         kwt_directory::cancel_host(&self.scene.runtime, id);
         let removed = {
@@ -6678,6 +6687,13 @@ impl Workspace {
             .store(enabled, Ordering::Release);
     }
 
+    /// Record whether this scene's window is currently focused. Only a focused
+    /// window observes tmux's active client and acknowledges completed (`Done`)
+    /// agent turns.
+    pub fn set_window_focused(&self, focused: bool) {
+        agent_attention::on_window_focus_changed(&self.scene, focused);
+    }
+
     fn refresh_if_ready(&self) -> Result<bool, WorkspaceError> {
         if !self.host_is_ready() || refresh_is_in_flight(&self.scene.runtime) {
             return Ok(false);
@@ -6757,7 +6773,10 @@ impl Workspace {
             .map(|active| {
                 (
                     active.selection.clone(),
-                    active.attached_tmux_client.is_some(),
+                    active
+                        .attached_tmux_client
+                        .as_ref()
+                        .is_some_and(|attached| attached.client().is_some()),
                 )
             });
         remote
@@ -6813,7 +6832,7 @@ impl Workspace {
             // attachment locks. Presentation transitions take attachment
             // before publishing state, so retaining an RwLock guard here
             // would invert that order and could deadlock the UI.
-            let content = {
+            let mut content = {
                 self.scene
                     .state
                     .read()
@@ -6852,6 +6871,7 @@ impl Workspace {
                 );
                 selections
             };
+            agent_attention::project_inventory(&self.scene.runtime, &mut hosts, &mut content);
             rex::project_inventory(&self.scene, &mut hosts);
             let mut local_t3 = t3::local_only_host(&self.scene.runtime, &hosts);
             let (t3_watched_threads, unwatched_t3_attention_count) = t3::project_inventory(

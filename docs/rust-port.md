@@ -1788,10 +1788,21 @@ crosses primary/alternate-screen boundaries.
 Live agent attention reads the public `@kwt_agent` pane option on local
 Linux/WSL default tmux servers and on default and canonical KWT servers over
 SSH. Panes join inventory by server PID, session ID, and creation time.
-Priority order is approval, then input, then working, with newest timestamp
-breaking ties. Missing, malformed, or failed reads leave sessions usable, and
-terminal output text is never read. Needs Attention sorting keeps manual order
-within waiting and working groups while keeping stopped Herdr rows last.
+Priority order is approval, then input, then unacknowledged done, then working,
+with newest timestamp breaking ties. Missing, malformed, or failed reads leave
+sessions usable, and terminal output text is never read.
+
+A finished turn (`Done`) stays visible in the sidebar (and sorts in the Needs
+Attention tier ahead of `Working`) until the user views that session in a
+focused window and a read-only `tmux list-clients` probe confirms the active
+connected client is displaying that exact session identity (`server_pid`,
+`session_id`, `created_at`). Switching sessions inside tmux (`switch-client`)
+acknowledges only the session tmux confirms is shown, acknowledging `Done` still
+reveals a concurrent `Working` pane in the same session, and a recreated session
+with the same name gets a fresh identity key. Acknowledged stamps persist in
+`ghosthub.db` (`durable_records`), bounded to the 512 newest entries. Needs
+Attention sorting keeps manual order within waiting/done and working groups
+while keeping stopped Herdr rows last.
 
 Hooks are installed explicitly from **Settings → Hosts** or via
 `kwt agent-hook install` on the agent host. The panel shows per-agent status
@@ -1889,7 +1900,7 @@ purpose is not started again.
 | Terminal | Window-scoped font zoom, cursor shape, shell-controlled cursor permission, mouse hiding while typing, drag selection, explicit/automatic selection copying, remote clipboard writes, and atomic persistence |
 | Keyboard | Record, clear, and restore sidebar, session navigation, and font zoom shortcuts; validate conflicts; save immediately across windows; remaining actions follow their feature work |
 | Worktrees | Saved wildcard patterns hide tmux rows from the sidebar and sibling navigation; project worktrees and terminals stay available |
-| Agents | Live approval, input, and working badges; **Continue interrupted agents after a restart** in the Agents pane; per-host hook status and explicit installation in Hosts; completion acknowledgement and hook status in the Agents pane remain unimplemented |
+| Agents | Live approval, input, unseen done, and working badges with active-client tmux observation and persistent done acknowledgement; **Continue interrupted agents after a restart** in the Agents pane; per-host hook status and explicit installation in Hosts; automatic multi-host hook status in the Agents pane remains unimplemented |
 | Privacy | Anonymous usage-reporting preference not yet implemented |
 | Integrations | Not yet implemented |
 

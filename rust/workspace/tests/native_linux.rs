@@ -879,7 +879,7 @@ fn pane_hooks_refresh_live_agent_activity_without_changing_the_session() {
         ("approval 100 codex", Some("Codex needs approval")),
         ("input 101 claude", Some("Claude is waiting for input")),
         ("working 102 gemini", Some("Gemini is working")),
-        ("done 103 codex", None),
+        ("done 103 codex", Some("Codex finished")),
         ("malformed", None),
     ] {
         fixture.run(&["set-option", "-p", "-t", "=work:", "@kwt_agent", hook]);
@@ -901,4 +901,39 @@ fn pane_hooks_refresh_live_agent_activity_without_changing_the_session() {
                 .is_none()
         );
     }
+
+    // Attaching while unfocused keeps Done visible; focusing verifies the
+    // active tmux client and acknowledges the finished turn.
+    fixture.run(&[
+        "set-option",
+        "-p",
+        "-t",
+        "=work:",
+        "@kwt_agent",
+        "done 104 codex",
+    ]);
+    fixture.workspace.refresh().unwrap();
+    fixture.wait(|| {
+        fixture.workspace.snapshot().hosts()[0]
+            .tmux_agent_activity("work", None)
+            .map(workspace::AgentActivity::label)
+            .as_deref()
+            == Some("Codex finished")
+    });
+    let selection = fixture.selection("work");
+    fixture.workspace.attach(&selection).unwrap();
+    fixture.wait_terminal("work");
+    assert_eq!(
+        fixture.workspace.snapshot().hosts()[0]
+            .tmux_agent_activity("work", None)
+            .map(workspace::AgentActivity::label)
+            .as_deref(),
+        Some("Codex finished")
+    );
+    fixture.workspace.set_window_focused(true);
+    fixture.wait(|| {
+        fixture.workspace.snapshot().hosts()[0]
+            .tmux_agent_activity("work", None)
+            .is_none()
+    });
 }

@@ -42,6 +42,9 @@ pub(crate) fn equivalent_tmux_presentation_key(
     reason = "`refresh_runtime` keeps the established RefreshRuntime service name"
 )]
 pub(crate) struct Runtime {
+    /// Weak self-reference for scheduling runtime-scoped background workers
+    /// without threading `&Arc<Runtime>` through every publication helper.
+    pub(crate) self_weak: std::sync::OnceLock<Weak<Self>>,
     pub(crate) appearance: RwLock<Appearance>,
     pub(crate) cursor_default: crate::CursorDefault,
     pub(crate) host_scoped_inventory: bool,
@@ -90,6 +93,7 @@ pub(crate) struct Runtime {
     pub(crate) refresh_finished: AtomicU64,
     pub(crate) refresh_publication: Mutex<()>,
     pub(crate) inventory_cadence_started: AtomicBool,
+    pub(crate) agent_attention: Mutex<crate::agent_attention::State>,
     pub(crate) agent_hooks: Mutex<crate::agent_hooks::State>,
     pub(crate) app_update: Mutex<crate::update::State>,
     pub(crate) attention_polls: Mutex<crate::remote_attention::Polls>,
@@ -408,7 +412,16 @@ pub(crate) fn set_remote_host_snapshot(
     apply_herdr_inventory(host, snapshot.herdr());
     apply_zellij_inventory(host, snapshot.zellij());
     host.inventory_reads += 1;
+    drop(hosts);
+    crate::agent_attention::record_discovered(runtime, host_id, None, snapshot.sessions());
+    crate::agent_attention::record_discovered(
+        runtime,
+        host_id,
+        Some("kwt"),
+        snapshot.sessions_on(host::RemoteTmuxServer::Kwt),
+    );
     runtime.revision.fetch_add(1, Ordering::Release);
+    crate::agent_attention::refresh_focused_scenes_for_host(runtime, host_id);
 }
 
 pub(crate) fn set_remote_herdr_launch_pending(

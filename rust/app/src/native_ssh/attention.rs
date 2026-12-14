@@ -41,6 +41,21 @@ fn ssh_only_workspace() -> Workspace {
     )
 }
 
+fn wait_for_default_activity(fixture: &Fixture, session: &str, expected: Option<&str>) {
+    fixture.wait(|snapshot| {
+        snapshot
+            .hosts()
+            .iter()
+            .find(|host| host.id() == fixture.host_id)
+            .is_some_and(|host| {
+                host.tmux_agent_activity(session, None)
+                    .map(workspace::AgentActivity::label)
+                    .as_deref()
+                    == expected
+            })
+    });
+}
+
 #[test]
 #[ignore = "requires pinned helpers and isolated OpenSSH; run make rust-test-ssh-live"]
 fn pane_hooks_are_scoped_to_the_remote_tmux_server() {
@@ -111,16 +126,7 @@ fn pane_hooks_are_scoped_to_the_remote_tmux_server() {
         "@kwt_agent",
         "working 102 codex",
     ]);
-    fixture.wait(|snapshot| {
-        snapshot
-            .hosts()
-            .iter()
-            .find(|host| host.id() == fixture.host_id)
-            .is_some_and(|host| {
-                host.tmux_agent_activity("review", None)
-                    .is_some_and(|activity| activity.label() == "Codex is working")
-            })
-    });
+    wait_for_default_activity(&fixture, "review", Some("Codex is working"));
     assert_eq!(
         fixture.tmux(&["list-clients", "-F", "#{client_pid}:#{session_id}"]),
         clients
@@ -133,12 +139,10 @@ fn pane_hooks_are_scoped_to_the_remote_tmux_server() {
         "@kwt_agent",
         "done 103 codex",
     ]);
-    fixture.wait(|snapshot| {
-        snapshot
-            .hosts()
-            .iter()
-            .find(|host| host.id() == fixture.host_id)
-            .is_some_and(|host| host.tmux_agent_activity("review", None).is_none())
-    });
+    // While the window is unfocused, the finished turn stays visible as Done.
+    wait_for_default_activity(&fixture, "review", Some("Codex finished"));
+    // Focusing the window probes the live attached SSH client and clears Done.
+    fixture.workspace.set_window_focused(true);
+    wait_for_default_activity(&fixture, "review", None);
     super::kwt::workspace_tmux(&fixture, true, &["kill-server"]);
 }

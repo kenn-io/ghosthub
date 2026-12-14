@@ -112,6 +112,10 @@ impl WindowState {
         }
     }
 
+    pub(crate) const fn is_configured(&self) -> bool {
+        self.path.is_some()
+    }
+
     /// The store, or `None` when there is no state root or the database
     /// cannot be opened. The app then runs without saved window state.
     pub(crate) fn store(&self) -> Option<&PersistenceStore> {
@@ -206,6 +210,7 @@ impl WindowState {
 /// Write what is queued and close the database. Called when the last window
 /// closes; nothing is saved after it.
 pub(crate) fn flush(runtime: &Runtime) {
+    crate::agent_attention::flush_before_shutdown(runtime);
     if let Some(Some(store)) = runtime.window_state.store.get() {
         let _ = store.shutdown(FLUSH_BUDGET);
     }

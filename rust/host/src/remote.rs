@@ -1081,6 +1081,49 @@ impl<R: CommandRunner + Clone> RemoteTmuxHost<R> {
         Ok(())
     }
 
+    /// Read the live tmux session identity currently shown by one exact
+    /// attached remote client, returning `Ok(None)` when the client or server
+    /// is no longer present.
+    ///
+    /// # Errors
+    /// Returns a classified transport or malformed-output error when the
+    /// remote client probe cannot be trusted.
+    pub fn attached_client_session(
+        &self,
+        snapshot: &RemoteTmuxSnapshot,
+        socket_name: Option<&str>,
+        expected_client: &session::TmuxClientIdentity,
+        cancellation: &CancellationToken,
+    ) -> Result<Option<SessionIdentity>, RemoteTmuxError> {
+        crate::split::validate_client_identity(expected_client)
+            .map_err(|error| RemoteTmuxError::from_host(&error))?;
+        let probe_command = self.kwt_tmux_probe(
+            snapshot,
+            socket_name,
+            &[
+                "-f",
+                "/dev/null",
+                "list-clients",
+                "-F",
+                crate::split::CLIENT_PROBE_FORMAT,
+            ],
+        )?;
+        let probe = self.run_framed_remote_shell(
+            snapshot.lease(),
+            &probe_command,
+            "GHOSTHUB_TMUX_CLIENT_SESSION_",
+            cancellation,
+        )?;
+        if probe.status == 255 {
+            return Err(command_failure(&probe, "Remote tmux client probe failed"));
+        }
+        if probe.status != 0 {
+            return Ok(None);
+        }
+        crate::split::parse_attached_client_session(&probe.stdout, expected_client)
+            .map_err(|error| RemoteTmuxError::from_host(&error))
+    }
+
     /// Search the active pane of one live remote POSIX tmux 3.4+ session, or
     /// step to another match. A search reads the attached client's active
     /// pane into `pane`; a step addresses the pane already there. tmux runs

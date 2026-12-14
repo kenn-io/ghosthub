@@ -176,7 +176,10 @@ impl Workspace {
         let host_id = active.key.host_id.clone();
         let route_identity = active.key.route_identity.clone();
         let session_identity = active.key.session_identity.clone();
-        let attached_tmux_client = active.attached_tmux_client.clone();
+        let attached_tmux_client = active
+            .attached_tmux_client
+            .as_ref()
+            .and_then(|attached| attached.client().cloned());
         drop(remote_active);
 
         let entries = self
