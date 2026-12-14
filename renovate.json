@@ -41,6 +41,15 @@
       "groupSlug": "docker-images"
     },
     {
+      "description": ["Keep snapshot-pinned Ubuntu fixture Dockerfiles frozen because UBUNTU_BASE and APT_SNAPSHOT must be updated together."],
+      "matchManagers": ["dockerfile"],
+      "matchFileNames": [
+        "tools/rust_capture/Dockerfile",
+        "tools/ssh_fixture/Dockerfile"
+      ],
+      "enabled": false
+    },
+    {
       "matchManagers": ["mise"],
       "groupName": "Developer tools",
       "groupSlug": "dev-tools"

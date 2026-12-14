@@ -1,6 +1,8 @@
-ARG UBUNTU_BASE=sha256:7e7957462d7b6db141de67623f46135d82a6bc131bc2ff369aedfccfa91c0a1b
-FROM ubuntu@${UBUNTU_BASE}
+# Single-arch arm64 manifest pinned with APT_SNAPSHOT below; update both together.
+ARG UBUNTU_BASE=ubuntu:26.04@sha256:7e7957462d7b6db141de67623f46135d82a6bc131bc2ff369aedfccfa91c0a1b
+FROM ${UBUNTU_BASE}
 
+# Must be no older than the base image, or its packages are ahead of the archive.
 ARG APT_SNAPSHOT=20261112T021708Z
 
 RUN set -eux; \
