@@ -879,6 +879,9 @@ from source; not yet packaged as public releases).
 
 ### Fixed
 
+- On Linux, Ghosthub now shows **Retry** when a T3 Code check finds that
+  the SSH connection has closed. Reconnect and select the watched thread
+  to reopen it.
 - Connecting to SSH hosts in the Windows Rust app now works when a newer
   OpenSSH (such as OpenSSH 10 under `C:\Program Files\OpenSSH`) appears
   earlier on `PATH` than `C:\Windows\System32\OpenSSH\ssh.exe`. Ghosthub now
