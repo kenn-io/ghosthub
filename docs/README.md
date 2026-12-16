@@ -55,7 +55,7 @@ and register each filename in `website/scripts/sync-assets.sh` so production
 builds cannot miss it.
 
 The marketing site (`website/src/`) is kept publication-ready on `main` because
-`make site-deploy` is run manually only after a release is cut—do not add
+production deployments run only after a release is cut—do not add
 **Unreleased** badges to landing-page copy for features shipping in the next
 release. Public guides (`website/docs/content/`) track `main`: label features
 not yet shipped in a release as **Unreleased**, link to the changelog, and keep

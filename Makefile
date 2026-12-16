@@ -5,8 +5,6 @@ PYTHON ?= python3
 UV ?= uv
 SWIFT ?= swift
 CARGO ?= cargo
-PNPM ?= pnpm
-VERCEL ?= vercel
 GHOSTHUB_APP ?= Ghosthub
 HOST_KEY ?= local
 LIBGHOSTTY_ZIG ?=
@@ -88,7 +86,7 @@ SWIFT_TEST_FILTER ?=
 # instead of recompiling under different compiler flags.
 SWIFT_SKIP_BUILD ?=
 
-.PHONY: help ensure-go ensure-node ensure-tmux bootstrap-kwt bootstrap-kwt-variants ensure-kwt ensure-kwt-variants bootstrap-libghostty bootstrap-libghostty-release check-libghostty check-libghostty-release test-libghostty-bootstrap test-stage-release-app-bundles test-assemble-app-bundle test-kwt-contract test-essential-workflows test-ssh-authentication-live test-ssh-authentication-docker build swift-warning-check build-release debug-app release-app release-dmg release-appcast nightly-app nightly-dmg nightly-appcast run-release-app run-app swift-test test-tmux-attach purge-test-tmux python-test test rust-format-check rust-test rust-test-wsl-live rust-test-ssh-controller-live rust-lint rust-deny rust-check smoke-test docs-build docs-serve site-docs-serve site-deploy reset-app-state install-hooks format format-check
+.PHONY: help ensure-go ensure-node ensure-tmux bootstrap-kwt bootstrap-kwt-variants ensure-kwt ensure-kwt-variants bootstrap-libghostty bootstrap-libghostty-release check-libghostty check-libghostty-release test-libghostty-bootstrap test-stage-release-app-bundles test-assemble-app-bundle test-kwt-contract test-essential-workflows test-ssh-authentication-live test-ssh-authentication-docker build swift-warning-check build-release debug-app release-app release-dmg release-appcast nightly-app nightly-dmg nightly-appcast run-release-app run-app swift-test test-tmux-attach purge-test-tmux python-test test rust-format-check rust-test rust-test-wsl-live rust-test-ssh-controller-live rust-lint rust-deny rust-check smoke-test docs-build docs-serve site-docs-serve reset-app-state install-hooks format format-check
 
 help:
 	@printf '%s\n' \
@@ -181,8 +179,6 @@ help:
 		'      Serve the internal Zensical engineering documentation locally.' \
 		'  make site-docs-serve' \
 		'      Serve the public Zensical user documentation locally.' \
-		'  make site-deploy' \
-		'      Build the marketing site and deploy it to production with Vercel.' \
 		'  make reset-app-state' \
 		'      Delete all Ghosthub preferences, database, config, and window state to simulate a first-run experience.' \
 		'' \
@@ -785,10 +781,6 @@ docs-serve:
 
 site-docs-serve:
 	@cd website && ./scripts/run-uv.sh run --project docs --frozen zensical serve --config-file zensical.toml
-
-site-deploy:
-	@cd website && $(PNPM) build
-	@$(VERCEL) deploy --prod
 
 reset-app-state:
 	@set -euo pipefail; \
