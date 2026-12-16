@@ -5,7 +5,6 @@ PYTHON ?= python3
 UV ?= uv
 SWIFT ?= swift
 CARGO ?= cargo
-PNPM ?= pnpm
 GHOSTHUB_APP ?= Ghosthub
 HOST_KEY ?= local
 LIBGHOSTTY_ZIG ?=

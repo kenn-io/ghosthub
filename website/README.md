@@ -1,8 +1,8 @@
 # ghosthub.ai
 
 Astro static site for the Ghosthub landing page, five-minute overview, and
-public user guides, built into `website/dist/` with routing and header rules in
-`website/vercel.json`.
+public user guides, built into `website/dist/` with redirects and `/_astro/`
+cache headers in `website/vercel.json`.
 `.github/workflows/website.yml` runs CI only (`check`, `lint`, `test`, `build`)
 and does not deploy.
 
@@ -32,12 +32,12 @@ public docs:
 Site-wide constants (repo slug, Discord invite, Homebrew command) live in
 `src/config.ts`.
 
-## Build output and routing
+## Deployment
 
-`pnpm build` writes the static site to `website/dist/` after syncing screenshots
-from `website-assets` and building the Zensical docs under `/docs/`.
-`website/vercel.json` defines the production redirects and immutable cache
-headers for `/_astro/` assets.
+Production deployments of `ghosthub.ai` run through the external publishing
+pipeline after a release is cut or screenshots are refreshed. The pipeline
+builds `website/dist/` with `pnpm build` and publishes that static output with
+`website/vercel.json`. There is no local deploy command in this repository.
 
 ## Product screenshots
 
@@ -109,4 +109,5 @@ Before publishing, inspect every changed screenshot at full resolution and
 check its metadata for private data. Keep native window and tab controls
 visible. Add any new filenames to `scripts/sync-assets.sh` and commit the PNGs to
 the orphan `website-assets` branch (never to the app branch). Pushing
-`website-assets` alone does not publish the site.
+`website-assets` alone does not publish the site; trigger the external
+publishing pipeline when ready to deploy the refreshed screenshots.
