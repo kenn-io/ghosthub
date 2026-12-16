@@ -1,7 +1,8 @@
 # ghosthub.ai
 
 Astro static site for the Ghosthub landing page, five-minute overview, and
-public user guides, deployed with the Vercel CLI.
+public user guides, built into `website/dist/` with routing and header rules in
+`website/vercel.json`.
 `.github/workflows/website.yml` runs CI only (`check`, `lint`, `test`, `build`)
 and does not deploy.
 
@@ -31,24 +32,12 @@ public docs:
 Site-wide constants (repo slug, Discord invite, Homebrew command) live in
 `src/config.ts`.
 
-## Deployment
+## Build output and routing
 
-Link the repository root to the Vercel project once (keep the Vercel project
-root directory set to `website`; never link from inside `website/`):
-
-```sh
-vercel link
-```
-
-Then build and deploy to production from the repository root:
-
-```sh
-make site-deploy
-```
-
-`make site-deploy` builds the site first (syncing screenshots from
-`website-assets`), then runs `vercel deploy --prod`. Repository-root
-`.vercelignore` limits the upload to the website files.
+`pnpm build` writes the static site to `website/dist/` after syncing screenshots
+from `website-assets` and building the Zensical docs under `/docs/`.
+`website/vercel.json` defines the production redirects and immutable cache
+headers for `/_astro/` assets.
 
 ## Product screenshots
 
@@ -118,7 +107,6 @@ website/demo/render-launch-profile.sh /tmp/ghosthub-website-assets/docs-launch-p
 
 Before publishing, inspect every changed screenshot at full resolution and
 check its metadata for private data. Keep native window and tab controls
-visible. Add any new filenames to `scripts/sync-assets.sh`, commit the PNGs to
-the orphan `website-assets` branch (never to the app branch), and run
-`make site-deploy` from the repo root when ready to publish (pushing
-`website-assets` alone does not deploy).
+visible. Add any new filenames to `scripts/sync-assets.sh` and commit the PNGs to
+the orphan `website-assets` branch (never to the app branch). Pushing
+`website-assets` alone does not publish the site.
