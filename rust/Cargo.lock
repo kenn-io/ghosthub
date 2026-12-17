@@ -2389,6 +2389,7 @@ dependencies = [
  "ghosthub-surface",
  "ghosthub-workspace",
  "gpui",
+ "image",
  "serde_json",
  "url",
  "webview2-com",

@@ -48,6 +48,7 @@ mod window_state;
 pub use last_session::{PendingSessionRestore, RestoreStep};
 pub use window_state::WindowFrame;
 mod font_zoom;
+mod image_paste;
 mod keyboard;
 mod kwt_directory;
 mod pane_find;

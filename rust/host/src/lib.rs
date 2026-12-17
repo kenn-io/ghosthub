@@ -16,6 +16,7 @@ mod command_process;
 pub use agent_hooks::{AgentHookAction, AgentHookStatus, ForeignAgentHook};
 mod find;
 mod herdr;
+mod image_paste;
 mod kwt;
 mod local;
 mod remote;
