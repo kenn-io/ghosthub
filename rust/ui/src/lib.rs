@@ -14,6 +14,7 @@ mod windows_key;
 mod about_settings;
 mod agent_hooks_settings;
 mod command_palette;
+mod image_paste;
 mod keyboard_settings;
 mod kwt_directories;
 mod pane_find;
@@ -4510,10 +4511,27 @@ impl RootView {
         }
         if is_paste_shortcut(keystroke) {
             if !event.is_held
-                && let Some(text) = cx.read_from_clipboard().and_then(|item| item.text())
+                && let Some(item) = cx.read_from_clipboard()
+                && let Some(paste) = image_paste::extract_clipboard_paste(&item)
             {
-                let accepted = self.send_key(presentation_id, KeyInput::paste(text));
-                self.hide_pointer_after_typing(accepted, cx);
+                match paste {
+                    image_paste::ClipboardPaste::Text(text) => {
+                        let accepted = self.send_key(presentation_id, KeyInput::paste(text));
+                        self.hide_pointer_after_typing(accepted, cx);
+                    }
+                    image_paste::ClipboardPaste::ImagePng(png) => {
+                        if self.workspace.snapshot().supports_tmux_image_paste() {
+                            match self.workspace.paste_tmux_image(presentation_id, png) {
+                                Ok(()) => self.hide_pointer_after_typing(true, cx),
+                                Err(error) if !error.is_stale_input() => {
+                                    self.diagnostic = Some(error.to_string());
+                                    cx.notify();
+                                }
+                                Err(_) => {}
+                            }
+                        }
+                    }
+                }
             }
             cx.stop_propagation();
             return;

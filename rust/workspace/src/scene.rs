@@ -161,6 +161,7 @@ pub(crate) struct Scene {
     pub(crate) attachment: Mutex<AttachmentState<AttachRequest>>,
     pub(crate) pane_splits: Mutex<crate::pane_split::PaneSplitQueue>,
     pub(crate) pane_finds: Mutex<crate::pane_find::PaneFindQueue>,
+    pub(crate) image_paste: Mutex<crate::image_paste::ImagePasteSlot>,
     pub(crate) terminal_notice: RwLock<Option<WorkspaceNotice>>,
     /// This scene's window and its saved state.
     pub(crate) window: crate::window_state::SceneWindow,
@@ -218,6 +219,7 @@ pub(crate) fn attach_scene(
         attachment: Mutex::new(AttachmentState::new()),
         pane_splits: Mutex::new(crate::pane_split::PaneSplitQueue::default()),
         pane_finds: Mutex::new(crate::pane_find::PaneFindQueue::default()),
+        image_paste: Mutex::new(crate::image_paste::ImagePasteSlot::default()),
         terminal_notice: RwLock::new(notice),
         window,
     });
@@ -289,6 +291,7 @@ pub(crate) fn join_runtime(runtime: Arc<Runtime>) -> Arc<Scene> {
 /// operations. Other scenes' confirmations and attempts are untouched.
 pub(crate) fn begin_scene_navigation(scene: &Scene) -> u64 {
     crate::rex::detach(scene);
+    crate::image_paste::cancel_scene(scene);
     scene
         .interrupted_tmux
         .lock()
@@ -333,6 +336,7 @@ pub(crate) fn detach_scene_locked(scene: &Scene) {
 /// Close only the presented client while holding the navigation and snapshot guards.
 /// Pending navigation belongs to the user and remains intact.
 pub(crate) fn clear_active_presentation(scene: &Scene) {
+    crate::image_paste::cancel_scene(scene);
     scene
         .remote_active
         .lock()
@@ -430,6 +434,7 @@ pub(crate) fn release_scene(scene: &Scene) {
     crate::runtime::cancel_scene_remote_renames(&scene.runtime, scene.id);
     crate::agent_hooks::cancel_scene(scene);
     crate::t3::cancel_scene(scene);
+    crate::image_paste::cancel_scene(scene);
     {
         // The detach denies the withheld paste at the worker before killing
         // it. Constructive entry points parked on this mutex observe the

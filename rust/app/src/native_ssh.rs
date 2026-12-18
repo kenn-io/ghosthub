@@ -11,6 +11,7 @@ use workspace::{
 mod agent_hooks;
 mod attention;
 mod herdr;
+mod image_paste;
 mod kwt;
 mod recovery;
 mod rename;
