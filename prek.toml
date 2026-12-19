@@ -21,6 +21,14 @@ hooks = [
 repo = "local"
 hooks = [
   {
+    id = "docs-frontmatter",
+    name = "Check documentation metadata",
+    language = "system",
+    entry = "make docs-frontmatter",
+    files = "\\.md$",
+    pass_filenames = false,
+  },
+  {
     id = "swiftformat",
     name = "swiftformat",
     language = "system",

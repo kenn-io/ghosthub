@@ -173,6 +173,8 @@ help:
 		'      Report Swift files that do not match the repository SwiftFormat rules.' \
 		'  make smoke-test' \
 		'      Run terminal runtime smoke tests (requires bootstrapped libghostty).' \
+		'  make docs-frontmatter' \
+		'      Check metadata on staged Markdown files.' \
 		'  make docs-build' \
 		'      Build the Zensical documentation site under docs/site.' \
 		'  make docs-serve' \
@@ -772,6 +774,10 @@ rust-check: rust-format-check rust-test rust-lint
 smoke-test: bootstrap-libghostty
 	@sh tools/run_swift_tests.sh \
 		$(SWIFT) test --filter LibghosttyRuntimeSmokeTests
+
+.PHONY: docs-frontmatter
+docs-frontmatter:
+	@bash tools/check_frontmatter.sh
 
 docs-build:
 	@cd docs && $(UV) run --frozen ./zensical-docs.sh build
