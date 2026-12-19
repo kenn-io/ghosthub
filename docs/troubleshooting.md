@@ -1,3 +1,10 @@
+---
+type: Guide
+generated: { by: codex/gpt-6, at: "2026-12-19T08:29:46Z" }
+title: Troubleshooting
+description: Resolve common bootstrap, build, and runtime failures.
+---
+
 # Troubleshooting
 
 Common local bootstrap, build, and runtime failures and how to fix them.

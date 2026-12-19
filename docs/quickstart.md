@@ -1,3 +1,10 @@
+---
+type: Guide
+generated: { by: codex/gpt-6, at: "2026-12-19T08:29:46Z" }
+title: Internal quick start
+description: Build and run the macOS app from source.
+---
+
 # Internal quick start
 
 Build and run the macOS app from source. This guide is for Kenn engineers,

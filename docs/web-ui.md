@@ -1,4 +1,6 @@
 ---
+type: Guide
+generated: { by: codex/gpt-6, at: "2026-12-19T08:29:46Z" }
 title: Web UI
 description: Locked v1 contract for the loopback web UI served by the Rust application
 ---

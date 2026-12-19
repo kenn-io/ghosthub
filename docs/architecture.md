@@ -1,3 +1,10 @@
+---
+type: Explanation
+generated: { by: codex/gpt-6, at: "2026-12-19T08:29:46Z" }
+title: Architecture
+description: Explain Ghosthub architecture and product boundaries.
+---
+
 # Architecture
 
 This document is the architecture and product source of truth for Ghosthub.

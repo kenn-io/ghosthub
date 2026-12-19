@@ -1,4 +1,7 @@
 ---
+type: Guide
+generated: { by: codex/gpt-6, at: "2026-12-19T08:29:46Z" }
+title: Launch profiles
 description: Save a command to run when creating a new tmux session on a macOS or Linux SSH host.
 icon: lucide/play
 ---

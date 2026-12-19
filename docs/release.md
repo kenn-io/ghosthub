@@ -1,3 +1,10 @@
+---
+type: Guide
+generated: { by: codex/gpt-6, at: "2026-12-19T08:29:46Z" }
+title: Ghosthub release playbook
+description: Build and publish a Ghosthub macOS release.
+---
+
 # Ghosthub release playbook
 
 Ghosthub macOS releases are built from pinned `kenn-io/ghosthub` commits by

@@ -1,3 +1,10 @@
+---
+type: Explanation
+generated: { by: codex/gpt-6, at: "2026-12-19T08:29:46Z" }
+title: "Web UI prior art: freshell"
+description: Record the web UI architecture review of freshell.
+---
+
 # Web UI prior art: freshell
 
 These notes summarize an architecture review of

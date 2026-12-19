@@ -1,4 +1,7 @@
 ---
+type: Guide
+generated: { by: codex/gpt-6, at: "2026-12-19T08:29:46Z" }
+title: Projects, worktrees, and directories
 description: Register Git projects or plain directories and manage their worktrees and sessions.
 icon: lucide/git-branch
 ---
