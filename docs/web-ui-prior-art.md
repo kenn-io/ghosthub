@@ -2,7 +2,7 @@
 type: Explanation
 title: "Web UI prior art: freshell"
 description: Record the web UI architecture review of freshell.
-generated: { by: antigravity/gemini-4-neon, at: "2026-11-23T13:24:22Z", x-model-estimated: true }
+generated: { by: antigravity/gemini-4-neon, at: "2026-11-23T13:24:22Z" }
 ---
 
 # Web UI prior art: freshell

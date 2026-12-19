@@ -2,7 +2,7 @@
 type: Guide
 title: Internal quick start
 description: Build and run the macOS app from source.
-generated: { by: antigravity/gemini-4-neon, at: "2026-11-23T02:51:43Z", x-model-estimated: true }
+generated: { by: antigravity/gemini-4-neon, at: "2026-11-23T02:51:43Z" }
 ---
 
 # Internal quick start
