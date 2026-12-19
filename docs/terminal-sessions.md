@@ -2,7 +2,7 @@
 type: Reference
 title: Terminal sessions
 description: Describe terminal session behavior and boundaries.
-generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:29:46Z" }
+generated: { by: antigravity/gemini-4-neon-high, at: "2026-12-11T00:38:31Z" }
 ---
 
 # Terminal sessions

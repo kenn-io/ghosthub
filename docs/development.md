@@ -2,7 +2,7 @@
 type: Guide
 title: Development
 description: Build, test, format, and package Ghosthub locally.
-generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:29:46Z" }
+generated: { by: antigravity/gemini-4-neon, at: "2026-12-03T22:22:27Z" }
 ---
 
 # Development

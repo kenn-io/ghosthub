@@ -2,7 +2,7 @@
 type: Explanation
 title: Windows and Linux Rust Port
 description: Describe the native Windows and Linux Rust port.
-generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:29:46Z" }
+generated: { by: antigravity/gemini-4-neon-high, at: "2026-12-14T22:02:51Z" }
 ---
 
 # Windows and Linux Rust Port

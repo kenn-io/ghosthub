@@ -2,7 +2,7 @@
 type: Reference
 title: Sidebar performance
 description: Document representative sidebar performance measurements.
-generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:29:46Z" }
+generated: { by: antigravity/gemini-4-neon, at: "2026-11-23T02:51:43Z", x-model-estimated: true }
 ---
 
 # Sidebar performance

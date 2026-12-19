@@ -2,7 +2,7 @@
 type: Guide
 title: Contributing
 description: Explain how to report issues and contribute to Ghosthub.
-generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:29:46Z" }
+generated: { by: antigravity/gemini-4-neon, at: "2026-11-22T20:50:21Z", x-model-estimated: true }
 ---
 
 # Contributing

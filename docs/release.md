@@ -2,7 +2,7 @@
 type: Guide
 title: Ghosthub release playbook
 description: Build and publish a Ghosthub macOS release.
-generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:29:46Z" }
+generated: { by: claude-code/claude-opus-5-5, at: "2026-12-11T00:38:31Z" }
 ---
 
 # Ghosthub release playbook

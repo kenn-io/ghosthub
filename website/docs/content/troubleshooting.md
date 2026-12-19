@@ -2,7 +2,7 @@
 type: Guide
 title: Troubleshooting
 description: Fix common Ghosthub installation, SSH, multiplexer, and worktree issues.
-generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:29:46Z" }
+generated: { by: unknown/unknown, at: "2026-12-04T14:16:24Z" }
 icon: lucide/life-buoy
 ---
 

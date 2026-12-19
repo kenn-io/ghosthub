@@ -1,8 +1,8 @@
 ---
 type: Guide
 title: Keyboard shortcuts
-description: Default and configurable keyboard shortcuts in Ghosthub.
-generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:29:46Z" }
+description: Ghosthub supports default and configurable shortcuts for its windows and sessions.
+generated: { by: antigravity/gemini-4-neon-high, at: "2026-12-10T02:47:46Z" }
 icon: lucide/keyboard
 ---
 
