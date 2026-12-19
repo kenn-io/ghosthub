@@ -1,5 +1,8 @@
 ---
+type: Guide
+title: Getting started
 description: Install Ghosthub and connect to a local tmux, Herdr, Rex, or Zellij session.
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:29:46Z" }
 icon: lucide/rocket
 ---
 

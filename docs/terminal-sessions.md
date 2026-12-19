@@ -1,3 +1,10 @@
+---
+type: Reference
+title: Terminal sessions
+description: Describe terminal session behavior and boundaries.
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:29:46Z" }
+---
+
 # Terminal sessions
 
 Terminal behavior is the highest-risk part of Ghosthub. Attached sessions must

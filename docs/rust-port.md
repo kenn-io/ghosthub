@@ -1,3 +1,10 @@
+---
+type: Explanation
+title: Windows and Linux Rust Port
+description: Describe the native Windows and Linux Rust port.
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:29:46Z" }
+---
+
 # Windows and Linux Rust Port
 
 This document is the maintained design for the native Rust Ghosthub apps on

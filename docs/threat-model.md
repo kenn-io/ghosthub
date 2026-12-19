@@ -1,6 +1,8 @@
 ---
+type: Guide
 title: Threat Model
 description: Security boundaries and trust assumptions for Ghosthub
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:29:46Z" }
 ---
 
 # Threat model

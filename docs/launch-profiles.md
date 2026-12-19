@@ -1,3 +1,10 @@
+---
+type: Guide
+title: Launch-profile documentation
+description: Locate launch profile guidance and reproduce its screenshot.
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:29:46Z" }
+---
+
 # Launch-profile documentation
 
 The public [Launch profiles guide](https://ghosthub.ai/docs/launch-profiles/)
