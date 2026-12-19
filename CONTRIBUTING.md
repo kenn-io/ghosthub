@@ -1,8 +1,8 @@
 ---
 type: Guide
-generated: { by: codex/gpt-6, at: "2026-12-19T08:29:46Z" }
 title: Contributing
 description: Explain how to report issues and contribute to Ghosthub.
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:29:46Z" }
 ---
 
 # Contributing

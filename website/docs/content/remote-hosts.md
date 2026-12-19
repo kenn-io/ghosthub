@@ -1,8 +1,8 @@
 ---
 type: Guide
-generated: { by: codex/gpt-6, at: "2026-12-19T08:29:46Z" }
 title: Remote hosts
 description: Connect SSH hosts, review host keys, handle logins, and configure reconnects and remote helpers.
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:29:46Z" }
 icon: lucide/server
 ---
 

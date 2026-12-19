@@ -1,8 +1,8 @@
 ---
 type: Reference
-generated: { by: codex/gpt-6, at: "2026-12-19T08:29:46Z" }
 title: Sidebar performance
 description: Document representative sidebar performance measurements.
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:29:46Z" }
 ---
 
 # Sidebar performance

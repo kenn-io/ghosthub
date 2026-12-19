@@ -1,8 +1,8 @@
 ---
 type: Guide
-generated: { by: codex/gpt-6, at: "2026-12-19T08:29:46Z" }
 title: Privacy
 description: Anonymous usage reporting, macOS permission prompts, and where Ghosthub stores local and remote files.
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:29:46Z" }
 icon: lucide/shield-check
 ---
 

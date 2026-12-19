@@ -1,8 +1,8 @@
 ---
 type: Guide
-generated: { by: codex/gpt-6, at: "2026-12-19T08:29:46Z" }
 title: T3 Code
 description: Watch local and remote T3 Code threads in embedded macOS web views, search across hosts, keep servers running, and configure appearance.
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:29:46Z" }
 icon: lucide/message-square
 ---
 
