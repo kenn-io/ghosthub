@@ -7114,7 +7114,7 @@ pub(crate) fn publish_remote_worker(
 ) -> Result<(), Box<RemotePublishError>> {
     let surface = worker.surface_handle();
     let snapshot_write = begin_snapshot_write(&scene.runtime);
-    let remote_entries = if let Some(fence) = fence {
+    let (remote_entries, retained_host) = if let Some(fence) = fence {
         if fence.host_id != selection.host_id() || fence.host_id != key.host_id {
             return Err(Box::new(RemotePublishError {
                 error: WorkspaceError::new("the remote publication target changed"),
@@ -7135,9 +7135,27 @@ pub(crate) fn publish_remote_worker(
         if let Err(error) = validate_remote_publication_fence(entry, fence) {
             return Err(Box::new(RemotePublishError { error, worker }));
         }
-        Some(entries)
+        let retained_host = entry
+            .context
+            .as_ref()
+            .map(|context| context.host.clone())
+            .or_else(|| entry.native_host.clone());
+        (Some(entries), retained_host)
     } else {
-        None
+        let retained_host = scene
+            .runtime
+            .remote_hosts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&key.host_id)
+            .and_then(|entry| {
+                entry
+                    .context
+                    .as_ref()
+                    .map(|context| context.host.clone())
+                    .or_else(|| entry.native_host.clone())
+            });
+        (None, retained_host)
     };
     let mut attachment = scene
         .attachment
@@ -7210,6 +7228,7 @@ pub(crate) fn publish_remote_worker(
         key,
         selection: selection.clone(),
         worker_generation,
+        host: retained_host,
         lease,
         presentation_id,
         term,

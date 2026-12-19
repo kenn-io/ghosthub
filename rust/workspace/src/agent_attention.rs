@@ -1642,6 +1642,7 @@ mod tests {
             term: host::AttachTerm::Xterm256Color,
             retainable: true,
             identity_mismatch_marker: None,
+            host: None,
             attached_tmux_client: Some(attached_client),
         });
         crate::scene::set_scene_state(

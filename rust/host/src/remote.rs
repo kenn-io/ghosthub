@@ -1125,8 +1125,8 @@ impl<R: CommandRunner + Clone> RemoteTmuxHost<R> {
     }
 
     /// Stage PNG clipboard bytes into `~/.ghosthub/paste-images/` on the remote
-    /// POSIX SSH host over the active snapshot's lease, pruning staged images
-    /// older than 7 days, and return the confirmed remote path.
+    /// POSIX SSH host over the active terminal's retained SSH lease, pruning
+    /// staged images older than 7 days, and return the confirmed remote path.
     ///
     /// # Errors
     /// Returns a classified transport, command, or malformed-output error when
@@ -1134,18 +1134,18 @@ impl<R: CommandRunner + Clone> RemoteTmuxHost<R> {
     /// remote host does not confirm the staged image path.
     pub fn stage_pasted_image(
         &self,
-        snapshot: &RemoteTmuxSnapshot,
+        lease: &SshLease,
         png_bytes: &[u8],
         cancellation: &CancellationToken,
     ) -> Result<String, RemoteTmuxError> {
         let file_name = crate::image_paste::generate_file_name()
             .map_err(|error| RemoteTmuxError::from_host(&error))?;
-        self.stage_pasted_image_named(snapshot, &file_name, None, png_bytes, cancellation)
+        self.stage_pasted_image_named(lease, &file_name, None, png_bytes, cancellation)
     }
 
     fn stage_pasted_image_named(
         &self,
-        snapshot: &RemoteTmuxSnapshot,
+        lease: &SshLease,
         file_name: &str,
         image_directory: Option<&str>,
         png_bytes: &[u8],
@@ -1157,7 +1157,6 @@ impl<R: CommandRunner + Clone> RemoteTmuxHost<R> {
                 crate::image_paste::format_paste_failure("Clipboard image is empty."),
             ));
         }
-        let lease = snapshot.lease();
         lease
             .ensure_live()
             .map_err(|error| RemoteTmuxError::ssh(&error))?;
@@ -4025,26 +4024,12 @@ mod tests {
             CommandPrefix::native("ssh"),
             runner.clone(),
         );
-        let snapshot = RemoteTmuxSnapshot {
-            endpoint: "builder.example.test".to_owned(),
-            route_identity: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-                .to_owned(),
-            lease_generation: 3,
-            inventory_generation: 1,
-            tmux_binary: Some("/usr/bin/tmux".to_owned()),
-            tmux_diagnostic: None,
-            sessions: Vec::new(),
-            kwt_sessions: Vec::new(),
-            kwt_tmux_diagnostic: None,
-            herdr: HerdrInventory::Unavailable,
-            zellij: ZellijInventory::Unavailable,
-            lease: controller_lease(false),
-        };
+        let live_lease = controller_lease(false);
         let payload = b"\x89PNG\r\n\x1a\nremote-png";
 
         let path = host
             .stage_pasted_image_named(
-                &snapshot,
+                &live_lease,
                 "paste-remote.png",
                 None,
                 payload,
@@ -4068,7 +4053,7 @@ mod tests {
         *runner.response_path.lock().expect("path") = "/tmp/wrong-name.png".to_owned();
         let mismatched = host
             .stage_pasted_image_named(
-                &snapshot,
+                &live_lease,
                 "paste-remote.png",
                 None,
                 payload,
@@ -4081,7 +4066,7 @@ mod tests {
         *runner.inner_stderr.lock().expect("stderr") = "disk full".to_owned();
         let failed = host
             .stage_pasted_image_named(
-                &snapshot,
+                &live_lease,
                 "paste-remote.png",
                 None,
                 payload,
@@ -4091,12 +4076,9 @@ mod tests {
         assert_eq!(failed.kind(), DiagnosticKind::Transport);
         assert!(failed.to_string().contains("disk full"));
 
-        let dead_snapshot = RemoteTmuxSnapshot {
-            lease: exited_lease(),
-            ..snapshot
-        };
+        let dead_lease = exited_lease();
         let dead = host
-            .stage_pasted_image(&dead_snapshot, payload, &CancellationToken::new())
+            .stage_pasted_image(&dead_lease, payload, &CancellationToken::new())
             .expect_err("dead lease must fail");
         assert_eq!(dead.kind(), DiagnosticKind::Transport);
     }

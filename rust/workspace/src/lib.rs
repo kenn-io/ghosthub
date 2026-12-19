@@ -2476,6 +2476,9 @@ struct RemoteActive {
     key: RemotePresentationKey,
     selection: SessionSelection,
     worker_generation: u64,
+    /// Host configuration that launched this client, retained alongside its lease
+    /// so image paste stays bound to the active terminal across refreshes.
+    host: Option<RuntimeRemoteHost>,
     lease: host::SshLease,
     presentation_id: u64,
     term: AttachTerm,

@@ -4951,6 +4951,7 @@ fn local_switch_waiting_on_navigation_survives_remote_suppression() {
         term: AttachTerm::Xterm256Color,
         retainable: false,
         identity_mismatch_marker: None,
+        host: None,
         attached_tmux_client: None,
     });
     // Hold the same lane and navigation fence as Stop's suppression callback.
@@ -9247,6 +9248,7 @@ fn stale_generation_remote_publication_cannot_touch_another_scenes_presentation(
         term: AttachTerm::Xterm256Color,
         retainable: true,
         identity_mismatch_marker: None,
+        host: None,
         attached_tmux_client: None,
     });
     let b_revision = b.snapshot().revision();
@@ -12406,6 +12408,7 @@ fn switching_away_from_a_non_retainable_session_retires_its_clipboard_authority(
         term: AttachTerm::Xterm256Color,
         retainable: false,
         identity_mismatch_marker: None,
+        host: None,
         attached_tmux_client: None,
     });
     let observed = seed_clipboard_write(&workspace, "queued before the switch");
@@ -12471,6 +12474,7 @@ fn a_remote_terminal_exit_retires_its_clipboard_authority() {
         term: AttachTerm::Xterm256Color,
         retainable: false,
         identity_mismatch_marker: None,
+        host: None,
         attached_tmux_client: None,
     });
     let observed = seed_clipboard_write(&workspace, "queued before exit");
@@ -13005,6 +13009,7 @@ fn removing_a_host_drops_other_scenes_retained_presentations() {
                 term: AttachTerm::Xterm256Color,
                 retainable: true,
                 identity_mismatch_marker: None,
+                host: None,
                 attached_tmux_client: None,
             },
             worker: conpty_keepalive_worker("remote-retained", identity.clone()),
@@ -13028,6 +13033,7 @@ fn removing_a_host_drops_other_scenes_retained_presentations() {
         term: AttachTerm::Xterm256Color,
         retainable: true,
         identity_mismatch_marker: None,
+        host: None,
         attached_tmux_client: None,
     });
 
@@ -13138,6 +13144,7 @@ fn removing_the_initiating_scenes_own_host_detaches_under_the_held_fence() {
         term: AttachTerm::Xterm256Color,
         retainable: true,
         identity_mismatch_marker: None,
+        host: None,
         attached_tmux_client: None,
     });
 
@@ -14176,6 +14183,7 @@ fn removal_waits_for_a_scenes_navigation_before_judging_its_presentation() {
         term: AttachTerm::Xterm256Color,
         retainable: true,
         identity_mismatch_marker: None,
+        host: None,
         attached_tmux_client: None,
     });
     assert!(
@@ -15300,6 +15308,7 @@ fn closing_a_scene_releases_worker_presentations_attempts_and_lease() {
         term: AttachTerm::Xterm256Color,
         retainable: true,
         identity_mismatch_marker: None,
+        host: None,
         attached_tmux_client: None,
     });
 
@@ -15361,6 +15370,7 @@ fn closing_a_scene_releases_worker_presentations_attempts_and_lease() {
                 term: AttachTerm::Xterm256Color,
                 retainable: true,
                 identity_mismatch_marker: None,
+                host: None,
                 attached_tmux_client: None,
             },
             worker: keepalive_worker("remote-retained", remote_retained_identity),

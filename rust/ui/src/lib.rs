@@ -4519,9 +4519,13 @@ impl RootView {
                         let accepted = self.send_key(presentation_id, KeyInput::paste(text));
                         self.hide_pointer_after_typing(accepted, cx);
                     }
-                    image_paste::ClipboardPaste::ImagePng(png) => {
+                    image_paste::ClipboardPaste::Image(clipboard_image) => {
                         if self.workspace.snapshot().supports_tmux_image_paste() {
-                            match self.workspace.paste_tmux_image(presentation_id, png) {
+                            match self
+                                .workspace
+                                .paste_tmux_image_from(presentation_id, move || {
+                                    Ok(image_paste::encode_clipboard_image_as_png(clipboard_image))
+                                }) {
                                 Ok(()) => self.hide_pointer_after_typing(true, cx),
                                 Err(error) if !error.is_stale_input() => {
                                     self.diagnostic = Some(error.to_string());
