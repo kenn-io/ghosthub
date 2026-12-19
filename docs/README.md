@@ -124,3 +124,15 @@ navigation.
 
 Agent instructions live in the root [AGENTS.md](../AGENTS.md), with
 [CLAUDE.md](../CLAUDE.md) symlinked to it.
+
+## Check page metadata
+
+Follow [Kit's OKF profile](https://github.com/kenn-io/kit/blob/main/docs/adopting-docs.md)
+for the header. Update `generated.at` in UTC when the content changes.
+Rewrapping text alone needs no new timestamp. README files and third-party
+notices under `LICENSES/` are exempt.
+
+Stage your changes, including new pages, then run `make docs-frontmatter`.
+The prek hook runs the same check. With Go 1.27.5 or newer on PATH (see
+`mise.toml`), `go run` fetches Kit's `go.kenn.io/kit/cmd/kennlint@v0.71.0`
+on first use. You can run this check without building the Swift app.

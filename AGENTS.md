@@ -71,6 +71,9 @@ Ghosthub treats four workflows as first-class:
   - `docs/` and `website/`: internal engineering guides and the public
     `ghosthub.ai` site, user guides, and changelog.
 
+Follow [Kit’s OKF profile](https://github.com/kenn-io/kit/blob/main/docs/adopting-docs.md)
+for Markdown. Stage new files and run `make docs-frontmatter` before committing.
+
 ## Where to Read Next
 
 Rely on hooks and CI (`prek`, `make format-check`, `make swift-warning-check`,
