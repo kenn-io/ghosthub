@@ -138,12 +138,13 @@ use scene::{
     finish_kwt_worktree_operation, invalidate_pending_herdr_lifecycle, invalidate_pending_kill,
     invalidate_pending_kill_with_intent, join_runtime, lock_live_navigation, presentation_is_open,
     publish_discovered_host, publish_herdr_lifecycle_response, publish_pending_kill,
-    publish_remote_connection, publish_remote_worker, publish_restored_retained_presentation,
-    publish_terminfo_retry_boundary, purge_queued_clipboard_writes,
-    reconcile_herdr_lifecycle_inventory, reconcile_presentation_session_names,
-    reconcile_remote_presentations, reinsert_retained_presentation, release_scene,
-    reopen_closed_retained_presentation, request_ssh_prompt, reserve_kwt_project_mutation,
-    reserve_kwt_worktree_operation, restore_attach_fallback, restore_attach_fallback_locked,
+    publish_remote_connection, publish_remote_worker_with_host,
+    publish_restored_retained_presentation, publish_terminfo_retry_boundary,
+    purge_queued_clipboard_writes, reconcile_herdr_lifecycle_inventory,
+    reconcile_presentation_session_names, reconcile_remote_presentations,
+    reinsert_retained_presentation, release_scene, reopen_closed_retained_presentation,
+    request_ssh_prompt, reserve_kwt_project_mutation, reserve_kwt_worktree_operation,
+    restore_attach_fallback, restore_attach_fallback_locked,
     restore_inventory_after_creation_failure, restore_pending_kwt_removal,
     restore_scene_inventory_state, retire_clipboard_writes, run_attach, run_attach_over_remote,
     run_create, run_herdr_create, run_kwt_project_mutation, run_kwt_worktree_operation,
@@ -7199,7 +7200,7 @@ impl Workspace {
                 .selection(selection.kind(), selection.session());
         }
         presentation.worker.set_clipboard_writes_enabled(true);
-        if let Err(error) = publish_remote_worker(
+        if let Err(error) = publish_remote_worker_with_host(
             &self.scene,
             presentation.worker,
             presentation.active.key.clone(),
@@ -7209,6 +7210,7 @@ impl Workspace {
             presentation.active.term,
             presentation.active.identity_mismatch_marker.clone(),
             presentation.active.attached_tmux_client.clone(),
+            presentation.active.host.clone(),
             None,
         ) {
             let RemotePublishError { error, worker } = *error;

@@ -878,8 +878,7 @@ with size-scaled deadlines), and pastes the confirmed path into the active
 presentation once staging completes; non-empty text wins when both are present,
 and navigating away, superseding the paste, or closing the window cancels the
 in-flight upload. OSC 52 writes, remote-read denial, and explicit paste are all
-part of the
-Windows WSL MVP.
+part of the Windows WSL MVP.
 
 ### PTY and worker flow
 

@@ -851,6 +851,85 @@ mod tests {
         dead_workspace.close();
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn reactivated_remote_retained_presentation_preserves_host_for_image_paste() {
+        let refresh = Arc::new(ThreadRefreshRuntime::new());
+        let workspace = Workspace::application_with_services(
+            config::TerminalAppearance::default(),
+            None,
+            Arc::new(SystemLocalDiscovery::new()),
+            Arc::clone(&refresh) as Arc<dyn RefreshRuntime>,
+        );
+        let selection = SessionSelection::new("ssh:builder", "builder.example.test", "agent");
+        let identity = session::SessionIdentity::new(88, "$4", 1_700_000_201);
+        let key = RemotePresentationKey {
+            host_id: "ssh:builder".to_owned(),
+            endpoint: "builder.example.test".to_owned(),
+            route_identity: "route-retained".to_owned(),
+            lease_generation: 3,
+            session_identity: RemoteSessionIdentity::Tmux(identity.clone()),
+        };
+        let plan = session::AttachPlan::attach_only("/bin/cat", Vec::new(), "agent", identity);
+        let worker =
+            terminal::TerminalWorker::attach(&plan, GridSize::new(80, 24).expect("valid grid"))
+                .expect("attach cat worker");
+        let live_lease = host::SshLease::test_live_fixture("route-retained", 3);
+        let retained_host = test_remote_host("ssh:builder", "Builder", "builder.example.test");
+        workspace
+            .scene
+            .remote_retained
+            .lock()
+            .expect("remote retained")
+            .insert(crate::RemoteRetainedPresentation {
+                active: RemoteActive {
+                    navigation_generation: 1,
+                    connection_generation: 2,
+                    key: key.clone(),
+                    selection: selection.clone(),
+                    worker_generation: 1,
+                    host: Some(retained_host),
+                    lease: live_lease,
+                    presentation_id: 44,
+                    term: AttachTerm::Xterm256Color,
+                    retainable: true,
+                    identity_mismatch_marker: None,
+                    attached_tmux_client: None,
+                },
+                worker,
+            });
+
+        assert!(
+            workspace
+                .activate_remote_retained(&selection, Some(&key))
+                .expect("reactivate retained remote presentation")
+        );
+        let observed_route = Arc::new(Mutex::new(None));
+        let observed_route_worker = Arc::clone(&observed_route);
+        workspace
+            .paste_tmux_image_with_hooks(
+                44,
+                || Ok(Some(b"\x89PNGreactivated".to_vec())),
+                move |target, _bytes, _cancellation| {
+                    let ImagePasteTarget::Remote { lease, .. } = target else {
+                        panic!("expected remote target");
+                    };
+                    *observed_route_worker.lock().expect("route") =
+                        Some(lease.result().route_identity().to_owned());
+                    Ok("/home/dev/.ghosthub/paste-images/paste-reactivated.png".to_owned())
+                },
+                |_scene, _path| true,
+            )
+            .expect("paste must reuse preserved host after retained reactivation");
+        refresh.join_all();
+
+        assert_eq!(
+            observed_route.lock().expect("route").as_deref(),
+            Some("route-retained")
+        );
+        workspace.close();
+    }
+
     #[test]
     fn cancelled_background_conversion_skips_staging_and_delivery() {
         let (workspace, refresh) = seed_local_terminal(SessionKind::Tmux, 43);
