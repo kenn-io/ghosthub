@@ -794,6 +794,11 @@ from source; not yet packaged as public releases).
 
 ### Added
 
+- Paste a clipboard image into local Linux, WSL, or SSH tmux sessions in the
+  Rust app with **Ctrl+Shift+V**: Ghosthub encodes the image as PNG, stages it
+  in `~/.ghosthub/paste-images/` on that host (pruning images older than 7
+  days), and pastes the full path into the active pane. Non-empty text wins when
+  both are present, and **Ctrl+V** still passes through to the terminal.
 - Unseen **Done** agent badges now appear in the Rust sidebar (for local
   Linux/WSL and SSH tmux sessions) and sort alongside **Approval** and **Input**
   in **Needs Attention** order. A **Done** badge clears only once a focused

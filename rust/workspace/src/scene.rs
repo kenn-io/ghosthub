@@ -161,6 +161,7 @@ pub(crate) struct Scene {
     pub(crate) attachment: Mutex<AttachmentState<AttachRequest>>,
     pub(crate) pane_splits: Mutex<crate::pane_split::PaneSplitQueue>,
     pub(crate) pane_finds: Mutex<crate::pane_find::PaneFindQueue>,
+    pub(crate) image_paste: Mutex<crate::image_paste::ImagePasteSlot>,
     pub(crate) terminal_notice: RwLock<Option<WorkspaceNotice>>,
     /// This scene's window and its saved state.
     pub(crate) window: crate::window_state::SceneWindow,
@@ -218,6 +219,7 @@ pub(crate) fn attach_scene(
         attachment: Mutex::new(AttachmentState::new()),
         pane_splits: Mutex::new(crate::pane_split::PaneSplitQueue::default()),
         pane_finds: Mutex::new(crate::pane_find::PaneFindQueue::default()),
+        image_paste: Mutex::new(crate::image_paste::ImagePasteSlot::default()),
         terminal_notice: RwLock::new(notice),
         window,
     });
@@ -289,6 +291,7 @@ pub(crate) fn join_runtime(runtime: Arc<Runtime>) -> Arc<Scene> {
 /// operations. Other scenes' confirmations and attempts are untouched.
 pub(crate) fn begin_scene_navigation(scene: &Scene) -> u64 {
     crate::rex::detach(scene);
+    crate::image_paste::cancel_scene(scene);
     scene
         .interrupted_tmux
         .lock()
@@ -333,6 +336,7 @@ pub(crate) fn detach_scene_locked(scene: &Scene) {
 /// Close only the presented client while holding the navigation and snapshot guards.
 /// Pending navigation belongs to the user and remains intact.
 pub(crate) fn clear_active_presentation(scene: &Scene) {
+    crate::image_paste::cancel_scene(scene);
     scene
         .remote_active
         .lock()
@@ -430,6 +434,7 @@ pub(crate) fn release_scene(scene: &Scene) {
     crate::runtime::cancel_scene_remote_renames(&scene.runtime, scene.id);
     crate::agent_hooks::cancel_scene(scene);
     crate::t3::cancel_scene(scene);
+    crate::image_paste::cancel_scene(scene);
     {
         // The detach denies the withheld paste at the worker before killing
         // it. Constructive entry points parked on this mutex observe the
@@ -7092,7 +7097,6 @@ pub(crate) fn set_remote_tmux_client(
 
 #[allow(
     clippy::too_many_arguments,
-    clippy::too_many_lines,
     reason = "remote publication keeps explicit worker, presentation, and connection authority in one atomic swap"
 )]
 pub(crate) fn publish_remote_worker(
@@ -7107,9 +7111,42 @@ pub(crate) fn publish_remote_worker(
     attached_tmux_client: Option<session::AttachedTmuxClient>,
     fence: Option<&RemotePublicationFence<'_>>,
 ) -> Result<(), Box<RemotePublishError>> {
+    publish_remote_worker_with_host(
+        scene,
+        worker,
+        key,
+        selection,
+        lease,
+        presentation_id,
+        term,
+        identity_mismatch_marker,
+        attached_tmux_client,
+        None,
+        fence,
+    )
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "remote publication keeps explicit worker, presentation, and connection authority in one atomic swap"
+)]
+pub(crate) fn publish_remote_worker_with_host(
+    scene: &Scene,
+    worker: TerminalWorker,
+    key: RemotePresentationKey,
+    selection: &SessionSelection,
+    lease: host::SshLease,
+    presentation_id: u64,
+    term: AttachTerm,
+    identity_mismatch_marker: Option<String>,
+    attached_tmux_client: Option<session::AttachedTmuxClient>,
+    preserved_host: Option<RuntimeRemoteHost>,
+    fence: Option<&RemotePublicationFence<'_>>,
+) -> Result<(), Box<RemotePublishError>> {
     let surface = worker.surface_handle();
     let snapshot_write = begin_snapshot_write(&scene.runtime);
-    let remote_entries = if let Some(fence) = fence {
+    let (remote_entries, retained_host) = if let Some(fence) = fence {
         if fence.host_id != selection.host_id() || fence.host_id != key.host_id {
             return Err(Box::new(RemotePublishError {
                 error: WorkspaceError::new("the remote publication target changed"),
@@ -7130,9 +7167,31 @@ pub(crate) fn publish_remote_worker(
         if let Err(error) = validate_remote_publication_fence(entry, fence) {
             return Err(Box::new(RemotePublishError { error, worker }));
         }
-        Some(entries)
+        let retained_host = preserved_host.or_else(|| {
+            entry
+                .context
+                .as_ref()
+                .map(|context| context.host.clone())
+                .or_else(|| entry.native_host.clone())
+        });
+        (Some(entries), retained_host)
     } else {
-        None
+        let retained_host = preserved_host.or_else(|| {
+            scene
+                .runtime
+                .remote_hosts
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(&key.host_id)
+                .and_then(|entry| {
+                    entry
+                        .context
+                        .as_ref()
+                        .map(|context| context.host.clone())
+                        .or_else(|| entry.native_host.clone())
+                })
+        });
+        (None, retained_host)
     };
     let mut attachment = scene
         .attachment
@@ -7205,6 +7264,7 @@ pub(crate) fn publish_remote_worker(
         key,
         selection: selection.clone(),
         worker_generation,
+        host: retained_host,
         lease,
         presentation_id,
         term,

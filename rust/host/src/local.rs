@@ -2571,6 +2571,23 @@ impl<R: CommandRunner> LocalHost<R> {
         input: &[u8],
         cancellation: &CancellationToken,
     ) -> Result<CommandOutput, HostError> {
+        self.run_scrubbed_with_input_and_timeout(
+            endpoint,
+            command,
+            input,
+            cancellation,
+            COMMAND_TIMEOUT,
+        )
+    }
+
+    fn run_scrubbed_with_input_and_timeout(
+        &self,
+        endpoint: &LocalEndpoint,
+        command: &[&str],
+        input: &[u8],
+        cancellation: &CancellationToken,
+        timeout: Duration,
+    ) -> Result<CommandOutput, HostError> {
         let mut args = pinned_prefix(endpoint);
         let kwt_home = self
             .config
@@ -2591,7 +2608,7 @@ impl<R: CommandRunner> LocalHost<R> {
                 &args,
                 input,
                 cancellation,
-                COMMAND_TIMEOUT,
+                timeout,
             )
             .map_err(|error| classify_runner_error(&error))
     }
@@ -3686,6 +3703,82 @@ impl<R: CommandRunner> LocalHost<R> {
             return Ok(None);
         }
         crate::split::parse_attached_client_session(&probe.stdout, expected_client)
+    }
+
+    /// Stage PNG clipboard bytes into `~/.ghosthub/paste-images/` on the local
+    /// Linux or WSL host, pruning staged images older than 7 days, and return
+    /// the confirmed absolute path on that host.
+    ///
+    /// # Errors
+    /// Returns a classified host error when the PNG payload is empty, the
+    /// local runtime changed, staging fails, or the host does not confirm the
+    /// staged image path.
+    pub fn stage_pasted_image(
+        &self,
+        endpoint: &LocalEndpoint,
+        expected_runtime: &LinuxRuntimeIdentity,
+        png_bytes: &[u8],
+        cancellation: &CancellationToken,
+    ) -> Result<String, HostError> {
+        let file_name = crate::image_paste::generate_file_name()?;
+        self.stage_pasted_image_named(
+            endpoint,
+            expected_runtime,
+            &file_name,
+            None,
+            png_bytes,
+            cancellation,
+        )
+    }
+
+    fn stage_pasted_image_named(
+        &self,
+        endpoint: &LocalEndpoint,
+        expected_runtime: &LinuxRuntimeIdentity,
+        file_name: &str,
+        image_directory: Option<&str>,
+        png_bytes: &[u8],
+        cancellation: &CancellationToken,
+    ) -> Result<String, HostError> {
+        if png_bytes.is_empty() {
+            return Err(HostError::new(
+                DiagnosticKind::MalformedOutput,
+                crate::image_paste::format_paste_failure("Clipboard image is empty."),
+            ));
+        }
+        self.require_runtime(endpoint, expected_runtime, cancellation)?;
+        let script = crate::image_paste::stage_command(file_name, image_directory)?;
+        let timeout = crate::image_paste::upload_timeout(png_bytes.len());
+        let output = self.run_scrubbed_with_input_and_timeout(
+            endpoint,
+            &["/bin/sh", "-c", &script],
+            png_bytes,
+            cancellation,
+            timeout,
+        )?;
+        self.require_runtime(endpoint, expected_runtime, cancellation)?;
+        if output.status != 0 {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let diagnostic = if stderr.trim().is_empty() {
+                stdout.as_ref()
+            } else {
+                stderr.as_ref()
+            };
+            return Err(HostError::new(
+                DiagnosticKind::Transport,
+                crate::image_paste::format_paste_failure(diagnostic),
+            ));
+        }
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        crate::image_paste::staged_path(&stdout, file_name).ok_or_else(|| {
+            HostError::new(
+                DiagnosticKind::MalformedOutput,
+                crate::image_paste::format_paste_failure(
+                    "The session host did not confirm the saved image path.",
+                ),
+            )
+        })
     }
 
     /// Search the active pane of one live local or WSL tmux 3.4+ session, or
@@ -8017,5 +8110,129 @@ mod tests {
         let (_, baseline_args, _) = baseline.into_parts();
         assert!(baseline_args.iter().any(|arg| arg == "TERM=xterm"));
         assert!(!baseline_args.iter().any(|arg| arg == "TERM=xterm-256color"));
+    }
+
+    #[derive(Clone, Default)]
+    struct ImageStageRunner {
+        recorded_input: Arc<std::sync::Mutex<Option<Vec<u8>>>>,
+        recorded_timeout: Arc<std::sync::Mutex<Option<Duration>>>,
+        recorded_args: Arc<std::sync::Mutex<Option<Vec<OsString>>>>,
+        stage_stdout: Arc<std::sync::Mutex<String>>,
+        stage_status: Arc<std::sync::Mutex<i32>>,
+    }
+
+    impl CommandRunner for ImageStageRunner {
+        fn run(
+            &self,
+            _program: &OsStr,
+            args: &[OsString],
+            _cancellation: &CancellationToken,
+            _timeout: Duration,
+        ) -> std::io::Result<CommandOutput> {
+            let text = args
+                .iter()
+                .map(|arg| arg.to_string_lossy())
+                .collect::<Vec<_>>()
+                .join(" ");
+            if text.contains("/proc/sys/kernel/random/boot_id") {
+                return Ok(CommandOutput {
+                    status: 0,
+                    stdout: b"Linux version 6.6.0-microsoft-standard-WSL2\n11111111-2222-3333-4444-555555555555\n1 (systemd) S 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 42\n"
+                        .to_vec(),
+                    stderr: Vec::new(),
+                });
+            }
+            Err(std::io::Error::other(format!(
+                "unexpected run call: {text}"
+            )))
+        }
+
+        fn run_with_input(
+            &self,
+            _program: &OsStr,
+            args: &[OsString],
+            input: &[u8],
+            _cancellation: &CancellationToken,
+            timeout: Duration,
+        ) -> std::io::Result<CommandOutput> {
+            *self.recorded_input.lock().expect("input") = Some(input.to_vec());
+            *self.recorded_timeout.lock().expect("timeout") = Some(timeout);
+            *self.recorded_args.lock().expect("args") = Some(args.to_vec());
+            Ok(CommandOutput {
+                status: *self.stage_status.lock().expect("status"),
+                stdout: self
+                    .stage_stdout
+                    .lock()
+                    .expect("stdout")
+                    .as_bytes()
+                    .to_vec(),
+                stderr: Vec::new(),
+            })
+        }
+    }
+
+    #[test]
+    fn stage_pasted_image_pipes_bytes_checks_runtime_and_validates_path() {
+        let runner = ImageStageRunner::default();
+        *runner.stage_stdout.lock().expect("stdout") =
+            "banner\nGHOSTHUB_IMAGE_PASTE\t/home/dev/.ghosthub/paste-images/paste-local.png\n"
+                .to_owned();
+        let host = LocalHost::wsl(
+            LocalConfig::with_distro("Ubuntu").expect("config"),
+            runner.clone(),
+            WslExecutable::from_absolute(r"C:\Windows\System32\wsl.exe").expect("wsl path"),
+        );
+        let endpoint = LocalEndpoint::Wsl {
+            distro: "Ubuntu".to_owned(),
+        };
+        let runtime = LinuxRuntimeIdentity {
+            kernel_boot_id: "11111111-2222-3333-4444-555555555555".to_owned(),
+            init_start_ticks: 42,
+        };
+        let payload = b"\x89PNG\r\n\x1a\npng-bytes";
+
+        let staged = host
+            .stage_pasted_image_named(
+                &endpoint,
+                &runtime,
+                "paste-local.png",
+                None,
+                payload,
+                &CancellationToken::new(),
+            )
+            .expect("stage local image");
+
+        assert_eq!(staged, "/home/dev/.ghosthub/paste-images/paste-local.png");
+        assert_eq!(
+            runner.recorded_input.lock().expect("input").as_deref(),
+            Some(payload.as_slice())
+        );
+        assert_eq!(
+            *runner.recorded_timeout.lock().expect("timeout"),
+            Some(crate::image_paste::upload_timeout(payload.len()))
+        );
+        let args = runner.recorded_args.lock().expect("args").clone().unwrap();
+        assert_eq!(args[0], "--distribution");
+        assert_eq!(args[1], "Ubuntu");
+
+        *runner.stage_stdout.lock().expect("stdout") =
+            "GHOSTHUB_IMAGE_PASTE\t/home/dev/.ghosthub/paste-images/paste-wrong.png\n".to_owned();
+        let mismatch = host
+            .stage_pasted_image_named(
+                &endpoint,
+                &runtime,
+                "paste-local.png",
+                None,
+                payload,
+                &CancellationToken::new(),
+            )
+            .expect_err("mismatched filename must fail");
+        assert_eq!(mismatch.kind(), DiagnosticKind::MalformedOutput);
+        assert!(mismatch.to_string().contains("did not confirm"));
+
+        let empty = host
+            .stage_pasted_image(&endpoint, &runtime, &[], &CancellationToken::new())
+            .expect_err("empty image must fail");
+        assert_eq!(empty.kind(), DiagnosticKind::MalformedOutput);
     }
 }

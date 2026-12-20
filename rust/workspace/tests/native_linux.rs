@@ -937,3 +937,70 @@ fn pane_hooks_refresh_live_agent_activity_without_changing_the_session() {
             .is_none()
     });
 }
+
+#[test]
+fn image_paste_stages_png_locally_and_pastes_path_into_tmux() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let Some(fixture) = Fixture::new(
+        "image_paste_stages_png_locally_and_pastes_path_into_tmux",
+        "C.UTF-8",
+    ) else {
+        return;
+    };
+    let selection = fixture.selection("work");
+    fixture.workspace.attach(&selection).unwrap();
+    fixture.wait_terminal("work");
+    fixture.shell_probe("image-paste-ready");
+
+    let snapshot = fixture.workspace.snapshot();
+    assert!(snapshot.supports_tmux_image_paste());
+    let WorkspaceContent::Terminal {
+        presentation_id, ..
+    } = snapshot.content()
+    else {
+        panic!("expected attached tmux terminal");
+    };
+    let presentation_id = *presentation_id;
+
+    let payload = b"\x89PNG\r\n\x1a\nlocal-live-image-paste-payload".to_vec();
+    fixture
+        .workspace
+        .paste_tmux_image(presentation_id, payload.clone())
+        .unwrap();
+
+    let mut staged_path = None;
+    fixture.wait(|| {
+        let (events, _) = fixture.workspace.drain_events();
+        for event in events {
+            if let WorkspaceEvent::Error(message) = event {
+                panic!("image paste failed: {message}");
+            }
+        }
+        let pane = fixture.text(&["capture-pane", "-p", "-J", "-t", "=work:"]);
+        if let Some(found) = pane.split_whitespace().find(|token| {
+            token.contains("/.ghosthub/paste-images/paste-") && token.strip_suffix(".png").is_some()
+        }) {
+            staged_path = Some(found.to_owned());
+            return true;
+        }
+        false
+    });
+
+    let staged_path = staged_path.expect("staged path appeared in tmux pane");
+    let path = std::path::Path::new(&staged_path);
+    assert_eq!(std::fs::read(path).expect("read staged png"), payload);
+    let file_mode = std::fs::metadata(path)
+        .expect("file metadata")
+        .permissions()
+        .mode()
+        & 0o777;
+    let dir_mode = std::fs::metadata(path.parent().expect("paste-images dir"))
+        .expect("dir metadata")
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(file_mode, 0o600);
+    assert_eq!(dir_mode, 0o700);
+    let _ = std::fs::remove_file(path);
+}

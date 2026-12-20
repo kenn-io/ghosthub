@@ -16,6 +16,7 @@ mod command_process;
 pub use agent_hooks::{AgentHookAction, AgentHookStatus, ForeignAgentHook};
 mod find;
 mod herdr;
+mod image_paste;
 mod kwt;
 mod local;
 mod remote;
@@ -546,9 +547,14 @@ fn run_command(
     )?;
     join_readers(stdout, stderr)?;
     if let Some(stdin) = stdin {
-        stdin
+        let write_result = stdin
             .join()
-            .map_err(|_| io::Error::other("command input writer panicked"))??;
+            .map_err(|_| io::Error::other("command input writer panicked"))?;
+        if let Err(error) = write_result
+            && (error.kind() != io::ErrorKind::BrokenPipe || status.success())
+        {
+            return Err(error);
+        }
     }
     if let Some(error) = captured.reader_error {
         return Err(error);
@@ -750,6 +756,46 @@ mod tests {
             assert_eq!(output.status, 0);
             assert_eq!(String::from_utf8(output.stdout).unwrap().trim(), expected);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_command_preserves_nonzero_stderr_when_large_stdin_hits_broken_pipe() {
+        let payload = vec![b'x'; 256 * 1024];
+        let output = run_command(
+            Command::new("/bin/sh"),
+            &[
+                OsString::from("-c"),
+                OsString::from("printf 'home missing\\n' >&2; exit 78"),
+            ],
+            &[],
+            Some(&payload),
+            &CancellationToken::new(),
+            Duration::from_secs(5),
+        )
+        .expect("non-zero child exit should return captured status and stderr instead of EPIPE");
+        assert_eq!(output.status, 78);
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("home missing"),
+            "unexpected stderr: {:?}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_command_still_reports_broken_pipe_when_zero_exit_truncates_stdin() {
+        let payload = vec![b'x'; 256 * 1024];
+        let error = run_command(
+            Command::new("/bin/sh"),
+            &[OsString::from("-c"), OsString::from("exit 0")],
+            &[],
+            Some(&payload),
+            &CancellationToken::new(),
+            Duration::from_secs(5),
+        )
+        .expect_err("exit 0 before reading stdin must still report truncated write");
+        assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
     }
 
     #[test]

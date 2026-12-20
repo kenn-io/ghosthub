@@ -870,8 +870,15 @@ retained, and future presentations. Remote OSC 52 reads always get an empty
 response regardless of `clipboard-read`; local OSC 52 reads follow the local
 setting. Only an explicit user paste reads the clipboard for PTY input, with
 bracketed-paste framing and unsafe-paste checks applied by the terminal worker.
-OSC 52 writes, remote-read denial, and explicit paste are all part of the
-Windows WSL MVP.
+On local (Linux or WSL) and remote POSIX tmux surfaces, an explicit paste with
+an image-only clipboard encodes raster images to PNG, stages the file under
+`~/.ghosthub/paste-images/` (`0700` directory, `0600` file, pruning staged
+images older than 7 days, reusing the active view's frozen SSH lease over SSH
+with size-scaled deadlines), and pastes the confirmed path into the active
+presentation once staging completes; non-empty text wins when both are present,
+and navigating away, superseding the paste, or closing the window cancels the
+in-flight upload. OSC 52 writes, remote-read denial, and explicit paste are all
+part of the Windows WSL MVP.
 
 ### PTY and worker flow
 
@@ -1897,7 +1904,7 @@ purpose is not started again.
 | Hosts | Native add, edit, remove, explicit connect, and SSH prompt UI |
 | Appearance | Built-in themes, Custom colors, installed-font and size pickers, live preview, and atomic persistence |
 | Sidebar | Shared session list; Manual, Name, Backend, and Needs Attention sorting; saved drag order; Chip, Text, or Dot labels; Regular or Compact rows; worktree-session and root-checkout visibility; live preview |
-| Terminal | Window-scoped font zoom, cursor shape, shell-controlled cursor permission, mouse hiding while typing, drag selection, explicit/automatic selection copying, remote clipboard writes, and atomic persistence |
+| Terminal | Window-scoped font zoom, cursor shape, shell-controlled cursor permission, mouse hiding while typing, drag selection, explicit/automatic selection copying, remote clipboard writes, local and SSH tmux image paste, and atomic persistence |
 | Keyboard | Record, clear, and restore sidebar, session navigation, and font zoom shortcuts; validate conflicts; save immediately across windows; remaining actions follow their feature work |
 | Worktrees | Saved wildcard patterns hide tmux rows from the sidebar and sibling navigation; project worktrees and terminals stay available |
 | Agents | Live approval, input, unseen done, and working badges with active-client tmux observation and persistent done acknowledgement; **Continue interrupted agents after a restart** in the Agents pane; per-host hook status and explicit installation in Hosts; automatic multi-host hook status in the Agents pane remains unimplemented |

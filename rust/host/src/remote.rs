@@ -1124,6 +1124,89 @@ impl<R: CommandRunner + Clone> RemoteTmuxHost<R> {
             .map_err(|error| RemoteTmuxError::from_host(&error))
     }
 
+    /// Stage PNG clipboard bytes into `~/.ghosthub/paste-images/` on the remote
+    /// POSIX SSH host over the active terminal's retained SSH lease, pruning
+    /// staged images older than 7 days, and return the confirmed remote path.
+    ///
+    /// # Errors
+    /// Returns a classified transport, command, or malformed-output error when
+    /// the PNG payload is empty, the lease is dead, staging fails, or the
+    /// remote host does not confirm the staged image path.
+    pub fn stage_pasted_image(
+        &self,
+        lease: &SshLease,
+        png_bytes: &[u8],
+        cancellation: &CancellationToken,
+    ) -> Result<String, RemoteTmuxError> {
+        let file_name = crate::image_paste::generate_file_name()
+            .map_err(|error| RemoteTmuxError::from_host(&error))?;
+        self.stage_pasted_image_named(lease, &file_name, None, png_bytes, cancellation)
+    }
+
+    fn stage_pasted_image_named(
+        &self,
+        lease: &SshLease,
+        file_name: &str,
+        image_directory: Option<&str>,
+        png_bytes: &[u8],
+        cancellation: &CancellationToken,
+    ) -> Result<String, RemoteTmuxError> {
+        if png_bytes.is_empty() {
+            return Err(RemoteTmuxError::new(
+                DiagnosticKind::MalformedOutput,
+                crate::image_paste::format_paste_failure("Clipboard image is empty."),
+            ));
+        }
+        lease
+            .ensure_live()
+            .map_err(|error| RemoteTmuxError::ssh(&error))?;
+        let script = crate::image_paste::stage_command(file_name, image_directory)
+            .map_err(|error| RemoteTmuxError::from_host(&error))?;
+        let (begin, end) = payload_markers("GHOSTHUB_IMAGE_PASTE_")?;
+        let framed = framed_remote_shell_command(&script, &begin, &end);
+        let timeout = crate::image_paste::upload_timeout(png_bytes.len());
+        let output = self
+            .runner
+            .run_with_input(
+                self.ssh.program(),
+                &self.ssh.with_arguments(ssh_arguments(
+                    lease,
+                    self.config.target(),
+                    false,
+                    &account_login_shell_command(&framed),
+                )),
+                png_bytes,
+                cancellation,
+                timeout,
+            )
+            .map_err(|error| RemoteTmuxError::command_execution(&error))?;
+        lease
+            .ensure_live()
+            .map_err(|error| RemoteTmuxError::ssh(&error))?;
+        let output = extract_framed_command_output(output, &begin, &end)?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if output.status != 0 {
+            let diagnostic = if stderr.trim().is_empty() {
+                stdout.as_ref()
+            } else {
+                stderr.as_ref()
+            };
+            return Err(RemoteTmuxError::new(
+                DiagnosticKind::Transport,
+                crate::image_paste::format_paste_failure(diagnostic),
+            ));
+        }
+        crate::image_paste::staged_path(&stdout, file_name).ok_or_else(|| {
+            RemoteTmuxError::new(
+                DiagnosticKind::MalformedOutput,
+                crate::image_paste::format_paste_failure(
+                    "The session host did not confirm the saved image path.",
+                ),
+            )
+        })
+    }
+
     /// Search the active pane of one live remote POSIX tmux 3.4+ session, or
     /// step to another match. A search reads the attached client's active
     /// pane into `pane`; a step addresses the pane already there. tmux runs
@@ -3838,5 +3921,165 @@ mod tests {
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0], system_dir);
         assert_eq!(entries[1], Path::new(competing));
+    }
+
+    #[derive(Clone)]
+    struct ImageUploadRunner {
+        recorded_input: Arc<std::sync::Mutex<Option<Vec<u8>>>>,
+        recorded_timeout: Arc<std::sync::Mutex<Option<Duration>>>,
+        recorded_args: Arc<std::sync::Mutex<Option<Vec<OsString>>>>,
+        response_path: Arc<std::sync::Mutex<String>>,
+        inner_status: Arc<std::sync::Mutex<i32>>,
+        inner_stderr: Arc<std::sync::Mutex<String>>,
+    }
+
+    impl Default for ImageUploadRunner {
+        fn default() -> Self {
+            Self {
+                recorded_input: Arc::new(std::sync::Mutex::new(None)),
+                recorded_timeout: Arc::new(std::sync::Mutex::new(None)),
+                recorded_args: Arc::new(std::sync::Mutex::new(None)),
+                response_path: Arc::new(std::sync::Mutex::new(
+                    "/home/dev/.ghosthub/paste-images/paste-remote.png".to_owned(),
+                )),
+                inner_status: Arc::new(std::sync::Mutex::new(0)),
+                inner_stderr: Arc::new(std::sync::Mutex::new(String::new())),
+            }
+        }
+    }
+
+    impl CommandRunner for ImageUploadRunner {
+        fn run(
+            &self,
+            _program: &OsStr,
+            _args: &[OsString],
+            _cancellation: &CancellationToken,
+            _timeout: Duration,
+        ) -> std::io::Result<crate::CommandOutput> {
+            Err(std::io::Error::other("unexpected non-input run"))
+        }
+
+        fn run_with_input(
+            &self,
+            _program: &OsStr,
+            args: &[OsString],
+            input: &[u8],
+            _cancellation: &CancellationToken,
+            timeout: Duration,
+        ) -> std::io::Result<crate::CommandOutput> {
+            *self.recorded_input.lock().expect("input") = Some(input.to_vec());
+            *self.recorded_timeout.lock().expect("timeout") = Some(timeout);
+            *self.recorded_args.lock().expect("args") = Some(args.to_vec());
+            let command = args
+                .last()
+                .expect("remote command")
+                .to_string_lossy()
+                .into_owned();
+            let begin_start = command
+                .find("GHOSTHUB_IMAGE_PASTE_BEGIN_")
+                .expect("begin marker");
+            let begin = command[begin_start..]
+                .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+                .next()
+                .expect("begin token");
+            let end_start = command
+                .find("GHOSTHUB_IMAGE_PASTE_END_")
+                .expect("end marker");
+            let end_raw = command[end_start..]
+                .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+                .next()
+                .expect("end token");
+            let end = end_raw.strip_suffix("_STATUS_").unwrap_or(end_raw);
+            let status = *self.inner_status.lock().expect("status");
+            let path = self.response_path.lock().expect("path").clone();
+            let stderr_body = self.inner_stderr.lock().expect("stderr").clone();
+            let status_marker = framed_status_marker(end);
+            let stdout = format!(
+                "login banner\n{begin}\nGHOSTHUB_IMAGE_PASTE\t{path}\n{status_marker}{status}\n{end}\n"
+            );
+            let stderr = format!("{begin}\n{stderr_body}\n{end}\n");
+            Ok(crate::CommandOutput {
+                status: 0,
+                stdout: stdout.into_bytes(),
+                stderr: stderr.into_bytes(),
+            })
+        }
+    }
+
+    #[test]
+    fn stage_pasted_image_uploads_over_frozen_lease_and_validates_framed_path() {
+        let runner = ImageUploadRunner::default();
+        let config = RemoteTmuxConfig::new(
+            "ssh:builder",
+            "Builder",
+            SshTarget::new("builder.example.test", Some("dev".to_owned()), Some(2222))
+                .expect("target"),
+            "/usr/bin/tmux",
+            None,
+        )
+        .expect("config");
+        let host = RemoteTmuxHost::with_commands(
+            config,
+            CommandPrefix::native("kwt"),
+            CommandPrefix::native("ssh"),
+            runner.clone(),
+        );
+        let live_lease = controller_lease(false);
+        let payload = b"\x89PNG\r\n\x1a\nremote-png";
+
+        let path = host
+            .stage_pasted_image_named(
+                &live_lease,
+                "paste-remote.png",
+                None,
+                payload,
+                &CancellationToken::new(),
+            )
+            .expect("upload remote image");
+
+        assert_eq!(path, "/home/dev/.ghosthub/paste-images/paste-remote.png");
+        assert_eq!(
+            runner.recorded_input.lock().expect("input").as_deref(),
+            Some(payload.as_slice())
+        );
+        assert_eq!(
+            *runner.recorded_timeout.lock().expect("timeout"),
+            Some(crate::image_paste::upload_timeout(payload.len()))
+        );
+        let args = runner.recorded_args.lock().expect("args").clone().unwrap();
+        assert!(args.iter().any(|arg| arg == "-T"));
+        assert!(args.iter().any(|arg| arg == "builder.example.test"));
+
+        *runner.response_path.lock().expect("path") = "/tmp/wrong-name.png".to_owned();
+        let mismatched = host
+            .stage_pasted_image_named(
+                &live_lease,
+                "paste-remote.png",
+                None,
+                payload,
+                &CancellationToken::new(),
+            )
+            .expect_err("mismatched remote path must fail");
+        assert_eq!(mismatched.kind(), DiagnosticKind::MalformedOutput);
+
+        *runner.inner_status.lock().expect("status") = 1;
+        *runner.inner_stderr.lock().expect("stderr") = "disk full".to_owned();
+        let failed = host
+            .stage_pasted_image_named(
+                &live_lease,
+                "paste-remote.png",
+                None,
+                payload,
+                &CancellationToken::new(),
+            )
+            .expect_err("non-zero remote status must fail");
+        assert_eq!(failed.kind(), DiagnosticKind::Transport);
+        assert!(failed.to_string().contains("disk full"));
+
+        let dead_lease = exited_lease();
+        let dead = host
+            .stage_pasted_image(&dead_lease, payload, &CancellationToken::new())
+            .expect_err("dead lease must fail");
+        assert_eq!(dead.kind(), DiagnosticKind::Transport);
     }
 }
