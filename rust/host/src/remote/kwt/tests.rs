@@ -183,6 +183,7 @@ fn fixture(
         kwt_sessions: Vec::new(),
         kwt_tmux_diagnostic: None,
         herdr: HerdrInventory::Unavailable,
+        herdr_core: crate::HerdrCoreInventory::Unavailable,
         zellij: ZellijInventory::Unavailable,
         lease: controller_lease(false),
     };
@@ -612,6 +613,7 @@ fn provisioning_fixture(
         kwt_sessions: Vec::new(),
         kwt_tmux_diagnostic: None,
         herdr: HerdrInventory::Unavailable,
+        herdr_core: crate::HerdrCoreInventory::Unavailable,
         zellij: ZellijInventory::Unavailable,
         lease: controller_lease(false),
     };
