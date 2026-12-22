@@ -9,6 +9,7 @@ import XCTest
 import GhosthubPersistence
 import GhosthubSettings
 import GhosthubTmux
+import GhosthubUI
 import GhosthubWorkspace
 import GhosthubZellij
 @testable import GhosthubTerminal
