@@ -356,13 +356,14 @@ private struct PullRequestWorkspaceDTO: Decodable {
     var repository: String
     var branch: String
     var path: String
+    var generation: String?
     var state: String
     var sessionName: String
     var tmuxSocketName: String
     var tmuxAttachMode: TmuxAttachMode
 
     private enum CodingKeys: String, CodingKey {
-        case id, repository, branch, path, state
+        case id, repository, branch, path, generation, state
         case sessionName = "session_name"
         case tmuxSocketName = "tmux_socket_name"
         case tmuxAttachMode = "tmux_attach_mode"
@@ -380,6 +381,7 @@ private struct PullRequestWorkspaceDTO: Decodable {
             repository: repository,
             branch: branch,
             path: path,
+            generation: generation,
             state: state,
             sessionName: sessionName,
             tmuxSocketName: tmuxSocketName,

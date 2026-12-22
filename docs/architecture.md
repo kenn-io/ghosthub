@@ -140,7 +140,9 @@ tmux windows onto native tabs.
 - **Imported pull-request links:** kwt inventory omits the source pull request,
   so Ghosthub saves the URL returned by an import under the same durable key as
   worktree flags. A checkout that replaces another at the same path inherits
-  neither the link nor other pull-request metadata.
+  neither the link nor other pull-request metadata. If the import response has
+  no worktree generation, the link lasts only until relaunch and stays in the
+  importing window.
 - **Host display order:** shared between the sidebar and **Settings → Hosts**,
   saving moves immediately and separately from connection settings. Keyed by
   configuration keys plus a fixed local-host identity so renames and reconnects

@@ -59,6 +59,21 @@ private enum WorktreeMutationProbeError: Error, Equatable {
     case invoked(projectPath: String)
 }
 
+enum PullRequestLinkCase: CaseIterable, Sendable {
+    case refreshed
+    case refreshFails
+    case refreshFailsWithStaleCache
+    case replacedBeforeRefresh
+    case importOmitsIdentity
+
+    var savesLink: Bool {
+        switch self {
+        case .refreshed, .refreshFails, .refreshFailsWithStaleCache: true
+        case .replacedBeforeRefresh, .importOmitsIdentity: false
+        }
+    }
+}
+
 @Suite("Workspace worktree creation", .serialized)
 struct WorkspaceWorktreeCreationTests {
     @Test("creation rejects an endpoint changed during kwt provisioning")
@@ -626,9 +641,14 @@ struct WorkspaceWorktreeCreationTests {
         await model.shutdown()
     }
 
-    @Test("PR import remembers the link across inventory refresh and relaunch")
+    @Test(
+        "PR links are saved only for the checkout that kwt imported",
+        arguments: PullRequestLinkCase.allCases
+    )
     @MainActor
-    func pullRequestLinkPersists() async throws {
+    func pullRequestLinkPersists(_ scenario: PullRequestLinkCase) async throws {
+        let imported = "0123456789abcdef0123456789abcdef"
+        let other = "fedcba9876543210fedcba9876543210"
         let environment = try setupStandardEnvironment()
         var snapshot = environment.snapshot
         snapshot.projects[0].scopedKey = "github.com/kenn-io/ghosthub"
@@ -637,6 +657,7 @@ struct WorkspaceWorktreeCreationTests {
             repository: "github.com/kenn-io/ghosthub",
             branch: "pr-17-feature",
             path: "/tmp/ghosthub-pr-17",
+            generation: scenario == .importOmitsIdentity ? nil : imported,
             state: "ready",
             sessionName: "kwt-workspace-pr-17",
             tmuxSocketName: "kwt-pr-0123456789abcdef",
@@ -654,26 +675,51 @@ struct WorkspaceWorktreeCreationTests {
             state: "open",
             isImported: false
         )
-        let refreshed = inventory(project: environment.project, worktrees: [
-            KwtWorktreeRecord(
+        func inventory(generation: String) -> KwtHostInventory {
+            self.inventory(project: environment.project, worktrees: [
+                KwtWorktreeRecord(
+                    path: workspace.path,
+                    branch: workspace.branch,
+                    commitHash: "abc",
+                    isMain: false,
+                    createdAt: nil,
+                    generation: generation,
+                    repository: workspace.repository,
+                    sessionName: workspace.sessionName,
+                    tmuxSocketName: workspace.tmuxSocketName,
+                    tmuxAttachMode: workspace.tmuxAttachMode
+                ),
+            ])
+        }
+        if scenario == .refreshFailsWithStaleCache {
+            snapshot.worktrees.append(WorktreeSummary(
+                id: UUID(),
+                hostID: environment.host.id,
+                projectID: environment.project.id,
+                scopedKey: workspace.path,
+                name: workspace.branch,
                 path: workspace.path,
                 branch: workspace.branch,
-                commitHash: "abc",
-                isMain: false,
-                createdAt: nil,
-                generation: "0123456789abcdef0123456789abcdef",
-                repository: workspace.repository,
-                sessionName: workspace.sessionName,
-                tmuxSocketName: workspace.tmuxSocketName,
-                tmuxAttachMode: workspace.tmuxAttachMode
-            ),
-        ])
+                generation: other,
+                tmuxSessionName: workspace.sessionName
+            ))
+        }
+        let refreshed: KwtHostInventory? = switch scenario {
+        case .refreshed, .importOmitsIdentity: inventory(generation: imported)
+        case .refreshFails, .refreshFailsWithStaleCache: nil
+        case .replacedBeforeRefresh: inventory(generation: other)
+        }
         let defaults = try #require(UserDefaults(suiteName: testDefaultsSuite()))
         let model = try makeModel(
             database: environment.database,
             localHostID: environment.host.id,
             snapshot: snapshot,
-            kwtInventoryLoader: { _ in refreshed },
+            kwtInventoryLoader: { _ in
+                guard let refreshed else {
+                    throw KwtInventoryError.commandFailed(host: "this Mac", status: 1)
+                }
+                return refreshed
+            },
             kwtPullRequestImporter: { _, _, _ in
                 KwtPullRequestImportResult(
                     status: "created",
@@ -690,12 +736,40 @@ struct WorkspaceWorktreeCreationTests {
         ))
 
         let worktreeID = try #require(model.selection.selectedWorktreeID)
-        #expect(model.snapshot.worktree(id: worktreeID)?.pullRequestURL == candidate.url)
-        let key = try #require(
-            WorktreeFlagKey.resolve(worktreeID: worktreeID, in: model.snapshot)
+        #expect(
+            model.snapshot.worktree(id: worktreeID)?.pullRequestURL
+                == (scenario == .replacedBeforeRefresh ? nil : candidate.url)
         )
-        #expect(PullRequestLinkStore(userDefaults: defaults).link(for: key) == candidate.url)
         await model.shutdown()
+
+        // A relaunched app sees only recovered inventory and saved links.
+        for generation in [imported, other] {
+            let recovered = inventory(generation: generation)
+            let relaunched = try makeModel(
+                database: WorkspaceDatabase.inMemory(),
+                localHostID: environment.host.id,
+                snapshot: WorkspaceSnapshot(
+                    hosts: snapshot.hosts,
+                    projects: [],
+                    worktrees: []
+                ),
+                kwtInventoryLoader: { _ in recovered }
+            )
+            relaunched.startKwtInventory()
+            await waitUntilMainActor {
+                relaunched.snapshot.worktrees.contains { $0.path == workspace.path }
+            }
+            let worktree = try #require(
+                relaunched.snapshot.worktrees.first { $0.path == workspace.path }
+            )
+            let key = try #require(
+                WorktreeFlagKey.resolve(worktreeID: worktree.id, in: relaunched.snapshot)
+            )
+            let expected = generation == imported && scenario.savesLink
+                ? candidate.url : nil
+            #expect(PullRequestLinkStore(userDefaults: defaults).link(for: key) == expected)
+            await relaunched.shutdown()
+        }
     }
 
     @Test("PR import survives a failed inventory refresh")

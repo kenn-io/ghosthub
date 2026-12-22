@@ -4446,7 +4446,8 @@ final class WorkspaceSceneModel: ObservableObject {
 
         let mergedInventory = mergeImportedWorkspace(
             operation.result.workspace,
-            project: operation.project
+            project: operation.project,
+            inventoryIsCurrent: refreshedSuccessfully
         )
         applyAuthoritativeKwtInventory(
             mergedInventory,
@@ -4481,7 +4482,8 @@ final class WorkspaceSceneModel: ObservableObject {
 
     private func mergeImportedWorkspace(
         _ workspace: PullRequestWorkspace,
-        project: ProjectSummary
+        project: ProjectSummary,
+        inventoryIsCurrent: Bool
     ) -> KwtHostInventory {
         var inventory = kwtInventoriesByHost[project.hostID]
             ?? inventoryHosts[project.hostID].flatMap {
@@ -4499,6 +4501,7 @@ final class WorkspaceSceneModel: ObservableObject {
             commitHash: "",
             isMain: false,
             createdAt: nil,
+            generation: workspace.generation,
             repository: workspace.repository,
             sessionName: workspace.sessionName,
             tmuxSocketName: workspace.tmuxSocketName,
@@ -4514,6 +4517,13 @@ final class WorkspaceSceneModel: ObservableObject {
                 inventory.projects[projectIndex].worktrees[
                     worktreeIndex
                 ].sessionName = workspace.sessionName
+                // A completed refresh is newer than the import response; a
+                // cached record may describe an earlier checkout at this path.
+                if !inventoryIsCurrent, let generation = workspace.generation {
+                    inventory.projects[projectIndex].worktrees[
+                        worktreeIndex
+                    ].generation = generation
+                }
                 inventory.projects[projectIndex].worktrees[
                     worktreeIndex
                 ].tmuxSocketName = workspace.tmuxSocketName
@@ -4591,6 +4601,11 @@ final class WorkspaceSceneModel: ObservableObject {
                 && normalizedWorkspacePath($0.path)
                 == normalizedWorkspacePath(workspace.path)
         }) else { return }
+        // The refresh can already show a different checkout at this path.
+        if let generation = workspace.generation,
+           snapshot.worktrees[index].generation != generation {
+            return
+        }
         snapshot.worktrees[index].linkedPullRequestNumber =
             pullRequest.number
         snapshot.worktrees[index].pullRequestTitle = pullRequest.title
@@ -4598,10 +4613,13 @@ final class WorkspaceSceneModel: ObservableObject {
         snapshot.worktrees[index].pullRequestState = pullRequest.isDraft
             ? .draft
             : PRState(rawValue: pullRequest.state)
-        if let key = WorktreeFlagKey.resolve(
-            worktreeID: snapshot.worktrees[index].id,
-            in: snapshot
-        ) {
+        // Without an identity from the import, a saved link could belong to a
+        // stale or replacement checkout, so it stays with this snapshot only.
+        if workspace.generation != nil,
+           let key = WorktreeFlagKey.resolve(
+               worktreeID: snapshot.worktrees[index].id,
+               in: snapshot
+           ) {
             pullRequestLinks.record(pullRequest.url, for: key)
         }
     }
