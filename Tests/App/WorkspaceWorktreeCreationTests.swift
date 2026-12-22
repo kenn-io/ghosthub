@@ -2,6 +2,7 @@ import Combine
 import Foundation
 import GhosthubPersistence
 import GhosthubSettings
+import GhosthubTestSupport
 import GhosthubTransport
 import GhosthubUI
 import GhosthubWorkspace
