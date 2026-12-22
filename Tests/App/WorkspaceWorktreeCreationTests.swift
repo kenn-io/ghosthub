@@ -626,6 +626,78 @@ struct WorkspaceWorktreeCreationTests {
         await model.shutdown()
     }
 
+    @Test("PR import remembers the link across inventory refresh and relaunch")
+    @MainActor
+    func pullRequestLinkPersists() async throws {
+        let environment = try setupStandardEnvironment()
+        var snapshot = environment.snapshot
+        snapshot.projects[0].scopedKey = "github.com/kenn-io/ghosthub"
+        let workspace = PullRequestWorkspace(
+            id: "workspace-17",
+            repository: "github.com/kenn-io/ghosthub",
+            branch: "pr-17-feature",
+            path: "/tmp/ghosthub-pr-17",
+            state: "ready",
+            sessionName: "kwt-workspace-pr-17",
+            tmuxSocketName: "kwt-pr-0123456789abcdef",
+            tmuxAttachMode: .protected
+        )
+        let candidate = PullRequestCandidate(
+            id: "github:github.com/kenn-io/ghosthub#17",
+            number: 17,
+            url: "https://github.com/kenn-io/ghosthub/pull/17",
+            title: "Example change",
+            author: "user-a",
+            sourceBranch: "feature",
+            targetBranch: "main",
+            isDraft: false,
+            state: "open",
+            isImported: false
+        )
+        let refreshed = inventory(project: environment.project, worktrees: [
+            KwtWorktreeRecord(
+                path: workspace.path,
+                branch: workspace.branch,
+                commitHash: "abc",
+                isMain: false,
+                createdAt: nil,
+                generation: "0123456789abcdef0123456789abcdef",
+                repository: workspace.repository,
+                sessionName: workspace.sessionName,
+                tmuxSocketName: workspace.tmuxSocketName,
+                tmuxAttachMode: workspace.tmuxAttachMode
+            ),
+        ])
+        let defaults = try #require(UserDefaults(suiteName: testDefaultsSuite()))
+        let model = try makeModel(
+            database: environment.database,
+            localHostID: environment.host.id,
+            snapshot: snapshot,
+            kwtInventoryLoader: { _ in refreshed },
+            kwtPullRequestImporter: { _, _, _ in
+                KwtPullRequestImportResult(
+                    status: "created",
+                    pullRequest: candidate,
+                    workspace: workspace
+                )
+            },
+            pullRequestLinks: PullRequestLinkStore(userDefaults: defaults)
+        )
+
+        try await model.importPullRequest(PullRequestImportRequest(
+            projectID: environment.project.id,
+            pullRequestID: candidate.id
+        ))
+
+        let worktreeID = try #require(model.selection.selectedWorktreeID)
+        #expect(model.snapshot.worktree(id: worktreeID)?.pullRequestURL == candidate.url)
+        let key = try #require(
+            WorktreeFlagKey.resolve(worktreeID: worktreeID, in: model.snapshot)
+        )
+        #expect(PullRequestLinkStore(userDefaults: defaults).link(for: key) == candidate.url)
+        await model.shutdown()
+    }
+
     @Test("PR import survives a failed inventory refresh")
     @MainActor
     func pullRequestSurvivesInventoryFailure() async throws {

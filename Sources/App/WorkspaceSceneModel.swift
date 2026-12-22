@@ -1119,6 +1119,7 @@ final class WorkspaceSceneModel: ObservableObject {
     private let tmuxSessionRenamer: TmuxSessionRenaming
     private let tmuxSessionRenameCoordinator: TmuxSessionRenameCoordinator
     private let sidebarOrderDefaults: UserDefaults
+    private let pullRequestLinks: PullRequestLinkStore
     private let tmuxPresentationStyleProvider:
         (UInt?) -> TmuxPresentationStyle?
     /// Displays macOS currently reports as active. Zero means nothing can be
@@ -1814,6 +1815,7 @@ final class WorkspaceSceneModel: ObservableObject {
         },
         tmuxSessionRenameCoordinator: TmuxSessionRenameCoordinator = .shared,
         sidebarOrderDefaults: UserDefaults = .standard,
+        pullRequestLinks: PullRequestLinkStore = .shared,
         sshHostProbeRunner: @escaping SSHHostProbeRunner = {
             host, connectionArguments, command in
             let output = AccountCommandRunner(
@@ -2013,6 +2015,7 @@ final class WorkspaceSceneModel: ObservableObject {
         self.tmuxSessionRenamer = tmuxSessionRenamer
         self.tmuxSessionRenameCoordinator = tmuxSessionRenameCoordinator
         self.sidebarOrderDefaults = sidebarOrderDefaults
+        self.pullRequestLinks = pullRequestLinks
         self.tmuxPresentationStyleProvider =
             tmuxPresentationStyleProvider
         self.activeDisplayCount = activeDisplayCount
@@ -4595,6 +4598,12 @@ final class WorkspaceSceneModel: ObservableObject {
         snapshot.worktrees[index].pullRequestState = pullRequest.isDraft
             ? .draft
             : PRState(rawValue: pullRequest.state)
+        if let key = WorktreeFlagKey.resolve(
+            worktreeID: snapshot.worktrees[index].id,
+            in: snapshot
+        ) {
+            pullRequestLinks.record(pullRequest.url, for: key)
+        }
     }
 
     private func normalizedWorkspacePath(_ path: String) -> String {

@@ -606,6 +606,9 @@ func makeModel(
     sidebarOrderDefaults: UserDefaults = UserDefaults(
         suiteName: testDefaultsSuite()
     )!,
+    pullRequestLinks: PullRequestLinkStore = PullRequestLinkStore(
+        userDefaults: UserDefaults(suiteName: testDefaultsSuite())!
+    ),
     sshHostProbeRunner: @escaping
     WorkspaceSceneModel.SSHHostProbeRunner = { _, _, _ in
         (status: 255, stdout: "", stderr: "")
@@ -801,6 +804,7 @@ func makeModel(
         tmuxSessionRenamer: tmuxSessionRenamer,
         tmuxSessionRenameCoordinator: tmuxSessionRenameCoordinator,
         sidebarOrderDefaults: sidebarOrderDefaults,
+        pullRequestLinks: pullRequestLinks,
         sshHostProbeRunner: sshHostProbeRunner,
         hostSSHConnectionProvider: hostSSHConnectionProvider,
         hostSSHSessionProvider: hostSSHSessionProvider,

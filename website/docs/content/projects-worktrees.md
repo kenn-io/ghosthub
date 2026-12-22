@@ -283,6 +283,11 @@ Then select the project in Ghosthub, press ++shift+cmd+n++, choose **Pull
 Request**, and search for an open PR. Ghosthub asks kwt to import it and opens
 the new worktree session.
 
+On macOS, to view the pull request on GitHub, open the **…** menu beside the
+imported worktree (or Control-click its row) and choose **Open Pull Request in
+Browser**. If the item is missing, import the same PR again: Ghosthub reopens the
+existing worktree and remembers its link.
+
 ## Remove a worktree
 
 Open the **…** menu beside a linked worktree (or Control-click its row) and

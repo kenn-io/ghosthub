@@ -18,6 +18,9 @@ Windows packages ship.
   windows with **Command-C**, **Edit → Copy**, or the **Copy Image** title bar
   button. The copied PNG and TIFF data stays on the clipboard after closing the
   preview window.
+- Worktrees imported from a GitHub pull request on macOS now have **Open Pull
+  Request in Browser** in their sidebar menu. For worktrees imported with an
+  earlier version, import the same pull request again to add the link.
 
 ### Fixed
 
