@@ -1,5 +1,8 @@
 ---
+type: Guide
+title: Sessions
 description: Create, attach, preview, rename, restore, and end tmux, Herdr, Rex, and Zellij sessions.
+generated: { by: claude-code/claude-fable-5-2, at: "2026-12-10T21:26:04Z" }
 icon: lucide/square-terminal
 ---
 

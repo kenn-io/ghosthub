@@ -1,5 +1,8 @@
 ---
-description: Move between hosts and sessions using the sidebar, Command Palette, native Mac windows, and tabs.
+type: Guide
+title: Windows and navigation
+description: Use the sidebar, Command Palette, windows, and tabs to navigate Ghosthub.
+generated: { by: claude-code/claude-opus-5-5, at: "2026-12-06T15:55:03Z" }
 icon: lucide/panels-top-left
 ---
 

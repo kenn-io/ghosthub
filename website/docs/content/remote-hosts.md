@@ -1,5 +1,8 @@
 ---
+type: Guide
+title: Remote hosts
 description: Connect SSH hosts, review host keys, handle logins, and configure reconnects and remote helpers.
+generated: { by: antigravity/gemini-4-neon-xhigh, at: "2026-12-04T23:55:12Z" }
 icon: lucide/server
 ---
 

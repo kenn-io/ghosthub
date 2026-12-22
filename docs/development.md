@@ -1,3 +1,10 @@
+---
+type: Guide
+title: Development
+description: Build, test, format, and package Ghosthub locally.
+generated: { by: antigravity/gemini-4-neon, at: "2026-12-03T22:22:27Z" }
+---
+
 # Development
 
 Commands for building, formatting, testing, and packaging Ghosthub locally. For

@@ -1,5 +1,8 @@
 ---
-description: Watch local and remote T3 Code threads in embedded macOS web views, search across hosts, keep servers running, and configure appearance.
+type: Guide
+title: T3 Code
+description: Discover and watch T3 Code threads and use the viewer available on each platform.
+generated: { by: codex/gpt-6.3-astra, at: "2026-12-14T10:25:44Z" }
 icon: lucide/message-square
 ---
 

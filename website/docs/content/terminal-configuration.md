@@ -1,5 +1,8 @@
 ---
+type: Guide
+title: Terminal configuration
 description: Configure Ghosthub's libghostty rendering, fonts, colors, clipboard, and tmux themes.
+generated: { by: antigravity/gemini-4-neon, at: "2026-11-23T01:11:31Z" }
 icon: lucide/settings-2
 ---
 
