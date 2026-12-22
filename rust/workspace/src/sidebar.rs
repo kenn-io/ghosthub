@@ -62,6 +62,7 @@ pub fn session_order_id(selection: &SessionSelection) -> String {
         match selection.kind() {
             super::SessionKind::Tmux => "tmux",
             super::SessionKind::Herdr => "herdr",
+            super::SessionKind::HerdrCore => "herdr-core",
             super::SessionKind::Zellij => "zellij",
             super::SessionKind::Rex => "rex",
         },

@@ -46,9 +46,11 @@ rules live in [architecture.md](architecture.md) and
   the tmux sessions kwt saved from a server that has since stopped, restores
   them (optionally continuing interrupted agents), and dismisses them. See
   [Saved tmux session restore](#saved-tmux-session-restore).
-- **Herdr scope:** Herdr support in the Rust port currently covers the older
-  Herdr TUI. The macOS app's `herdr-core` desktop-terminal integration remains
-  separate parity work.
+- **Herdr scope:** Both Herdr TUI (`herdr`) and read-only Herdr desktop
+  terminals (`herdr-core`) are supported on local Linux/WSL hosts and connected
+  POSIX SSH hosts. Desktop tabs appear as single read-only split-pane rows
+  (`herdr` badge, distinct from `herdr tui`) updated live over `herdr-core
+  connect`, with local focus and zoom while keeping layout ownership in Herdr.
 - **T3 Code threads:** Both platforms discover local and connected SSH
   servers, search across hosts in the T3 Thread Finder (`Ctrl+Shift+T`),
   create and settle threads, and list watched or active-and-watched threads.

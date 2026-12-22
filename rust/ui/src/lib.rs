@@ -2255,7 +2255,10 @@ impl RootView {
             .or_else(|| active_session_selection(snapshot.content()))
             .as_ref()
             == Some(selection)
-            && selection.kind() != workspace::SessionKind::Rex
+            && !matches!(
+                selection.kind(),
+                workspace::SessionKind::Rex | workspace::SessionKind::HerdrCore
+            )
         {
             if matches!(snapshot.content(), WorkspaceContent::Terminal { .. }) {
                 window.focus(&self.focus);
@@ -9017,6 +9020,7 @@ impl RootView {
         for (id, diagnostic) in [
             ("retry-tmux", host.tmux_diagnostic()),
             ("retry-herdr", host.herdr_diagnostic()),
+            ("retry-herdr-core", host.herdr_core_diagnostic()),
             ("retry-zellij", host.zellij_diagnostic()),
             ("retry-rex", host.rex_diagnostic()),
         ] {
@@ -10019,6 +10023,9 @@ fn active_session_selection(content: &WorkspaceContent) -> Option<SessionSelecti
         } => Some(match kind {
             workspace::SessionKind::Tmux => SessionSelection::new(host_id, endpoint, session),
             workspace::SessionKind::Herdr => SessionSelection::herdr(host_id, endpoint, session),
+            workspace::SessionKind::HerdrCore => {
+                SessionSelection::herdr_core(host_id, endpoint, session)
+            }
             workspace::SessionKind::Zellij => SessionSelection::zellij(host_id, endpoint, session),
             workspace::SessionKind::Rex => return None,
         }),
@@ -10269,6 +10276,35 @@ fn kill_confirmation_description(selection: &SessionSelection) -> String {
     )
 }
 
+fn workspace_window_title_for_snapshot(snapshot: &workspace::WorkspaceSnapshot) -> String {
+    if let WorkspaceContent::Terminal {
+        host_id,
+        endpoint,
+        session,
+        kind: workspace::SessionKind::HerdrCore,
+        ..
+    }
+    | WorkspaceContent::Attaching {
+        host_id,
+        endpoint,
+        session,
+        kind: workspace::SessionKind::HerdrCore,
+    } = snapshot.content()
+        && let Some(row) = snapshot
+            .hosts()
+            .iter()
+            .find(|host| host.id() == host_id)
+            .and_then(|host| {
+                host.herdr_core_rows()
+                    .iter()
+                    .find(|row| row.address == *session)
+            })
+    {
+        return format!("{} — {endpoint} — {WINDOW_TITLE}", row.title);
+    }
+    workspace_window_title(snapshot.content())
+}
+
 fn workspace_window_title(content: &WorkspaceContent) -> String {
     match content {
         WorkspaceContent::Attaching {
@@ -10428,7 +10464,7 @@ impl Render for RootView {
             window.focus(&self.ssh_prompt_focus);
         }
         self.directory_browser.sync_hosts(snapshot.hosts());
-        let title = workspace_window_title(snapshot.content());
+        let title = workspace_window_title_for_snapshot(&snapshot);
         window.set_window_title(&title);
         self.synchronize_render_state(&snapshot);
         let content = self.content_element(&snapshot, cx);
@@ -14505,6 +14541,7 @@ mod tests {
             }],
             active_window_id: Some("window:work".into()),
             has_view: true,
+            read_only: false,
             panes: vec![workspace::RexPaneSnapshot {
                 id: "block:a".into(),
                 title: "Editor".into(),

@@ -794,6 +794,11 @@ from source; not yet packaged as public releases).
 
 ### Added
 
+- Herdr desktop terminals (`herdr-core`) now appear in the Rust sidebar on local
+  Linux/WSL and connected POSIX SSH hosts with a `herdr` badge (distinct from
+  `herdr tui`). Live desktop tabs open as read-only multi-pane split views with
+  local pane focus, zoom, and live layout updates via `herdr-core connect`, and
+  standalone `herdr-core` terminals open directly in the terminal view.
 - Paste a clipboard image into local Linux, WSL, or SSH tmux sessions in the
   Rust app with **Ctrl+Shift+V**: Ghosthub encodes the image as PNG, stages it
   in `~/.ghosthub/paste-images/` on that host (pruning images older than 7
