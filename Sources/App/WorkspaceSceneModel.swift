@@ -4426,8 +4426,16 @@ final class WorkspaceSceneModel: ObservableObject {
 
         kwtAvailabilityByHost[operation.project.hostID] = true
         var refreshedSuccessfully = false
+        var listedGeneration: String?
         do {
             let refreshed = try await kwtInventoryLoader(operation.host)
+            // Read this before cached rows fill in for listings that failed.
+            listedGeneration = refreshed.projects.lazy
+                .flatMap(\.worktrees)
+                .first {
+                    self.normalizedWorkspacePath($0.path)
+                        == self.normalizedWorkspacePath(operation.result.workspace.path)
+                }?.generation
             applyAuthoritativeKwtInventory(
                 refreshed,
                 hostID: operation.project.hostID,
@@ -4447,7 +4455,7 @@ final class WorkspaceSceneModel: ObservableObject {
         let mergedInventory = mergeImportedWorkspace(
             operation.result.workspace,
             project: operation.project,
-            inventoryIsCurrent: refreshedSuccessfully
+            listedGeneration: listedGeneration
         )
         applyAuthoritativeKwtInventory(
             mergedInventory,
@@ -4483,7 +4491,7 @@ final class WorkspaceSceneModel: ObservableObject {
     private func mergeImportedWorkspace(
         _ workspace: PullRequestWorkspace,
         project: ProjectSummary,
-        inventoryIsCurrent: Bool
+        listedGeneration: String?
     ) -> KwtHostInventory {
         var inventory = kwtInventoriesByHost[project.hostID]
             ?? inventoryHosts[project.hostID].flatMap {
@@ -4517,9 +4525,9 @@ final class WorkspaceSceneModel: ObservableObject {
                 inventory.projects[projectIndex].worktrees[
                     worktreeIndex
                 ].sessionName = workspace.sessionName
-                // A completed refresh is newer than the import response; a
-                // cached record may describe an earlier checkout at this path.
-                if !inventoryIsCurrent, let generation = workspace.generation {
+                // A generation listed after the import is newer than its response;
+                // a cached one may describe an earlier checkout at this path.
+                if listedGeneration == nil, let generation = workspace.generation {
                     inventory.projects[projectIndex].worktrees[
                         worktreeIndex
                     ].generation = generation

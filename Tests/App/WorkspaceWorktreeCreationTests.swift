@@ -63,12 +63,14 @@ enum PullRequestLinkCase: CaseIterable, Sendable {
     case refreshed
     case refreshFails
     case refreshFailsWithStaleCache
+    case listingFailsWithStaleCache
     case replacedBeforeRefresh
     case importOmitsIdentity
 
     var savesLink: Bool {
         switch self {
-        case .refreshed, .refreshFails, .refreshFailsWithStaleCache: true
+        case .refreshed, .refreshFails, .refreshFailsWithStaleCache,
+             .listingFailsWithStaleCache: true
         case .replacedBeforeRefresh, .importOmitsIdentity: false
         }
     }
@@ -704,18 +706,26 @@ struct WorkspaceWorktreeCreationTests {
                 tmuxSessionName: workspace.sessionName
             ))
         }
+        var failedListing = inventory(generation: imported)
+        failedListing.projects[0].worktrees = []
+        failedListing.projects[0].warning = "The worktree listing failed."
         let refreshed: KwtHostInventory? = switch scenario {
         case .refreshed, .importOmitsIdentity: inventory(generation: imported)
         case .refreshFails, .refreshFailsWithStaleCache: nil
         case .replacedBeforeRefresh: inventory(generation: other)
+        case .listingFailsWithStaleCache: failedListing
         }
+        let response = LockedValue(
+            scenario == .listingFailsWithStaleCache
+                ? inventory(generation: other) : refreshed
+        )
         let defaults = try #require(UserDefaults(suiteName: testDefaultsSuite()))
         let model = try makeModel(
             database: environment.database,
             localHostID: environment.host.id,
             snapshot: snapshot,
             kwtInventoryLoader: { _ in
-                guard let refreshed else {
+                guard let refreshed = response.load() else {
                     throw KwtInventoryError.commandFailed(host: "this Mac", status: 1)
                 }
                 return refreshed
@@ -729,6 +739,13 @@ struct WorkspaceWorktreeCreationTests {
             },
             pullRequestLinks: PullRequestLinkStore(userDefaults: defaults)
         )
+        if scenario == .listingFailsWithStaleCache {
+            model.startKwtInventory()
+            await waitUntilMainActor {
+                model.snapshot.worktrees.contains { $0.generation == other }
+            }
+            response.store(refreshed)
+        }
 
         try await model.importPullRequest(PullRequestImportRequest(
             projectID: environment.project.id,
