@@ -93,6 +93,8 @@ help:
 		'Ghosthub developer shortcuts' \
 		'' \
 		'Targets:' \
+		'  make clean' \
+		'      Remove local build artifacts and dependencies.' \
 		'  make bootstrap-kwt' \
 		'      Build the exact kwt revision embedded by local debug app bundles.' \
 		'  make bootstrap-kwt-variants' \
@@ -430,6 +432,10 @@ test-ssh-authentication-live: bootstrap-libghostty ensure-kwt
 test-ssh-authentication-docker: bootstrap-libghostty ensure-kwt
 	@GHOSTHUB_KWT_CONTRACT_BINARY="$(KWT_BINARY_PATH)" \
 		sh tools/run_kwt_ssh_fixture.sh
+
+.PHONY: clean
+clean:
+	rm -rf .build dist rust/target website/node_modules website/dist website/.astro docs/.venv
 
 build: bootstrap-libghostty
 	@$(SWIFT) build
