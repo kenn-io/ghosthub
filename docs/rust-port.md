@@ -1706,7 +1706,7 @@ config → workspace projection → UI-facing state → GPUI
   stays independent per scene, survives navigation and retained reuse, and
   triggers font remeasurement and PTY resize (including via the workspace API).
 
-#### OSC 8 hyperlinks
+#### OSC 8 hyperlinks and file previews
 
 Program-supplied OSC 8 hyperlinks are stored as owned `Cell.hyperlink` values
 in surface frames, sharing adjacent targets via `Arc<str>` with no C pointers
@@ -1714,12 +1714,41 @@ crossing into frames. `SurfaceFrame::hyperlink_at` accounts for viewport
 bounds, wide glyphs, and invisible text. Plain-text URL detection remains
 separate work.
 
-GPUI underlines links without changing colors or emphasis, previews targets on
-hover, and opens links through the native OS URL handler on Ctrl-click release
-over the same cell, presentation, and target. Dragging, target changes,
+GPUI underlines links without changing colors or emphasis, shows hover
+destinations only for links allowed by the session host's policy, and routes
+Ctrl-click releases over the same cell, presentation, and target through
+`model::link_policy::decide` (`contracts/links/open-target-v1.json`) across
+regular terminal panes and remote Rex panes. Dragging, target changes,
 releasing Ctrl, or switching sessions cancels the gesture. Ordinary clicks,
 mouse reporting, Shift selection, and copy stay unchanged, and receiving link
 output never opens a URL.
+
+- **Scheme policy:** native Linux sessions keep standard OS handling for
+  non-file URLs. Remote SSH sessions and Windows WSL sessions allow only
+  `http`, `https`, and `mailto` to open externally and refuse all other
+  schemes.
+- **Host-scoped file previews:** `file:` URIs (and relative or home paths)
+  never resolve against local files from another host. Ghosthub runs a
+  read-only POSIX shell fetch over the session's host (existing SSH lease on
+  SSH hosts, `LocalHost` on native Linux, or the pinned
+  `wsl.exe --distribution <distro> --exec` boundary for WSL) using a random
+  per-request marker, exact byte-count framing, a 100 MB cap, `file://host/`
+  authority validation against `hostname`, `hostname -s`, `hostname -f`, and
+  `uname -n`, and tmux client probes bound to live server PID and session ID
+  for relative paths.
+- **WSL path namespace:** WSL sessions treat links under the remote trust
+  boundary and resolve file paths strictly inside the pinned WSL distro's
+  Linux namespace (never against Windows-local paths), matching how WSL
+  multiplexers and shells interpret paths inside the guest.
+- **Native GPUI viewer and private storage:** each fetch streams into a
+  per-preview `0700` folder under `<state-home>/previews` as an exclusive
+  `0600` file named only by a sanitized extension. A dedicated GPUI preview
+  window decodes raster images (PNG, JPEG, GIF, WebP, BMP, TIFF, with
+  **Copy Image** / `Ctrl+C`), multi-page PDFs (rasterized in pure Rust via
+  `hayro`, with page navigation), and plain UTF-8 text in-process without
+  launching external applications. Closing the preview window (`Escape`,
+  `Ctrl+W`, or window close) cancels any in-flight transfer and deletes the
+  `0700` folder immediately.
 
 Local and SSH tmux create/attach pass `-T hyperlinks` so tmux 3.4+ forwards
 OSC 8 without server config changes (older versions ignore the flag). KWT

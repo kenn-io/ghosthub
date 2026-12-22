@@ -14,6 +14,7 @@ pub use model::DiagnosticKind as HostErrorKind;
 mod agent_hooks;
 mod command_process;
 pub use agent_hooks::{AgentHookAction, AgentHookStatus, ForeignAgentHook};
+mod file_preview;
 mod find;
 mod herdr;
 mod image_paste;
@@ -31,6 +32,12 @@ pub mod update;
 mod windows_system;
 mod zellij;
 
+pub use file_preview::{
+    DEFAULT_MAXIMUM_FILE_BYTES, FETCH_TIMEOUT, FetchedPreviewFile, FilePreviewFailure,
+    FilePreviewFailureReason, MAXIMUM_PREAMBLE_BYTES, PreviewCache, PreviewCacheEntry,
+    PreviewHeader, PreviewPayloadReceiver, PreviewWorkingDirectory, STALE_PREVIEW_AGE,
+    TerminalGridPoint, TmuxPreviewClient,
+};
 pub use find::{TmuxFindError, TmuxFindMutation, TmuxFindPane, TmuxFindState};
 pub use kwt::{
     KwtBranchCandidate, KwtBundle, KwtConfigTrust, KwtDirectoryEntry, KwtDirectoryListing,
@@ -110,6 +117,13 @@ pub struct CommandOutput {
     pub status: i32,
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StreamingCommandOutput {
+    pub status: i32,
+    pub stderr: Vec<u8>,
+    pub stdout_aborted: bool,
 }
 
 type CancelCallback = Box<dyn FnOnce() + Send>;
@@ -300,6 +314,31 @@ pub trait CommandRunner: Send + Sync {
             ))
         }
     }
+
+    /// Run one executable with exact argv and stream standard output chunks
+    /// directly to `stdout_sink` without buffering the whole stream in memory.
+    /// Returning `false` from `stdout_sink` stops the transfer and terminates
+    /// the command immediately.
+    ///
+    /// # Errors
+    ///
+    /// Returns the platform spawn, timeout, cancellation, or wait error.
+    fn run_streaming_stdout(
+        &self,
+        program: &OsStr,
+        args: &[OsString],
+        cancellation: &CancellationToken,
+        timeout: Duration,
+        stdout_sink: &mut dyn FnMut(&[u8]) -> bool,
+    ) -> io::Result<StreamingCommandOutput> {
+        let output = self.run(program, args, cancellation, timeout)?;
+        let stdout_aborted = !output.stdout.is_empty() && !stdout_sink(&output.stdout);
+        Ok(StreamingCommandOutput {
+            status: output.status,
+            stderr: output.stderr,
+            stdout_aborted,
+        })
+    }
 }
 
 impl<R: CommandRunner + ?Sized> CommandRunner for Arc<R> {
@@ -333,6 +372,17 @@ impl<R: CommandRunner + ?Sized> CommandRunner for Arc<R> {
         timeout: Duration,
     ) -> io::Result<CommandOutput> {
         (**self).run_with_input(program, args, input, cancellation, timeout)
+    }
+
+    fn run_streaming_stdout(
+        &self,
+        program: &OsStr,
+        args: &[OsString],
+        cancellation: &CancellationToken,
+        timeout: Duration,
+        stdout_sink: &mut dyn FnMut(&[u8]) -> bool,
+    ) -> io::Result<StreamingCommandOutput> {
+        (**self).run_streaming_stdout(program, args, cancellation, timeout, stdout_sink)
     }
 }
 
@@ -416,6 +466,241 @@ impl CommandRunner for StdCommandRunner {
             cancellation,
             timeout,
         )
+    }
+
+    fn run_streaming_stdout(
+        &self,
+        program: &OsStr,
+        args: &[OsString],
+        cancellation: &CancellationToken,
+        timeout: Duration,
+        stdout_sink: &mut dyn FnMut(&[u8]) -> bool,
+    ) -> io::Result<StreamingCommandOutput> {
+        run_command_streaming_stdout(
+            Command::new(program),
+            args,
+            cancellation,
+            timeout,
+            stdout_sink,
+        )
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+fn run_command_streaming_stdout(
+    mut command: Command,
+    args: &[OsString],
+    cancellation: &CancellationToken,
+    timeout: Duration,
+    stdout_sink: &mut dyn FnMut(&[u8]) -> bool,
+) -> io::Result<StreamingCommandOutput> {
+    command_process::prepare(&mut command);
+    command.stdin(Stdio::null());
+    let mut child = command
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let mut containment = match command_process::CommandContainment::attach(&mut child) {
+        Ok(containment) => containment,
+        Err(error) => {
+            let _ignored = child.kill();
+            let _ignored = child.wait();
+            return Err(error);
+        }
+    };
+    let stdout = child.stdout.take().ok_or_else(|| {
+        io::Error::new(io::ErrorKind::BrokenPipe, "child stdout was not captured")
+    })?;
+    let stderr = child.stderr.take().ok_or_else(|| {
+        io::Error::new(io::ErrorKind::BrokenPipe, "child stderr was not captured")
+    })?;
+    let (sender, receiver) = sync_channel(OUTPUT_CHANNEL_DEPTH);
+    let stdout = spawn_reader(stdout, OutputStream::Stdout, sender.clone());
+    let stderr = spawn_reader(stderr, OutputStream::Stderr, sender);
+    let mut captured = CapturedOutput::default();
+    let mut stdout_aborted = false;
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match drain_streaming(&receiver, &mut captured, stdout_sink) {
+            Ok(true) => {}
+            Ok(false) => {
+                terminate_command(&mut child, &mut containment);
+                let _ignored = finish_streaming_readers(
+                    &receiver,
+                    &mut captured,
+                    &CancellationToken::new(),
+                    Instant::now() + OUTPUT_DRAIN_TIMEOUT,
+                    &mut |_| false,
+                );
+                let _ignored = join_readers(stdout, stderr);
+                return Ok(StreamingCommandOutput {
+                    status: -1,
+                    stderr: captured.stderr,
+                    stdout_aborted: true,
+                });
+            }
+            Err(error) => {
+                terminate_command(&mut child, &mut containment);
+                let _ignored = finish_streaming_readers(
+                    &receiver,
+                    &mut captured,
+                    &CancellationToken::new(),
+                    Instant::now() + OUTPUT_DRAIN_TIMEOUT,
+                    &mut |_| false,
+                );
+                let _ignored = join_readers(stdout, stderr);
+                return Err(error);
+            }
+        }
+        if cancellation.is_cancelled() {
+            terminate_command(&mut child, &mut containment);
+            let _ignored = finish_streaming_readers(
+                &receiver,
+                &mut captured,
+                &CancellationToken::new(),
+                Instant::now() + OUTPUT_DRAIN_TIMEOUT,
+                &mut |_| false,
+            );
+            let _ignored = join_readers(stdout, stderr);
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "command cancelled",
+            ));
+        }
+        if Instant::now() >= deadline {
+            terminate_command(&mut child, &mut containment);
+            let _ignored = finish_streaming_readers(
+                &receiver,
+                &mut captured,
+                &CancellationToken::new(),
+                Instant::now() + OUTPUT_DRAIN_TIMEOUT,
+                &mut |_| false,
+            );
+            let _ignored = join_readers(stdout, stderr);
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "command timed out"));
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {}
+            Err(error) => {
+                terminate_command(&mut child, &mut containment);
+                let _ignored = finish_streaming_readers(
+                    &receiver,
+                    &mut captured,
+                    &CancellationToken::new(),
+                    Instant::now() + OUTPUT_DRAIN_TIMEOUT,
+                    &mut |_| false,
+                );
+                let _ignored = join_readers(stdout, stderr);
+                return Err(error);
+            }
+        }
+        thread::sleep(Duration::from_millis(10));
+    };
+    containment.terminate();
+    if !finish_streaming_readers(
+        &receiver,
+        &mut captured,
+        cancellation,
+        Instant::now() + OUTPUT_DRAIN_TIMEOUT,
+        stdout_sink,
+    )? {
+        stdout_aborted = true;
+    }
+    join_readers(stdout, stderr)?;
+    if !stdout_aborted && let Some(error) = captured.reader_error {
+        return Err(error);
+    }
+    Ok(StreamingCommandOutput {
+        status: status.code().unwrap_or(-1),
+        stderr: captured.stderr,
+        stdout_aborted,
+    })
+}
+
+fn drain_streaming(
+    receiver: &Receiver<ReaderEvent>,
+    captured: &mut CapturedOutput,
+    stdout_sink: &mut dyn FnMut(&[u8]) -> bool,
+) -> io::Result<bool> {
+    loop {
+        match receiver.try_recv() {
+            Ok(event) => {
+                if !capture_streaming_event(captured, event, stdout_sink)? {
+                    return Ok(false);
+                }
+            }
+            Err(TryRecvError::Empty | TryRecvError::Disconnected) => return Ok(true),
+        }
+    }
+}
+
+fn finish_streaming_readers(
+    receiver: &Receiver<ReaderEvent>,
+    captured: &mut CapturedOutput,
+    cancellation: &CancellationToken,
+    deadline: Instant,
+    stdout_sink: &mut dyn FnMut(&[u8]) -> bool,
+) -> io::Result<bool> {
+    let mut cancelled = false;
+    let mut aborted = false;
+    while !captured.stdout_done || !captured.stderr_done {
+        if cancellation.is_cancelled() {
+            cancelled = true;
+        }
+        if Instant::now() >= deadline {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "command output collection timed out",
+            ));
+        }
+        match receiver.recv_timeout(Duration::from_millis(10)) {
+            Ok(event) => {
+                if !aborted && !capture_streaming_event(captured, event, stdout_sink)? {
+                    aborted = true;
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "command output readers disconnected",
+                ));
+            }
+        }
+    }
+    if cancelled {
+        Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "command output collection cancelled",
+        ))
+    } else {
+        Ok(!aborted)
+    }
+}
+
+fn capture_streaming_event(
+    captured: &mut CapturedOutput,
+    event: ReaderEvent,
+    stdout_sink: &mut dyn FnMut(&[u8]) -> bool,
+) -> io::Result<bool> {
+    match event {
+        ReaderEvent::Chunk(OutputStream::Stdout, chunk) => Ok(stdout_sink(&chunk)),
+        ReaderEvent::Chunk(OutputStream::Stderr, chunk) => {
+            append_capped(&mut captured.stderr, &chunk)?;
+            Ok(true)
+        }
+        ReaderEvent::Done(OutputStream::Stdout, result) => {
+            captured.stdout_done = true;
+            record_reader_result(captured, result);
+            Ok(true)
+        }
+        ReaderEvent::Done(OutputStream::Stderr, result) => {
+            captured.stderr_done = true;
+            record_reader_result(captured, result);
+            Ok(true)
+        }
     }
 }
 
@@ -807,6 +1092,36 @@ mod tests {
 
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
         assert_eq!(output.len(), MAX_CAPTURE_BYTES - 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_streaming_stdout_aborts_and_terminates_when_sink_rejects() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let marker = temp.path().join("after-sleep.txt");
+        let script = format!(
+            "printf 'first-chunk\\n'; sleep 30; printf 'late' > '{}'",
+            marker.display()
+        );
+        let mut seen = Vec::new();
+        let output = StdCommandRunner
+            .run_streaming_stdout(
+                OsStr::new("/bin/sh"),
+                &[OsString::from("-c"), OsString::from(script)],
+                &CancellationToken::new(),
+                Duration::from_secs(10),
+                &mut |chunk| {
+                    seen.extend_from_slice(chunk);
+                    false
+                },
+            )
+            .expect("streaming abort returns output");
+        assert!(output.stdout_aborted);
+        assert!(seen.starts_with(b"first-chunk"));
+        assert!(
+            !marker.exists(),
+            "aborted child must be terminated before completing later commands"
+        );
     }
 
     #[test]

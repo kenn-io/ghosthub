@@ -40,6 +40,18 @@ pub struct FileTarget {
     pub authority: Option<String>,
 }
 
+impl FileTarget {
+    /// The path as the user saw it, for titles and messages.
+    #[must_use]
+    pub fn display_path(&self) -> String {
+        let path = self.candidates.first().map_or("", String::as_str);
+        match self.base {
+            FileBase::Root | FileBase::WorkingDirectory => path.to_owned(),
+            FileBase::Home => format!("~/{path}"),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Refusal {
     /// The scheme may not be opened from this session's host.

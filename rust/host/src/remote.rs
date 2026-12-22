@@ -536,6 +536,16 @@ impl<R: CommandRunner + Clone> RemoteTmuxHost<R> {
             .map_err(|error| RemoteTmuxError::ssh(&error))
     }
 
+    #[must_use]
+    pub fn socket_directory(&self) -> Option<&str> {
+        self.config.socket_directory()
+    }
+
+    #[must_use]
+    pub fn config_tmux_binary(&self) -> &str {
+        self.config.tmux_binary()
+    }
+
     /// Resolve, acquire, and verify one remote tmux inventory.
     ///
     /// # Errors
@@ -1205,6 +1215,87 @@ impl<R: CommandRunner + Clone> RemoteTmuxHost<R> {
                 ),
             )
         })
+    }
+
+    /// Read one regular file from the remote POSIX SSH host over the existing
+    /// KWT SSH lease into `destination`, writing nothing on the remote host.
+    ///
+    /// # Errors
+    /// Returns a classified [`crate::FilePreviewFailure`] when the lease is no
+    /// longer live, the file cannot be read, exceeds the limit, fails
+    /// authority or tmux identity checks, or is truncated.
+    #[allow(clippy::too_many_arguments)]
+    pub fn fetch_preview_file<W: std::io::Write>(
+        &self,
+        lease: &SshLease,
+        target: &model::link_policy::FileTarget,
+        working_directory: &crate::PreviewWorkingDirectory,
+        clicked_cell: Option<crate::TerminalGridPoint>,
+        host_name: &str,
+        destination: W,
+        maximum_file_bytes: u64,
+        cancellation: &CancellationToken,
+    ) -> Result<crate::FetchedPreviewFile, crate::FilePreviewFailure> {
+        let fail = |reason: crate::FilePreviewFailureReason| {
+            crate::FilePreviewFailure::new(reason, target.display_path(), host_name)
+        };
+        if cancellation.is_cancelled() {
+            return Err(fail(crate::FilePreviewFailureReason::Cancelled));
+        }
+        lease.ensure_live().map_err(|error| {
+            fail(crate::FilePreviewFailureReason::Connection(
+                error.to_string(),
+            ))
+        })?;
+        let (marker, script) = crate::file_preview::prepare_fetch(
+            target,
+            working_directory,
+            clicked_cell,
+            host_name,
+            maximum_file_bytes,
+        )?;
+        let mut receiver = crate::PreviewPayloadReceiver::new(
+            &marker,
+            destination,
+            maximum_file_bytes,
+            crate::MAXIMUM_PREAMBLE_BYTES,
+        );
+        let args = self.ssh.with_arguments(ssh_arguments(
+            lease,
+            self.config.target(),
+            false,
+            &account_login_shell_command(&script),
+        ));
+        let output = self
+            .runner
+            .run_streaming_stdout(
+                self.ssh.program(),
+                &args,
+                cancellation,
+                crate::FETCH_TIMEOUT,
+                &mut |chunk| receiver.receive(chunk),
+            )
+            .map_err(|error| {
+                if cancellation.is_cancelled() || error.kind() == std::io::ErrorKind::Interrupted {
+                    fail(crate::FilePreviewFailureReason::Cancelled)
+                } else {
+                    fail(crate::FilePreviewFailureReason::Connection(
+                        RemoteTmuxError::command_execution(&error).to_string(),
+                    ))
+                }
+            })?;
+        lease.ensure_live().map_err(|error| {
+            fail(crate::FilePreviewFailureReason::Connection(
+                error.to_string(),
+            ))
+        })?;
+        crate::file_preview::finalize_fetch(
+            target,
+            host_name,
+            maximum_file_bytes,
+            &output,
+            &mut receiver,
+        )
     }
 
     /// Search the active pane of one live remote POSIX tmux 3.4+ session, or

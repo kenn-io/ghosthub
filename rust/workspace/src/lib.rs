@@ -43,9 +43,16 @@ use terminal::{
 mod agent_attention;
 mod agent_hooks;
 mod ended_session;
+mod file_preview;
 mod last_session;
 mod window_state;
+pub use file_preview::{TerminalFilePreview, TerminalFilePreviewState, TerminalLinkAction};
+pub use host::{
+    DEFAULT_MAXIMUM_FILE_BYTES, FetchedPreviewFile, FilePreviewFailure, FilePreviewFailureReason,
+    TerminalGridPoint,
+};
 pub use last_session::{PendingSessionRestore, RestoreStep};
+pub use model::link_policy::{FileBase, FileTarget, LinkDecision, LinkHost, LinkKind, Refusal};
 pub use window_state::WindowFrame;
 mod font_zoom;
 mod image_paste;
@@ -4685,6 +4692,7 @@ impl Workspace {
                     scene_sequence: AtomicU64::new(0),
                     scenes: Mutex::new(Vec::new()),
                     window_state: window_state::WindowState::disabled(),
+                    preview_cache_swept: AtomicBool::new(false),
                 }),
                 snapshot.content,
                 snapshot.selected_host,
@@ -4887,6 +4895,7 @@ impl Workspace {
                 scene_sequence: AtomicU64::new(0),
                 scenes: Mutex::new(Vec::new()),
                 window_state: window_state::WindowState::disabled(),
+                preview_cache_swept: AtomicBool::new(false),
             },
             selected_host,
         )
@@ -4960,6 +4969,7 @@ impl Workspace {
                     scene_sequence: AtomicU64::new(0),
                     scenes: Mutex::new(Vec::new()),
                     window_state: window_state::WindowState::disabled(),
+                    preview_cache_swept: AtomicBool::new(false),
                 }),
                 WorkspaceContent::Loading,
                 Some("wsl".to_owned()),
