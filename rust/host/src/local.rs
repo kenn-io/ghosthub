@@ -2973,14 +2973,40 @@ impl<R: CommandRunner> LocalHost<R> {
         HerdrCorePlan::attach_only(self.local_executable.as_os_str(), args)
     }
 
-    /// Re-list Herdr Core terminals and desktop tabs on the given local endpoint.
+    /// Confirm that the local Linux or WSL runtime has not restarted since
+    /// `expected` was captured.
+    ///
+    /// # Errors
+    ///
+    /// Returns a classified transport error if the runtime identity probe fails
+    /// or no longer matches `expected`.
+    pub fn verify_runtime(
+        &self,
+        endpoint: &LocalEndpoint,
+        expected: &LinuxRuntimeIdentity,
+        cancellation: &CancellationToken,
+    ) -> Result<(), HostError> {
+        self.require_runtime(endpoint, expected, cancellation)
+    }
+
+    /// Re-list Herdr Core terminals and desktop tabs on the given local
+    /// endpoint after confirming the runtime has not restarted since
+    /// `expected_runtime`.
     #[must_use]
     pub fn refresh_herdr_core(
         &self,
         endpoint: &LocalEndpoint,
+        expected_runtime: &LinuxRuntimeIdentity,
         cancellation: &CancellationToken,
     ) -> HerdrCoreInventory {
-        self.discover_herdr_core(endpoint, cancellation)
+        if let Err(error) = self.require_runtime(endpoint, expected_runtime, cancellation) {
+            return HerdrCoreInventory::Failed(error);
+        }
+        let inventory = self.discover_herdr_core(endpoint, cancellation);
+        if let Err(error) = self.require_runtime(endpoint, expected_runtime, cancellation) {
+            return HerdrCoreInventory::Failed(error);
+        }
+        inventory
     }
 
     /// Build an attach-only plan for one freshly discovered active Zellij session.
@@ -4248,10 +4274,15 @@ impl<R: CommandRunner> LocalHost<R> {
         cancellation: &CancellationToken,
     ) -> Result<herdr_core::ExecutableProbe, HostError> {
         let mut args = pinned_prefix(endpoint);
+        append_herdr_environment(&mut args);
         args.extend(
-            ["/bin/sh", "-lc", herdr_core::RESOLVE_SCRIPT]
-                .into_iter()
-                .map(OsString::from),
+            [
+                "/bin/sh".to_owned(),
+                "-c".to_owned(),
+                local_login_shell_command(herdr_core::RESOLVE_SCRIPT),
+            ]
+            .into_iter()
+            .map(OsString::from),
         );
         let output = self.run(&args, cancellation)?;
         if output.status != 0 && output.status != 127 {
@@ -5889,6 +5920,19 @@ fn append_herdr_environment(args: &mut Vec<OsString>) {
         args.push(OsString::from("-u"));
         args.push(OsString::from(variable));
     }
+}
+
+fn local_login_shell_command(script: &str) -> String {
+    let inner = crate::remote::account_shell_command(script);
+    let quoted = crate::remote::shell_quoted_argument(&inner);
+    format!(
+        "ghosthub_shell=\"${{SHELL:-}}\"; \
+         if [ -z \"$ghosthub_shell\" ] && command -v getent >/dev/null 2>&1; then \
+           ghosthub_shell=$(getent passwd \"$(id -un)\" 2>/dev/null | cut -d: -f7); \
+         fi; \
+         [ -x \"$ghosthub_shell\" ] || ghosthub_shell=/bin/sh; \
+         exec \"$ghosthub_shell\" -lc {quoted}"
+    )
 }
 
 fn append_zellij_environment(args: &mut Vec<OsString>) {
@@ -8450,5 +8494,99 @@ mod tests {
             .stage_pasted_image(&endpoint, &runtime, &[], &CancellationToken::new())
             .expect_err("empty image must fail");
         assert_eq!(empty.kind(), DiagnosticKind::MalformedOutput);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_herdr_core_uses_account_login_shell_and_scrubs_control_vars() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::path::{Path, PathBuf};
+
+        struct ScopedEnvRunner {
+            home: PathBuf,
+            shell: String,
+        }
+
+        impl CommandRunner for ScopedEnvRunner {
+            fn run(
+                &self,
+                program: &OsStr,
+                args: &[OsString],
+                _cancellation: &CancellationToken,
+                _timeout: Duration,
+            ) -> io::Result<CommandOutput> {
+                let output = std::process::Command::new(program)
+                    .args(args)
+                    .env("HOME", &self.home)
+                    .env("SHELL", &self.shell)
+                    .env("PATH", "/usr/bin:/bin")
+                    .env("HC_SESSION", "leaked")
+                    .env("HERDR_SESSION", "leaked")
+                    .output()?;
+                Ok(CommandOutput {
+                    status: output.status.code().unwrap_or(1),
+                    stdout: output.stdout,
+                    stderr: output.stderr,
+                })
+            }
+        }
+
+        let (shell_path, profile_name) = if Path::new("/bin/bash").is_file() {
+            ("/bin/bash", ".bash_profile")
+        } else if Path::new("/bin/zsh").is_file() {
+            ("/bin/zsh", ".zprofile")
+        } else {
+            panic!("expected /bin/bash or /bin/zsh for login-shell discovery test");
+        };
+
+        let root = std::env::temp_dir().join(format!(
+            "ghosthub-herdr-core-login-shell-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let bin_dir = root.join("login-only-bin");
+        std::fs::create_dir_all(&bin_dir).expect("create login-only bin dir");
+        let fake_hc = bin_dir.join("herdr-core");
+        std::fs::write(&fake_hc, "#!/bin/sh\nexit 0\n").expect("write fake herdr-core");
+        let mut perms = std::fs::metadata(&fake_hc)
+            .expect("stat fake herdr-core")
+            .permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&fake_hc, perms).expect("chmod fake herdr-core");
+
+        // Place PATH update ONLY in the shell-specific login profile (not .profile),
+        // and fail if inherited HC_SESSION/HERDR_SESSION leak into the login shell.
+        std::fs::write(
+            root.join(profile_name),
+            format!(
+                "if [ -n \"${{HC_SESSION:-}}\" ] || [ -n \"${{HERDR_SESSION:-}}\" ]; then exit 99; fi\n\
+                 export PATH=\"{}:$PATH\"\n",
+                bin_dir.display()
+            ),
+        )
+        .expect("write login profile");
+
+        let host = LocalHost::with_executable(
+            LocalConfig::default(),
+            ScopedEnvRunner {
+                home: root.clone(),
+                shell: shell_path.to_owned(),
+            },
+            LocalExecutable::Native,
+        );
+        let resolved = host
+            .resolve_herdr_core_executable(&LocalEndpoint::Native, &CancellationToken::new())
+            .expect("login shell probe succeeds");
+
+        let _ = std::fs::remove_dir_all(&root);
+
+        match resolved {
+            herdr_core::ExecutableProbe::Available(path) => {
+                assert_eq!(path, fake_hc.to_string_lossy());
+            }
+            herdr_core::ExecutableProbe::Unavailable => {
+                panic!("expected account login shell to discover herdr-core");
+            }
+        }
     }
 }

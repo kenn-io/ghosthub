@@ -142,6 +142,7 @@ pub(crate) struct TabWindow {
     error: Option<String>,
     geometry: (f32, f32, f32, f32),
     dividers: Vec<RexDivider>,
+    resize_pending: bool,
 }
 
 fn lock(scene: &Scene) -> MutexGuard<'_, Option<TabWindow>> {
@@ -157,6 +158,22 @@ fn initial_grid() -> GridSize {
 
 fn error(message: impl Into<String>) -> WorkspaceError {
     WorkspaceError::new(message)
+}
+
+fn local_runtime_matches(
+    scene: &Scene,
+    endpoint: &host::LocalEndpoint,
+    runtime_identity: &host::LinuxRuntimeIdentity,
+) -> bool {
+    let local = scene
+        .runtime
+        .host
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    local.as_ref().is_some_and(|published| {
+        published.value.snapshot.endpoint() == endpoint
+            && published.value.snapshot.runtime() == runtime_identity
+    })
 }
 
 pub(crate) fn is_open(scene: &Scene) -> bool {
@@ -334,7 +351,11 @@ pub(crate) fn open(
         &w.selection == selection
             && w.error.is_none()
             && match &w.target {
-                TabTarget::Local { .. } => true,
+                TabTarget::Local {
+                    endpoint,
+                    runtime_identity,
+                    ..
+                } => local_runtime_matches(scene, endpoint, runtime_identity),
                 TabTarget::Remote {
                     connection_generation,
                     snapshot,
@@ -520,9 +541,11 @@ pub(crate) fn open(
                 TabTarget::Local {
                     host,
                     endpoint,
+                    runtime_identity,
                     executable,
-                    ..
                 } => {
+                    host.verify_runtime(endpoint, runtime_identity, &cancellation)
+                        .map_err(|e| error(e.to_string()))?;
                     let plan = host.herdr_core_control_plan(endpoint, executable);
                     let stream = EventStream::start(&plan, &cancellation)
                         .map_err(|e| error(e.to_string()))?;
@@ -593,6 +616,17 @@ pub(crate) fn open(
             {
                 return Ok(false);
             }
+            if let TabTarget::Local {
+                endpoint,
+                runtime_identity,
+                ..
+            } = &task_target
+                && !local_runtime_matches(&task_scene, endpoint, runtime_identity)
+            {
+                return Err(error(
+                    "Local host restarted; refresh before opening the Herdr tab again.",
+                ));
+            }
             if let TabTarget::Remote {
                 connection_generation,
                 snapshot,
@@ -637,6 +671,7 @@ pub(crate) fn open(
                 error: None,
                 geometry: (800.0, 600.0, 8.0, 18.0),
                 dividers: Vec::new(),
+                resize_pending: false,
             };
             window.apply_tab(&task_scene, &initial_tab, &initial_listing)?;
             window.start_refresh(&task_scene);
@@ -713,6 +748,17 @@ pub(crate) fn tick(scene: &Arc<Scene>) {
     let result: Result<(), WorkspaceError> = (|| {
         if window.cancellation.is_cancelled() {
             return Err(error("The Herdr Core connection changed."));
+        }
+        if let TabTarget::Local {
+            endpoint,
+            runtime_identity,
+            ..
+        } = &window.target
+            && !local_runtime_matches(scene, endpoint, runtime_identity)
+        {
+            return Err(error(
+                "Local host restarted; refresh before opening the Herdr tab again.",
+            ));
         }
         if let TabTarget::Remote {
             connection_generation,
@@ -837,6 +883,9 @@ pub(crate) fn tick(scene: &Arc<Scene>) {
                 changed = true;
             }
         }
+        if window.resize_pending {
+            window.resize_panes(scene);
+        }
         if changed {
             bump_scene_revision(scene);
         }
@@ -899,8 +948,7 @@ impl TabWindow {
                         runtime_identity,
                         ..
                     } => {
-                        let _ = runtime_identity;
-                        match host.refresh_herdr_core(&endpoint, &cancellation) {
+                        match host.refresh_herdr_core(&endpoint, &runtime_identity, &cancellation) {
                             host::HerdrCoreInventory::Available { listing, .. } => Ok(listing),
                             host::HerdrCoreInventory::Unavailable => {
                                 Err(error("Herdr Core is no longer available."))
@@ -1067,6 +1115,7 @@ impl TabWindow {
 
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     fn resize_panes(&mut self, scene: &Scene) {
+        self.resize_pending = false;
         let (_, _, cell_w, cell_h) = self.geometry;
         let cell_w = cell_w.max(1.0);
         let cell_h = cell_h.max(1.0);
@@ -1075,7 +1124,7 @@ impl TabWindow {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         for (id, pane) in &mut self.panes {
-            if pane.rect.width <= 0.0 || pane.rect.height <= 0.0 {
+            if pane.rect.width <= 0.0 || pane.rect.height <= 0.0 || pane.error.is_some() {
                 continue;
             }
             let body_h = (pane.rect.height - PANE_HEADER_HEIGHT).max(cell_h);
@@ -1095,10 +1144,13 @@ impl TabWindow {
             } else {
                 pane.worker.as_ref()
             };
-            if let Some(worker) = worker {
-                let seq = pane.generation.saturating_add(1);
-                let _ = worker.resize_with_metadata(grid, seq, pixels);
-                pane.accepted_size = Some((grid, pixels));
+            match worker.map(|worker| {
+                worker.resize_with_metadata(grid, next_presentation_id(&scene.runtime), pixels)
+            }) {
+                Some(Ok(())) => pane.accepted_size = Some((grid, pixels)),
+                // Keep retrying until the worker accepts the updated geometry.
+                Some(Err(_)) => self.resize_pending = true,
+                None => {}
             }
         }
     }
@@ -1186,9 +1238,11 @@ impl TabWindow {
                     TabTarget::Local {
                         host,
                         endpoint,
+                        runtime_identity,
                         executable,
-                        ..
                     } => (|| {
+                        host.verify_runtime(&endpoint, &runtime_identity, &cancellation)
+                            .map_err(|e| error(e.to_string()))?;
                         let plan = host
                             .herdr_core_attach_plan(&endpoint, &executable, &address, term)
                             .map_err(|e| error(e.to_string()))?;
@@ -1423,4 +1477,233 @@ pub(crate) fn resize_window(
     w.recompute_layout(scene);
     bump_scene_revision(scene);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_runtime_host() -> RuntimeHost {
+        RuntimeHost::with_executable(
+            host::LocalConfig::default(),
+            Arc::new(host::StdCommandRunner),
+            host::LocalExecutable::Native,
+        )
+    }
+
+    fn test_workspace() -> Workspace {
+        Workspace::application(
+            config::TerminalAppearance::default(),
+            Some(crate::LocalHostSpec::native(host::LocalConfig::default())),
+        )
+    }
+
+    fn test_local_window(
+        scene: &Scene,
+        endpoint: host::LocalEndpoint,
+        runtime_identity: host::LinuxRuntimeIdentity,
+        pane_worker: Option<TerminalWorker>,
+    ) -> TabWindow {
+        let mut pane = TabPane::new(scene);
+        pane.queued = false;
+        pane.worker = pane_worker;
+        pane.rect = RexRect {
+            x: 0.0,
+            y: 0.0,
+            width: 800.0,
+            height: 600.0,
+        };
+        let mut panes = BTreeMap::new();
+        panes.insert("t1".to_owned(), pane);
+        TabWindow {
+            selection: SessionSelection::herdr_core("local", endpoint.name(), "tab:dev"),
+            target: TabTarget::Local {
+                host: test_runtime_host(),
+                endpoint,
+                runtime_identity,
+                executable: "/usr/bin/herdr-core".to_owned(),
+            },
+            tab_address: "tab:dev".to_owned(),
+            navigation: 1,
+            cancellation: CancellationToken::new(),
+            stream: None,
+            refresh_in_flight: None,
+            refresh_again: false,
+            lifecycle: TabLifecycle::Live,
+            started: Instant::now(),
+            title: "Work / Dev".to_owned(),
+            space_name: "Work".to_owned(),
+            has_view: true,
+            layout: Some(Layout::Pane {
+                block_id: "t1".to_owned(),
+            }),
+            panes,
+            focused: None,
+            zoomed: None,
+            term: host::AttachTerm::Xterm256Color,
+            error: None,
+            geometry: (800.0, 600.0, 8.0, 18.0),
+            dividers: Vec::new(),
+            resize_pending: false,
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejected_resize_stays_pending_until_worker_accepts() {
+        let workspace = test_workspace();
+        let scene = &workspace.scene;
+
+        let snapshot = host::HostSnapshot::test_fixture_with_herdr_core(
+            "Ubuntu",
+            "boot-1",
+            42,
+            Vec::new(),
+            host::HerdrCoreInventory::Unavailable,
+        );
+        let endpoint = snapshot.endpoint().clone();
+        let runtime_id = snapshot.runtime().clone();
+        *scene
+            .runtime
+            .host
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(crate::Published::new(
+            crate::HostContext {
+                host: test_runtime_host(),
+                snapshot,
+            },
+            1,
+        ));
+
+        // Start a worker that exits immediately so its resize channel disconnects.
+        let exiting_plan = session::HerdrCorePlan::attach_only(
+            std::ffi::OsStr::new("/bin/sh"),
+            vec![
+                std::ffi::OsString::from("-c"),
+                std::ffi::OsString::from("exit 0"),
+            ],
+        );
+        let dead_worker = TerminalWorker::attach_herdr_core_with_metadata(
+            &exiting_plan,
+            None,
+            initial_grid(),
+            0,
+            PixelSize::new(640, 432),
+            current_remote_clipboard_policy(&scene.runtime),
+            current_default_colors(&scene.runtime),
+            current_default_cursor_shape(&scene.runtime),
+        )
+        .expect("spawn short-lived worker");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while dead_worker
+            .resize_with_metadata(initial_grid(), 1, PixelSize::new(640, 432))
+            .is_ok()
+        {
+            assert!(
+                Instant::now() < deadline,
+                "expected exited worker to reject resize"
+            );
+            std::thread::yield_now();
+        }
+
+        let mut window = test_local_window(scene, endpoint, runtime_id, Some(dead_worker));
+        window.resize_panes(scene);
+        assert!(
+            window.resize_pending,
+            "rejected resize must schedule a retry"
+        );
+        assert!(
+            window.panes["t1"].accepted_size.is_none(),
+            "rejected resize must not record accepted_size"
+        );
+
+        // Replace with a live worker and run tick(); pending resize must now succeed.
+        let live_plan = session::HerdrCorePlan::attach_only(
+            std::ffi::OsStr::new("/bin/sh"),
+            vec![
+                std::ffi::OsString::from("-c"),
+                std::ffi::OsString::from("sleep 10"),
+            ],
+        );
+        let live_worker = TerminalWorker::attach_herdr_core_with_metadata(
+            &live_plan,
+            None,
+            initial_grid(),
+            0,
+            PixelSize::new(640, 432),
+            current_remote_clipboard_policy(&scene.runtime),
+            current_default_colors(&scene.runtime),
+            current_default_cursor_shape(&scene.runtime),
+        )
+        .expect("spawn live worker");
+        window.panes.get_mut("t1").expect("pane").worker = Some(live_worker);
+        *lock(scene) = Some(window);
+
+        tick(scene);
+
+        let state = lock(scene);
+        let window = state.as_ref().expect("window stays open");
+        assert!(
+            !window.resize_pending,
+            "tick must clear resize_pending once resize succeeds"
+        );
+        assert!(
+            window.panes["t1"].accepted_size.is_some(),
+            "accepted_size must be recorded after resize succeeds"
+        );
+        drop(state);
+        detach(scene);
+    }
+
+    #[test]
+    fn tick_rejects_local_tab_when_published_runtime_changes() {
+        let workspace = test_workspace();
+        let scene = &workspace.scene;
+
+        let initial_snapshot = host::HostSnapshot::test_fixture_with_herdr_core(
+            "Ubuntu",
+            "boot-1",
+            42,
+            Vec::new(),
+            host::HerdrCoreInventory::Unavailable,
+        );
+        let restarted_snapshot = host::HostSnapshot::test_fixture_with_herdr_core(
+            "Ubuntu",
+            "boot-2",
+            42,
+            Vec::new(),
+            host::HerdrCoreInventory::Unavailable,
+        );
+        let endpoint = initial_snapshot.endpoint().clone();
+        let stale_runtime = initial_snapshot.runtime().clone();
+
+        // Tab targets boot-1 while the published local host already moved to boot-2.
+        *scene
+            .runtime
+            .host
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(crate::Published::new(
+            crate::HostContext {
+                host: test_runtime_host(),
+                snapshot: restarted_snapshot,
+            },
+            2,
+        ));
+        *lock(scene) = Some(test_local_window(scene, endpoint, stale_runtime, None));
+
+        tick(scene);
+
+        let state = lock(scene);
+        let window = state.as_ref().expect("window reports restart error");
+        assert!(
+            window
+                .error
+                .as_deref()
+                .is_some_and(|msg| msg.contains("restarted")),
+            "expected restart error, got {:?}",
+            window.error
+        );
+        drop(state);
+        detach(scene);
+    }
 }
