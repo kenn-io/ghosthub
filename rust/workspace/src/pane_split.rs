@@ -626,6 +626,7 @@ mod tests {
             target,
             attached_tmux_client,
             exact_worktree_attach: false,
+            attach_only: false,
             name: "work".to_owned(),
             inventory_generation: 1,
         }

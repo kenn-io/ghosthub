@@ -648,6 +648,7 @@ mod tests {
             target: AttachTarget::Tmux(identity),
             attached_tmux_client: None,
             exact_worktree_attach: false,
+            attach_only: false,
             name: "agent".to_owned(),
             inventory_generation: 1,
         }

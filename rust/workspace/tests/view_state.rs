@@ -559,6 +559,84 @@ fn the_open_session_is_saved_for_the_next_launch_until_it_is_closed() {
 }
 
 #[test]
+fn herdr_zellij_rex_and_protected_worktree_descriptors_persist_across_relaunch() {
+    use workspace::{SessionKind, SessionSelection};
+    let relaunch = |roots: &Roots| {
+        Workspace::application_with_remote_hosts(
+            TerminalAppearance::default(),
+            None,
+            Vec::new(),
+            ApplicationConfig::load(roots).unwrap(),
+            roots.clone(),
+            None,
+            None,
+            Vec::new(),
+        )
+    };
+    let (root, roots, workspace) = settings_fixture();
+    let cases = [
+        (
+            SessionSelection::herdr("ssh:studio", "studio", "agent"),
+            SessionKind::Herdr,
+            false,
+            "agent",
+        ),
+        (
+            SessionSelection::zellij("ssh:studio", "studio", "build"),
+            SessionKind::Zellij,
+            false,
+            "build",
+        ),
+        (
+            SessionSelection::rex("ssh:studio", "studio", "session:alpha"),
+            SessionKind::Rex,
+            false,
+            "session:alpha",
+        ),
+        (
+            SessionSelection::kwt_workspace(
+                "ssh:studio",
+                "studio",
+                "widget-pr-17",
+                host::KwtTmuxAttachMode::Protected,
+                Some("kwt-pr-a1b2".to_owned()),
+                "/worktrees/pr-17",
+                Some("11111111111111111111111111111111".to_owned()),
+            ),
+            SessionKind::Tmux,
+            true,
+            "widget-pr-17",
+        ),
+    ];
+    workspace.close();
+
+    for (selection, expected_kind, expected_protected, expected_session) in cases {
+        let writer = relaunch(&roots);
+        writer.remember_open_session(Some(&selection));
+        writer.close();
+
+        let reopened = relaunch(&roots);
+        let pending = reopened
+            .saved_session_restore()
+            .expect("saved session across relaunch");
+        assert_eq!(pending.host_id(), "ssh:studio");
+        assert_eq!(pending.endpoint(), "studio");
+        assert_eq!(pending.session(), expected_session);
+        assert_eq!(pending.kind(), expected_kind);
+        assert_eq!(pending.is_protected_worktree(), expected_protected);
+        reopened.close();
+    }
+
+    let cleaner = relaunch(&roots);
+    cleaner.remember_open_session(None);
+    cleaner.close();
+    let final_launch = relaunch(&roots);
+    assert!(final_launch.saved_session_restore().is_none());
+    final_launch.close();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn every_open_window_is_reopened_and_a_closed_one_is_forgotten() {
     use workspace::{SessionSelection, WindowFrame};
     let relaunch = |roots: &Roots| {

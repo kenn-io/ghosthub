@@ -129,6 +129,7 @@ struct Request {
     target: Target,
     prior_session: Option<session::DiscoveredSession>,
     kill_revision: Option<(KillKey, u64)>,
+    attach_only: bool,
 }
 
 enum Target {
@@ -224,6 +225,41 @@ pub(super) fn open_worktree(
     session_name: &str,
     socket: Option<&str>,
     mode: KwtTmuxAttachMode,
+) -> Result<(), WorkspaceError> {
+    open_worktree_with_mode(
+        workspace,
+        host_id,
+        endpoint,
+        repository,
+        project_path,
+        registration_fingerprint,
+        worktree_path,
+        generation,
+        session_name,
+        socket,
+        mode,
+        false,
+    )
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "capture and navigation reservation share one live navigation fence"
+)]
+fn open_worktree_with_mode(
+    workspace: &Workspace,
+    host_id: &str,
+    endpoint: &str,
+    repository: &str,
+    project_path: &str,
+    registration_fingerprint: &str,
+    worktree_path: &str,
+    generation: Option<&str>,
+    session_name: &str,
+    socket: Option<&str>,
+    mode: KwtTmuxAttachMode,
+    attach_only: bool,
 ) -> Result<(), WorkspaceError> {
     let scene = &workspace.scene;
     let _publication = scene
@@ -324,6 +360,7 @@ pub(super) fn open_worktree(
             snapshot: context.snapshot.clone(),
             selection,
             kill_revision,
+            attach_only,
             target: Target::Worktree {
                 project: project.clone(),
                 worktree: worktree.clone(),
@@ -375,6 +412,21 @@ pub(super) fn open_protected_selection(
     workspace: &Workspace,
     selection: &SessionSelection,
 ) -> Result<(), WorkspaceError> {
+    open_protected_selection_with_mode(workspace, selection, false)
+}
+
+pub(super) fn open_protected_restore(
+    workspace: &Workspace,
+    selection: &SessionSelection,
+) -> Result<(), WorkspaceError> {
+    open_protected_selection_with_mode(workspace, selection, true)
+}
+
+fn open_protected_selection_with_mode(
+    workspace: &Workspace,
+    selection: &SessionSelection,
+    attach_only: bool,
+) -> Result<(), WorkspaceError> {
     {
         let _publication = workspace
             .scene
@@ -410,7 +462,7 @@ pub(super) fn open_protected_selection(
         .ok_or_else(|| {
             WorkspaceError::new("The protected worktree identity changed; refresh and try again")
         })?;
-    open_worktree(
+    open_worktree_with_mode(
         workspace,
         selection.host_id(),
         selection.endpoint(),
@@ -422,6 +474,7 @@ pub(super) fn open_protected_selection(
         worktree.session_name(),
         worktree.tmux_socket_name(),
         worktree.tmux_attach_mode(),
+        attach_only,
     )
 }
 
@@ -542,6 +595,7 @@ pub(super) fn open_directory(
             snapshot: context.snapshot.clone(),
             selection: selection.clone(),
             kill_revision: None,
+            attach_only: false,
             target: Target::Directory(directory.clone()),
             prior_session: context
                 .snapshot
@@ -660,9 +714,45 @@ fn run(
             .discover_kwt(&request.snapshot, cancellation)
             .map_err(error)?;
         let server = request.validate(&inventory)?;
+        let prior_protected = if request.attach_only && server.is_none() {
+            let socket = request
+                .selection
+                .tmux_socket_name()
+                .expect("captured protected socket");
+            let live = request
+                .host
+                .find_protected_kwt_session(
+                    &request.snapshot,
+                    socket,
+                    request.selection.session(),
+                    cancellation,
+                )
+                .map_err(error)?;
+            let Some(live) = live else {
+                if scene::remote_attachment_is_current(scene, &host_id, navigation, cancellation) {
+                    scene::push_operation_event(
+                        scene,
+                        WorkspaceEvent::ProtectedRestoreAbsent {
+                            selection: request.selection.clone(),
+                        },
+                    );
+                }
+                return Ok(());
+            };
+            Some(live)
+        } else {
+            None
+        };
         let (worker, term, attached_client) =
             launch(scene, &request, server, navigation, cancellation)?;
         let identity = attached_client.session().clone();
+        if let Some(prior) = &prior_protected
+            && &identity != prior.identity()
+        {
+            return Err(WorkspaceError::new(
+                "The protected session changed while restoring; open it explicitly to restart",
+            ));
+        }
         let inventory = request
             .host
             .discover_kwt(&request.snapshot, cancellation)
@@ -902,4 +992,193 @@ fn launch(
 
 fn error(error: impl std::fmt::Display) -> WorkspaceError {
     WorkspaceError::new(error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::{ManualRefreshRuntime, remote_kill_refresh_fixture};
+    use host::{CommandOutput, CommandRunner};
+    use serde_json::json;
+    use std::ffi::{OsStr, OsString};
+    use std::io;
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    const PROJECTS: &str = r#"[{"repository":"github.com/acme/widget","name":"widget","path":"/code/widget","registration_fingerprint":"registration"}]"#;
+    const WORKTREES: &str = r#"[{"repository":"github.com/acme/widget","branch":"pr-17","path":"/work/widget/pr-17","commit_hash":"abc","is_main":false,"generation":"11111111111111111111111111111111","session_name":"widget-pr-17","tmux_socket_name":"kwt-pr-17","tmux_attach_mode":"protected"}]"#;
+
+    struct AbsentRemoteProtectedRunner {
+        commands: Mutex<Vec<String>>,
+    }
+
+    impl CommandRunner for AbsentRemoteProtectedRunner {
+        fn run(
+            &self,
+            _program: &OsStr,
+            args: &[OsString],
+            _cancellation: &CancellationToken,
+            _timeout: Duration,
+        ) -> io::Result<CommandOutput> {
+            let command = args.last().and_then(|arg| arg.to_str()).unwrap_or_default();
+            self.commands
+                .lock()
+                .expect("recorded commands")
+                .push(command.to_owned());
+            let marker = command
+                .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .find(|word| word.starts_with("GHOSTHUB_KWT_") && word.contains("_BEGIN_"))
+                .expect("framed KWT command");
+            let end = marker.replace("_BEGIN_", "_END_");
+            let (status, stdout, stderr) = if marker.starts_with("GHOSTHUB_KWT_TARGET_") {
+                (0, "Linux\nx86_64\n/home/fixture\n", "")
+            } else if marker.starts_with("GHOSTHUB_KWT_READY_") {
+                (0, "", "")
+            } else if marker.starts_with("GHOSTHUB_KWT_SESSION_") {
+                // Protected socket has no running tmux server.
+                (1, "", "no server running on /tmp/tmux-1000/kwt-pr-17\n")
+            } else if command.contains("projects") && command.contains("--json") {
+                (0, PROJECTS, "")
+            } else if command.contains("workspace") && command.contains("list") {
+                (0, "[]", "")
+            } else if command.contains("list") && command.contains("--global") {
+                (0, WORKTREES, "")
+            } else {
+                panic!("unexpected remote command during absent protected restore: {command}");
+            };
+            Ok(CommandOutput {
+                status: 0,
+                stdout: format!("{marker}\n{stdout}{end}_STATUS_{status}\n{end}\n").into_bytes(),
+                stderr: format!("{marker}\n{stderr}{end}\n").into_bytes(),
+            })
+        }
+    }
+
+    fn remote_lease() -> host::SshLease {
+        let target = host::SshTarget::new("studio.example", None, None).unwrap();
+        let logical = json!({"hostname":"studio.example", "user":null, "port":null});
+        let route = json!({"logical_target":logical, "targets":[{
+            "logical_target":logical, "effective_target":logical, "display_target":"studio.example",
+            "host_key_alias":null, "strict_host_key_checking":"ask",
+            "projection":{"arguments":["-F","/dev/null"], "private_config":[]}}],
+            "route_identity":"a".repeat(64), "projection_policy":"kwt.openssh.projection.v2",
+            "observed_at":"2026-08-15T12:00:00Z"});
+        let route =
+            host::SshRouteSnapshot::parse(&serde_json::to_vec(&route).unwrap(), &target).unwrap();
+        let complete = json!({"operation_id":"op-1", "sequence":1, "kind":"complete", "result":{
+            "lease_id":"lease-1", "route_identity":"a".repeat(64), "generation":7, "mode":"multiplexed",
+            "arguments":["-S","control-path", "-o","ProxyCommand=/usr/bin/false"]}});
+        host::KwtSshLeaseClient::test_with_command(
+            "/bin/sh",
+            vec![
+                "-c".into(),
+                format!("printf '%s\\n' '{complete}'; read -r reply").into(),
+            ],
+        )
+        .acquire(
+            &route,
+            &CancellationToken::new(),
+            |_| Err(host::SshError::prompt_cancelled()),
+            |_| {},
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn remote_attach_restored_protected_worktree_probes_socket_and_never_creates_when_absent() {
+        let (source, original) = remote_kill_refresh_fixture();
+        let refresh = Arc::new(ManualRefreshRuntime::default());
+        let workspace = Workspace::application_with_services(
+            config::TerminalAppearance::default(),
+            None,
+            Arc::new(crate::SystemLocalDiscovery::new()),
+            refresh.clone(),
+        );
+        *workspace.scene.runtime.hosts.write().unwrap() = source.snapshot().hosts().to_vec();
+        let runner = Arc::new(AbsentRemoteProtectedRunner {
+            commands: Mutex::new(Vec::new()),
+        });
+        let config = host::RemoteTmuxConfig::new(
+            "ssh:studio",
+            "Studio",
+            host::SshTarget::new("studio.example", None, None).unwrap(),
+            "/usr/bin/tmux",
+            None,
+        )
+        .unwrap()
+        .with_kwt_bundles(vec![(
+            host::RemoteKwtTarget::LinuxAmd64,
+            host::KwtBundle::new("a".repeat(40), "b".repeat(64), vec![1_u8]).unwrap(),
+        )]);
+        let remote_host = host::RemoteTmuxHost::new(
+            config,
+            &host::KwtSshExecutable::from_absolute("/fixture/controller").unwrap(),
+            &host::SshExecutable::from_absolute("/bin/sh").unwrap(),
+            std::path::Path::new("/fixture/controller-home"),
+            Arc::clone(&runner) as crate::SharedCommandRunner,
+        );
+        let snapshot = original.snapshot.with_test_lease(remote_lease());
+        let inventory =
+            KwtInventory::parse(PROJECTS.as_bytes(), WORKTREES.as_bytes(), b"[]").unwrap();
+        let mut entry = source
+            .scene
+            .runtime
+            .remote_hosts
+            .lock()
+            .unwrap()
+            .remove("ssh:studio")
+            .unwrap();
+        entry.native_host = Some(remote_host.clone());
+        let context = entry.context.as_mut().unwrap();
+        context.host = remote_host;
+        context.snapshot = snapshot;
+        entry.kwt.set_inventory_for_test(inventory.clone());
+        workspace
+            .scene
+            .runtime
+            .remote_hosts
+            .lock()
+            .unwrap()
+            .insert("ssh:studio".to_owned(), entry);
+        {
+            let mut hosts = workspace.scene.runtime.hosts.write().unwrap();
+            let host_item = hosts.iter_mut().find(|h| h.id == "ssh:studio").unwrap();
+            scene::apply_kwt_inventory(host_item, &inventory);
+        }
+
+        let selection = SessionSelection::kwt_workspace(
+            "ssh:studio",
+            "studio.example",
+            "widget-pr-17",
+            KwtTmuxAttachMode::Protected,
+            Some("kwt-pr-17".to_owned()),
+            "/work/widget/pr-17",
+            Some("11111111111111111111111111111111".to_owned()),
+        );
+        workspace
+            .attach_restored(&selection)
+            .expect("schedule remote attach-only restore");
+        refresh.run_next_work();
+
+        let (events, _) = workspace.drain_events();
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                WorkspaceEvent::ProtectedRestoreAbsent { selection: absent } if absent == &selection
+            )),
+            "expected ProtectedRestoreAbsent event"
+        );
+        let recorded = runner.commands.lock().expect("recorded commands");
+        assert!(
+            recorded
+                .iter()
+                .any(|cmd| cmd.contains("kwt-pr-17") && cmd.contains("list-sessions")),
+            "expected exact protected-socket probe, got {recorded:?}"
+        );
+        assert!(
+            !recorded.iter().any(|cmd| cmd.contains("pr attach")),
+            "attach-only restore must never invoke kwt pr attach for an absent remote session"
+        );
+        workspace.close();
+    }
 }

@@ -1482,25 +1482,35 @@ authority.
   (`Ctrl+Shift+Q`) closes every scene without forgetting any, so all open
   windows return. A new window reuses the lowest free key and clears any
   rows left under it.
-- **Last session:** each window saves the tmux session it shows as an
-  attach-only `scene_selection` row (host, endpoint, and session name), and
-  clears it on detach. Only sessions on the default tmux server are saved;
-  Herdr, Zellij, Rex, protected worktrees, and named tmux servers clear the
-  row instead. A kwt worktree or directory session is saved by its tmux
-  name like any other, because the shown selection does not reliably keep
-  its workspace: on launch the window reopens the running session with that
-  name, even if kwt replaced the worktree under the same name meanwhile. It
-  always reopens through the ordinary tmux attach, which takes the session's
-  identity from inventory and fails if the session is gone, never through
-  kwt's open path, which can create one. Hosts count finished tmux inventory
-  reads, failed or not, and reopening gives up after three reads without the
-  session, after ten minutes, on any navigation, when the person selects a
-  host other than the saved one, or if the host is gone or its endpoint
-  changed. The row does not record the host's tmux socket
-  directory, so after that setting changes a same-named session on the new
-  server can reopen. SSH hosts are not connected at launch, so a saved SSH
-  session reopens only if the host is connected within those ten minutes.
-  There is no pending indicator or retry yet.
+- **Last session:** each window saves the session it shows as an attach-only
+  `scene_selection` row and clears it on detach. Default-server tmux sessions
+  (including ordinary kwt worktrees and directories on the default server),
+  Herdr sessions, Zellij sessions, Rex sessions, and protected pull-request
+  worktrees are persisted; non-protected named tmux servers and unattachable
+  Zellij names clear the row instead. Reopening is strictly attach-only:
+  - Ordinary tmux sessions match fresh default-server inventory by name and
+    reopen through identity-checked tmux attach (never `kwt open`).
+  - Herdr reopens only when fresh inventory lists the session as running with
+    no pending lifecycle operation or Herdr diagnostic.
+  - Zellij reopens only when fresh inventory lists an active session with no
+    Zellij diagnostic.
+  - Rex watches finished Rex inventory reads independently of tmux reads and
+    reopens by exact `session:<id>` once the helper is ready and no Rex
+    diagnostic is present.
+  - Protected pull-request worktrees watch finished KWT inventory reads
+    independently of tmux reads, require exact worktree path, generation,
+    session name, protected socket, and protected attach mode, and probe that
+    exact protected tmux socket before calling `kwt pr attach`. If the
+    protected session is not running, Ghosthub does not create it.
+  - Each backend counts its own finished inventory reads (failed or not).
+    Automatic waiting stops after three reads without the session, after ten
+    minutes, on any user navigation, when the person selects a host other than
+    the saved one, or if the host is removed or its endpoint changes. While
+    waiting or after expiry, the window shows a pending or expired restore
+    indicator with an explicit **Connect** / **Retry** action and **Cancel** /
+    **Dismiss** control so a host returning hours later never steals focus.
+    The row does not record the host's tmux socket directory, and SSH hosts
+    stay disconnected at launch until the user connects or clicks **Connect**.
 - Persisted history is display-only and may hold attach-only descriptors, never
   creation, repair, or kill authority.
 - The Reconciler consumes only published inventory generations from host read

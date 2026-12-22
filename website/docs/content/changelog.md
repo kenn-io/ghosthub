@@ -794,6 +794,13 @@ from source; not yet packaged as public releases).
 
 ### Added
 
+- Reopening Ghosthub in the Rust app now restores Herdr, Zellij, Rex, and
+  protected pull-request worktree sessions alongside default-server tmux
+  sessions without creating missing sessions (protected PR worktrees probe
+  their exact socket first). While waiting for a host or after a restore
+  expires (three failed refreshes or ten minutes), the window shows a pending
+  or expired indicator with explicit **Connect** / **Retry** and **Cancel** /
+  **Dismiss** controls instead of stealing focus later.
 - Paste a clipboard image into local Linux, WSL, or SSH tmux sessions in the
   Rust app with **Ctrl+Shift+V**: Ghosthub encodes the image as PNG, stages it
   in `~/.ghosthub/paste-images/` on that host (pruning images older than 7
