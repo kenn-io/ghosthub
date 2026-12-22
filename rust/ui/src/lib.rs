@@ -830,7 +830,7 @@ fn focus_settings_detail(dialog: &mut SettingsDialog, reverse: bool, about_actio
             true
         }
         SettingsPane::Worktrees => {
-            dialog.worktrees_editor.clear_focused = reverse;
+            dialog.worktrees_editor.focus_edge(reverse);
             true
         }
         SettingsPane::Agents => true,
@@ -9329,8 +9329,9 @@ impl RootView {
                 );
             }
             tree = tree.child(row);
+            let visibility = workspace::WorktreeVisibility::from_sidebar(preferences);
             for (worktree_index, worktree) in project.worktrees().iter().enumerate() {
-                if worktree.is_main() && preferences.hide_root_checkout {
+                if !visibility.includes(worktree) {
                     continue;
                 }
                 let selection = SessionSelection::kwt_workspace(
@@ -9387,11 +9388,14 @@ impl RootView {
                     authority: None,
                     operation_id: None,
                 });
+                let status = sidebar::WorktreeRowStatus::from_worktree(worktree);
                 tree = tree.child(Self::worktree_row(
                     host_index,
                     project_index,
                     worktree_index,
                     worktree.branch().to_owned(),
+                    worktree.is_hidden(),
+                    &status,
                     host.tmux_agent_activity(worktree.session_name(), worktree.tmux_socket_name()),
                     selection,
                     if is_active {
@@ -9427,6 +9431,8 @@ impl RootView {
         project_index: usize,
         worktree_index: usize,
         label: String,
+        is_hidden: bool,
+        status: &sidebar::WorktreeRowStatus,
         activity: Option<&workspace::AgentActivity>,
         selection: SessionSelection,
         presence: WorktreeRowPresence,
@@ -9465,7 +9471,9 @@ impl RootView {
                     .cursor_pointer()
                     .hover(|style| style.bg(rgb(if is_active { 0x26_3e58 } else { 0x1b_1f27 })))
             })
-            .when(!can_open, |element| element.opacity(0.55))
+            .when(!can_open || (is_hidden && !is_active), |element| {
+                element.opacity(0.55)
+            })
             .child(
                 div()
                     .w(px(18.0))
@@ -9489,11 +9497,14 @@ impl RootView {
                     .text_color(rgb(if is_active { 0xe5_ed_f7 } else { 0xc4_c9_d2 }))
                     .child(label),
             );
+        if let Some(cluster) = sidebar::worktree_status_cluster(status) {
+            row = row.child(cluster);
+        }
         if let Some(activity) = activity {
-            let hint = activity.label();
-            row = row
-                .child(sidebar::activity_badge(activity))
-                .tooltip(move |_, cx| sidebar::tooltip(hint.clone(), cx));
+            row = row.child(sidebar::activity_badge(activity));
+        }
+        if let Some(hint) = status.tooltip(activity, is_hidden) {
+            row = row.tooltip(move |_, cx| sidebar::tooltip(hint.clone(), cx));
         }
         let mut actions = tmux_row_actions(is_active, can_kill);
         if let Some(target) = remove_target {
@@ -11884,9 +11895,20 @@ mod tests {
             focused_settings_detail(&dialog),
             Some(SettingsPane::Worktrees)
         );
-        assert!(!dialog.worktrees_editor.clear_focused);
+        assert_eq!(
+            dialog.worktrees_editor.focus,
+            super::worktrees_settings::FocusField::ShowHiddenWorktrees
+        );
         advance_settings_focus(&mut dialog, false, 1);
-        assert!(dialog.worktrees_editor.clear_focused);
+        assert_eq!(
+            dialog.worktrees_editor.focus,
+            super::worktrees_settings::FocusField::Patterns
+        );
+        advance_settings_focus(&mut dialog, false, 1);
+        assert_eq!(
+            dialog.worktrees_editor.focus,
+            super::worktrees_settings::FocusField::ClearPatterns
+        );
         advance_settings_focus(&mut dialog, false, 1);
         assert_eq!(dialog.sidebar_focus, Some(SettingsPane::Appearance));
         advance_settings_focus(&mut dialog, true, 1);
@@ -11894,9 +11916,20 @@ mod tests {
             focused_settings_detail(&dialog),
             Some(SettingsPane::Worktrees)
         );
-        assert!(dialog.worktrees_editor.clear_focused);
+        assert_eq!(
+            dialog.worktrees_editor.focus,
+            super::worktrees_settings::FocusField::ClearPatterns
+        );
         advance_settings_focus(&mut dialog, true, 1);
-        assert!(!dialog.worktrees_editor.clear_focused);
+        assert_eq!(
+            dialog.worktrees_editor.focus,
+            super::worktrees_settings::FocusField::Patterns
+        );
+        advance_settings_focus(&mut dialog, true, 1);
+        assert_eq!(
+            dialog.worktrees_editor.focus,
+            super::worktrees_settings::FocusField::ShowHiddenWorktrees
+        );
         advance_settings_focus(&mut dialog, true, 1);
         assert_eq!(dialog.sidebar_focus, Some(SettingsPane::About));
     }

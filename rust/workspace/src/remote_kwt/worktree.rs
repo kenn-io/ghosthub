@@ -269,6 +269,18 @@ fn execute(
                 .list_kwt_pull_requests(&task.snapshot, request.project.path(), &task.cancellation)
                 .map_err(|error| WorkspaceError::new(error.to_string()))?;
             require_current()?;
+            if pull_requests
+                .iter()
+                .any(|pr| pr.imported() && pr.workspace().is_some())
+            {
+                let _ = publish(scene, task, |_, host| {
+                    scene::annotate_listed_pull_requests(
+                        host,
+                        request.project.repository(),
+                        &pull_requests,
+                    );
+                });
+            }
             Ok(WorkspaceEvent::KwtPullRequestsLoaded {
                 operation_id: task.id,
                 project_path: request.project.path().to_owned(),
@@ -465,6 +477,16 @@ fn import_pull_request(
     });
     if !publish(scene, task, |state, host| {
         scene::apply_kwt_inventory(host, &inventory);
+        if target.is_some()
+            && let Ok(imported) = &imported
+        {
+            scene::annotate_imported_pull_request(
+                host,
+                project.repository(),
+                imported.pull_request(),
+                imported.workspace(),
+            );
+        }
         host.kwt_state = KwtState::Mutating;
         state.inventory = Some(inventory);
     }) {

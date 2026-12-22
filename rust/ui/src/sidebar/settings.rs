@@ -1,7 +1,7 @@
 use super::menus::{SORTS, options_icon};
 use super::*;
 
-pub(crate) const FIELD_COUNT: usize = 5;
+pub(crate) const FIELD_COUNT: usize = 6;
 
 fn choices(field: usize) -> &'static [&'static str] {
     match field {
@@ -25,7 +25,8 @@ fn selected(preferences: &SidebarPreferences, field: usize) -> usize {
             .position(|sort| *sort == preferences.session_sort)
             .unwrap_or(0),
         3 => usize::from(preferences.hide_worktree_sessions),
-        _ => usize::from(preferences.hide_root_checkout),
+        4 => usize::from(preferences.hide_root_checkout),
+        _ => usize::from(preferences.show_hidden_worktrees),
     }
 }
 
@@ -44,7 +45,8 @@ fn choose(preferences: &mut SidebarPreferences, field: usize, value: usize) {
         }
         2 => preferences.session_sort = SORTS[value],
         3 => preferences.hide_worktree_sessions = value != 0,
-        _ => preferences.hide_root_checkout = value != 0,
+        4 => preferences.hide_root_checkout = value != 0,
+        _ => preferences.show_hidden_worktrees = value != 0,
     }
 }
 
@@ -87,11 +89,33 @@ pub(super) fn sample_host() -> HostItem {
                     "/projects/atlas-theme",
                     "feature/theme",
                     false,
-                    None,
+                    Some("preview-theme-gen".to_owned()),
                     "atlas/theme",
                     (None, KwtTmuxAttachMode::Direct),
                     false,
-                ),
+                )
+                .with_metadata(workspace::KwtWorktreeMetadata {
+                    diff_added: Some(42),
+                    diff_removed: Some(7),
+                    linked_pull_request_number: Some(482),
+                    pull_request_title: Some("Show worktree sidebar status".to_owned()),
+                    pull_request_state: Some(workspace::KwtPullRequestState::Open),
+                    checks_status: Some(workspace::KwtChecksStatus::Success),
+                    ..workspace::KwtWorktreeMetadata::default()
+                }),
+                workspace::WorktreeItem::new(
+                    "/projects/atlas-spike",
+                    "spike/old-cart",
+                    false,
+                    Some("preview-spike-gen".to_owned()),
+                    "atlas/spike",
+                    (None, KwtTmuxAttachMode::Direct),
+                    false,
+                )
+                .with_metadata(workspace::KwtWorktreeMetadata {
+                    is_hidden: true,
+                    ..workspace::KwtWorktreeMetadata::default()
+                }),
             ],
         )],
         Vec::new(),
@@ -149,6 +173,7 @@ impl RootView {
             "Sort sessions by",
             "Hide sessions that belong to a worktree",
             "Hide the root checkout",
+            "Show hidden worktrees",
         ]
         .into_iter()
         .enumerate()
@@ -304,23 +329,34 @@ impl RootView {
                     .text_size(px(13.0))
                     .child("▾  Atlas"),
             );
-        for name in [
-            (!preferences.hide_root_checkout).then_some("main"),
-            Some("feature/theme"),
-        ]
-        .into_iter()
-        .flatten()
+        let visibility = workspace::WorktreeVisibility::from_sidebar(preferences);
+        for worktree in host.projects()[0]
+            .worktrees()
+            .iter()
+            .filter(|worktree| visibility.includes(worktree))
         {
-            preview = preview.child(
-                div()
-                    .pl_5()
-                    .h(px(row_height(preferences)))
-                    .flex()
-                    .items_center()
-                    .text_size(px(13.0))
-                    .text_color(rgb(0xb7_c3d4))
-                    .child(name),
-            );
+            let status = super::WorktreeRowStatus::from_worktree(worktree);
+            let mut row = div()
+                .pl_5()
+                .pr_2()
+                .h(px(row_height(preferences)))
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .when(worktree.is_hidden(), |el| el.opacity(0.55))
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .truncate()
+                        .text_size(px(13.0))
+                        .text_color(rgb(0xb7_c3d4))
+                        .child(worktree.branch().to_owned()),
+                );
+            if let Some(cluster) = super::worktree_status_cluster(&status) {
+                row = row.child(cluster);
+            }
+            preview = preview.child(row);
         }
         div()
             .w(px(272.0))
@@ -345,5 +381,21 @@ impl RootView {
                     .child("Settings save immediately in every window."),
             )
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sidebar_settings_field_toggles_show_hidden_worktrees() {
+        let mut preferences = SidebarPreferences::default();
+        assert_eq!(selected(&preferences, 5), 0);
+        choose(&mut preferences, 5, 1);
+        assert!(preferences.show_hidden_worktrees);
+        assert_eq!(selected(&preferences, 5), 1);
+        choose(&mut preferences, 5, 0);
+        assert!(!preferences.show_hidden_worktrees);
     }
 }

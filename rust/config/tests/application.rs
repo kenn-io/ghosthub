@@ -461,6 +461,33 @@ hostname = "studio.example"
 }
 
 #[test]
+fn show_hidden_worktrees_defaults_false_and_round_trips() {
+    let root = temporary_root("show-hidden-worktrees");
+    let roots = roots_at(&root);
+
+    let mut config = ApplicationConfig::load(&roots).unwrap();
+    assert!(!config.sidebar().show_hidden_worktrees);
+
+    let mut sidebar = config.sidebar().clone();
+    sidebar.show_hidden_worktrees = true;
+    config.replace_sidebar(&roots, sidebar).unwrap();
+
+    let loaded = ApplicationConfig::load(&roots).unwrap();
+    assert!(loaded.sidebar().show_hidden_worktrees);
+
+    let mut restored = loaded.sidebar().clone();
+    restored.show_hidden_worktrees = false;
+    config.replace_sidebar(&roots, restored).unwrap();
+    assert!(
+        !ApplicationConfig::load(&roots)
+            .unwrap()
+            .sidebar()
+            .show_hidden_worktrees
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn agents_continue_interrupted_preference_round_trips_and_defaults_false() {
     let root = temporary_root("agents-preferences");
     let roots = roots_at(&root);

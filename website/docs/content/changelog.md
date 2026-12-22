@@ -794,6 +794,13 @@ from source; not yet packaged as public releases).
 
 ### Added
 
+- Worktree rows in the Rust sidebar now display diff (`+N −N`), sync
+  (`↑N ↓N`), pull request (`#N` or `#N·draft`), and CI check indicators on one
+  line with details in the row tooltip, preserving PR annotations across
+  refreshes only when the checkout's exact generation matches. Hidden worktrees
+  stay filtered out of the sidebar and Command Palette by default and appear
+  dimmed when you turn on **Show hidden worktrees** in **Settings → Worktrees**,
+  **Settings → Sidebar** (with live preview), or the Sidebar options menu.
 - Paste a clipboard image into local Linux, WSL, or SSH tmux sessions in the
   Rust app with **Ctrl+Shift+V**: Ghosthub encodes the image as PNG, stages it
   in `~/.ghosthub/paste-images/` on that host (pruning images older than 7

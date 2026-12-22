@@ -277,6 +277,91 @@ pub fn kwt_command_failure_message(output: &[u8]) -> Option<String> {
     Some(format!("{} ({})", failure.message(), failure.code()))
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum KwtPullRequestState {
+    Open,
+    Closed,
+    Merged,
+    Draft,
+}
+
+impl KwtPullRequestState {
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        if value.eq_ignore_ascii_case("open") {
+            Some(Self::Open)
+        } else if value.eq_ignore_ascii_case("closed") {
+            Some(Self::Closed)
+        } else if value.eq_ignore_ascii_case("merged") {
+            Some(Self::Merged)
+        } else if value.eq_ignore_ascii_case("draft") {
+            Some(Self::Draft)
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum KwtChecksStatus {
+    Pending,
+    Success,
+    Failure,
+    None,
+}
+
+impl KwtChecksStatus {
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        if value.eq_ignore_ascii_case("pending") {
+            Some(Self::Pending)
+        } else if value.eq_ignore_ascii_case("success") {
+            Some(Self::Success)
+        } else if value.eq_ignore_ascii_case("failure") {
+            Some(Self::Failure)
+        } else if value.eq_ignore_ascii_case("none") {
+            Some(Self::None)
+        } else {
+            None
+        }
+    }
+}
+
+/// Optional worktree metadata reported by KWT or observed from PR workflows.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct KwtWorktreeMetadata {
+    pub is_hidden: bool,
+    pub diff_added: Option<u64>,
+    pub diff_removed: Option<u64>,
+    pub sync_ahead: Option<u64>,
+    pub sync_behind: Option<u64>,
+    pub linked_pull_request_number: Option<u64>,
+    pub pull_request_title: Option<String>,
+    pub pull_request_state: Option<KwtPullRequestState>,
+    pub pull_request_url: Option<String>,
+    pub checks_status: Option<KwtChecksStatus>,
+}
+
+fn deserialize_optional_pr_state<'de, D>(
+    deserializer: D,
+) -> Result<Option<KwtPullRequestState>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = Option::<String>::deserialize(deserializer)?;
+    Ok(value.as_deref().and_then(KwtPullRequestState::parse))
+}
+
+fn deserialize_optional_checks_status<'de, D>(
+    deserializer: D,
+) -> Result<Option<KwtChecksStatus>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = Option::<String>::deserialize(deserializer)?;
+    Ok(value.as_deref().and_then(KwtChecksStatus::parse))
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct KwtWorktree {
@@ -294,6 +379,26 @@ pub struct KwtWorktree {
     unreadable: bool,
     #[serde(default)]
     unreadable_reason: Option<String>,
+    #[serde(default)]
+    is_hidden: bool,
+    #[serde(default)]
+    diff_added: Option<u64>,
+    #[serde(default)]
+    diff_removed: Option<u64>,
+    #[serde(default)]
+    sync_ahead: Option<u64>,
+    #[serde(default)]
+    sync_behind: Option<u64>,
+    #[serde(default)]
+    linked_pull_request_number: Option<u64>,
+    #[serde(default)]
+    pull_request_title: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_optional_pr_state")]
+    pull_request_state: Option<KwtPullRequestState>,
+    #[serde(default)]
+    pull_request_url: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_optional_checks_status")]
+    checks_status: Option<KwtChecksStatus>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
@@ -731,8 +836,24 @@ impl KwtPullRequest {
         self.draft
     }
     #[must_use]
+    pub fn state(&self) -> &str {
+        &self.state
+    }
+    #[must_use]
+    pub fn pr_state(&self) -> Option<KwtPullRequestState> {
+        if self.draft {
+            Some(KwtPullRequestState::Draft)
+        } else {
+            KwtPullRequestState::parse(&self.state)
+        }
+    }
+    #[must_use]
     pub const fn imported(&self) -> bool {
         self.imported
+    }
+    #[must_use]
+    pub const fn workspace(&self) -> Option<&KwtImportedWorkspace> {
+        self.workspace.as_ref()
     }
 }
 
@@ -768,6 +889,10 @@ impl KwtImportedWorkspace {
 }
 
 impl KwtPullRequestImport {
+    #[must_use]
+    pub const fn pull_request(&self) -> &KwtPullRequest {
+        &self.pull_request
+    }
     #[must_use]
     pub fn workspace(&self) -> &KwtImportedWorkspace {
         &self.workspace
@@ -830,6 +955,61 @@ impl KwtWorktree {
     #[must_use]
     pub fn unreadable_reason(&self) -> Option<&str> {
         self.unreadable_reason.as_deref()
+    }
+    #[must_use]
+    pub const fn is_hidden(&self) -> bool {
+        self.is_hidden
+    }
+    #[must_use]
+    pub const fn diff_added(&self) -> Option<u64> {
+        self.diff_added
+    }
+    #[must_use]
+    pub const fn diff_removed(&self) -> Option<u64> {
+        self.diff_removed
+    }
+    #[must_use]
+    pub const fn sync_ahead(&self) -> Option<u64> {
+        self.sync_ahead
+    }
+    #[must_use]
+    pub const fn sync_behind(&self) -> Option<u64> {
+        self.sync_behind
+    }
+    #[must_use]
+    pub const fn linked_pull_request_number(&self) -> Option<u64> {
+        self.linked_pull_request_number
+    }
+    #[must_use]
+    pub fn pull_request_title(&self) -> Option<&str> {
+        self.pull_request_title.as_deref()
+    }
+    #[must_use]
+    pub const fn pull_request_state(&self) -> Option<KwtPullRequestState> {
+        self.pull_request_state
+    }
+    #[must_use]
+    pub fn pull_request_url(&self) -> Option<&str> {
+        self.pull_request_url.as_deref()
+    }
+    #[must_use]
+    pub const fn checks_status(&self) -> Option<KwtChecksStatus> {
+        self.checks_status
+    }
+    #[must_use]
+    pub fn metadata(&self) -> KwtWorktreeMetadata {
+        KwtWorktreeMetadata {
+            is_hidden: self.is_hidden,
+            diff_added: self.diff_added,
+            diff_removed: self.diff_removed,
+            sync_ahead: self.sync_ahead,
+            sync_behind: self.sync_behind,
+            linked_pull_request_number: self.linked_pull_request_number,
+            pull_request_title: self.pull_request_title.clone(),
+            pull_request_state: self.pull_request_state,
+            pull_request_url: self.pull_request_url.clone(),
+            checks_status: self.checks_status,
+        }
     }
 }
 
@@ -1261,6 +1441,80 @@ mod tests {
         )
         .expect("project registration accepts config_trust");
         assert_eq!(registered.config_trust(), Some(KwtConfigTrust::Untrusted));
+    }
+
+    #[test]
+    fn inventory_decodes_worktree_metadata_and_tolerates_unknown_status_enums() {
+        let inventory = KwtInventory::parse(
+            br#"[{"repository":"one","name":"One","path":"/r/one","last_touched":null,"registration_fingerprint":"fp-1"}]"#,
+            br#"[
+                {
+                    "path":"/w/one-feature",
+                    "branch":"feat/checkout",
+                    "commit_hash":"abc",
+                    "is_main":false,
+                    "created_at":null,
+                    "generation":"g1",
+                    "repository":"one",
+                    "session_name":"one-feat",
+                    "tmux_socket_name":"kwt",
+                    "tmux_attach_mode":"direct",
+                    "is_hidden":false,
+                    "diff_added":42,
+                    "diff_removed":7,
+                    "sync_ahead":2,
+                    "sync_behind":1,
+                    "linked_pull_request_number":482,
+                    "pull_request_title":"Show delivery estimate",
+                    "pull_request_state":"draft",
+                    "pull_request_url":"https://github.com/acme/one/pull/482",
+                    "checks_status":"success"
+                },
+                {
+                    "path":"/w/one-hidden",
+                    "branch":"spike/old-cart",
+                    "commit_hash":"def",
+                    "is_main":false,
+                    "created_at":null,
+                    "generation":"g2",
+                    "repository":"one",
+                    "session_name":"one-spike",
+                    "tmux_socket_name":"kwt",
+                    "tmux_attach_mode":"direct",
+                    "is_hidden":true,
+                    "pull_request_state":"future_pr_state",
+                    "checks_status":"future_check_state"
+                }
+            ]"#,
+            b"[]",
+        )
+        .expect("worktree metadata fields must decode");
+
+        let worktrees = inventory.projects()[0].worktrees();
+        assert_eq!(worktrees.len(), 2);
+        let feat = &worktrees[0];
+        assert!(!feat.is_hidden());
+        assert_eq!(feat.diff_added(), Some(42));
+        assert_eq!(feat.diff_removed(), Some(7));
+        assert_eq!(feat.sync_ahead(), Some(2));
+        assert_eq!(feat.sync_behind(), Some(1));
+        assert_eq!(feat.linked_pull_request_number(), Some(482));
+        assert_eq!(feat.pull_request_title(), Some("Show delivery estimate"));
+        assert_eq!(
+            feat.pull_request_state(),
+            Some(super::KwtPullRequestState::Draft)
+        );
+        assert_eq!(
+            feat.pull_request_url(),
+            Some("https://github.com/acme/one/pull/482")
+        );
+        assert_eq!(feat.checks_status(), Some(super::KwtChecksStatus::Success));
+
+        let hidden = &worktrees[1];
+        assert!(hidden.is_hidden());
+        assert_eq!(hidden.diff_added(), None);
+        assert_eq!(hidden.pull_request_state(), None);
+        assert_eq!(hidden.checks_status(), None);
     }
 
     #[test]

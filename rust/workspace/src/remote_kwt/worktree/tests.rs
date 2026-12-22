@@ -534,3 +534,48 @@ fn abandoned_created_worktrees_do_not_block_another_windows_reconnect() {
         workspace.close();
     }
 }
+
+#[test]
+fn remote_pull_request_import_annotates_exact_worktree_metadata() {
+    let (workspace, refresh, runner) = fixture(replies(
+        output(0, &receipt().to_string()),
+        output(0, PROJECTS),
+    ));
+    workspace
+        .import_kwt_pull_request(
+            "ssh:studio",
+            "studio.example",
+            "github.com/acme/widget",
+            "/code/widget",
+            "registration",
+            "17",
+        )
+        .unwrap();
+    refresh.run_next_work();
+    let event = result(&workspace, &runner);
+    assert!(matches!(event, WorkspaceEvent::KwtWorktreeCreated { .. }));
+    let snapshot = workspace.snapshot();
+    let worktree = snapshot
+        .hosts()
+        .iter()
+        .find(|host| host.id() == "ssh:studio")
+        .expect("studio host")
+        .projects()[0]
+        .worktrees()
+        .iter()
+        .find(|worktree| worktree.path() == "/work/widget/pr-17")
+        .expect("imported PR worktree");
+    assert_eq!(worktree.generation(), Some("checkout-17"));
+    assert_eq!(worktree.linked_pull_request_number(), Some(17));
+    assert_eq!(worktree.pull_request_title(), Some("Improve rendering"));
+    assert_eq!(
+        worktree.pull_request_state(),
+        Some(crate::KwtPullRequestState::Open)
+    );
+    assert_eq!(
+        worktree.pull_request_url(),
+        Some("https://github.com/acme/widget/pull/17")
+    );
+    drop(event);
+    workspace.close();
+}

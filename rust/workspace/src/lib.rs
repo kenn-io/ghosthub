@@ -24,8 +24,9 @@ use host::{
     StdCommandRunner, WslExecutable, ZellijInventory,
 };
 pub use host::{
-    AgentHookAction, AgentHookStatus, ForeignAgentHook, KwtTmuxAttachMode, PaneSplitDirection,
-    SavedTmuxSession, SavedTmuxSocket, TmuxRestoreEntry, TmuxRestorePane, TmuxRestoreReport,
+    AgentHookAction, AgentHookStatus, ForeignAgentHook, KwtChecksStatus, KwtPullRequestState,
+    KwtTmuxAttachMode, KwtWorktreeMetadata, PaneSplitDirection, SavedTmuxSession, SavedTmuxSocket,
+    TmuxRestoreEntry, TmuxRestorePane, TmuxRestoreReport,
 };
 pub use input::{KeyEvent, KeyInput, Modifiers, MouseAction, MouseButton, MouseInput, NamedKey};
 use model::DiagnosticKind;
@@ -741,6 +742,33 @@ impl ProjectItem {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct WorktreeVisibility {
+    pub hide_root_checkout: bool,
+    pub show_hidden_worktrees: bool,
+}
+
+impl WorktreeVisibility {
+    #[must_use]
+    pub const fn from_sidebar(preferences: &SidebarPreferences) -> Self {
+        Self {
+            hide_root_checkout: preferences.hide_root_checkout,
+            show_hidden_worktrees: preferences.show_hidden_worktrees,
+        }
+    }
+
+    #[must_use]
+    pub fn includes(self, worktree: &WorktreeItem) -> bool {
+        if self.hide_root_checkout && worktree.is_main() {
+            return false;
+        }
+        if !self.show_hidden_worktrees && worktree.is_hidden() {
+            return false;
+        }
+        true
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WorktreeItem {
     path: String,
@@ -751,6 +779,7 @@ pub struct WorktreeItem {
     tmux_socket_name: Option<String>,
     tmux_attach_mode: host::KwtTmuxAttachMode,
     session_available: bool,
+    metadata: Option<Box<host::KwtWorktreeMetadata>>,
 }
 
 impl WorktreeItem {
@@ -774,7 +803,15 @@ impl WorktreeItem {
             tmux_socket_name,
             tmux_attach_mode,
             session_available,
+            metadata: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_metadata(mut self, metadata: host::KwtWorktreeMetadata) -> Self {
+        self.metadata =
+            (metadata != host::KwtWorktreeMetadata::default()).then(|| Box::new(metadata));
+        self
     }
 
     #[must_use]
@@ -815,6 +852,77 @@ impl WorktreeItem {
     #[must_use]
     pub const fn session_available(&self) -> bool {
         self.session_available
+    }
+
+    #[must_use]
+    pub fn is_hidden(&self) -> bool {
+        self.metadata
+            .as_deref()
+            .is_some_and(|metadata| metadata.is_hidden)
+    }
+
+    #[must_use]
+    pub fn diff_added(&self) -> Option<u64> {
+        self.metadata.as_deref().and_then(|m| m.diff_added)
+    }
+
+    #[must_use]
+    pub fn diff_removed(&self) -> Option<u64> {
+        self.metadata.as_deref().and_then(|m| m.diff_removed)
+    }
+
+    #[must_use]
+    pub fn sync_ahead(&self) -> Option<u64> {
+        self.metadata.as_deref().and_then(|m| m.sync_ahead)
+    }
+
+    #[must_use]
+    pub fn sync_behind(&self) -> Option<u64> {
+        self.metadata.as_deref().and_then(|m| m.sync_behind)
+    }
+
+    #[must_use]
+    pub fn linked_pull_request_number(&self) -> Option<u64> {
+        self.metadata
+            .as_deref()
+            .and_then(|m| m.linked_pull_request_number)
+    }
+
+    #[must_use]
+    pub fn pull_request_title(&self) -> Option<&str> {
+        self.metadata
+            .as_deref()
+            .and_then(|m| m.pull_request_title.as_deref())
+    }
+
+    #[must_use]
+    pub fn pull_request_state(&self) -> Option<host::KwtPullRequestState> {
+        self.metadata.as_deref().and_then(|m| m.pull_request_state)
+    }
+
+    #[must_use]
+    pub fn pull_request_url(&self) -> Option<&str> {
+        self.metadata
+            .as_deref()
+            .and_then(|m| m.pull_request_url.as_deref())
+    }
+
+    #[must_use]
+    pub fn checks_status(&self) -> Option<host::KwtChecksStatus> {
+        self.metadata.as_deref().and_then(|m| m.checks_status)
+    }
+
+    #[must_use]
+    pub fn metadata(&self) -> Option<&host::KwtWorktreeMetadata> {
+        self.metadata.as_deref()
+    }
+
+    pub(crate) fn annotate_pull_request(&mut self, pull_request: &host::KwtPullRequest) {
+        let metadata = self.metadata.get_or_insert_with(Box::default);
+        metadata.linked_pull_request_number = Some(pull_request.number());
+        metadata.pull_request_title = Some(pull_request.title().to_owned());
+        metadata.pull_request_url = Some(pull_request.url().to_owned());
+        metadata.pull_request_state = pull_request.pr_state();
     }
 }
 

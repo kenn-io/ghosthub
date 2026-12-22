@@ -778,15 +778,17 @@ shortcut goes to the terminal.
 ![The Rust sidebar with tmux, Zellij, and Herdr TUI sessions on Linux](/docs/assets/guide-rust-sidebar.png)
 
 The options menu also controls **Backend Label** (Chip, Text, or Dot), **Row
-Height** (Regular or Compact), **Hide Worktree Sessions**, and **Hide Root
-Checkout**. Choose **Sidebar Settings…** (or click the gear icon then
-**Sidebar**) for a live preview. Changes save immediately and apply across every
-open window.
+Height** (Regular or Compact), **Hide Worktree Sessions**, **Hide Root
+Checkout**, and **Show Hidden Worktrees**. Choose **Sidebar Settings…** (or
+click the gear icon then **Sidebar**) for a live preview, or toggle **Show
+hidden worktrees** in **Settings → Worktrees**. Worktree rows display diff
+counts, sync ahead/behind counts, pull request numbers (including draft state),
+and CI check badges on one line when reported by kwt, with details in the
+tooltip. Changes save immediately and apply across every open window.
 
 ![Sidebar settings and the live preview in the Rust application on Linux](/docs/assets/guide-rust-sidebar-settings.png)
 
-Herdr desktop terminals, hidden-worktree filtering, and worktree diff/PR/check
-indicators are still in progress for the Rust port.
+Herdr desktop terminals remain separate parity work for the Rust port.
 
 ### Live agent badges
 

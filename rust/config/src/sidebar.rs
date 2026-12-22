@@ -36,6 +36,7 @@ pub struct SidebarPreferences {
     pub row_height: SidebarRowHeight,
     pub hide_worktree_sessions: bool,
     pub hide_root_checkout: bool,
+    pub show_hidden_worktrees: bool,
     pub session_order: Vec<String>,
     pub hidden_session_patterns: Vec<String>,
 }
@@ -48,6 +49,7 @@ impl Default for SidebarPreferences {
             row_height: SidebarRowHeight::Regular,
             hide_worktree_sessions: true,
             hide_root_checkout: false,
+            show_hidden_worktrees: false,
             session_order: Vec::new(),
             hidden_session_patterns: Vec::new(),
         }

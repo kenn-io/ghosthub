@@ -25,6 +25,7 @@ pub(crate) enum SidebarMenuAction {
     OpenRowHeightSubmenu,
     ToggleHideWorktreeSessions,
     ToggleHideRootCheckout,
+    ToggleShowHiddenWorktrees,
     OpenT3ThreadsSubmenu,
     OpenSidebarSettings,
     SetBackendLabel(BackendLabel),
@@ -48,6 +49,7 @@ impl SidebarMenuAction {
             Self::OpenRowHeightSubmenu => "sidebar-menu-submenu-row-height",
             Self::ToggleHideWorktreeSessions => "sidebar-menu-toggle-hide-worktrees",
             Self::ToggleHideRootCheckout => "sidebar-menu-toggle-hide-root",
+            Self::ToggleShowHiddenWorktrees => "sidebar-menu-toggle-show-hidden-worktrees",
             Self::OpenT3ThreadsSubmenu => "sidebar-menu-submenu-t3-threads",
             Self::OpenSidebarSettings => "sidebar-menu-open-settings",
             Self::SetBackendLabel(BackendLabel::Chip) => "sidebar-menu-label-chip",
@@ -374,6 +376,14 @@ impl RootView {
                 }
                 window.focus(&self.focus);
             }
+            (SidebarMenu::Options, SidebarMenuAction::ToggleShowHiddenWorktrees) => {
+                if let Err(error) = self.workspace.update_sidebar(|preferences| {
+                    preferences.show_hidden_worktrees = !preferences.show_hidden_worktrees;
+                }) {
+                    self.diagnostic = Some(error.to_string());
+                }
+                window.focus(&self.focus);
+            }
             (SidebarMenu::T3Threads, SidebarMenuAction::SetT3Visibility(value)) => {
                 if let Err(error) = self.workspace.update_t3_code_preferences(|prefs| {
                     prefs.sidebar_visibility = value;
@@ -560,6 +570,12 @@ impl RootView {
         rows.push(SidebarMenuRow {
             action: SidebarMenuAction::ToggleHideRootCheckout,
             title: checked("Hide Root Checkout", preferences.hide_root_checkout),
+            reason: None,
+            separator_before: false,
+        });
+        rows.push(SidebarMenuRow {
+            action: SidebarMenuAction::ToggleShowHiddenWorktrees,
+            title: checked("Show Hidden Worktrees", preferences.show_hidden_worktrees),
             reason: None,
             separator_before: false,
         });
@@ -824,5 +840,29 @@ mod tests {
             SidebarMenuAction::AddProject.element_id(),
             SidebarMenuAction::RestoreSavedTmux.element_id()
         );
+    }
+
+    #[test]
+    fn options_menu_exposes_show_hidden_worktrees_toggle_with_live_checked_state() {
+        let off =
+            RootView::sidebar_options_menu_rows(&workspace::SidebarPreferences::default(), false);
+        let off_row = off
+            .iter()
+            .find(|row| row.action == SidebarMenuAction::ToggleShowHiddenWorktrees)
+            .expect("show hidden worktrees option");
+        assert_eq!(off_row.title, "    Show Hidden Worktrees");
+
+        let on = RootView::sidebar_options_menu_rows(
+            &workspace::SidebarPreferences {
+                show_hidden_worktrees: true,
+                ..workspace::SidebarPreferences::default()
+            },
+            false,
+        );
+        let on_row = on
+            .iter()
+            .find(|row| row.action == SidebarMenuAction::ToggleShowHiddenWorktrees)
+            .expect("show hidden worktrees option");
+        assert_eq!(on_row.title, "✓  Show Hidden Worktrees");
     }
 }

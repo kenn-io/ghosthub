@@ -1784,11 +1784,24 @@ crosses primary/alternate-screen boundaries.
   also accepts shifted Plus unless overridden or disabled. Recording ends on
   Escape, pane change, or window deactivation, and host/client state stays
   untouched.
-- **Settings → Worktrees:** edits whole-name wildcard patterns (one per line;
-  `*` matches zero or more chars, `?` matches one Unicode char), persisted
-  under `[sidebar].hidden-session-patterns`, with **Clear patterns** restoring
-  all rows. Filters only tmux sidebar rows and sibling navigation; worktrees,
-  active/retained terminals, and other backends remain available.
+- **Settings → Worktrees:** toggles **Show hidden worktrees** (persisted under
+  `[sidebar].show-hidden-worktrees`, default off, shared with **Settings →
+  Sidebar** and the Sidebar options menu) and edits whole-name wildcard
+  patterns (one per line; `*` matches zero or more chars, `?` matches one
+  Unicode char), persisted under `[sidebar].hidden-session-patterns`, with
+  **Clear patterns** restoring all rows. Hidden worktrees stay excluded from
+  the sidebar and Command Palette until **Show hidden worktrees** is enabled,
+  when they appear dimmed. Session patterns filter only tmux sidebar rows and
+  sibling navigation; worktrees, active/retained terminals, and other backends
+  remain available.
+- **Worktree sidebar metadata:** worktree rows display optional diff
+  (`+added −removed`), sync (`↑ahead ↓behind`), pull request (`#N` or
+  `#N·draft`), and CI check indicators reported by KWT inventory on one line,
+  with PR title, check state, diff, and sync summary in the row tooltip.
+  Importing or listing pull requests annotates matching worktrees only when the
+  checkout's exact path, session name, and generation match, and refreshes
+  carry that PR annotation forward only while the checkout generation stays
+  identical.
 
 #### Live agent attention
 
@@ -1829,8 +1842,8 @@ local timer independent of remote latency.
 
 Completed-turn badges (which require tracking the tmux client's active session,
 including switches inside tmux), protected worktree servers, Herdr, Zellij,
-hook status in the Agents settings pane, Herdr desktop terminals, worktree
-diff/PR/check status, and hidden-worktree metadata remain separate parity work.
+hook status in the Agents settings pane, and Herdr desktop terminals remain
+separate parity work.
 
 #### Saved tmux session restore
 

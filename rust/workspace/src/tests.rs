@@ -6094,6 +6094,92 @@ fn kwt_inventory_projects_worktrees_without_replacing_session_state() {
 }
 
 #[test]
+fn kwt_inventory_projects_worktree_metadata_and_fences_pr_carryover_by_generation() {
+    let mut host = HostItem::wsl(
+        "Ubuntu",
+        None,
+        HostConnectionState::Ready,
+        vec![SessionItem::new("widget-feat", 0)],
+        None,
+    );
+    let initial = KwtInventory::parse(
+        br#"[{"repository":"github.com/acme/widget","name":"widget","path":"/repos/widget","last_touched":null,"registration_fingerprint":"fp-1"}]"#,
+        br#"[
+            {"path":"/repos/widget","branch":"main","commit_hash":"aaa","is_main":true,"created_at":null,"generation":"g-main","repository":"github.com/acme/widget","session_name":"widget-main","tmux_socket_name":null,"tmux_attach_mode":"direct"},
+            {"path":"/worktrees/feat","branch":"feat/checkout","commit_hash":"bbb","is_main":false,"created_at":null,"generation":"g-feat-1","repository":"github.com/acme/widget","session_name":"widget-feat","tmux_socket_name":null,"tmux_attach_mode":"direct","diff_added":42,"diff_removed":7,"sync_ahead":2,"sync_behind":1,"linked_pull_request_number":482,"pull_request_title":"Show delivery estimate","pull_request_state":"open","pull_request_url":"https://github.com/acme/widget/pull/482","checks_status":"success"},
+            {"path":"/worktrees/spike","branch":"spike/old","commit_hash":"ccc","is_main":false,"created_at":null,"generation":"g-spike","repository":"github.com/acme/widget","session_name":"widget-spike","tmux_socket_name":"kwt","tmux_attach_mode":"direct","is_hidden":true}
+        ]"#,
+        b"[]",
+    )
+    .expect("valid inventory with metadata");
+
+    scene::apply_kwt_inventory(&mut host, &initial);
+    let worktrees = host.projects()[0].worktrees();
+    assert_eq!(worktrees.len(), 3);
+    assert_eq!(worktrees[1].diff_added(), Some(42));
+    assert_eq!(worktrees[1].diff_removed(), Some(7));
+    assert_eq!(worktrees[1].sync_ahead(), Some(2));
+    assert_eq!(worktrees[1].sync_behind(), Some(1));
+    assert_eq!(worktrees[1].linked_pull_request_number(), Some(482));
+    assert_eq!(
+        worktrees[1].pull_request_title(),
+        Some("Show delivery estimate")
+    );
+    assert_eq!(
+        worktrees[1].pull_request_state(),
+        Some(KwtPullRequestState::Open)
+    );
+    assert_eq!(worktrees[1].checks_status(), Some(KwtChecksStatus::Success));
+    assert!(worktrees[2].is_hidden());
+
+    let default_visibility = WorktreeVisibility::from_sidebar(&SidebarPreferences::default());
+    assert!(default_visibility.includes(&worktrees[0]));
+    assert!(default_visibility.includes(&worktrees[1]));
+    assert!(!default_visibility.includes(&worktrees[2]));
+    let show_hidden = WorktreeVisibility {
+        hide_root_checkout: true,
+        show_hidden_worktrees: true,
+    };
+    assert!(!show_hidden.includes(&worktrees[0]));
+    assert!(show_hidden.includes(&worktrees[2]));
+
+    // A refresh without PR fields keeps PR metadata only for the exact matching generation,
+    // while fresh diff/checks/hidden state always replaces prior values.
+    let same_generation_refresh = KwtInventory::parse(
+        br#"[{"repository":"github.com/acme/widget","name":"widget","path":"/repos/widget","last_touched":null,"registration_fingerprint":"fp-1"}]"#,
+        br#"[
+            {"path":"/worktrees/feat","branch":"feat/checkout","commit_hash":"bbb","is_main":false,"created_at":null,"generation":"g-feat-1","repository":"github.com/acme/widget","session_name":"widget-feat","tmux_socket_name":null,"tmux_attach_mode":"direct"}
+        ]"#,
+        b"[]",
+    )
+    .expect("same-generation refresh");
+    scene::apply_kwt_inventory(&mut host, &same_generation_refresh);
+    let retained = &host.projects()[0].worktrees()[0];
+    assert_eq!(retained.linked_pull_request_number(), Some(482));
+    assert_eq!(
+        retained.pull_request_title(),
+        Some("Show delivery estimate")
+    );
+    assert_eq!(retained.diff_added(), None);
+    assert_eq!(retained.checks_status(), None);
+
+    // Recreating a worktree at the same path with a new generation clears prior PR metadata.
+    let replaced_generation_refresh = KwtInventory::parse(
+        br#"[{"repository":"github.com/acme/widget","name":"widget","path":"/repos/widget","last_touched":null,"registration_fingerprint":"fp-1"}]"#,
+        br#"[
+            {"path":"/worktrees/feat","branch":"feat/checkout","commit_hash":"ddd","is_main":false,"created_at":null,"generation":"g-feat-2","repository":"github.com/acme/widget","session_name":"widget-feat","tmux_socket_name":null,"tmux_attach_mode":"direct"}
+        ]"#,
+        b"[]",
+    )
+    .expect("replaced-generation refresh");
+    scene::apply_kwt_inventory(&mut host, &replaced_generation_refresh);
+    let replaced = &host.projects()[0].worktrees()[0];
+    assert_eq!(replaced.generation(), Some("g-feat-2"));
+    assert_eq!(replaced.linked_pull_request_number(), None);
+    assert_eq!(replaced.pull_request_title(), None);
+}
+
+#[test]
 #[allow(
     clippy::too_many_lines,
     reason = "one fixture verifies ordinary and protected KWT identity from the same inventory"

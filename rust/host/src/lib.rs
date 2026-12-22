@@ -33,12 +33,13 @@ mod zellij;
 
 pub use find::{TmuxFindError, TmuxFindMutation, TmuxFindPane, TmuxFindState};
 pub use kwt::{
-    KwtBranchCandidate, KwtBundle, KwtConfigTrust, KwtDirectoryEntry, KwtDirectoryListing,
-    KwtDirectoryWorkspace, KwtDirectoryWorkspaceOpen, KwtInventory, KwtProject,
-    KwtProjectInventory, KwtProjectPathIssue, KwtProtectedWorktreeOpen, KwtPullRequest,
-    KwtPullRequestImport, KwtPullRequestImportRequest, KwtTmuxAttachMode, KwtWorktree,
-    KwtWorktreeCreate, KwtWorktreeOpen, config_trust_command, kwt_command_failure_message,
-    local_config_trust_command, normalize_posix_path, posix_path_contains,
+    KwtBranchCandidate, KwtBundle, KwtChecksStatus, KwtConfigTrust, KwtDirectoryEntry,
+    KwtDirectoryListing, KwtDirectoryWorkspace, KwtDirectoryWorkspaceOpen, KwtImportedWorkspace,
+    KwtInventory, KwtProject, KwtProjectInventory, KwtProjectPathIssue, KwtProtectedWorktreeOpen,
+    KwtPullRequest, KwtPullRequestImport, KwtPullRequestImportRequest, KwtPullRequestState,
+    KwtTmuxAttachMode, KwtWorktree, KwtWorktreeCreate, KwtWorktreeMetadata, KwtWorktreeOpen,
+    config_trust_command, kwt_command_failure_message, local_config_trust_command,
+    normalize_posix_path, posix_path_contains,
 };
 pub use local::{
     AdmissionAttacher, AttachTerm, CreationReceipt, HerdrInventory, HostError, HostSnapshot,

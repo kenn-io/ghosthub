@@ -107,9 +107,10 @@ fn entries(
                 });
             }
         }
+        let visibility = workspace::WorktreeVisibility::from_sidebar(preferences);
         for project in host.projects() {
             for worktree in project.worktrees() {
-                if worktree.is_main() && preferences.hide_root_checkout {
+                if !visibility.includes(worktree) {
                     continue;
                 }
                 let selection = SessionSelection::kwt_workspace(
@@ -129,9 +130,19 @@ fn entries(
                 if mode == WorktreeOpenMode::Disabled {
                     continue;
                 }
+                let mut subtitle = format!("{} · Worktree · {}", host.name(), worktree.path());
+                if let Some(number) = worktree.linked_pull_request_number() {
+                    use std::fmt::Write as _;
+                    if worktree.pull_request_state() == Some(workspace::KwtPullRequestState::Draft)
+                    {
+                        let _ = write!(subtitle, " · #{number}·draft");
+                    } else {
+                        let _ = write!(subtitle, " · #{number}");
+                    }
+                }
                 rows.push(Entry {
                     title: format!("{} / {}", project.name(), worktree.branch()),
-                    subtitle: format!("{} · Worktree · {}", host.name(), worktree.path()),
+                    subtitle,
                     action: if mode == WorktreeOpenMode::RepairOrOpen {
                         Action::Worktree(WorktreeOpenTarget {
                             host_id: host.id().into(),
@@ -1094,6 +1105,69 @@ mod tests {
             )
             .is_empty()
         );
+    }
+
+    #[test]
+    fn hidden_worktrees_follow_visibility_and_pr_numbers_appear_in_palette_subtitles() {
+        let host = HostItem::wsl(
+            "Linux",
+            None,
+            HostConnectionState::Ready,
+            vec![
+                workspace::SessionItem::new("atlas-feat", 0),
+                workspace::SessionItem::new("atlas-spike", 0),
+            ],
+            None,
+        )
+        .with_kwt_inventory(
+            vec![workspace::ProjectItem::new(
+                "example.com/team/atlas",
+                "Atlas",
+                "/work/atlas",
+                "registration",
+                vec![
+                    workspace::WorktreeItem::new(
+                        "/work/atlas-feat",
+                        "feat/checkout",
+                        false,
+                        Some("g1".into()),
+                        "atlas-feat",
+                        (None, KwtTmuxAttachMode::Direct),
+                        true,
+                    )
+                    .with_metadata(workspace::KwtWorktreeMetadata {
+                        linked_pull_request_number: Some(482),
+                        pull_request_state: Some(workspace::KwtPullRequestState::Draft),
+                        ..workspace::KwtWorktreeMetadata::default()
+                    }),
+                    workspace::WorktreeItem::new(
+                        "/work/atlas-spike",
+                        "spike/old",
+                        false,
+                        Some("g2".into()),
+                        "atlas-spike",
+                        (None, KwtTmuxAttachMode::Direct),
+                        true,
+                    )
+                    .with_metadata(workspace::KwtWorktreeMetadata {
+                        is_hidden: true,
+                        ..workspace::KwtWorktreeMetadata::default()
+                    }),
+                ],
+            )],
+            Vec::new(),
+        );
+        let mut preferences = workspace::SidebarPreferences::default();
+        let hidden_off = entries(std::slice::from_ref(&host), None, &[], &preferences, true);
+        let feat = matching(&hidden_off, "482");
+        assert_eq!(feat.len(), 1);
+        assert!(feat[0].subtitle.contains("#482·draft"));
+        assert!(matching(&hidden_off, "spike/old").is_empty());
+
+        preferences.show_hidden_worktrees = true;
+        let hidden_on = entries(&[host], None, &[], &preferences, true);
+        let spike = matching(&hidden_on, "spike/old");
+        assert_eq!(spike.len(), 1);
     }
 
     #[test]
