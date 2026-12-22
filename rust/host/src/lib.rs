@@ -14,6 +14,7 @@ pub use model::DiagnosticKind as HostErrorKind;
 mod agent_hooks;
 mod command_process;
 pub use agent_hooks::{AgentHookAction, AgentHookStatus, ForeignAgentHook};
+pub mod exe_dev;
 mod find;
 mod herdr;
 mod image_paste;
@@ -26,6 +27,7 @@ mod saved_sessions;
 mod split;
 mod ssh;
 pub mod t3;
+pub mod telemetry;
 pub mod update;
 #[cfg(windows)]
 mod windows_system;

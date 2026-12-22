@@ -2568,7 +2568,7 @@ fn ssh_needs_review(message: &str) -> bool {
 }
 
 impl RemoteTmuxError {
-    fn new(kind: DiagnosticKind, detail: impl Into<String>) -> Self {
+    pub(crate) fn new(kind: DiagnosticKind, detail: impl Into<String>) -> Self {
         Self {
             kind,
             detail: detail.into(),
@@ -2615,7 +2615,7 @@ impl RemoteTmuxError {
         )
     }
 
-    fn ssh(error: &crate::SshError) -> Self {
+    pub(crate) fn ssh(error: &crate::SshError) -> Self {
         let mut failure = Self::new(error.kind(), error.to_string());
         // Some controller failures advertise retryability after user action. Background
         // recovery must not retry authentication or route/trust review on its own.

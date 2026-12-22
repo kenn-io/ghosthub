@@ -1,5 +1,6 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use crate::{
     AgentHookAction, AgentHookStatus, CancellationToken, Runtime, Scene, Workspace, WorkspaceError,
@@ -7,12 +8,44 @@ use crate::{
     next_operation_id,
 };
 
+/// Shared per-host status for the Agents overview and Hosts hook panels.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum AgentHookOverviewPhase {
+    Checking,
+    Installing,
+    Ready(Vec<AgentHookStatus>),
+    Failed(String),
+}
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+enum HostHookEpoch {
+    Local {
+        endpoint: String,
+        runtime: host::LinuxRuntimeIdentity,
+    },
+    Remote {
+        route_identity: String,
+        lease_generation: u64,
+    },
+}
+
+#[derive(Clone, Debug)]
+struct CachedHookEntry {
+    epoch: HostHookEpoch,
+    phase: AgentHookOverviewPhase,
+    mutation_gen: u64,
+}
+
 #[derive(Default)]
-pub(crate) struct State(HashMap<u64, Operation>);
+pub(crate) struct State {
+    operations: HashMap<u64, Operation>,
+    cache: HashMap<String, CachedHookEntry>,
+    maintained: HashSet<(String, HostHookEpoch)>,
+}
 
 struct Operation {
     host_id: String,
-    scene: crate::SceneId,
+    scene: Option<crate::SceneId>,
     action: AgentHookAction,
     cancellation: CancellationToken,
 }
@@ -23,6 +56,19 @@ enum Target {
 }
 
 impl Target {
+    fn epoch(&self) -> HostHookEpoch {
+        match self {
+            Self::Local(_, snapshot) => HostHookEpoch::Local {
+                endpoint: snapshot.endpoint().host_id().to_owned(),
+                runtime: snapshot.runtime().clone(),
+            },
+            Self::Remote(_, snapshot, _) => HostHookEpoch::Remote {
+                route_identity: snapshot.route_identity().to_owned(),
+                lease_generation: snapshot.lease_generation(),
+            },
+        }
+    }
+
     fn current(&self, runtime: &Runtime, id: &str) -> bool {
         match self {
             Self::Local(_, snapshot) => runtime
@@ -102,12 +148,114 @@ fn capture(runtime: &Runtime, host_id: &str) -> Result<Target, WorkspaceError> {
     })
 }
 
+/// Whether `statuses` contain any available agent whose hooks are missing or
+/// outdated and not owned by another tool.
+#[must_use]
+pub fn needs_install(statuses: &[AgentHookStatus]) -> bool {
+    statuses
+        .iter()
+        .any(|status| status.available && !status.current && status.foreign.is_empty())
+}
+
+fn record_phase(
+    runtime: &Runtime,
+    host_id: &str,
+    epoch: &HostHookEpoch,
+    action: AgentHookAction,
+    read_token: u64,
+    result: &Result<Vec<AgentHookStatus>, String>,
+) {
+    let mut state = runtime
+        .agent_hooks
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let current_gen = state
+        .cache
+        .get(host_id)
+        .filter(|entry| entry.epoch == *epoch)
+        .map_or(0, |entry| entry.mutation_gen);
+    if !action.mutates() && current_gen != read_token {
+        return;
+    }
+    let next_gen = if action.mutates() && result.is_ok() {
+        current_gen.saturating_add(1)
+    } else {
+        current_gen
+    };
+    let phase = match result {
+        Ok(statuses) => AgentHookOverviewPhase::Ready(statuses.clone()),
+        Err(error) => AgentHookOverviewPhase::Failed(error.clone()),
+    };
+    state.cache.insert(
+        host_id.to_owned(),
+        CachedHookEntry {
+            epoch: epoch.clone(),
+            phase,
+            mutation_gen: next_gen,
+        },
+    );
+    drop(state);
+    runtime.revision.fetch_add(1, Ordering::Release);
+}
+
 impl Workspace {
+    /// Cached per-host agent hook status for currently connected hosts.
+    #[must_use]
+    pub fn agent_hook_overview(&self) -> HashMap<String, AgentHookOverviewPhase> {
+        let runtime = &self.scene.runtime;
+        let state = runtime
+            .agent_hooks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut overview = HashMap::new();
+        for (host_id, entry) in &state.cache {
+            let matches_current = capture(runtime, host_id)
+                .ok()
+                .is_some_and(|target| target.epoch() == entry.epoch);
+            if matches_current {
+                overview.insert(host_id.clone(), entry.phase.clone());
+            }
+        }
+        overview
+    }
+
+    /// Check (and optionally install missing non-foreign hooks) across every
+    /// currently connected host off the UI thread.
+    ///
+    /// # Errors
+    /// Returns an error if the scene is closed.
+    pub fn refresh_all_agent_hooks(&self, installing: bool) -> Result<(), WorkspaceError> {
+        let navigation = lock_live_navigation(&self.scene)?;
+        let host_ids: Vec<String> = self
+            .scene
+            .runtime
+            .hosts
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter(|host| host.accepts_session_actions())
+            .map(|host| host.id().to_owned())
+            .collect();
+        drop(navigation);
+        for host_id in host_ids {
+            spawn_host_check(
+                &self.scene.runtime,
+                &host_id,
+                installing,
+                Some(self.scene.id),
+                false,
+            );
+        }
+        Ok(())
+    }
+
     /// Read setup status or explicitly install agent hooks on one connected host.
-    /// Results return only to this scene as `AgentHooksFinished`.
+    /// Results return only to this scene as `AgentHooksFinished` and update
+    /// the shared overview cache.
     ///
     /// # Errors
     /// Returns an error for a missing host, pending request, or unavailable worker.
+    #[allow(clippy::too_many_lines)]
     pub fn agent_hooks(
         &self,
         host_id: &str,
@@ -121,9 +269,10 @@ impl Workspace {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let navigation = lock_live_navigation(&self.scene)?;
         let target = capture(&self.scene.runtime, host_id)?;
+        let epoch = target.epoch();
         let id = next_operation_id(&self.scene.runtime);
         let cancellation = CancellationToken::new();
-        {
+        let read_token = {
             let mut state = self
                 .scene
                 .runtime
@@ -132,7 +281,7 @@ impl Workspace {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if action.mutates()
                 && state
-                    .0
+                    .operations
                     .values()
                     .any(|operation| operation.host_id == host_id && operation.action.mutates())
             {
@@ -140,22 +289,40 @@ impl Workspace {
                     "Agent hook setup is already running on this host",
                 ));
             }
-            state.0.insert(
+            let read_token = state
+                .cache
+                .get(host_id)
+                .filter(|entry| entry.epoch == epoch)
+                .map_or(0, |entry| entry.mutation_gen);
+            state.cache.insert(
+                host_id.to_owned(),
+                CachedHookEntry {
+                    epoch: epoch.clone(),
+                    phase: if action.mutates() {
+                        AgentHookOverviewPhase::Installing
+                    } else {
+                        AgentHookOverviewPhase::Checking
+                    },
+                    mutation_gen: read_token,
+                },
+            );
+            state.operations.insert(
                 id,
                 Operation {
                     host_id: host_id.to_owned(),
-                    scene: self.scene.id,
+                    scene: Some(self.scene.id),
                     action,
                     cancellation: cancellation.clone(),
                 },
             );
-        }
+            read_token
+        };
         drop(navigation);
         drop(publication);
+        self.scene.runtime.revision.fetch_add(1, Ordering::Release);
         let runtime = Arc::clone(&self.scene.runtime);
         let scene = Arc::downgrade(&self.scene);
-        let host_id = host_id.to_owned();
-        let pending_host = host_id.clone();
+        let pending_host = host_id.to_owned();
         if let Err(error) = self.scene.runtime.refresh_runtime.spawn(
             "ghosthub-agent-hooks",
             Box::new(move || {
@@ -165,21 +332,27 @@ impl Workspace {
                     } else {
                         target.run(action, &cancellation)
                     };
-                let result = {
+                let (result, current) = {
                     let _publication = runtime
                         .remote_publication
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
                     if cancellation.is_cancelled() || !target.current(&runtime, &pending_host) {
-                        Err("The host changed; reload agent hook status".to_owned())
+                        (
+                            Err("The host changed; reload agent hook status".to_owned()),
+                            false,
+                        )
                     } else {
-                        result
+                        (result, true)
                     }
                 };
+                if current {
+                    record_phase(&runtime, &pending_host, &epoch, action, read_token, &result);
+                }
                 finish(&runtime, id);
                 if let Some(scene) = scene
                     .upgrade()
-                    .filter(|scene| !scene.closed.load(std::sync::atomic::Ordering::Acquire))
+                    .filter(|scene| !scene.closed.load(Ordering::Acquire))
                 {
                     crate::scene::push_lossless_event(
                         &scene,
@@ -202,12 +375,223 @@ impl Workspace {
     }
 }
 
+/// Automatically check and install missing non-foreign agent hooks on
+/// `host_id` when `[agents] auto-install-agent-hooks` is enabled and this host
+/// connection epoch has not already been brought up to date.
+pub(crate) fn maybe_maintain_host(runtime: &Arc<Runtime>, host_id: &str) {
+    let enabled = runtime
+        .settings
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        .is_some_and(|settings| settings.config.agents().auto_install_agent_hooks);
+    if !enabled {
+        return;
+    }
+    spawn_host_check(runtime, host_id, true, None, true);
+}
+
+/// Trigger auto-maintenance for every currently connected host (used when
+/// `auto-install-agent-hooks` is toggled on).
+pub(crate) fn maybe_maintain_ready_hosts(runtime: &Arc<Runtime>) {
+    let host_ids: Vec<String> = runtime
+        .hosts
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .filter(|host| host.accepts_session_actions())
+        .map(|host| host.id().to_owned())
+        .collect();
+    for host_id in host_ids {
+        maybe_maintain_host(runtime, &host_id);
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+fn spawn_host_check(
+    runtime: &Arc<Runtime>,
+    host_id: &str,
+    installing: bool,
+    scene_id: Option<crate::SceneId>,
+    auto_maintain: bool,
+) {
+    let publication = runtime
+        .remote_publication
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Ok(target) = capture(runtime, host_id) else {
+        return;
+    };
+    let epoch = target.epoch();
+    let id = next_operation_id(runtime);
+    let cancellation = CancellationToken::new();
+    let action = if installing {
+        AgentHookAction::Install
+    } else {
+        AgentHookAction::Status
+    };
+    let read_token = {
+        let mut state = runtime
+            .agent_hooks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if auto_maintain
+            && state
+                .maintained
+                .contains(&(host_id.to_owned(), epoch.clone()))
+        {
+            return;
+        }
+        if installing
+            && state
+                .operations
+                .values()
+                .any(|operation| operation.host_id == host_id && operation.action.mutates())
+        {
+            return;
+        }
+        if auto_maintain {
+            state.maintained.insert((host_id.to_owned(), epoch.clone()));
+        }
+        let read_token = state
+            .cache
+            .get(host_id)
+            .filter(|entry| entry.epoch == epoch)
+            .map_or(0, |entry| entry.mutation_gen);
+        state.cache.insert(
+            host_id.to_owned(),
+            CachedHookEntry {
+                epoch: epoch.clone(),
+                phase: AgentHookOverviewPhase::Checking,
+                mutation_gen: read_token,
+            },
+        );
+        state.operations.insert(
+            id,
+            Operation {
+                host_id: host_id.to_owned(),
+                scene: scene_id,
+                action,
+                cancellation: cancellation.clone(),
+            },
+        );
+        read_token
+    };
+    drop(publication);
+    runtime.revision.fetch_add(1, Ordering::Release);
+
+    let bg_runtime = Arc::clone(runtime);
+    let pending_host = host_id.to_owned();
+    let spawn_epoch = epoch.clone();
+    if runtime
+        .refresh_runtime
+        .spawn(
+            "ghosthub-agent-hooks-overview",
+            Box::new(move || {
+                let mut did_install = false;
+                let mut result =
+                    if cancellation.is_cancelled() || !target.current(&bg_runtime, &pending_host) {
+                        Err("Agent hook check cancelled".to_owned())
+                    } else {
+                        target.run(AgentHookAction::Status, &cancellation)
+                    };
+
+                if installing
+                    && !cancellation.is_cancelled()
+                    && target.current(&bg_runtime, &pending_host)
+                    && let Ok(statuses) = &result
+                    && needs_install(statuses)
+                {
+                    let still_ok = if auto_maintain {
+                        bg_runtime
+                            .settings
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .as_ref()
+                            .is_some_and(|settings| {
+                                settings.config.agents().auto_install_agent_hooks
+                            })
+                    } else {
+                        true
+                    };
+                    if still_ok {
+                        {
+                            let mut state = bg_runtime
+                                .agent_hooks
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            if state.cache.get(&pending_host).is_some_and(|entry| {
+                                entry.epoch == spawn_epoch && entry.mutation_gen == read_token
+                            }) {
+                                state.cache.insert(
+                                    pending_host.clone(),
+                                    CachedHookEntry {
+                                        epoch: spawn_epoch.clone(),
+                                        phase: AgentHookOverviewPhase::Installing,
+                                        mutation_gen: read_token,
+                                    },
+                                );
+                            }
+                        }
+                        bg_runtime.revision.fetch_add(1, Ordering::Release);
+                        did_install = true;
+                        result = target.run(AgentHookAction::Install, &cancellation);
+                    }
+                }
+
+                let current = {
+                    let _publication = bg_runtime
+                        .remote_publication
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    !cancellation.is_cancelled() && target.current(&bg_runtime, &pending_host)
+                };
+                if current {
+                    let effective_action = if did_install {
+                        AgentHookAction::Install
+                    } else {
+                        AgentHookAction::Status
+                    };
+                    record_phase(
+                        &bg_runtime,
+                        &pending_host,
+                        &spawn_epoch,
+                        effective_action,
+                        read_token,
+                        &result,
+                    );
+                }
+                if auto_maintain && (!current || result.is_err()) {
+                    bg_runtime
+                        .agent_hooks
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .maintained
+                        .remove(&(pending_host.clone(), spawn_epoch));
+                }
+                finish(&bg_runtime, id);
+            }),
+        )
+        .is_err()
+    {
+        if auto_maintain {
+            runtime
+                .agent_hooks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .maintained
+                .remove(&(host_id.to_owned(), epoch));
+        }
+        finish(runtime, id);
+    }
+}
+
 fn finish(runtime: &Runtime, id: u64) {
     runtime
         .agent_hooks
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .0
+        .operations
         .remove(&id);
 }
 
@@ -216,7 +600,7 @@ pub(crate) fn install_active(runtime: &Runtime, host_id: &str) -> bool {
         .agent_hooks
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .0
+        .operations
         .values()
         .any(|operation| {
             operation.host_id == host_id
@@ -226,17 +610,17 @@ pub(crate) fn install_active(runtime: &Runtime, host_id: &str) -> bool {
 }
 
 pub(crate) fn cancel_host(runtime: &Runtime, host_id: &str) {
-    for operation in runtime
+    let mut state = runtime
         .agent_hooks
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .0
-        .values()
-    {
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for operation in state.operations.values() {
         if operation.host_id == host_id {
             operation.cancellation.cancel();
         }
     }
+    state.cache.remove(host_id);
+    state.maintained.retain(|(id, _)| id != host_id);
 }
 
 pub(crate) fn cancel_scene(scene: &Scene) {
@@ -245,10 +629,10 @@ pub(crate) fn cancel_scene(scene: &Scene) {
         .agent_hooks
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .0
+        .operations
         .values()
     {
-        if operation.scene == scene.id {
+        if operation.scene == Some(scene.id) {
             operation.cancellation.cancel();
         }
     }
@@ -280,6 +664,10 @@ mod tests {
         let id = workspace
             .agent_hooks("ssh:studio", AgentHookAction::Status)
             .unwrap();
+        assert_eq!(
+            workspace.agent_hook_overview().get("ssh:studio"),
+            Some(&AgentHookOverviewPhase::Checking)
+        );
         refresh.run_next_work();
         let events = workspace.drain_events().0;
         assert!(events.iter().any(|event| matches!(event,
@@ -289,6 +677,10 @@ mod tests {
                 .iter()
                 .any(|event| matches!(event, WorkspaceEvent::Error(_)))
         );
+        assert!(matches!(
+            workspace.agent_hook_overview().get("ssh:studio"),
+            Some(AgentHookOverviewPhase::Failed(_))
+        ));
         let snapshot = workspace.snapshot();
         assert_eq!(
             snapshot.hosts()[0].connection(),
@@ -302,7 +694,7 @@ mod tests {
                 .agent_hooks
                 .lock()
                 .unwrap()
-                .0
+                .operations
                 .is_empty()
         );
     }
@@ -338,7 +730,7 @@ mod tests {
             .unwrap();
         let tokens = {
             let state = workspace.scene.runtime.agent_hooks.lock().unwrap();
-            [first, second, install].map(|id| state.0[&id].cancellation.clone())
+            [first, second, install].map(|id| state.operations[&id].cancellation.clone())
         };
         workspace.close();
         assert!(tokens[0].is_cancelled());
@@ -372,7 +764,7 @@ mod tests {
             .unwrap();
         let tokens = {
             let state = runtime.agent_hooks.lock().unwrap();
-            [install, status].map(|id| state.0[&id].cancellation.clone())
+            [install, status].map(|id| state.operations[&id].cancellation.clone())
         };
         drop(workspace);
         assert!(
@@ -389,7 +781,7 @@ mod tests {
         );
         refresh.run_next_work();
         refresh.run_next_work();
-        assert!(runtime.agent_hooks.lock().unwrap().0.is_empty());
+        assert!(runtime.agent_hooks.lock().unwrap().operations.is_empty());
         assert!(other.drain_events().0.iter().any(|event| matches!(event,
             WorkspaceEvent::AgentHooksFinished { operation_id, .. } if *operation_id == status)));
     }
@@ -401,7 +793,13 @@ mod tests {
             let id = workspace
                 .agent_hooks("ssh:studio", AgentHookAction::Install)
                 .unwrap();
-            let cancellation = workspace.scene.runtime.agent_hooks.lock().unwrap().0[&id]
+            let cancellation = workspace
+                .scene
+                .runtime
+                .agent_hooks
+                .lock()
+                .unwrap()
+                .operations[&id]
                 .cancellation
                 .clone();
             if close {
@@ -422,7 +820,7 @@ mod tests {
                     .agent_hooks
                     .lock()
                     .unwrap()
-                    .0
+                    .operations
                     .is_empty()
             );
         }
@@ -503,5 +901,51 @@ mod tests {
         );
         let tasks = refresh.work.lock().unwrap().drain(..).collect::<Vec<_>>();
         drop(tasks);
+    }
+
+    #[test]
+    fn stale_status_read_cannot_overwrite_a_newer_install_result() {
+        let (workspace, _) = fixture();
+        let target = capture(&workspace.scene.runtime, "ssh:studio").unwrap();
+        let epoch = target.epoch();
+
+        let installed = vec![AgentHookStatus {
+            agent: "codex".to_owned(),
+            display_name: "Codex".to_owned(),
+            available: true,
+            installed: true,
+            current: true,
+            foreign: Vec::new(),
+        }];
+        let outdated = vec![AgentHookStatus {
+            agent: "codex".to_owned(),
+            display_name: "Codex".to_owned(),
+            available: true,
+            installed: false,
+            current: false,
+            foreign: Vec::new(),
+        }];
+
+        record_phase(
+            &workspace.scene.runtime,
+            "ssh:studio",
+            &epoch,
+            AgentHookAction::Install,
+            0,
+            &Ok(installed.clone()),
+        );
+        // Late read captured at mutation_gen 0 must not overwrite the install at gen 1.
+        record_phase(
+            &workspace.scene.runtime,
+            "ssh:studio",
+            &epoch,
+            AgentHookAction::Status,
+            0,
+            &Ok(outdated),
+        );
+        assert_eq!(
+            workspace.agent_hook_overview().get("ssh:studio"),
+            Some(&AgentHookOverviewPhase::Ready(installed))
+        );
     }
 }

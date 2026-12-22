@@ -96,7 +96,7 @@ fn foreign_owner(status: &AgentHookStatus) -> String {
     }
 }
 
-fn state_label(status: &AgentHookStatus) -> String {
+pub(super) fn state_label(status: &AgentHookStatus) -> String {
     if !status.foreign.is_empty() {
         let owner = foreign_owner(status);
         return if status.installed {
@@ -120,9 +120,20 @@ fn should_tab_to_agent_hooks(dialog: &SettingsDialog, reverse: bool) -> bool {
         return true;
     }
     if dialog.host_editor.is_none() {
-        dialog.selected_host_id.is_some()
-            && (dialog.sidebar_focus.is_none()
-                || (!reverse && dialog.sidebar_focus == Some(SettingsPane::About)))
+        if dialog.selected_host_id.is_none() {
+            return false;
+        }
+        #[cfg(not(windows))]
+        {
+            dialog.sidebar_focus.is_none()
+                && !reverse
+                && dialog.local_editor.field == super::wsl_settings::LocalField::Save
+        }
+        #[cfg(windows)]
+        {
+            dialog.sidebar_focus.is_none()
+                || (!reverse && dialog.sidebar_focus == Some(SettingsPane::About))
+        }
     } else {
         dialog.sidebar_focus.is_none()
             && !reverse
@@ -134,6 +145,12 @@ fn should_tab_to_agent_hooks(dialog: &SettingsDialog, reverse: bool) -> bool {
 }
 
 fn leave_agent_hooks(dialog: &mut SettingsDialog, reverse: bool) {
+    #[cfg(not(windows))]
+    if reverse && dialog.host_editor.is_none() && dialog.selected_host_id.is_some() {
+        dialog.sidebar_focus = None;
+        dialog.local_editor.field = super::wsl_settings::LocalField::Save;
+        return;
+    }
     dialog.sidebar_focus = if reverse && dialog.host_editor.is_some() {
         None
     } else {
@@ -284,8 +301,9 @@ impl RootView {
             return;
         }
         let about_actions = self.about_action_count();
+        let agents_controls = self.agents_controls().len();
         if let Some(dialog) = &mut self.settings_dialog {
-            advance_settings_focus(dialog, reverse, about_actions);
+            advance_settings_focus(dialog, reverse, about_actions, agents_controls);
             cx.notify();
         }
     }
@@ -529,6 +547,16 @@ impl RootView {
             .iter()
             .find(|host| host.id() == id)
             .map_or_else(|| "Local".to_owned(), |host| host.name().to_owned());
+        let mut content = div().w_full().max_w(px(620.0)).child(
+            div()
+                .text_lg()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(name),
+        );
+        #[cfg(not(windows))]
+        {
+            content = content.child(self.local_tmux_settings_section(cx));
+        }
         div()
             .id("local-host-settings")
             .flex_1()
@@ -537,18 +565,7 @@ impl RootView {
             .overflow_y_scroll()
             .px_6()
             .py_5()
-            .child(
-                div()
-                    .w_full()
-                    .max_w(px(620.0))
-                    .child(
-                        div()
-                            .text_lg()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(name),
-                    )
-                    .child(self.agent_hooks_section(id, window, cx)),
-            )
+            .child(content.child(self.agent_hooks_section(id, window, cx)))
             .into_any_element()
     }
 }
@@ -696,13 +713,13 @@ mod tests {
 
         // Forward Tab from SocketDirectory visits ForwardAgent, then Compression, before hooks.
         assert!(!should_tab_to_agent_hooks(&dialog, false));
-        super::super::advance_settings_focus(&mut dialog, false, 1);
+        super::super::advance_settings_focus(&mut dialog, false, 1, 2);
         assert_eq!(
             dialog.host_editor.as_ref().map(|editor| editor.field),
             Some(SshField::ForwardAgent)
         );
         assert!(!should_tab_to_agent_hooks(&dialog, false));
-        super::super::advance_settings_focus(&mut dialog, false, 1);
+        super::super::advance_settings_focus(&mut dialog, false, 1, 2);
         assert_eq!(
             dialog.host_editor.as_ref().map(|editor| editor.field),
             Some(SshField::Compression)
@@ -716,12 +733,12 @@ mod tests {
             dialog.host_editor.as_ref().map(|editor| editor.field),
             Some(SshField::Compression)
         );
-        super::super::advance_settings_focus(&mut dialog, true, 1);
+        super::super::advance_settings_focus(&mut dialog, true, 1, 2);
         assert_eq!(
             dialog.host_editor.as_ref().map(|editor| editor.field),
             Some(SshField::ForwardAgent)
         );
-        super::super::advance_settings_focus(&mut dialog, true, 1);
+        super::super::advance_settings_focus(&mut dialog, true, 1, 2);
         assert_eq!(
             dialog.host_editor.as_ref().map(|editor| editor.field),
             Some(SshField::SocketDirectory)

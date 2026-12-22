@@ -568,8 +568,10 @@ pub(crate) fn refresh_local(scene: &Arc<Scene>) {
             scene
                 .runtime
                 .local_config
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .as_ref()
-                .and_then(|config| config.kwt_bundle())?;
+                .and_then(host::LocalConfig::kwt_bundle)?;
             let host_id = scene
                 .runtime
                 .hosts
@@ -966,29 +968,42 @@ impl Workspace {
         &self,
         update: impl FnOnce(&mut config::AgentPreferences),
     ) -> Result<(), WorkspaceError> {
-        let _mutation = self
+        let mutation = self
             .scene
             .runtime
             .settings_mutation
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _navigation = lock_live_navigation(&self.scene)?;
-        let mut settings = self
-            .scene
-            .runtime
-            .settings
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let settings = settings
-            .as_mut()
-            .ok_or_else(|| WorkspaceError::new("Agent settings storage is unavailable"))?;
-        let mut preferences = settings.config.agents();
-        update(&mut preferences);
-        settings
-            .config
-            .replace_agents(&settings.roots, preferences)
-            .map_err(|error| WorkspaceError::new(error.to_string()))?;
+        let navigation = lock_live_navigation(&self.scene)?;
+        let (was_auto, is_auto) = {
+            let mut settings = self
+                .scene
+                .runtime
+                .settings
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let settings = settings
+                .as_mut()
+                .ok_or_else(|| WorkspaceError::new("Agent settings storage is unavailable"))?;
+            let previous = settings.config.agents();
+            let mut preferences = previous;
+            update(&mut preferences);
+            let roots = settings.roots.clone();
+            settings
+                .config
+                .replace_agents(&roots, preferences)
+                .map_err(|error| WorkspaceError::new(error.to_string()))?;
+            (
+                previous.auto_install_agent_hooks,
+                preferences.auto_install_agent_hooks,
+            )
+        };
         self.scene.runtime.revision.fetch_add(1, Ordering::Release);
+        drop(navigation);
+        drop(mutation);
+        if !was_auto && is_auto {
+            crate::agent_hooks::maybe_maintain_ready_hosts(&self.scene.runtime);
+        }
         Ok(())
     }
 

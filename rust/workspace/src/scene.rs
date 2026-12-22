@@ -427,6 +427,7 @@ pub(crate) fn release_scene(scene: &Scene) {
     scene.runtime.window_state.release_key(&scene.window.key());
     if crate::runtime::live_scenes(&scene.runtime).is_empty() {
         crate::window_state::flush(&scene.runtime);
+        crate::integrations::cancel_all(&scene.runtime);
     }
     crate::remote_kwt::cancel_scene(scene);
     crate::kwt_directory::cancel_scene(&scene.runtime, scene.id);
@@ -731,6 +732,7 @@ pub(crate) fn publish_remote_connection(
     crate::remote_kwt::start(scene, host_id);
     crate::rex::refresh(scene, host_id);
     crate::saved_sessions::refresh_remote(scene, host_id);
+    crate::agent_hooks::maybe_maintain_host(&scene.runtime, host_id);
     if let Some((host, snapshot, target)) = pending_reconciliation {
         reconcile_remote_constructive_after_connection(
             scene, host_id, generation, &host, snapshot, &target,
@@ -2416,7 +2418,12 @@ pub(crate) fn schedule_inventory_refresh(scene: &Arc<Scene>) -> std::io::Result<
                     Err(TryLockError::WouldBlock) => None,
                 };
                 if let Some(_operation) = operation
-                    && scene.runtime.local_config.is_some()
+                    && scene
+                        .runtime
+                        .local_config
+                        .read()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .is_some()
                 {
                     let _refresh_started = workspace.refresh_if_ready();
                 }
@@ -2456,6 +2463,8 @@ pub(crate) fn schedule_kwt_refresh(scene: &Arc<Scene>) -> std::io::Result<()> {
                 if scene
                     .runtime
                     .local_config
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .as_ref()
                     .is_some_and(|config| config.kwt_bundle().is_some())
                 {
@@ -3766,6 +3775,8 @@ pub(crate) fn reserve_kwt_refresh(scene: &Arc<Scene>, supersede: bool) -> Option
     if scene
         .runtime
         .local_config
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .as_ref()
         .is_none_or(|config| config.kwt_bundle().is_none())
     {
@@ -4600,10 +4611,21 @@ pub(crate) fn broadcast_event(runtime: &Runtime, event: impl Fn() -> WorkspaceEv
     }
 }
 
+#[allow(clippy::too_many_lines)]
 pub(crate) fn start_kwt_refresh(scene: &Arc<Scene>, supersede: bool) -> bool {
     // Saved sessions come from their own kwt command, so a failing project
     // inventory must not hide them.
     crate::saved_sessions::refresh_local(scene);
+    let local_host_id = scene
+        .runtime
+        .host
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        .map(|published| published.value.snapshot.endpoint().host_id().to_owned());
+    if let Some(host_id) = local_host_id {
+        crate::agent_hooks::maybe_maintain_host(&scene.runtime, &host_id);
+    }
     let Some(refresh) = reserve_kwt_refresh(scene, supersede) else {
         return false;
     };

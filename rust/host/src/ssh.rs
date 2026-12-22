@@ -1865,7 +1865,7 @@ impl SshError {
         error
     }
 
-    fn malformed(detail: impl Into<String>) -> Self {
+    pub(crate) fn malformed(detail: impl Into<String>) -> Self {
         Self::new(DiagnosticKind::MalformedOutput, detail)
     }
 
