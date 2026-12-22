@@ -126,8 +126,8 @@ tmux windows onto native tabs.
   group, and projects). New scenes start with hosts expanded and projects
   collapsed. Disclosure state stays in view state across sidebar toggles and
   focus changes, and is neither app-wide nor persisted in scene descriptors.
-- **App-wide:** saved row order, host display order, Settings preferences, and
-  manual worktree flags.
+- **App-wide:** saved row order, host display order, Settings preferences,
+  manual worktree flags, and imported pull-request links.
 - **Manual worktree flags:** toggled from the sidebar ellipsis menu; terminal
   activity never changes them. Keyed by stable host key, project key, and
   canonical kwt worktree generation so a fresh checkout at the same path does
@@ -137,6 +137,12 @@ tmux windows onto native tabs.
   so only matching rows observe updates, without invalidating inventory
   sections, terminal roots, or unrelated previews. See
   [Sidebar performance](sidebar-performance.md).
+- **Imported pull-request links:** kwt inventory omits the source pull request,
+  so Ghosthub saves the URL returned by an import under the same durable key as
+  worktree flags. A checkout that replaces another at the same path inherits
+  neither the link nor other pull-request metadata. If the import response has
+  no worktree generation, the link lasts only until relaunch and stays in the
+  importing window.
 - **Host display order:** shared between the sidebar and **Settings → Hosts**,
   saving moves immediately and separately from connection settings. Keyed by
   configuration keys plus a fixed local-host identity so renames and reconnects
