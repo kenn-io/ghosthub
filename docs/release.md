@@ -2,7 +2,7 @@
 type: Guide
 title: Ghosthub release playbook
 description: Build and publish a Ghosthub macOS release.
-generated: { by: claude-code/claude-opus-5-5, at: "2026-12-11T00:38:31Z" }
+generated: { by: claude-code/claude-opus-5-6, at: "2026-12-23T14:48:26Z" }
 ---
 
 # Ghosthub release playbook
@@ -184,18 +184,17 @@ Key release safeguards:
   `otool -l <app>/Contents/MacOS/Ghosthub | grep -A4 LC_BUILD_VERSION`.
 - **Notarization and stapling:** Apple rejection prints the detailed notary log
   and fails closed (never publishing an unnotarized artifact).
-  `tools/stapler.sh` retries transient ticket-service failures (exit 68) up to
-  3 times (10s, 20s backoff), fails immediately on invalid tickets, and requires
-  ticket validation plus Gatekeeper assessment before writing checksums.
+  Release automation retries stapling when Apple's ticket service fails, and
+  requires ticket validation plus Gatekeeper assessment before publishing.
 
 ### Homebrew tap
 
-[`kenn-io/homebrew-tap`](https://github.com/kenn-io/homebrew-tap) polls stable
-release metadata hourly on Linux and triggers Apple Silicon macOS 26 validation
-only when a newer version appears. Before proposing a cask PR, the exact DMG
-must pass:
+External release automation opens a cask PR in
+[`kenn-io/homebrew-tap`](https://github.com/kenn-io/homebrew-tap) after it
+publishes a stable release. The tap's Ghosthub Cask CI workflow checks the
+exact DMG on Apple Silicon macOS 26:
 
-- SHA-256 match against the GitHub release API digest;
+- SHA-256 match against the cask;
 - `stapler` ticket validation and Gatekeeper `Notarized Developer ID` on both
   the DMG and mounted `Ghosthub.app`;
 - strict deep signature check, bundle ID `com.ghosthub`, and Team ID
@@ -203,11 +202,6 @@ must pass:
   Developer account;
 - Homebrew style, strict online audit, livecheck, install, installed-app check,
   and uninstall.
-
-Any failure leaves the existing cask untouched. Update PRs use the tap's
-`GITHUB_TOKEN`, so pre-PR macOS validation is the authoritative check (tap
-branch protection must not require an auto-triggered `pull_request` check on
-those bot PRs).
 
 ## Nightly channel
 
@@ -341,40 +335,10 @@ make release-app \
 to supply a prebuilt six-target matrix (validated for format, architecture, and
 `KWT_REF`, never modified). Local stable builds embed `git describe` in
 `GhosthubDevelopmentVersion` so About and telemetry report `X.Y.Z-N-gHASH`
-(only release CI sets `OFFICIAL_RELEASE=1`). `tools/build_release_dmg.sh`
-forwards kwt overrides only when nonempty.
+(only release CI sets `OFFICIAL_RELEASE=1`).
 
-Unsigned local DMG:
-
-```bash
-make release-dmg \
-  KWT_BINARY_PATH=/absolute/path/to/kwt
-```
-
-Signed and notarized local DMG:
-
-```bash
-APPLE_SIGNING_IDENTITY="Developer ID Application: Your Name (TEAMID)" \
-APPLE_NOTARY_KEY_FILE=/path/to/AuthKey_XXXXXXXXXX.p8 \
-APPLE_NOTARY_KEY_ID=XXXXXXXXXX \
-APPLE_NOTARY_ISSUER=issuer-uuid \
-KWT_BINARY_PATH=/absolute/path/to/kwt \
-make release-dmg
-```
-
-Local signed appcast (load the private seed from 1Password in real operations,
-never from shell history):
-
-```bash
-SPARKLE_PUBLIC_ED_KEY='<reviewed public key>' \
-SPARKLE_ED_PRIVATE_KEY='<temporary private seed>' \
-make release-appcast
-```
-
-Outputs land in `dist/release/`. `tools/build_release_dmg.sh` signs from the
-inside out (Sparkle nested helpers/framework, local kwt and Darwin remote kwt
-variants, then the app with `Resources/Ghosthub.entitlements` kept in sync with
-`Info.plist`); never replace this with `codesign --deep`. SwiftPM staging
+The app lands in `dist/release/`. This repository does not build DMGs or
+appcasts; release automation does. SwiftPM staging
 copies only `GRDB_GRDB.bundle` (including its privacy manifest) into
 `Contents/Resources` and never puts symlinks at the `.app` root. `make
 debug-app` adds the library-validation exception only to its temporary ad-hoc
