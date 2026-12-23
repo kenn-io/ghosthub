@@ -34,6 +34,75 @@ const MAX_TEXT_PREVIEW_BYTES: usize = 512 * 1024;
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
 const COPY_FEEDBACK_DURATION: Duration = Duration::from_millis(1500);
 
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+struct PdfPageState {
+    displayed_page: usize,
+    requested_page: usize,
+    page_count: usize,
+    generation: u64,
+    in_flight: Option<(usize, u64)>,
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+enum PdfRenderCompletion {
+    Apply,
+    Discard,
+    DiscardAndRender { page: usize, generation: u64 },
+}
+
+impl PdfPageState {
+    const fn new(page_count: usize) -> Self {
+        Self {
+            displayed_page: 0,
+            requested_page: 0,
+            page_count,
+            generation: 0,
+            in_flight: None,
+        }
+    }
+
+    fn step(&mut self, delta: isize) -> Option<(usize, u64)> {
+        let target = self.requested_page.saturating_add_signed(delta);
+        if target >= self.page_count || target == self.requested_page {
+            return None;
+        }
+        self.requested_page = target;
+        self.generation = self.generation.wrapping_add(1);
+        if self.in_flight.is_some() || self.requested_page == self.displayed_page {
+            return None;
+        }
+        let request = (self.requested_page, self.generation);
+        self.in_flight = Some(request);
+        Some(request)
+    }
+
+    fn finish_render(
+        &mut self,
+        page: usize,
+        generation: u64,
+        succeeded: bool,
+    ) -> PdfRenderCompletion {
+        if self.in_flight == Some((page, generation)) {
+            self.in_flight = None;
+        }
+        if generation == self.generation && page == self.requested_page {
+            if succeeded {
+                self.displayed_page = page;
+            }
+            return PdfRenderCompletion::Apply;
+        }
+        if self.in_flight.is_none() && self.requested_page != self.displayed_page {
+            let next = (self.requested_page, self.generation);
+            self.in_flight = Some(next);
+            return PdfRenderCompletion::DiscardAndRender {
+                page: next.0,
+                generation: next.1,
+            };
+        }
+        PdfRenderCompletion::Discard
+    }
+}
+
 enum DecodedPreview {
     Image {
         image: Arc<RenderImage>,
@@ -43,8 +112,7 @@ enum DecodedPreview {
     },
     Pdf {
         pdf_bytes: Arc<Vec<u8>>,
-        page_index: usize,
-        page_count: usize,
+        pagination: PdfPageState,
         page_image: Arc<RenderImage>,
     },
     Text {
@@ -67,7 +135,6 @@ pub(super) struct FilePreviewWindowView {
     focus: FocusHandle,
     copied_feedback: bool,
     copy_generation: u64,
-    page_generation: u64,
 }
 
 impl FilePreviewWindowView {
@@ -85,7 +152,6 @@ impl FilePreviewWindowView {
             focus,
             copied_feedback: false,
             copy_generation: 0,
-            page_generation: 0,
         };
         Self::start_fetch_observer(cx);
         view
@@ -168,52 +234,72 @@ impl FilePreviewWindowView {
     fn step_pdf_page(&mut self, delta: isize, cx: &mut Context<Self>) {
         let PreviewState::Ready(DecodedPreview::Pdf {
             pdf_bytes,
-            page_index,
-            page_count,
+            pagination,
             ..
-        }) = &self.state
+        }) = &mut self.state
         else {
             return;
         };
-        let target = page_index.saturating_add_signed(delta);
-        if target >= *page_count || target == *page_index {
+        let previous_requested = pagination.requested_page;
+        let launch = pagination.step(delta);
+        if pagination.requested_page == previous_requested {
             return;
         }
         let pdf_bytes = Arc::clone(pdf_bytes);
-        self.page_generation = self.page_generation.wrapping_add(1);
-        let generation = self.page_generation;
+        cx.notify();
+        if let Some((target, generation)) = launch {
+            Self::launch_pdf_page_render(pdf_bytes, target, generation, cx);
+        }
+    }
+
+    fn launch_pdf_page_render(
+        pdf_bytes: Arc<Vec<u8>>,
+        target: usize,
+        generation: u64,
+        cx: &mut Context<Self>,
+    ) {
         cx.spawn(async move |view, cx| {
             let rendered = cx
                 .background_executor()
                 .spawn(async move { render_pdf_page_from_bytes(&pdf_bytes, target) })
                 .await;
             let _ = view.update(cx, |this, cx| {
-                if this.page_generation != generation {
+                if this.preview.is_none() {
                     return;
                 }
-                match rendered {
-                    Ok(page_image) => {
-                        if let PreviewState::Ready(DecodedPreview::Pdf {
-                            page_index,
-                            page_image: current,
-                            ..
-                        }) = &mut this.state
-                        {
-                            *page_index = target;
+                let PreviewState::Ready(DecodedPreview::Pdf {
+                    pdf_bytes,
+                    pagination,
+                    page_image: current,
+                }) = &mut this.state
+                else {
+                    return;
+                };
+                match pagination.finish_render(target, generation, rendered.is_ok()) {
+                    PdfRenderCompletion::Apply => match rendered {
+                        Ok(page_image) => {
                             let previous = std::mem::replace(current, page_image);
                             cx.drop_image(previous, None);
                             cx.notify();
                         }
-                    }
-                    Err(message) => {
-                        let previous_state =
-                            std::mem::replace(&mut this.state, PreviewState::Error(message));
-                        if let PreviewState::Ready(DecodedPreview::Pdf { page_image, .. }) =
-                            previous_state
-                        {
-                            cx.drop_image(page_image, None);
+                        Err(message) => {
+                            let previous_state =
+                                std::mem::replace(&mut this.state, PreviewState::Error(message));
+                            if let PreviewState::Ready(DecodedPreview::Pdf { page_image, .. }) =
+                                previous_state
+                            {
+                                cx.drop_image(page_image, None);
+                            }
+                            cx.notify();
                         }
-                        cx.notify();
+                    },
+                    PdfRenderCompletion::Discard => {}
+                    PdfRenderCompletion::DiscardAndRender {
+                        page: next_page,
+                        generation: next_generation,
+                    } => {
+                        let next_pdf = Arc::clone(pdf_bytes);
+                        Self::launch_pdf_page_render(next_pdf, next_page, next_generation, cx);
                     }
                 }
             });
@@ -290,14 +376,16 @@ impl Render for FilePreviewWindowView {
                         .child(label),
                 );
             }
-            PreviewState::Ready(DecodedPreview::Pdf {
-                page_index,
-                page_count,
-                ..
-            }) if *page_count > 1 => {
-                let has_prev = *page_index > 0;
-                let has_next = *page_index + 1 < *page_count;
-                let page_label = format!("{} / {}", page_index + 1, page_count);
+            PreviewState::Ready(DecodedPreview::Pdf { pagination, .. })
+                if pagination.page_count > 1 =>
+            {
+                let has_prev = pagination.requested_page > 0;
+                let has_next = pagination.requested_page + 1 < pagination.page_count;
+                let page_label = format!(
+                    "{} / {}",
+                    pagination.requested_page + 1,
+                    pagination.page_count
+                );
                 actions = actions
                     .child(
                         div()
@@ -699,8 +787,7 @@ fn decode_pdf(bytes: Vec<u8>) -> Result<DecodedPreview, String> {
     let page_image = render_pdf_page(&pdf, 0)?;
     Ok(DecodedPreview::Pdf {
         pdf_bytes,
-        page_index: 0,
-        page_count,
+        pagination: PdfPageState::new(page_count),
         page_image,
     })
 }
@@ -860,15 +947,15 @@ mod tests {
         let decoded = decode_preview_bytes(pdf, Path::new("preview.pdf")).expect("decode pdf");
         let DecodedPreview::Pdf {
             pdf_bytes,
-            page_index,
-            page_count,
+            pagination,
             page_image,
         } = decoded
         else {
             panic!("expected pdf preview");
         };
-        assert_eq!(page_index, 0);
-        assert_eq!(page_count, 2);
+        assert_eq!(pagination.displayed_page, 0);
+        assert_eq!(pagination.requested_page, 0);
+        assert_eq!(pagination.page_count, 2);
         let page1_bytes = page_image.as_bytes(0).expect("page 1 bytes");
         assert!(!page1_bytes.is_empty());
 
@@ -878,6 +965,132 @@ mod tests {
         assert_ne!(
             page1_bytes, page2_bytes,
             "page 1 (blue) and page 2 (orange) must rasterize to distinct pixels"
+        );
+    }
+
+    fn synthetic_three_page_pdf() -> Vec<u8> {
+        use std::fmt::Write as _;
+
+        let objects: [&str; 8] = [
+            "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+            "2 0 obj\n<< /Type /Pages /Kids [3 0 R 5 0 R 7 0 R] /Count 3 >>\nendobj\n",
+            "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 120 80] /Contents 4 0 R >>\nendobj\n",
+            "4 0 obj\n<< /Length 38 >>\nstream\n0.15 0.45 0.85 rg 10 10 100 60 re f\nendstream\nendobj\n",
+            "5 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 120 80] /Contents 6 0 R >>\nendobj\n",
+            "6 0 obj\n<< /Length 38 >>\nstream\n0.20 0.75 0.35 rg 10 10 100 60 re f\nendstream\nendobj\n",
+            "7 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 120 80] /Contents 8 0 R >>\nendobj\n",
+            "8 0 obj\n<< /Length 38 >>\nstream\n0.85 0.25 0.20 rg 10 10 100 60 re f\nendstream\nendobj\n",
+        ];
+        let mut pdf = String::from("%PDF-1.4\n");
+        let mut offsets = Vec::new();
+        for obj in objects {
+            offsets.push(pdf.len());
+            pdf.push_str(obj);
+        }
+        let xref_offset = pdf.len();
+        pdf.push_str("xref\n0 9\n0000000000 65535 f \n");
+        for offset in offsets {
+            let _ = writeln!(pdf, "{offset:010} 00000 n ");
+        }
+        let _ = write!(
+            pdf,
+            "trailer\n<< /Size 9 /Root 1 0 R >>\nstartxref\n{xref_offset}\n%%EOF\n"
+        );
+        pdf.into_bytes()
+    }
+
+    #[test]
+    fn pdf_pagination_coalesces_overlapping_next_next_and_next_prev_steps() {
+        let pdf = synthetic_three_page_pdf();
+        let decoded = decode_preview_bytes(pdf, Path::new("three.pdf")).expect("decode 3-page pdf");
+        let DecodedPreview::Pdf {
+            pdf_bytes,
+            mut pagination,
+            page_image,
+        } = decoded
+        else {
+            panic!("expected pdf preview");
+        };
+        assert_eq!(pagination.page_count, 3);
+        let page0_bytes = page_image.as_bytes(0).expect("page 0").to_vec();
+
+        // Overlapping Next then Next: page 0 -> requested 1 -> requested 2 before
+        // page 1 finishes rendering. Page 1's stale result must be discarded and
+        // coalesced into a single render for page 2.
+        assert_eq!(pagination.step(1), Some((1, 1)));
+        assert_eq!(pagination.requested_page, 1);
+        assert_eq!(pagination.displayed_page, 0);
+
+        assert_eq!(pagination.step(1), None);
+        assert_eq!(pagination.requested_page, 2);
+        assert_eq!(pagination.displayed_page, 0);
+
+        // Stepping past the last page is a no-op.
+        assert_eq!(pagination.step(1), None);
+        assert_eq!(pagination.requested_page, 2);
+
+        let page1_rendered = render_pdf_page_from_bytes(&pdf_bytes, 1).expect("render page 1");
+        assert_eq!(
+            pagination.finish_render(1, 1, true),
+            PdfRenderCompletion::DiscardAndRender {
+                page: 2,
+                generation: 2,
+            }
+        );
+        assert_eq!(pagination.displayed_page, 0);
+
+        let page2_rendered = render_pdf_page_from_bytes(&pdf_bytes, 2).expect("render page 2");
+        assert_eq!(
+            pagination.finish_render(2, 2, true),
+            PdfRenderCompletion::Apply
+        );
+        assert_eq!(pagination.displayed_page, 2);
+        assert_eq!(pagination.requested_page, 2);
+        assert_ne!(
+            page0_bytes,
+            page2_rendered.as_bytes(0).expect("page 2"),
+            "page 2 must differ from page 0"
+        );
+        assert_ne!(
+            page1_rendered.as_bytes(0).expect("page 1"),
+            page2_rendered.as_bytes(0).expect("page 2"),
+            "page 2 must differ from discarded page 1"
+        );
+
+        // Overlapping Prev then Next back to the currently displayed page (2 -> 1 -> 2):
+        // returning to page 2 advances generation without launching another render,
+        // and the in-flight page 1 render is discarded when it completes.
+        assert_eq!(pagination.step(-1), Some((1, 3)));
+        assert_eq!(pagination.requested_page, 1);
+        assert_eq!(pagination.step(1), None);
+        assert_eq!(pagination.requested_page, 2);
+        assert_eq!(pagination.displayed_page, 2);
+        assert_eq!(
+            pagination.finish_render(1, 3, true),
+            PdfRenderCompletion::Discard
+        );
+        assert_eq!(pagination.displayed_page, 2);
+        assert_eq!(pagination.requested_page, 2);
+
+        // Same check for Next then Prev from page 0 -> 1 -> 0, plus discarding a
+        // stale render error when a newer page is already requested.
+        let mut fresh = PdfPageState::new(3);
+        assert_eq!(fresh.step(1), Some((1, 1)));
+        assert_eq!(fresh.step(-1), None);
+        assert_eq!(
+            fresh.finish_render(1, 1, true),
+            PdfRenderCompletion::Discard
+        );
+        assert_eq!((fresh.displayed_page, fresh.requested_page), (0, 0));
+
+        assert_eq!(fresh.step(1), Some((1, 3)));
+        assert_eq!(fresh.step(1), None);
+        assert_eq!(
+            fresh.finish_render(1, 3, false),
+            PdfRenderCompletion::DiscardAndRender {
+                page: 2,
+                generation: 4,
+            }
         );
     }
 

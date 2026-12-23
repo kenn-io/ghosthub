@@ -386,27 +386,42 @@ impl Workspace {
     }
 
     fn capture_local_preview_source(&self, presentation_id: u64) -> Option<PreviewSource> {
-        let is_active_terminal = matches!(
-            &*self
-                .scene
-                .state
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-            WorkspaceContent::Terminal {
-                presentation_id: active_id,
-                ..
-            } if *active_id == presentation_id
-        );
-        if !is_active_terminal {
-            return None;
-        }
+        let navigation = crate::scene::lock_live_navigation(&self.scene).ok()?;
         let attachment = self
             .scene
             .attachment
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let state = self
+            .scene
+            .state
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let WorkspaceContent::Terminal {
+            host_id,
+            endpoint,
+            session,
+            kind,
+            presentation_id: active_id,
+            ..
+        } = &*state
+        else {
+            return None;
+        };
+        if *active_id != presentation_id {
+            return None;
+        }
         let request = attachment.active()?.request.clone();
+        if request.host_id != *host_id
+            || request.endpoint.name() != endpoint.as_str()
+            || request.name != *session
+            || request.target.kind() != *kind
+        {
+            return None;
+        }
+        drop(state);
         drop(attachment);
+        drop(navigation);
 
         let host_name = match &request.endpoint {
             LocalEndpoint::Native => "Local".to_owned(),
@@ -1147,6 +1162,33 @@ mod tests {
             fetch_call.1
         );
         drop(preview);
+        workspace.close();
+    }
+
+    #[test]
+    fn local_preview_source_rejects_mismatched_active_attachment() {
+        let runner = Arc::new(WslProbeAndFetchRunner {
+            calls: Mutex::new(Vec::new()),
+        });
+        let workspace = seed_wsl_workspace(22, Arc::clone(&runner));
+
+        // Simulate the displayed terminal belonging to another session while
+        // the active attachment still references `"work"`.
+        if let WorkspaceContent::Terminal { session, .. } =
+            &mut *workspace.scene.state.write().expect("state")
+        {
+            "other".clone_into(session);
+        }
+
+        assert_eq!(workspace.link_host_for_presentation(22), None);
+        assert!(matches!(
+            workspace.route_terminal_link(22, "file:///home/user-a/plot.png", LinkKind::Osc8, None),
+            TerminalLinkAction::Refused(Refusal::Invalid)
+        ));
+        assert!(
+            runner.calls.lock().expect("calls").is_empty(),
+            "mismatched active attachment must fail closed without invoking host runner"
+        );
         workspace.close();
     }
 }
