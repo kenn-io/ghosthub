@@ -1,5 +1,8 @@
 ---
+type: Guide
+title: Launch profiles
 description: Save a command to run when creating a new tmux session on a macOS or Linux SSH host.
+generated: { by: antigravity/gemini-4-neon, at: "2026-11-22T21:47:37Z" }
 icon: lucide/play
 ---
 

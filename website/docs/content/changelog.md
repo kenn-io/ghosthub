@@ -12,12 +12,17 @@ Windows packages ship.
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-23
+
 ### Added
 
 - Copy previewed images to the clipboard directly from Quick Look preview
   windows with **Command-C**, **Edit → Copy**, or the **Copy Image** title bar
   button. The copied PNG and TIFF data stays on the clipboard after closing the
   preview window.
+- Worktrees imported from a GitHub pull request on macOS now have **Open Pull
+  Request in Browser** in their sidebar menu. For worktrees imported with an
+  earlier version, import the same pull request again to add the link.
 
 ### Fixed
 
@@ -794,13 +799,18 @@ from source; not yet packaged as public releases).
 
 ### Added
 
-- Reopening Ghosthub in the Rust app now restores Herdr, Zellij, Rex, and
+- Reopening Ghosthub in the Rust app now restores Herdr TUI, Zellij, Rex, and
   protected pull-request worktree sessions alongside default-server tmux
   sessions without creating missing sessions (protected PR worktrees probe
   their exact socket first). While waiting for a host or after a restore
   expires (three failed refreshes or ten minutes), the window shows a pending
   or expired indicator with explicit **Connect** / **Retry** and **Cancel** /
   **Dismiss** controls instead of stealing focus later.
+- Herdr desktop terminals (`herdr-core`) now appear in the Rust sidebar on local
+  Linux/WSL and connected POSIX SSH hosts with a `herdr` badge (distinct from
+  `herdr tui`). Live desktop tabs open as read-only multi-pane split views with
+  local pane focus, zoom, and live layout updates via `herdr-core connect`, and
+  standalone `herdr-core` terminals open directly in the terminal view.
 - Paste a clipboard image into local Linux, WSL, or SSH tmux sessions in the
   Rust app with **Ctrl+Shift+V**: Ghosthub encodes the image as PNG, stages it
   in `~/.ghosthub/paste-images/` on that host (pruning images older than 7
@@ -941,7 +951,8 @@ from source; not yet packaged as public releases).
   session. Previously, if the browser was still sending data when the server
   closed the connection, the connection could reset and hide the reason.
 
-[Unreleased]: https://github.com/kenn-io/ghosthub/compare/v0.15.0...HEAD
+[Unreleased]: https://github.com/kenn-io/ghosthub/compare/v0.16.0...HEAD
+[0.16.0]: https://github.com/kenn-io/ghosthub/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/kenn-io/ghosthub/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/kenn-io/ghosthub/compare/v0.13.1...v0.14.0
 [0.13.1]: https://github.com/kenn-io/ghosthub/compare/v0.13.0...v0.13.1

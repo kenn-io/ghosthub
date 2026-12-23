@@ -785,7 +785,9 @@ fn capture_remote_probe_target(scene: &Scene, presentation_id: u64) -> Option<Cl
         RemoteSessionIdentity::ProtectedWorktree { selection, .. } => {
             selection.tmux_socket_name().map(str::to_owned)
         }
-        RemoteSessionIdentity::Herdr { .. } | RemoteSessionIdentity::Zellij(_) => return None,
+        RemoteSessionIdentity::Herdr { .. }
+        | RemoteSessionIdentity::HerdrCore(_)
+        | RemoteSessionIdentity::Zellij(_) => return None,
     };
     let entries = scene
         .runtime
@@ -834,7 +836,9 @@ fn capture_local_probe_target(
         AttachTarget::ProtectedWorktree {
             tmux_socket_name, ..
         } => Some(tmux_socket_name.clone()),
-        AttachTarget::Herdr { .. } | AttachTarget::Zellij { .. } => return None,
+        AttachTarget::Herdr { .. }
+        | AttachTarget::HerdrCore { .. }
+        | AttachTarget::Zellij { .. } => return None,
     };
     let client = request.attached_tmux_client?.observed_client()?.clone();
     Some(ClientProbeTarget::Local {

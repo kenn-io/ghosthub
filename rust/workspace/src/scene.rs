@@ -4,10 +4,10 @@ use crate::{
     Arc, AtomicBool, AtomicU64, AttachFreshError, AttachRequest, AttachTarget, AttachTerm,
     AttachmentState, CREATE_IDENTITY_TIMEOUT, CancellationToken, ClosedRetainedPresentation,
     CreateRequest, DiagnosticKind, DirectoryWorkspaceItem, Duration, FallbackAuthority,
-    HERDR_STARTUP_BACKOFF, HerdrCreateRequest, HerdrInventory, HerdrLaunchPrecondition,
-    HerdrLaunchTarget, HerdrLifecycleAction, HerdrSessionName, HerdrSessionState,
-    HostConnectionState, HostContext, HostDiagnostic, HostError, HostItem, HostSnapshot,
-    INVENTORY_REFRESH_INTERVAL, Instant, KWT_REFRESH_BUDGET, KWT_REFRESH_INTERVAL,
+    HERDR_STARTUP_BACKOFF, HerdrCoreInventory, HerdrCreateRequest, HerdrInventory,
+    HerdrLaunchPrecondition, HerdrLaunchTarget, HerdrLifecycleAction, HerdrSessionName,
+    HerdrSessionState, HostConnectionState, HostContext, HostDiagnostic, HostError, HostItem,
+    HostSnapshot, INVENTORY_REFRESH_INTERVAL, Instant, KWT_REFRESH_BUDGET, KWT_REFRESH_INTERVAL,
     KillCaptureIntent, KillCaptureRequest, KillTarget, KwtBranchItem, KwtInventory,
     KwtProjectAction, KwtProjectMutationRequest, KwtProjectMutationTask,
     KwtPullRequestImportRequest, KwtPullRequestItem, KwtRefresh, KwtRemovalCapture,
@@ -16,32 +16,33 @@ use crate::{
     PendingKill, PendingKwtCreation, PendingKwtRemoval, PendingPaste, PresentationKey, ProjectItem,
     PtyAdmissionAttacher, Published, REDUCED_COLOR_NOTICE, RecvTimeoutError, RefreshPresentation,
     RemoteActive, RemoteAttachmentReset, RemoteConstructiveReset, RemoteConstructiveState,
-    RemoteConstructiveTarget, RemoteHerdrAttachRequest, RemoteHerdrCreateRequest,
-    RemoteHostContext, RemoteInventory, RemotePresentationKey, RemotePublicationFence,
-    RemotePublishError, RemoteReconcile, RemoteRetainedPresentation, RemoteRetainedPresentations,
-    RemoteSessionIdentity, RemoteSessionInventory, RemoteTmuxAttachRequest,
-    RemoteTmuxCreateRequest, RemoteTmuxSnapshot, RemoteZellijAttachRequest,
-    RemoteZellijCreateRequest, RetainedPresentation, RetainedPresentations, RetainedRetry, Runtime,
-    RuntimeHost, RuntimeRemoteHost, RwLock, SCENE_INBOX_LIMIT, SSH_PROMPT_TIMEOUT, SceneId,
-    SessionKind, SessionName, SessionSelection, SshLeasePrompt, SshPromptRequest,
-    SuppressedHerdrPresentation, TMUX_CREATE_DISCOVERY_ATTEMPTS, TMUX_CREATE_DISCOVERY_DELAY,
-    TerminalGeometry, TerminalWorker, TryLockError, WORKTREE_CLIENT_STARTUP_BACKOFF, WorkerState,
-    Workspace, WorkspaceContent, WorkspaceError, WorkspaceEvent, WorkspaceNotice,
-    WorktreeClientStartupError, WorktreeItem, WorktreeLaunchError, ZellijCreateRequest,
-    ZellijInventory, ZellijSessionName, begin_snapshot_write, cadence_fallback_scene,
-    cancel_remote_attachment, cancel_remote_constructive, cancel_scene_remote_attachments,
-    cancel_superseded_remote_constructive_navigation, capture_kwt_creation_baseline,
-    clear_pending_remote_constructive, created_session, creation_launch_geometry,
-    current_default_colors, current_default_cursor_shape, current_inventory_session_name,
-    current_remote_clipboard_policy, default_terminal_geometry, discover_fresh_runtime,
-    finish_pending_creation, fmt, for_each_scene, fresh_herdr_session, herdr_launch_result_matches,
-    insert_remote_retained_presentation, insert_retained_presentation, invalidate_kwt_inventory,
-    is_local_host_id, kwt_attachment_failure, kwt_pull_request_import_failure, live_scenes,
-    lock_session_operations, next_operation_id, next_presentation_id, next_scene_id,
-    normalize_attached_kwt_target, pending_kwt_creation, pending_kwt_creation_target,
-    pending_remote_constructive_snapshot, poll_session_startup, preflight_kwt_worktree_remove,
-    publish_refresh, publish_worker_at_latest_geometry, ready_content,
-    recapture_remote_herdr_attach_request, recapture_remote_herdr_create_request,
+    RemoteConstructiveTarget, RemoteHerdrAttachRequest, RemoteHerdrCoreAttachRequest,
+    RemoteHerdrCreateRequest, RemoteHostContext, RemoteInventory, RemotePresentationKey,
+    RemotePublicationFence, RemotePublishError, RemoteReconcile, RemoteRetainedPresentation,
+    RemoteRetainedPresentations, RemoteSessionIdentity, RemoteSessionInventory,
+    RemoteTmuxAttachRequest, RemoteTmuxCreateRequest, RemoteTmuxSnapshot,
+    RemoteZellijAttachRequest, RemoteZellijCreateRequest, RetainedPresentation,
+    RetainedPresentations, RetainedRetry, Runtime, RuntimeHost, RuntimeRemoteHost, RwLock,
+    SCENE_INBOX_LIMIT, SSH_PROMPT_TIMEOUT, SceneId, SessionKind, SessionName, SessionSelection,
+    SshLeasePrompt, SshPromptRequest, SuppressedHerdrPresentation, TMUX_CREATE_DISCOVERY_ATTEMPTS,
+    TMUX_CREATE_DISCOVERY_DELAY, TerminalGeometry, TerminalWorker, TryLockError,
+    WORKTREE_CLIENT_STARTUP_BACKOFF, WorkerState, Workspace, WorkspaceContent, WorkspaceError,
+    WorkspaceEvent, WorkspaceNotice, WorktreeClientStartupError, WorktreeItem, WorktreeLaunchError,
+    ZellijCreateRequest, ZellijInventory, ZellijSessionName, begin_snapshot_write,
+    cadence_fallback_scene, cancel_remote_attachment, cancel_remote_constructive,
+    cancel_scene_remote_attachments, cancel_superseded_remote_constructive_navigation,
+    capture_kwt_creation_baseline, clear_pending_remote_constructive, created_session,
+    creation_launch_geometry, current_default_colors, current_default_cursor_shape,
+    current_inventory_session_name, current_remote_clipboard_policy, default_terminal_geometry,
+    discover_fresh_runtime, finish_pending_creation, fmt, for_each_scene, fresh_herdr_session,
+    herdr_launch_result_matches, insert_remote_retained_presentation, insert_retained_presentation,
+    invalidate_kwt_inventory, is_local_host_id, kwt_attachment_failure,
+    kwt_pull_request_import_failure, live_scenes, lock_session_operations, next_operation_id,
+    next_presentation_id, next_scene_id, normalize_attached_kwt_target, pending_kwt_creation,
+    pending_kwt_creation_target, pending_remote_constructive_snapshot, poll_session_startup,
+    preflight_kwt_worktree_remove, publish_refresh, publish_worker_at_latest_geometry,
+    ready_content, recapture_remote_herdr_attach_request,
+    recapture_remote_herdr_core_attach_request, recapture_remote_herdr_create_request,
     recapture_remote_tmux_attach_request, recapture_remote_tmux_create_request,
     recapture_remote_zellij_attach_request, recapture_remote_zellij_create_request,
     reconcile_active_worker_terminal_settings, reconcile_herdr_lifecycle_fences,
@@ -51,7 +52,8 @@ use crate::{
     remove_cached_kwt_worktree, require_current_kwt_selection, require_host_session_actions,
     require_local_host_id, reserve_constructive_inventory, reserve_refresh,
     reserve_retained_attachment, resize_terminal_worker, resolve_remote_herdr_attach_target,
-    resolve_remote_zellij_attach_target, resolve_retained_retry_request, retain_remote_session,
+    resolve_remote_herdr_core_attach_target, resolve_remote_zellij_attach_target,
+    resolve_retained_retry_request, retain_remote_session, set_herdr_core_inventory,
     set_herdr_inventory, set_remote_herdr_launch_pending, set_remote_host_snapshot,
     set_remote_host_state, set_zellij_inventory, settle_remote_constructive_task, sync_channel,
     thread, unregister_scene, validate_herdr_launch_precondition, validate_kwt_worktree_operation,
@@ -114,6 +116,7 @@ pub(crate) struct Scene {
     pub(crate) before_navigation_lock: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     pub(crate) remote_active: Mutex<Option<RemoteActive>>,
     pub(crate) rex: Mutex<Option<crate::rex::Window>>,
+    pub(crate) herdr_tab: Mutex<Option<crate::herdr_tab::TabWindow>>,
     pub(crate) interrupted_tmux: Mutex<Option<crate::remote_recovery::InterruptedTmux>>,
     pub(crate) remote_retained: Mutex<RemoteRetainedPresentations>,
     pub(crate) worker: Mutex<WorkerState<TerminalWorker>>,
@@ -197,6 +200,7 @@ pub(crate) fn attach_scene(
         before_navigation_lock: Mutex::new(None),
         remote_active: Mutex::new(None),
         rex: Mutex::new(None),
+        herdr_tab: Mutex::new(None),
         interrupted_tmux: Mutex::new(None),
         remote_retained: Mutex::new(RemoteRetainedPresentations::new()),
         worker: Mutex::new(WorkerState::new()),
@@ -291,6 +295,7 @@ pub(crate) fn join_runtime(runtime: Arc<Runtime>) -> Arc<Scene> {
 /// operations. Other scenes' confirmations and attempts are untouched.
 pub(crate) fn begin_scene_navigation(scene: &Scene) -> u64 {
     crate::rex::detach(scene);
+    crate::herdr_tab::detach(scene);
     crate::image_paste::cancel_scene(scene);
     scene
         .interrupted_tmux
@@ -1501,6 +1506,31 @@ pub(crate) fn capture_attach_request(
                     session.name().to_owned(),
                 )
             }
+            SessionKind::HerdrCore => {
+                let HerdrCoreInventory::Available {
+                    executable,
+                    listing,
+                } = context.snapshot.herdr_core()
+                else {
+                    return Err(WorkspaceError::new(
+                        "Herdr Core is not available on this host",
+                    ));
+                };
+                let row = listing
+                    .rows
+                    .iter()
+                    .find(|row| !row.is_tab && row.address == selection.session())
+                    .ok_or_else(|| {
+                        WorkspaceError::new("Herdr terminal is not in the current inventory")
+                    })?;
+                (
+                    AttachTarget::HerdrCore {
+                        executable: executable.clone(),
+                        address: row.address.clone(),
+                    },
+                    row.address.clone(),
+                )
+            }
             SessionKind::Zellij => {
                 let ZellijInventory::Available {
                     executable,
@@ -1788,7 +1818,9 @@ pub(crate) fn capture_kill_request(
                     },
                 }))
             }
-            SessionKind::Herdr => unreachable!("Herdr was rejected above"),
+            SessionKind::Herdr | SessionKind::HerdrCore => {
+                unreachable!("Herdr was rejected above")
+            }
         }
     })
 }
@@ -2348,6 +2380,7 @@ pub(crate) fn publish_discovered_host(
     let reconciliation =
         reconcile_herdr_lifecycle_fences(&scene.runtime, &context.snapshot, generation, true);
     set_herdr_inventory(&scene.runtime, context.snapshot.herdr());
+    set_herdr_core_inventory(&scene.runtime, context.snapshot.herdr_core());
     set_zellij_inventory(&scene.runtime, context.snapshot.zellij());
     *scene
         .runtime
@@ -5367,6 +5400,153 @@ pub(crate) fn prepare_remote_herdr_attachment<'scene>(
     Ok((navigation, worker, snapshot, session, geometry, term))
 }
 
+pub(crate) fn run_remote_herdr_core_attach(
+    scene: &Scene,
+    request: &RemoteHerdrCoreAttachRequest,
+    navigation_generation: u64,
+    cancellation: &CancellationToken,
+) {
+    let _reset = RemoteAttachmentReset {
+        scene,
+        host_id: &request.host_id,
+        navigation_generation,
+    };
+    let _operation = scene
+        .runtime
+        .session_operations
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !remote_attachment_is_current(scene, &request.host_id, navigation_generation, cancellation) {
+        return;
+    }
+    let result =
+        recapture_remote_herdr_core_attach_request(&scene.runtime, request).and_then(|request| {
+            prepare_remote_herdr_core_attachment(
+                scene,
+                &request,
+                navigation_generation,
+                cancellation,
+            )
+            .and_then(|(navigation, worker, snapshot, address, geometry, term)| {
+                if let Err(error) =
+                    worker.resize_with_metadata(geometry.grid, geometry.sequence, geometry.pixels)
+                {
+                    return Err(WorkspaceError::from_worker(&error));
+                }
+                let key = RemotePresentationKey {
+                    host_id: request.host_id.clone(),
+                    endpoint: snapshot.endpoint().to_owned(),
+                    route_identity: snapshot.route_identity().to_owned(),
+                    lease_generation: snapshot.lease_generation(),
+                    session_identity: RemoteSessionIdentity::HerdrCore(address),
+                };
+                let published = publish_remote_worker(
+                    scene,
+                    worker,
+                    key,
+                    &request.selection,
+                    snapshot.lease().clone(),
+                    next_presentation_id(&scene.runtime),
+                    term,
+                    None,
+                    None,
+                    Some(&RemotePublicationFence {
+                        host_id: &request.host_id,
+                        connection_generation: request.connection_generation,
+                        snapshot: &snapshot,
+                        cancellation,
+                    }),
+                )
+                .map_err(|error| error.error);
+                drop(navigation);
+                published?;
+                Ok(())
+            })
+        });
+    if let Err(error) = result
+        && remote_attachment_is_current(
+            scene,
+            &request.host_id,
+            navigation_generation,
+            cancellation,
+        )
+    {
+        push_operation_event(scene, WorkspaceEvent::Error(error.to_string()));
+    }
+}
+
+pub(crate) fn prepare_remote_herdr_core_attachment<'scene>(
+    scene: &'scene Scene,
+    request: &RemoteHerdrCoreAttachRequest,
+    navigation_generation: u64,
+    cancellation: &CancellationToken,
+) -> Result<
+    (
+        NavigationFence<'scene>,
+        TerminalWorker,
+        RemoteTmuxSnapshot,
+        String,
+        TerminalGeometry,
+        AttachTerm,
+    ),
+    WorkspaceError,
+> {
+    let inventory = request
+        .host
+        .refresh(request.snapshot.lease(), cancellation)
+        .map_err(|error| WorkspaceError::new(error.to_string()))?;
+    if scene.navigation_generation.load(Ordering::Acquire) != navigation_generation {
+        return Err(WorkspaceError::new(
+            "remote Herdr terminal attachment was superseded",
+        ));
+    }
+    let snapshot = publish_remote_inventory(
+        scene,
+        &request.host_id,
+        request.connection_generation,
+        &request.snapshot,
+        cancellation,
+        inventory,
+    )?;
+    let (executable, address) = resolve_remote_herdr_core_attach_target(
+        snapshot.herdr_core(),
+        &request.executable,
+        &request.address,
+    )?;
+    let term = request
+        .host
+        .probe_terminal_term(&snapshot, cancellation)
+        .map_err(|error| WorkspaceError::new(error.to_string()))?;
+    let plan = request
+        .host
+        .herdr_core_attach_plan(snapshot.lease(), &executable, &address, term.as_str())
+        .map_err(|error| WorkspaceError::new(error.to_string()))?;
+    let geometry = *scene
+        .terminal_geometry
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (navigation, worker) = with_current_remote_attachment_launch(
+        scene,
+        &request.host_id,
+        navigation_generation,
+        cancellation,
+        || {
+            TerminalWorker::attach_herdr_core_with_metadata(
+                &plan,
+                None,
+                geometry.grid,
+                geometry.sequence,
+                geometry.pixels,
+                current_remote_clipboard_policy(&scene.runtime),
+                current_default_colors(&scene.runtime),
+                current_default_cursor_shape(&scene.runtime),
+            )
+            .map_err(|error| WorkspaceError::new(error.to_string()))
+        },
+    )?;
+    Ok((navigation, worker, snapshot, address, geometry, term))
+}
+
 pub(crate) fn run_remote_zellij_attach(
     scene: &Scene,
     request: &RemoteZellijAttachRequest,
@@ -6874,6 +7054,7 @@ pub(crate) fn create_fresh(
                 &request.runtime,
                 before.creation_term(),
                 before.herdr(),
+                before.herdr_core(),
                 before.zellij(),
                 cancellation,
             )
@@ -7885,6 +8066,7 @@ pub(crate) fn merge_constructive_inventory(
     );
     reconcile_herdr_lifecycle_fences(&scene.runtime, &snapshot, publication_generation, false);
     set_herdr_inventory(&scene.runtime, snapshot.herdr());
+    set_herdr_core_inventory(&scene.runtime, snapshot.herdr_core());
     set_zellij_inventory(&scene.runtime, snapshot.zellij());
     reconcile_retained_session_names(&scene.runtime, &snapshot, runtime_host.socket_directory());
     *scene
@@ -7923,6 +8105,7 @@ pub(crate) fn set_attach_inventory(scene: &Scene, request: &AttachRequest, snaps
         snapshot.sessions(),
     );
     set_herdr_inventory(&scene.runtime, snapshot.herdr());
+    set_herdr_core_inventory(&scene.runtime, snapshot.herdr_core());
     set_zellij_inventory(&scene.runtime, snapshot.zellij());
     reconcile_retained_session_names(&scene.runtime, &snapshot, request.host.socket_directory());
     *scene
@@ -8369,6 +8552,39 @@ pub(crate) fn attach_fresh<'scene>(
                 launch_fresh_herdr(scene, request, term, &fresh, &session)?;
             (worker, snapshot, name, None, geometry, term)
         }
+        AttachTarget::HerdrCore {
+            executable,
+            address,
+        } => {
+            let HerdrCoreInventory::Available {
+                executable: current_executable,
+                listing,
+            } = fresh.herdr_core()
+            else {
+                return Err(AttachFreshError::SessionChanged {
+                    error: WorkspaceError::new("Herdr Core is no longer available on this host"),
+                    snapshot: Box::new(fresh),
+                });
+            };
+            let Some(row) = listing
+                .rows
+                .iter()
+                .find(|row| {
+                    !row.is_tab && row.address == *address && current_executable == executable
+                })
+                .cloned()
+            else {
+                return Err(AttachFreshError::SessionChanged {
+                    error: WorkspaceError::new(
+                        "Herdr terminal changed since discovery; refresh and choose it again",
+                    ),
+                    snapshot: Box::new(fresh),
+                });
+            };
+            let (worker, snapshot, name, geometry) =
+                launch_fresh_herdr_core(scene, request, term, &fresh, &row.address)?;
+            (worker, snapshot, name, None, geometry, term)
+        }
         AttachTarget::Zellij { executable, name } => {
             let ZellijInventory::Available {
                 executable: current_executable,
@@ -8533,6 +8749,33 @@ pub(crate) fn attach_fresh_retained<'scene>(
                 AttachTerm::Xterm,
                 &fresh,
                 &session,
+            )?;
+            (worker, snapshot, name, None, geometry)
+        }
+        AttachTarget::HerdrCore {
+            executable,
+            address,
+        } => {
+            let HerdrCoreInventory::Available {
+                executable: current_executable,
+                listing,
+            } = fresh.herdr_core()
+            else {
+                unreachable!("resolved retained request has Herdr Core inventory");
+            };
+            let row = listing
+                .rows
+                .iter()
+                .find(|row| {
+                    !row.is_tab && row.address == *address && current_executable == executable
+                })
+                .expect("resolved retained request has a matching Herdr Core terminal");
+            let (worker, snapshot, name, geometry) = launch_fresh_herdr_core(
+                scene,
+                &resolved_request,
+                AttachTerm::Xterm,
+                &fresh,
+                &row.address,
             )?;
             (worker, snapshot, name, None, geometry)
         }
@@ -9494,6 +9737,38 @@ pub(crate) fn launch_fresh_zellij(
     )
     .map_err(|error| AttachFreshError::Host(WorkspaceError::new(error.to_string())))?;
     Ok((worker, fresh.clone(), session.name().to_owned(), geometry))
+}
+
+pub(crate) fn launch_fresh_herdr_core(
+    scene: &Scene,
+    request: &AttachRequest,
+    term: AttachTerm,
+    fresh: &HostSnapshot,
+    address: &str,
+) -> Result<(TerminalWorker, HostSnapshot, String, TerminalGeometry), AttachFreshError> {
+    let AttachTarget::HerdrCore { executable, .. } = &request.target else {
+        unreachable!("Herdr Core launch requires a Herdr Core target");
+    };
+    let plan = request
+        .host
+        .herdr_core_attach_plan(fresh.endpoint(), executable, address, term)
+        .map_err(|error| AttachFreshError::Host(WorkspaceError::new(error.to_string())))?;
+    let geometry = *scene
+        .terminal_geometry
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let worker = TerminalWorker::attach_herdr_core_with_metadata(
+        &plan,
+        None,
+        geometry.grid,
+        geometry.sequence,
+        geometry.pixels,
+        current_remote_clipboard_policy(&scene.runtime),
+        current_default_colors(&scene.runtime),
+        current_default_cursor_shape(&scene.runtime),
+    )
+    .map_err(|error| AttachFreshError::Host(WorkspaceError::new(error.to_string())))?;
+    Ok((worker, fresh.clone(), address.to_owned(), geometry))
 }
 
 pub(crate) fn set_terminal_notice(scene: &Scene, term: AttachTerm) {

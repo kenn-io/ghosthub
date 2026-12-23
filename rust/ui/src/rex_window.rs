@@ -164,7 +164,7 @@ fn focused_rex_presentation(snapshot: &workspace::WorkspaceSnapshot) -> Option<u
 }
 
 pub(super) fn tab_strip_height(rex: &workspace::RexWindowSnapshot) -> f32 {
-    if rex.has_view && rex.error.is_none() {
+    if !rex.read_only && rex.has_view && rex.error.is_none() {
         workspace::WINDOW_TAB_STRIP_HEIGHT
     } else {
         0.0
@@ -257,6 +257,9 @@ impl RootView {
         let Some(rex) = self.workspace.snapshot().rex_window().cloned() else {
             return;
         };
+        if rex.read_only {
+            return;
+        }
         let result = match action {
             WindowAction::New => self.workspace.new_rex_window(),
             WindowAction::Next => self.workspace.cycle_rex_window(1),
@@ -294,6 +297,19 @@ impl RootView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let is_read_only = self
+            .workspace
+            .snapshot()
+            .rex_window()
+            .is_some_and(|w| w.read_only);
+        if is_read_only
+            && matches!(
+                action,
+                PaneAction::SplitRight | PaneAction::SplitDown | PaneAction::Close
+            )
+        {
+            return;
+        }
         let result = match action {
             PaneAction::SplitRight => self.workspace.split_rex_pane(presentation, false),
             PaneAction::SplitDown => self.workspace.split_rex_pane(presentation, true),
@@ -871,16 +887,25 @@ impl RootView {
                     |binding| format!("Split Down ({})", binding.display()),
                 );
             let mut buttons = div().flex().items_center().gap_1();
-            for (action, label, tip) in [
-                (PaneAction::SplitRight, "◫", split_right_tip),
-                (PaneAction::SplitDown, "⬒", split_down_tip),
-                (
+            let pane_buttons: Vec<(PaneAction, &str, String)> = if rex.read_only {
+                vec![(
                     PaneAction::Zoom,
                     "⛶",
                     "Zoom Pane (Ctrl+Shift+Enter)".to_owned(),
-                ),
-                (PaneAction::Close, "×", "Close Pane…".to_owned()),
-            ] {
+                )]
+            } else {
+                vec![
+                    (PaneAction::SplitRight, "◫", split_right_tip),
+                    (PaneAction::SplitDown, "⬒", split_down_tip),
+                    (
+                        PaneAction::Zoom,
+                        "⛶",
+                        "Zoom Pane (Ctrl+Shift+Enter)".to_owned(),
+                    ),
+                    (PaneAction::Close, "×", "Close Pane…".to_owned()),
+                ]
+            };
+            for (action, label, tip) in pane_buttons {
                 buttons = buttons.child(
                     div()
                         .id((gpui::ElementId::from(("rex-control", presentation)), label))
@@ -984,16 +1009,17 @@ impl RootView {
             );
         }
         for divider in &rex.dividers {
-            let drag = divider.clone();
-            body = body.child(
-                div()
-                    .id((gpui::ElementId::from("rex-divider"), divider.id.clone()))
-                    .absolute()
-                    .left(px(divider.rect.x))
-                    .top(px(divider.rect.y))
-                    .w(px(divider.rect.width))
-                    .h(px(divider.rect.height))
-                    .bg(rgb(0x0c_1016))
+            let mut el = div()
+                .id((gpui::ElementId::from("rex-divider"), divider.id.clone()))
+                .absolute()
+                .left(px(divider.rect.x))
+                .top(px(divider.rect.y))
+                .w(px(divider.rect.width))
+                .h(px(divider.rect.height))
+                .bg(rgb(0x0c_1016));
+            if !rex.read_only {
+                let drag = divider.clone();
+                el = el
                     .cursor(
                         if divider.direction == workspace::RexDirection::Horizontal {
                             gpui::CursorStyle::ResizeLeftRight
@@ -1009,8 +1035,9 @@ impl RootView {
                             cx.stop_propagation();
                             cx.notify();
                         }),
-                    ),
-            );
+                    );
+            }
+            body = body.child(el);
         }
         if let Some((divider, ratio)) = &self.rex_drag {
             let horizontal = divider.direction == workspace::RexDirection::Horizontal;
@@ -1105,9 +1132,13 @@ impl RootView {
                     .justify_center()
                     .text_sm()
                     .text_color(rgb(0x9a_a3b2))
-                    .child("Opening Rex session…"),
+                    .child(if rex.read_only {
+                        "Opening Herdr tab…"
+                    } else {
+                        "Opening Rex session…"
+                    }),
             );
-        } else if rex.panes.is_empty() {
+        } else if rex.panes.is_empty() && !rex.read_only {
             body = body.child(
                 div()
                     .absolute()
@@ -1152,7 +1183,7 @@ impl RootView {
             .flex()
             .flex_col()
             .overflow_hidden();
-        if rex.has_view && rex.error.is_none() {
+        if !rex.read_only && rex.has_view && rex.error.is_none() {
             container = container.child(Self::rex_tab_strip_element(rex, cx));
         }
         container = container.child(body);
@@ -1364,6 +1395,7 @@ mod tests {
             }],
             active_window_id: Some("window:work".to_owned()),
             has_view,
+            read_only: false,
             panes: Vec::new(),
             dividers: Vec::new(),
             error,
@@ -1381,6 +1413,10 @@ mod tests {
         assert!((pane_canvas_height(&loading, 600.0) - 600.0).abs() < f32::EPSILON);
         let errored = sample_rex_snapshot(true, Some("disconnected".to_owned()));
         assert!((pane_canvas_height(&errored, 600.0) - 600.0).abs() < f32::EPSILON);
+        let mut herdr_tab = sample_rex_snapshot(true, None);
+        herdr_tab.read_only = true;
+        assert!(tab_strip_height(&herdr_tab).abs() < f32::EPSILON);
+        assert!((pane_canvas_height(&herdr_tab, 600.0) - 600.0).abs() < f32::EPSILON);
     }
 
     #[test]

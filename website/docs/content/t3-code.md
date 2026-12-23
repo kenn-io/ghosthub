@@ -1,5 +1,8 @@
 ---
-description: Watch local and remote T3 Code threads in embedded macOS web views, search across hosts, keep servers running, and configure appearance.
+type: Guide
+title: T3 Code
+description: Discover and watch T3 Code threads and use the viewer available on each platform.
+generated: { by: codex/gpt-6.3-astra, at: "2026-12-14T10:25:44Z" }
 icon: lucide/message-square
 ---
 
@@ -195,6 +198,9 @@ reserves your new binding automatically.
   thread timeline, composer, and right-hand metadata/PR card.
 - External and pull-request links open in your default browser; non-web URL
   schemes are blocked.
+- On macOS, attaching files from the composer opens a native file picker, and
+  choosing **Download** on media, attachments, or files opens a native Save
+  sheet defaulting to `~/Downloads`.
 - Ghosthub never installs T3 Code, starts or stops a T3 server, deletes or
   archives threads, or changes T3 provider credentials or permissions.
 

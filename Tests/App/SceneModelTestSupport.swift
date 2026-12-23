@@ -9,6 +9,7 @@ import XCTest
 import GhosthubPersistence
 import GhosthubSettings
 import GhosthubTmux
+import GhosthubUI
 import GhosthubWorkspace
 import GhosthubZellij
 @testable import GhosthubTerminal
@@ -606,6 +607,9 @@ func makeModel(
     sidebarOrderDefaults: UserDefaults = UserDefaults(
         suiteName: testDefaultsSuite()
     )!,
+    pullRequestLinks: PullRequestLinkStore = PullRequestLinkStore(
+        userDefaults: UserDefaults(suiteName: testDefaultsSuite())!
+    ),
     sshHostProbeRunner: @escaping
     WorkspaceSceneModel.SSHHostProbeRunner = { _, _, _ in
         (status: 255, stdout: "", stderr: "")
@@ -670,6 +674,7 @@ func makeModel(
             kwtLoader: kwtInventoryLoader,
             kwtProvisioner: kwtRemoteProvisioner,
             tmuxLoader: tmuxSessionDiscovery,
+            transportRetryDelays: [.zero, .zero],
             mutationCoordinator: worktreeMutationCoordinator
         )
     return try WorkspaceSceneModel(
@@ -801,6 +806,7 @@ func makeModel(
         tmuxSessionRenamer: tmuxSessionRenamer,
         tmuxSessionRenameCoordinator: tmuxSessionRenameCoordinator,
         sidebarOrderDefaults: sidebarOrderDefaults,
+        pullRequestLinks: pullRequestLinks,
         sshHostProbeRunner: sshHostProbeRunner,
         hostSSHConnectionProvider: hostSSHConnectionProvider,
         hostSSHSessionProvider: hostSSHSessionProvider,

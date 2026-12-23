@@ -1,5 +1,8 @@
 ---
+type: Guide
+title: Getting started
 description: Install Ghosthub and connect to a local tmux, Herdr, Rex, or Zellij session.
+generated: { by: antigravity/gemini-4-neon-high, at: "2026-12-06T03:23:48Z" }
 icon: lucide/rocket
 ---
 

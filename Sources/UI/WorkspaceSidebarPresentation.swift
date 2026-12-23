@@ -263,6 +263,7 @@ struct WorktreeFlagPresentation {
 enum WorktreeMenuAction: Equatable, Identifiable {
     case setFlagged(WorktreeFlagKey?, Bool)
     case setChangesExpanded(Bool)
+    case openPullRequest(URL)
     case killSession
     case removeWorktree
 
@@ -270,6 +271,7 @@ enum WorktreeMenuAction: Equatable, Identifiable {
         switch self {
         case .setFlagged: "flag"
         case .setChangesExpanded: "changes"
+        case .openPullRequest: "pull-request"
         case .killSession: "kill"
         case .removeWorktree: "remove"
         }
@@ -279,6 +281,7 @@ enum WorktreeMenuAction: Equatable, Identifiable {
         switch self {
         case let .setFlagged(_, flagged): flagged ? "Flag Worktree" : "Unflag Worktree"
         case let .setChangesExpanded(expanded): expanded ? "Show Changes" : "Hide Changes"
+        case .openPullRequest: "Open Pull Request in Browser"
         case .killSession: "Kill Session…"
         case .removeWorktree: "Remove Worktree…"
         }
@@ -299,12 +302,16 @@ enum WorktreeMenuAction: Equatable, Identifiable {
         flagKey: WorktreeFlagKey?,
         isFlagged: Bool,
         isExpanded: Bool,
+        pullRequestURL: URL? = nil,
         canKill: Bool,
         canRemove: Bool
     ) -> [[Self]] {
         var groups: [[Self]] = [[
             .setFlagged(flagKey, !isFlagged), .setChangesExpanded(!isExpanded),
         ]]
+        if let pullRequestURL {
+            groups[0].append(.openPullRequest(pullRequestURL))
+        }
         var destructive: [Self] = []
         if canKill {
             destructive.append(.killSession)

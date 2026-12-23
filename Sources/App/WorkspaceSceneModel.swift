@@ -1119,6 +1119,7 @@ final class WorkspaceSceneModel: ObservableObject {
     private let tmuxSessionRenamer: TmuxSessionRenaming
     private let tmuxSessionRenameCoordinator: TmuxSessionRenameCoordinator
     private let sidebarOrderDefaults: UserDefaults
+    private let pullRequestLinks: PullRequestLinkStore
     private let tmuxPresentationStyleProvider:
         (UInt?) -> TmuxPresentationStyle?
     /// Displays macOS currently reports as active. Zero means nothing can be
@@ -1814,6 +1815,7 @@ final class WorkspaceSceneModel: ObservableObject {
         },
         tmuxSessionRenameCoordinator: TmuxSessionRenameCoordinator = .shared,
         sidebarOrderDefaults: UserDefaults = .standard,
+        pullRequestLinks: PullRequestLinkStore = .shared,
         sshHostProbeRunner: @escaping SSHHostProbeRunner = {
             host, connectionArguments, command in
             let output = AccountCommandRunner(
@@ -2013,6 +2015,7 @@ final class WorkspaceSceneModel: ObservableObject {
         self.tmuxSessionRenamer = tmuxSessionRenamer
         self.tmuxSessionRenameCoordinator = tmuxSessionRenameCoordinator
         self.sidebarOrderDefaults = sidebarOrderDefaults
+        self.pullRequestLinks = pullRequestLinks
         self.tmuxPresentationStyleProvider =
             tmuxPresentationStyleProvider
         self.activeDisplayCount = activeDisplayCount
@@ -4423,8 +4426,16 @@ final class WorkspaceSceneModel: ObservableObject {
 
         kwtAvailabilityByHost[operation.project.hostID] = true
         var refreshedSuccessfully = false
+        var listedGeneration: String?
         do {
             let refreshed = try await kwtInventoryLoader(operation.host)
+            // Read this before cached rows fill in for listings that failed.
+            listedGeneration = refreshed.projects.lazy
+                .flatMap(\.worktrees)
+                .first {
+                    self.normalizedWorkspacePath($0.path)
+                        == self.normalizedWorkspacePath(operation.result.workspace.path)
+                }?.generation
             applyAuthoritativeKwtInventory(
                 refreshed,
                 hostID: operation.project.hostID,
@@ -4443,7 +4454,8 @@ final class WorkspaceSceneModel: ObservableObject {
 
         let mergedInventory = mergeImportedWorkspace(
             operation.result.workspace,
-            project: operation.project
+            project: operation.project,
+            listedGeneration: listedGeneration
         )
         applyAuthoritativeKwtInventory(
             mergedInventory,
@@ -4478,7 +4490,8 @@ final class WorkspaceSceneModel: ObservableObject {
 
     private func mergeImportedWorkspace(
         _ workspace: PullRequestWorkspace,
-        project: ProjectSummary
+        project: ProjectSummary,
+        listedGeneration: String?
     ) -> KwtHostInventory {
         var inventory = kwtInventoriesByHost[project.hostID]
             ?? inventoryHosts[project.hostID].flatMap {
@@ -4496,6 +4509,7 @@ final class WorkspaceSceneModel: ObservableObject {
             commitHash: "",
             isMain: false,
             createdAt: nil,
+            generation: workspace.generation,
             repository: workspace.repository,
             sessionName: workspace.sessionName,
             tmuxSocketName: workspace.tmuxSocketName,
@@ -4511,6 +4525,13 @@ final class WorkspaceSceneModel: ObservableObject {
                 inventory.projects[projectIndex].worktrees[
                     worktreeIndex
                 ].sessionName = workspace.sessionName
+                // A generation listed after the import is newer than its response;
+                // a cached one may describe an earlier checkout at this path.
+                if listedGeneration == nil, let generation = workspace.generation {
+                    inventory.projects[projectIndex].worktrees[
+                        worktreeIndex
+                    ].generation = generation
+                }
                 inventory.projects[projectIndex].worktrees[
                     worktreeIndex
                 ].tmuxSocketName = workspace.tmuxSocketName
@@ -4588,6 +4609,11 @@ final class WorkspaceSceneModel: ObservableObject {
                 && normalizedWorkspacePath($0.path)
                 == normalizedWorkspacePath(workspace.path)
         }) else { return }
+        // The refresh can already show a different checkout at this path.
+        if let generation = workspace.generation,
+           snapshot.worktrees[index].generation != generation {
+            return
+        }
         snapshot.worktrees[index].linkedPullRequestNumber =
             pullRequest.number
         snapshot.worktrees[index].pullRequestTitle = pullRequest.title
@@ -4595,6 +4621,15 @@ final class WorkspaceSceneModel: ObservableObject {
         snapshot.worktrees[index].pullRequestState = pullRequest.isDraft
             ? .draft
             : PRState(rawValue: pullRequest.state)
+        // Without an identity from the import, a saved link could belong to a
+        // stale or replacement checkout, so it stays with this snapshot only.
+        if workspace.generation != nil,
+           let key = WorktreeFlagKey.resolve(
+               worktreeID: snapshot.worktrees[index].id,
+               in: snapshot
+           ) {
+            pullRequestLinks.record(pullRequest.url, for: key)
+        }
     }
 
     private func normalizedWorkspacePath(_ path: String) -> String {
