@@ -28,6 +28,7 @@ const PREVIEW_TITLEBAR_HEIGHT: f32 = 40.0;
 const MAX_IMAGE_DECODE_DIMENSION: u32 = 16_384;
 const MAX_IMAGE_DECODE_ALLOC_BYTES: u64 = 256 * 1024 * 1024;
 const PDF_TARGET_SCALE: f32 = 2.0;
+const PDF_MAX_RASTER_PIXELS: u32 = 2_400;
 const PDF_MAX_RASTER_EDGE: f32 = 2_400.0;
 const MAX_TEXT_PREVIEW_BYTES: usize = 512 * 1024;
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
@@ -199,12 +200,19 @@ impl FilePreviewWindowView {
                         }) = &mut this.state
                         {
                             *page_index = target;
-                            *current = page_image;
+                            let previous = std::mem::replace(current, page_image);
+                            cx.drop_image(previous, None);
                             cx.notify();
                         }
                     }
                     Err(message) => {
-                        this.state = PreviewState::Error(message);
+                        let previous_state =
+                            std::mem::replace(&mut this.state, PreviewState::Error(message));
+                        if let PreviewState::Ready(DecodedPreview::Pdf { page_image, .. }) =
+                            previous_state
+                        {
+                            cx.drop_image(page_image, None);
+                        }
                         cx.notify();
                     }
                 }
@@ -627,11 +635,26 @@ fn decode_raster_image(bytes: &[u8], format: image::ImageFormat) -> Result<Decod
     limits.max_image_width = Some(MAX_IMAGE_DECODE_DIMENSION);
     limits.max_image_height = Some(MAX_IMAGE_DECODE_DIMENSION);
     limits.max_alloc = Some(MAX_IMAGE_DECODE_ALLOC_BYTES);
-    reader.limits(limits);
+    reader.limits(limits.clone());
 
     let mut decoder = reader
         .into_decoder()
         .map_err(|_| "Ghosthub could not decode this image.".to_owned())?;
+    let (decoded_w, decoded_h) = decoder.dimensions();
+    limits
+        .check_dimensions(decoded_w, decoded_h)
+        .map_err(|_| "Image is too large to preview.".to_owned())?;
+    let rgba_bytes = u64::from(decoded_w)
+        .saturating_mul(u64::from(decoded_h))
+        .saturating_mul(4);
+    let required_bytes = decoder.total_bytes().max(rgba_bytes);
+    limits
+        .reserve(required_bytes)
+        .map_err(|_| "Image is too large to preview.".to_owned())?;
+    decoder
+        .set_limits(limits)
+        .map_err(|_| "Image is too large to preview.".to_owned())?;
+
     let orientation = decoder
         .orientation()
         .unwrap_or(image::metadata::Orientation::NoTransforms);
@@ -704,7 +727,23 @@ fn render_pdf_page(
         return Err("PDF page has invalid dimensions.".to_owned());
     }
     let max_dim = raw_w.max(raw_h);
-    let scale = (PDF_MAX_RASTER_EDGE / max_dim).clamp(0.1, PDF_TARGET_SCALE);
+    let mut scale = (PDF_MAX_RASTER_EDGE / max_dim).min(PDF_TARGET_SCALE);
+    if scale.is_finite() && scale > 0.0 && max_dim * scale > PDF_MAX_RASTER_EDGE {
+        scale = f32::from_bits(scale.to_bits().saturating_sub(1));
+    }
+    let scaled_w = raw_w * scale;
+    let scaled_h = raw_h * scale;
+    if !scale.is_finite()
+        || scale <= 0.0
+        || !scaled_w.is_finite()
+        || !scaled_h.is_finite()
+        || scaled_w < 1.0
+        || scaled_h < 1.0
+        || scaled_w > PDF_MAX_RASTER_EDGE
+        || scaled_h > PDF_MAX_RASTER_EDGE
+    {
+        return Err("PDF page dimensions cannot be previewed.".to_owned());
+    }
     let cache = hayro::RenderCache::new();
     let pixmap = hayro::render(
         page,
@@ -719,8 +758,9 @@ fn render_pdf_page(
     );
     let width = u32::from(pixmap.width());
     let height = u32::from(pixmap.height());
-    if width == 0 || height == 0 {
-        return Err("PDF page rendered empty.".to_owned());
+    if width == 0 || height == 0 || width > PDF_MAX_RASTER_PIXELS || height > PDF_MAX_RASTER_PIXELS
+    {
+        return Err("PDF page rendered outside preview limits.".to_owned());
     }
     // Rendered onto an opaque white background, so alpha is 255 everywhere and
     // premultiplied RGBA equals straight RGBA before swapping to BGRA.
@@ -865,6 +905,115 @@ mod tests {
         };
         assert_eq!(content, "hello world\n");
         assert!(!truncated);
+    }
+
+    fn synthetic_single_page_pdf(width_pt: u32, height_pt: u32) -> Vec<u8> {
+        use std::fmt::Write as _;
+
+        let page_obj = format!(
+            "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width_pt} {height_pt}] /Contents 4 0 R >>\nendobj\n"
+        );
+        let objects: [String; 4] = [
+            "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n".to_owned(),
+            "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n".to_owned(),
+            page_obj,
+            "4 0 obj\n<< /Length 33 >>\nstream\n0.2 0.5 0.8 rg 0 0 100 100 re f\nendstream\nendobj\n"
+                .to_owned(),
+        ];
+        let mut pdf = String::from("%PDF-1.4\n");
+        let mut offsets = Vec::new();
+        for obj in &objects {
+            offsets.push(pdf.len());
+            pdf.push_str(obj);
+        }
+        let xref_offset = pdf.len();
+        pdf.push_str("xref\n0 5\n0000000000 65535 f \n");
+        for offset in offsets {
+            let _ = writeln!(pdf, "{offset:010} 00000 n ");
+        }
+        let _ = write!(
+            pdf,
+            "trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n{xref_offset}\n%%EOF\n"
+        );
+        pdf.into_bytes()
+    }
+
+    fn png_crc32(bytes: &[u8]) -> u32 {
+        let mut crc = 0xffff_ffff_u32;
+        for &byte in bytes {
+            crc ^= u32::from(byte);
+            for _ in 0..8 {
+                let mask = (crc & 1).wrapping_neg();
+                crc = (crc >> 1) ^ (0xedb8_8320 & mask);
+            }
+        }
+        !crc
+    }
+
+    fn push_png_chunk(out: &mut Vec<u8>, chunk_type: [u8; 4], data: &[u8]) {
+        let len = u32::try_from(data.len()).expect("small chunk");
+        out.extend_from_slice(&len.to_be_bytes());
+        let crc_start = out.len();
+        out.extend_from_slice(&chunk_type);
+        out.extend_from_slice(data);
+        let crc = png_crc32(&out[crc_start..]);
+        out.extend_from_slice(&crc.to_be_bytes());
+    }
+
+    fn synthetic_oversized_header_png(width: u32, height: u32) -> Vec<u8> {
+        let mut png = Vec::from(*b"\x89PNG\r\n\x1a\n");
+        let mut ihdr = Vec::with_capacity(13);
+        ihdr.extend_from_slice(&width.to_be_bytes());
+        ihdr.extend_from_slice(&height.to_be_bytes());
+        ihdr.extend_from_slice(&[8, 6, 0, 0, 0]); // 8-bit RGBA
+        push_png_chunk(&mut png, *b"IHDR", &ihdr);
+        push_png_chunk(
+            &mut png,
+            *b"IDAT",
+            &[0x78, 0x01, 0x01, 0x00, 0x00, 0xff, 0xff],
+        );
+        push_png_chunk(&mut png, *b"IEND", &[]);
+        png
+    }
+
+    #[test]
+    fn rejects_small_png_whose_decoded_size_exceeds_memory_limit() {
+        // 9000 x 9000 RGBA fits under the 16,384 px dimension limit, but its
+        // 324 MB decoded buffer exceeds the 256 MB allocation cap.
+        let png = synthetic_oversized_header_png(9_000, 9_000);
+        assert!(png.len() < 128, "fixture should stay tiny on disk");
+        let error = decode_preview_bytes(png, Path::new("huge.png"))
+            .err()
+            .expect("oversized decoded PNG must be rejected before decoding");
+        assert!(
+            error.contains("too large"),
+            "expected memory-limit error, got: {error}"
+        );
+    }
+
+    #[test]
+    fn caps_oversized_pdf_page_within_max_raster_edge() {
+        // 30,000 x 15,000 pt exceeds the old 0.1 minimum scale (which would have
+        // rendered 3,000 x 1,500 px); removing the floor caps it at 2,400 x 1,200 px.
+        let pdf = synthetic_single_page_pdf(30_000, 15_000);
+        let decoded = decode_preview_bytes(pdf, Path::new("oversized.pdf"))
+            .expect("oversized PDF should scale down cleanly");
+        let DecodedPreview::Pdf { page_image, .. } = decoded else {
+            panic!("expected pdf preview");
+        };
+        let size = page_image.size(0);
+        assert!(
+            size.width.0 <= 2_400 && size.height.0 <= 2_400,
+            "rendered PDF page must stay within 2400 px on both edges, got {size:?}"
+        );
+        assert_eq!((size.width.0, size.height.0), (2_400, 1_200));
+
+        // Extreme aspect ratio that scales below 1 px on the short edge fails cleanly.
+        let skinny = synthetic_single_page_pdf(30_000, 5);
+        let error = decode_preview_bytes(skinny, Path::new("skinny.pdf"))
+            .err()
+            .expect("degenerate scaled PDF page should fail cleanly");
+        assert!(error.contains("dimensions"), "unexpected error: {error}");
     }
 
     #[test]

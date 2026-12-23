@@ -291,6 +291,42 @@ impl Workspace {
             });
         }
 
+        if let Some(target) = crate::herdr_tab::preview_source(&self.scene, presentation_id) {
+            return Some(match target {
+                crate::herdr_tab::PreviewTarget::Local {
+                    host,
+                    endpoint,
+                    runtime,
+                } => {
+                    let host_name = match &endpoint {
+                        LocalEndpoint::Native => "Local".to_owned(),
+                        LocalEndpoint::Wsl { distro } => format!("WSL ({distro})"),
+                    };
+                    PreviewSource::Local {
+                        host,
+                        endpoint,
+                        runtime,
+                        host_name,
+                        working_directory: PreviewWorkingDirectory::Unavailable,
+                    }
+                }
+                crate::herdr_tab::PreviewTarget::Remote {
+                    host_id,
+                    endpoint,
+                    host,
+                    lease,
+                } => {
+                    let host_name = host_display_name(&self.scene.runtime, &host_id, &endpoint);
+                    PreviewSource::Remote {
+                        host,
+                        lease,
+                        host_name,
+                        working_directory: PreviewWorkingDirectory::Unavailable,
+                    }
+                }
+            });
+        }
+
         if let Some(remote) = self.capture_remote_preview_source(presentation_id) {
             return Some(remote);
         }
@@ -600,7 +636,9 @@ fn remote_working_directory(
         RemoteSessionIdentity::ProtectedWorktree { selection, .. } => {
             selection.tmux_socket_name().map(str::to_owned)
         }
-        RemoteSessionIdentity::Herdr { .. } | RemoteSessionIdentity::Zellij(_) => {
+        RemoteSessionIdentity::Herdr { .. }
+        | RemoteSessionIdentity::HerdrCore(_)
+        | RemoteSessionIdentity::Zellij(_) => {
             return PreviewWorkingDirectory::Unavailable;
         }
     };
@@ -640,7 +678,9 @@ fn local_working_directory(request: &AttachRequest) -> PreviewWorkingDirectory {
         AttachTarget::ProtectedWorktree {
             tmux_socket_name, ..
         } => Some(tmux_socket_name.clone()),
-        AttachTarget::Herdr { .. } | AttachTarget::Zellij { .. } => {
+        AttachTarget::Herdr { .. }
+        | AttachTarget::HerdrCore { .. }
+        | AttachTarget::Zellij { .. } => {
             return PreviewWorkingDirectory::Unavailable;
         }
     };
@@ -772,7 +812,8 @@ mod tests {
     fn remote_file_link_never_opens_local_file_and_routes_only_through_ssh() {
         let local_secret = tempfile::NamedTempFile::new().expect("temp local file");
         std::fs::write(local_secret.path(), b"local-secret-contents").expect("write local file");
-        let local_uri = format!("file://{}", local_secret.path().display());
+        let normalized = local_secret.path().to_string_lossy().replace('\\', "/");
+        let local_uri = format!("file:///{}", normalized.trim_start_matches('/'));
 
         // Fake SSH runner reports exit 66 (file does not exist on remote host).
         let runner = Arc::new(RecordingRunner {
@@ -854,13 +895,143 @@ mod tests {
     }
 
     #[test]
-    fn wsl_sessions_treat_links_as_remote_and_resolve_files_in_wsl_namespace() {
+    fn remote_herdr_tab_pane_enforces_link_policy_and_previews_through_its_host() {
         let runner = Arc::new(RecordingRunner {
             calls: Mutex::new(Vec::new()),
             status: 66,
             stdout: Vec::new(),
             stderr: Vec::new(),
         });
+        let workspace = Workspace::application_with_services(
+            config::TerminalAppearance::default(),
+            None,
+            Arc::new(SystemLocalDiscovery::new()),
+            Arc::new(ThreadRefreshRuntime) as Arc<dyn RefreshRuntime>,
+        );
+        let config = host::RemoteTmuxConfig::new(
+            "ssh:host-a",
+            "host-a",
+            host::SshTarget::new("host-a.example", Some("user-a".to_owned()), None)
+                .expect("target"),
+            "/usr/bin/tmux",
+            None,
+        )
+        .expect("remote config");
+        let exe = std::env::current_exe().expect("test executable");
+        let controller = host::KwtSshExecutable::from_absolute(&exe).expect("controller");
+        let ssh = host::SshExecutable::from_absolute(&exe).expect("ssh");
+        let remote_host = host::RemoteTmuxHost::new(
+            config,
+            &controller,
+            &ssh,
+            &std::env::temp_dir(),
+            Arc::clone(&runner) as crate::SharedCommandRunner,
+        );
+        let snapshot = host::RemoteTmuxSnapshot::test_fixture(
+            "host-a.example",
+            "route-1",
+            1,
+            Vec::new(),
+            host::HerdrInventory::Unavailable,
+            host::ZellijInventory::Unavailable,
+        )
+        .with_test_lease(host::SshLease::test_live_fixture("route-1", 1));
+        crate::herdr_tab::seed_remote_tab_for_test(
+            &workspace.scene,
+            "ssh:host-a",
+            "host-a.example",
+            remote_host,
+            snapshot,
+            31,
+        );
+
+        assert_eq!(
+            workspace.link_host_for_presentation(31),
+            Some(LinkHost::Remote)
+        );
+        assert!(matches!(
+            workspace.route_terminal_link(31, "https://example.com/herdr", LinkKind::Osc8, None),
+            TerminalLinkAction::OpenExternally(ref url) if url == "https://example.com/herdr"
+        ));
+        assert!(matches!(
+            workspace.route_terminal_link(31, "vscode://file/etc/hosts", LinkKind::Osc8, None),
+            TerminalLinkAction::Refused(Refusal::Scheme)
+        ));
+        assert!(
+            runner.calls.lock().expect("calls").is_empty(),
+            "external and refused links must not invoke SSH"
+        );
+
+        let local_secret = tempfile::NamedTempFile::new().expect("temp local file");
+        std::fs::write(local_secret.path(), b"local-secret-contents").expect("write local file");
+        let normalized = local_secret.path().to_string_lossy().replace('\\', "/");
+        let local_uri = format!("file:///{}", normalized.trim_start_matches('/'));
+        let TerminalLinkAction::Preview(preview) =
+            workspace.route_terminal_link(31, &local_uri, LinkKind::Osc8, None)
+        else {
+            panic!("remote Herdr tab file: URI must route to host preview");
+        };
+        let settled = preview
+            .wait_until_settled(Duration::from_secs(5))
+            .expect("preview settled");
+        let TerminalFilePreviewState::Failed(message) = settled else {
+            panic!("expected remote missing-file failure, got {settled:?}");
+        };
+        assert!(
+            message.contains("does not exist"),
+            "expected not-found remote failure, got: {message}"
+        );
+        let calls = runner.calls.lock().expect("calls");
+        assert_eq!(
+            calls.len(),
+            1,
+            "Herdr tab file preview must run through its SSH host"
+        );
+        assert!(
+            calls[0].1.iter().any(|arg| arg == "host-a.example"),
+            "SSH runner must target the Herdr tab's remote host: {:?}",
+            calls[0].1
+        );
+        drop(preview);
+        workspace.close();
+    }
+
+    struct WslProbeAndFetchRunner {
+        calls: Mutex<Vec<(OsString, Vec<OsString>)>>,
+    }
+
+    impl host::CommandRunner for WslProbeAndFetchRunner {
+        fn run(
+            &self,
+            program: &OsStr,
+            args: &[OsString],
+            _cancellation: &CancellationToken,
+            _timeout: Duration,
+        ) -> io::Result<host::CommandOutput> {
+            self.calls
+                .lock()
+                .expect("calls")
+                .push((program.to_owned(), args.to_vec()));
+            if args
+                .iter()
+                .any(|arg| arg == "/proc/sys/kernel/random/boot_id")
+            {
+                return Ok(host::CommandOutput {
+                    status: 0,
+                    stdout: b"Linux version 6.6.0-microsoft-standard-WSL2\n11111111-2222-3333-4444-555555555555\n1 (systemd) S 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 42\n"
+                        .to_vec(),
+                    stderr: Vec::new(),
+                });
+            }
+            Ok(host::CommandOutput {
+                status: 66,
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+            })
+        }
+    }
+
+    fn seed_wsl_workspace(presentation_id: u64, runner: Arc<WslProbeAndFetchRunner>) -> Workspace {
         let workspace = Workspace::application_with_services(
             config::TerminalAppearance::default(),
             None,
@@ -876,21 +1047,21 @@ mod tests {
             endpoint: "Ubuntu".to_owned(),
             session: "work".to_owned(),
             kind: SessionKind::Tmux,
-            presentation_id: 21,
+            presentation_id,
             surface,
         };
         let identity = session::SessionIdentity::new(77, "$1", 1_700_000_000);
         let snapshot = host::HostSnapshot::test_fixture(
             "Ubuntu",
-            "boot-1",
-            1,
+            "11111111-2222-3333-4444-555555555555",
+            42,
             vec![session::DiscoveredSession::new("work", identity.clone(), 1)],
         );
         let request = AttachRequest {
             host_id: "wsl".to_owned(),
             host: host::LocalHost::wsl(
                 host::LocalConfig::with_distro("Ubuntu").expect("wsl config"),
-                Arc::clone(&runner) as crate::SharedCommandRunner,
+                runner as crate::SharedCommandRunner,
                 host::WslExecutable::from_absolute(r"C:\Windows\System32\wsl.exe")
                     .expect("wsl exe"),
             ),
@@ -913,6 +1084,15 @@ mod tests {
             generation: 1,
             fallback: None,
         });
+        workspace
+    }
+
+    #[test]
+    fn wsl_sessions_treat_links_as_remote_and_resolve_files_in_wsl_namespace() {
+        let runner = Arc::new(WslProbeAndFetchRunner {
+            calls: Mutex::new(Vec::new()),
+        });
+        let workspace = seed_wsl_workspace(21, Arc::clone(&runner));
 
         assert_eq!(
             workspace.link_host_for_presentation(21),
@@ -938,21 +1118,33 @@ mod tests {
         let TerminalLinkAction::Preview(preview) = action else {
             panic!("expected WSL file preview");
         };
-        let _ = preview.wait_until_settled(Duration::from_secs(5));
-        let calls = runner.calls.lock().expect("calls");
-        assert!(!calls.is_empty(), "WSL preview must invoke wsl.exe");
+        let settled = preview
+            .wait_until_settled(Duration::from_secs(5))
+            .expect("preview settled");
+        let TerminalFilePreviewState::Failed(message) = settled else {
+            panic!("expected missing-file WSL failure, got {settled:?}");
+        };
         assert!(
-            calls[0].0.to_string_lossy().ends_with("wsl.exe"),
+            message.contains("does not exist"),
+            "expected remote missing-file result, got: {message}"
+        );
+        let calls = runner.calls.lock().expect("calls");
+        let fetch_call = calls
+            .iter()
+            .find(|(_, args)| args.iter().any(|arg| arg == "/bin/sh"))
+            .expect("WSL preview must run the fetch shell command after runtime identity probes");
+        assert!(
+            fetch_call.0.to_string_lossy().ends_with("wsl.exe"),
             "expected wsl.exe invocation, got {:?}",
-            calls[0].0
+            fetch_call.0
         );
         assert!(
-            calls[0]
+            fetch_call
                 .1
-                .windows(2)
-                .any(|w| w[0] == "--distribution" && w[1] == "Ubuntu"),
-            "WSL command must pin the selected distro: {:?}",
-            calls[0].1
+                .windows(3)
+                .any(|w| w[0] == "--distribution" && w[1] == "Ubuntu" && w[2] == "--exec"),
+            "WSL fetch must pin --distribution Ubuntu --exec: {:?}",
+            fetch_call.1
         );
         drop(preview);
         workspace.close();

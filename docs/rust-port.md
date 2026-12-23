@@ -1727,24 +1727,25 @@ GPUI underlines links without changing colors or emphasis, shows hover
 destinations only for links allowed by the session host's policy, and routes
 Ctrl-click releases over the same cell, presentation, and target through
 `model::link_policy::decide` (`contracts/links/open-target-v1.json`) across
-regular terminal panes and remote Rex panes. Dragging, target changes,
-releasing Ctrl, or switching sessions cancels the gesture. Ordinary clicks,
-mouse reporting, Shift selection, and copy stay unchanged, and receiving link
-output never opens a URL.
+regular terminal panes, remote Rex panes, and Herdr desktop tab panes.
+Dragging, target changes, releasing Ctrl, or switching sessions cancels the
+gesture. Ordinary clicks, mouse reporting, Shift selection, and copy stay
+unchanged, and receiving link output never opens a URL.
 
 - **Scheme policy:** native Linux sessions keep standard OS handling for
   non-file URLs. Remote SSH sessions and Windows WSL sessions allow only
   `http`, `https`, and `mailto` to open externally and refuse all other
   schemes.
-- **Host-scoped file previews:** `file:` URIs (and relative or home paths)
-  never resolve against local files from another host. Ghosthub runs a
-  read-only POSIX shell fetch over the session's host (existing SSH lease on
-  SSH hosts, `LocalHost` on native Linux, or the pinned
-  `wsl.exe --distribution <distro> --exec` boundary for WSL) using a random
-  per-request marker, exact byte-count framing, a 100 MB cap, `file://host/`
-  authority validation against `hostname`, `hostname -s`, `hostname -f`, and
-  `uname -n`, and tmux client probes bound to live server PID and session ID
-  for relative paths.
+- **Host-scoped file previews:** `file:` URIs never resolve against local files
+  from another host. Ghosthub runs a read-only POSIX shell fetch over the
+  session's host (existing SSH lease on SSH hosts, `LocalHost` on native Linux,
+  or the pinned `wsl.exe --distribution <distro> --exec` boundary for WSL)
+  using a random per-request marker, exact byte-count framing, a 100 MB cap,
+  and `file://host/` authority validation against `hostname`, `hostname -s`,
+  `hostname -f`, and `uname -n`. Relative-path resolution (including tmux
+  client cwd probes bound to live server PID and session ID) is wired at the
+  workspace and host boundary for future plain-text link detection, while the
+  UI currently routes `LinkKind::Osc8` links.
 - **WSL path namespace:** WSL sessions treat links under the remote trust
   boundary and resolve file paths strictly inside the pinned WSL distro's
   Linux namespace (never against Windows-local paths), matching how WSL

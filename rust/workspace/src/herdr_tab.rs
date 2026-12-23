@@ -244,6 +244,46 @@ pub(crate) fn snapshot(scene: &Scene) -> Option<RexWindowSnapshot> {
     })
 }
 
+pub(crate) enum PreviewTarget {
+    Local {
+        host: RuntimeHost,
+        endpoint: host::LocalEndpoint,
+        runtime: host::LinuxRuntimeIdentity,
+    },
+    Remote {
+        host_id: String,
+        endpoint: String,
+        host: RuntimeRemoteHost,
+        lease: host::SshLease,
+    },
+}
+
+pub(crate) fn preview_source(scene: &Scene, presentation_id: u64) -> Option<PreviewTarget> {
+    let state = lock(scene);
+    let w = state.as_ref()?;
+    if !w.panes.values().any(|pane| pane.id == presentation_id) {
+        return None;
+    }
+    Some(match &w.target {
+        TabTarget::Local {
+            host,
+            endpoint,
+            runtime_identity,
+            ..
+        } => PreviewTarget::Local {
+            host: host.clone(),
+            endpoint: endpoint.clone(),
+            runtime: runtime_identity.clone(),
+        },
+        TabTarget::Remote { host, snapshot, .. } => PreviewTarget::Remote {
+            host_id: w.selection.host_id().to_owned(),
+            endpoint: w.selection.endpoint().to_owned(),
+            host: host.clone(),
+            lease: snapshot.lease().clone(),
+        },
+    })
+}
+
 pub(crate) fn is_on_host(scene: &Scene, host_id: &str) -> bool {
     lock(scene)
         .as_ref()
@@ -1477,6 +1517,53 @@ pub(crate) fn resize_window(
     w.recompute_layout(scene);
     bump_scene_revision(scene);
     Ok(())
+}
+
+#[cfg(test)]
+pub(crate) fn seed_remote_tab_for_test(
+    scene: &Scene,
+    host_id: &str,
+    endpoint: &str,
+    host: RuntimeRemoteHost,
+    snapshot: host::RemoteTmuxSnapshot,
+    presentation_id: u64,
+) {
+    let mut panes = BTreeMap::new();
+    let mut pane = TabPane::new(scene);
+    pane.id = presentation_id;
+    pane.queued = false;
+    panes.insert("t1".to_owned(), pane);
+    *lock(scene) = Some(TabWindow {
+        selection: SessionSelection::herdr_core(host_id, endpoint, "tab:1"),
+        target: TabTarget::Remote {
+            host,
+            connection_generation: 1,
+            snapshot: Box::new(snapshot),
+            executable: "/usr/local/bin/herdr-core".to_owned(),
+        },
+        tab_address: "tab:1".to_owned(),
+        navigation: 1,
+        cancellation: CancellationToken::new(),
+        stream: None,
+        refresh_in_flight: None,
+        refresh_again: false,
+        lifecycle: TabLifecycle::Live,
+        started: Instant::now(),
+        title: "Work / Dev".to_owned(),
+        space_name: "Work".to_owned(),
+        has_view: true,
+        layout: Some(Layout::Pane {
+            block_id: "t1".to_owned(),
+        }),
+        panes,
+        focused: Some("t1".to_owned()),
+        zoomed: None,
+        term: host::AttachTerm::Xterm256Color,
+        error: None,
+        geometry: (800.0, 600.0, 8.0, 18.0),
+        dividers: Vec::new(),
+        resize_pending: false,
+    });
 }
 
 #[cfg(test)]

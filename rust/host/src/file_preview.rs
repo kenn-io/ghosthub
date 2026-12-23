@@ -226,7 +226,7 @@ pub struct PreviewPayloadReceiver<W> {
     maximum_preamble_bytes: usize,
     preamble: Vec<u8>,
     trailing_bytes: usize,
-    write_failed: bool,
+    write_error: Option<String>,
     header: Option<PreviewHeader>,
     payload_bytes_written: u64,
 }
@@ -246,7 +246,7 @@ impl<W: Write> PreviewPayloadReceiver<W> {
             maximum_preamble_bytes,
             preamble: Vec::new(),
             trailing_bytes: 0,
-            write_failed: false,
+            write_error: None,
             header: None,
             payload_bytes_written: 0,
         }
@@ -264,12 +264,17 @@ impl<W: Write> PreviewPayloadReceiver<W> {
 
     #[must_use]
     pub const fn write_failed(&self) -> bool {
-        self.write_failed
+        self.write_error.is_some()
+    }
+
+    #[must_use]
+    pub fn write_error(&self) -> Option<&str> {
+        self.write_error.as_deref()
     }
 
     /// Consumes one chunk of stdout. Returns `false` to abort the transfer.
     pub fn receive(&mut self, chunk: &[u8]) -> bool {
-        if self.write_failed {
+        if self.write_error.is_some() {
             return false;
         }
         if let Some(header) = self.header {
@@ -329,8 +334,8 @@ impl<W: Write> PreviewPayloadReceiver<W> {
             .unwrap_or(usize::MAX)
             .min(chunk.len());
         if take > 0 {
-            if self.destination.write_all(&chunk[..take]).is_err() {
-                self.write_failed = true;
+            if let Err(error) = self.destination.write_all(&chunk[..take]) {
+                self.write_error = Some(error.to_string());
                 return false;
             }
             self.payload_bytes_written = self.payload_bytes_written.saturating_add(take as u64);
@@ -404,6 +409,9 @@ pub(crate) fn finalize_fetch<W: Write>(
     let fail = |reason: FilePreviewFailureReason| {
         FilePreviewFailure::new(reason, target.display_path(), host_name)
     };
+    if let Some(error) = receiver.write_error() {
+        return Err(fail(FilePreviewFailureReason::Cache(error.to_owned())));
+    }
     if let Some(reason) = failure_reason_for_status(
         output.status,
         &output.stderr,
@@ -1339,5 +1347,48 @@ esac\n",
         cache.sweep(SystemTime::now());
         assert!(!stale_dir.exists(), "stale folder must be swept");
         assert!(fresh_dir.exists(), "fresh folder must remain");
+    }
+
+    #[test]
+    fn finalize_fetch_reports_cache_error_when_destination_write_fails() {
+        struct FailingWriter;
+        impl Write for FailingWriter {
+            fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
+                Err(io::Error::new(
+                    io::ErrorKind::StorageFull,
+                    "no space left on device",
+                ))
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let target = FileTarget {
+            base: FileBase::Root,
+            candidates: vec!["/tmp/plot.png".to_owned()],
+            authority: None,
+        };
+        let mut receiver = PreviewPayloadReceiver::new("MARKER", FailingWriter, 1_024, 256);
+        assert!(!receiver.receive(b"\nMARKER\t5\t0\nhello"));
+        assert!(receiver.write_failed());
+
+        let output = crate::StreamingCommandOutput {
+            status: -1,
+            stderr: Vec::new(),
+            stdout_aborted: true,
+        };
+        let failure = finalize_fetch(&target, "host-a", 1_024, &output, &mut receiver)
+            .expect_err("write error must fail");
+        match failure.reason {
+            FilePreviewFailureReason::Cache(message) => {
+                assert!(
+                    message.contains("no space left on device"),
+                    "expected cache write diagnostic, got: {message}"
+                );
+            }
+            other => panic!("expected Cache failure, got {other:?}"),
+        }
     }
 }
