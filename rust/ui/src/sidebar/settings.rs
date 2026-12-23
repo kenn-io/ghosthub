@@ -87,11 +87,17 @@ pub(super) fn sample_host() -> HostItem {
                     "/projects/atlas-theme",
                     "feature/theme",
                     false,
-                    None,
+                    Some("preview-theme-gen".to_owned()),
                     "atlas/theme",
                     (None, KwtTmuxAttachMode::Direct),
                     false,
-                ),
+                )
+                .with_pull_request(workspace::KwtWorktreePullRequest {
+                    number: 482,
+                    title: "Show worktree PR badge".to_owned(),
+                    state: Some(workspace::KwtPullRequestState::Open),
+                    url: "https://example.com/acme/atlas/pull/482".to_owned(),
+                }),
             ],
         )],
         Vec::new(),
@@ -304,23 +310,32 @@ impl RootView {
                     .text_size(px(13.0))
                     .child("▾  Atlas"),
             );
-        for name in [
-            (!preferences.hide_root_checkout).then_some("main"),
-            Some("feature/theme"),
-        ]
-        .into_iter()
-        .flatten()
+        for worktree in host.projects()[0]
+            .worktrees()
+            .iter()
+            .filter(|worktree| !(worktree.is_main() && preferences.hide_root_checkout))
         {
-            preview = preview.child(
-                div()
-                    .pl_5()
-                    .h(px(row_height(preferences)))
-                    .flex()
-                    .items_center()
-                    .text_size(px(13.0))
-                    .text_color(rgb(0xb7_c3d4))
-                    .child(name),
-            );
+            let status = super::WorktreeRowStatus::from_worktree(worktree);
+            let mut row = div()
+                .pl_5()
+                .pr_2()
+                .h(px(row_height(preferences)))
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .truncate()
+                        .text_size(px(13.0))
+                        .text_color(rgb(0xb7_c3d4))
+                        .child(worktree.branch().to_owned()),
+                );
+            if let Some(cluster) = super::worktree_status_cluster(&status) {
+                row = row.child(cluster);
+            }
+            preview = preview.child(row);
         }
         div()
             .w(px(272.0))

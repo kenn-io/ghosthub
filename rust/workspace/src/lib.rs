@@ -24,8 +24,9 @@ use host::{
     SshLeasePrompt, SshPromptKind, SshTarget, StdCommandRunner, WslExecutable, ZellijInventory,
 };
 pub use host::{
-    AgentHookAction, AgentHookStatus, ForeignAgentHook, KwtTmuxAttachMode, PaneSplitDirection,
-    SavedTmuxSession, SavedTmuxSocket, TmuxRestoreEntry, TmuxRestorePane, TmuxRestoreReport,
+    AgentHookAction, AgentHookStatus, ForeignAgentHook, KwtPullRequestState, KwtTmuxAttachMode,
+    KwtWorktreePullRequest, PaneSplitDirection, SavedTmuxSession, SavedTmuxSocket,
+    TmuxRestoreEntry, TmuxRestorePane, TmuxRestoreReport,
 };
 pub use input::{KeyEvent, KeyInput, Modifiers, MouseAction, MouseButton, MouseInput, NamedKey};
 use model::DiagnosticKind;
@@ -776,6 +777,7 @@ pub struct WorktreeItem {
     tmux_socket_name: Option<String>,
     tmux_attach_mode: host::KwtTmuxAttachMode,
     session_available: bool,
+    pull_request: Option<Box<host::KwtWorktreePullRequest>>,
 }
 
 impl WorktreeItem {
@@ -799,7 +801,14 @@ impl WorktreeItem {
             tmux_socket_name,
             tmux_attach_mode,
             session_available,
+            pull_request: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_pull_request(mut self, pull_request: host::KwtWorktreePullRequest) -> Self {
+        self.pull_request = Some(Box::new(pull_request));
+        self
     }
 
     #[must_use]
@@ -840,6 +849,37 @@ impl WorktreeItem {
     #[must_use]
     pub const fn session_available(&self) -> bool {
         self.session_available
+    }
+
+    #[must_use]
+    pub fn linked_pull_request_number(&self) -> Option<u64> {
+        self.pull_request.as_deref().map(|pr| pr.number)
+    }
+
+    #[must_use]
+    pub fn pull_request_title(&self) -> Option<&str> {
+        self.pull_request.as_deref().map(|pr| pr.title.as_str())
+    }
+
+    #[must_use]
+    pub fn pull_request_state(&self) -> Option<host::KwtPullRequestState> {
+        self.pull_request.as_deref().and_then(|pr| pr.state)
+    }
+
+    #[must_use]
+    pub fn pull_request_url(&self) -> Option<&str> {
+        self.pull_request.as_deref().map(|pr| pr.url.as_str())
+    }
+
+    #[must_use]
+    pub fn pull_request(&self) -> Option<&host::KwtWorktreePullRequest> {
+        self.pull_request.as_deref()
+    }
+
+    pub(crate) fn annotate_pull_request(&mut self, pull_request: &host::KwtPullRequest) {
+        self.pull_request = Some(Box::new(host::KwtWorktreePullRequest::from_pull_request(
+            pull_request,
+        )));
     }
 }
 
