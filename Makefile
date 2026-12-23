@@ -838,7 +838,7 @@ format-check:
 		echo "swiftformat not found. Install the version pinned in mise.toml with 'mise install swiftformat', then run 'mise exec -- make format-check'." >&2; \
 		exit 1; \
 	fi
-	swiftformat --lint .
+	swiftformat --lint $(if $(SWIFTFORMAT_CACHE),--cache "$(SWIFTFORMAT_CACHE)") .
 
 # Workflow actions run at the commits in .github/workflows/actions.lock,
 # including actions that other actions call. The organization requires
