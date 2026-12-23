@@ -124,6 +124,8 @@ struct WorktreeChangesPanel: View {
     let load: WorktreeChangesLoader
     let sleep: WorktreeChangesSleep
     let refreshInventory: () -> Void
+    /// Expanded rows stay mounted offscreen, where polling would be wasted.
+    @State private var isOnscreen = true
 
     private struct TaskID: Hashable {
         let identity: WorktreeChangesIdentity
@@ -134,6 +136,7 @@ struct WorktreeChangesPanel: View {
 
     var body: some View {
         let entry = store.entry(for: identity)
+        let isEligible = isEligible && isOnscreen
         let taskID = TaskID(
             identity: identity,
             isEligible: isEligible,
@@ -149,6 +152,7 @@ struct WorktreeChangesPanel: View {
                 )
             }
         )
+        .onScrollVisibilityChange(threshold: 0.01) { isOnscreen = $0 }
         .task(id: taskID) {
             await WorktreeChangesPollLoop.run(
                 identity: identity,

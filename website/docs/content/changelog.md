@@ -18,6 +18,9 @@ Windows packages ship.
   server stops being available, its host is removed, or its workspace window
   closes, it now holds the page's local port until the page unloads, so another
   program on your Mac can't take the port and receive your sign-in cookie.
+- Scrolling or resizing the macOS sidebar while a worktree's **Changes** panel
+  is open no longer makes the list resize itself over and over, which could
+  crash Ghosthub.
 
 ## [0.16.0] - 2026-12-23
 

@@ -419,6 +419,132 @@ struct ActivationWorkGateTests {
         }
     }
 
+    /// A lazy stack that mixes one-line rows with an open Changes panel
+    /// re-estimates its height as rows enter and leave, and each resize moves
+    /// the visible range again. AppKit aborts the app when that repeats.
+    @Test("scrolling past an open Changes panel keeps the sidebar's height and pauses polling")
+    func scrollingPastChangesPanel() async throws {
+        @MainActor
+        final class Polls {
+            var completed = 0
+        }
+        let polls = Polls()
+        let (refreshes, trigger) = AsyncStream<Void>.makeStream()
+        defer { trigger.finish() }
+        let fixture = makeWorkspaceEnvironment(
+            projectConfig: { $0.scopedKey = "example.com/team/project" },
+            worktrees: (0 ..< 100).map { index in
+                { worktree in
+                    worktree.name = "worktree-\(index)"
+                    worktree.path = "/tmp/sidebar-fixture/worktree-\(index)"
+                    worktree.generation = String(repeating: "a", count: 32)
+                }
+            }
+        )
+        let suite = testDefaultsSuite()
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let sidebar = WorkspaceSidebarView(
+            snapshot: fixture.snapshot,
+            sectionCache: WorkspaceSidebarSectionCache(),
+            selection: .constant(fixture.selection),
+            visibility: .default,
+            isWorktreeChangesPollingEligible: true,
+            loadWorktreeChanges: { worktree in
+                WorktreeFileChanges(
+                    repository: fixture.project.scopedKey,
+                    path: worktree.path,
+                    generation: worktree.generation!,
+                    state: .modified,
+                    summary: WorktreeChangeSummary(modified: 60),
+                    files: (0 ..< 60).map { index in
+                        WorktreeFileChange(
+                            path: "file-\(index).swift", originalPath: nil, index: nil,
+                            worktree: .modified
+                        )
+                    },
+                    observedAt: "now"
+                )
+            },
+            worktreeChangesSleep: { _ in
+                await MainActor.run { polls.completed += 1 }
+                var iterator = refreshes.makeAsyncIterator()
+                guard await iterator.next() != nil else { throw CancellationError() }
+            }
+        ).defaultAppStorage(defaults)
+        let app = NSApplication.shared
+        let wasEnhanced = app.value(forKey: "accessibilityEnhancedUserInterface")
+        app.setValue(true, forKey: "accessibilityEnhancedUserInterface")
+        defer { app.setValue(wasEnhanced, forKey: "accessibilityEnhancedUserInterface") }
+        let hostingView = NSHostingView(rootView: sidebar)
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 700),
+            styleMask: [.titled], backing: .buffered, defer: false
+        )
+        window.contentView = hostingView
+        window.orderFront(nil)
+        defer {
+            window.contentView = nil
+            window.orderOut(nil)
+        }
+        for (identifier, attribute) in [
+            (
+                "sidebar-section-disclosure-projects:\(fixture.host.id.uuidString)",
+                "accessibilityIdentifier"
+            ),
+            ("Expand \(fixture.project.sidebarTitle)", "accessibilityLabel"),
+            (
+                "worktree-changes-disclosure-\(fixture.worktrees[3].id.uuidString)",
+                "accessibilityIdentifier"
+            ),
+        ] {
+            hostingView.layoutSubtreeIfNeeded()
+            let disclosure = try #require(accessibilityElement(
+                identifier, attribute: attribute, in: hostingView
+            ))
+            _ = disclosure.perform(NSSelectorFromString("accessibilityPerformPress"))
+        }
+        func layOut(until condition: () -> Bool) async throws {
+            for _ in 0 ..< 2000 {
+                hostingView.layoutSubtreeIfNeeded()
+                if condition() {
+                    return
+                }
+                try await Task.sleep(for: .milliseconds(1))
+            }
+            Issue.record("The sidebar did not settle")
+        }
+        try await layOut { polls.completed == 1 }
+        let scrollView = try #require(viewDescendants(of: hostingView)
+            .compactMap { $0 as? NSScrollView }.first)
+        let document = try #require(scrollView.documentView)
+        func scroll(to y: CGFloat) {
+            scrollView.contentView.scroll(to: NSPoint(x: 0, y: y))
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+            hostingView.layoutSubtreeIfNeeded()
+        }
+
+        var heights: [CGFloat] = []
+        for y in stride(from: CGFloat(0), through: 3000, by: 100) {
+            scroll(to: y)
+            heights.append(document.frame.height)
+        }
+        let shortest = try #require(heights.min())
+        let tallest = try #require(heights.max())
+        // SwiftUI rounds the document to whole points.
+        #expect(tallest - shortest <= 1)
+
+        // The panel is offscreen: an elapsed interval must not load again.
+        trigger.yield(())
+        for _ in 0 ..< 20 {
+            hostingView.layoutSubtreeIfNeeded()
+            await Task.yield()
+        }
+        #expect(polls.completed == 1)
+        scroll(to: 0)
+        try await layOut { polls.completed > 1 }
+    }
+
     /// Budgets are a ratchet at the measured baseline plus 30%: 10 switches
     /// cost exactly 20 root body evaluations (one per window per switch)
     /// and no sidebar section recomputation. The headroom absorbs a stray
