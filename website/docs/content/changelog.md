@@ -12,6 +12,8 @@ Windows packages ship.
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-23
+
 ### Added
 
 - Copy previewed images to the clipboard directly from Quick Look preview
