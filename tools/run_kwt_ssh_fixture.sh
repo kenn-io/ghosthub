@@ -84,7 +84,8 @@ mkdir -m 700 "$fixture" "$bin_dir"
 project_suffix=$(printf '%s' "${scratch##*.}" | tr '[:upper:]' '[:lower:]')
 compose_project="ghosthub-ssh-$project_suffix"
 image_inputs=$(shasum -a 256 < "$fixture_source/Dockerfile")
-image_tag="ghosthub-ssh-fixture:${image_inputs%% *}"
+fixture_uid=$(id -u)
+image_tag="ghosthub-ssh-fixture:${image_inputs%% *}-$fixture_uid"
 
 export GHOSTHUB_SSH_FIXTURE_DIR="$fixture"
 export GHOSTHUB_SSH_FIXTURE_IMAGE="$image_tag"
@@ -125,6 +126,7 @@ EOF
 chmod 600 "$fixture/sshd_config"
 
 docker build \
+    --build-arg "FIXTURE_UID=$fixture_uid" \
     --file "$fixture_source/Dockerfile" \
     --tag "$image_tag" \
     "$fixture_source"
