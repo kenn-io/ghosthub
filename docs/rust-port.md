@@ -1847,8 +1847,8 @@ local timer independent of remote latency.
 
 Completed-turn badges (which require tracking the tmux client's active session,
 including switches inside tmux), protected worktree servers, Herdr, Zellij,
-hook status in the Agents settings pane, worktree diff/sync/check status, and
-hidden-worktree metadata remain separate parity work.
+worktree diff/sync/check status, and hidden-worktree metadata remain separate
+parity work.
 
 #### Saved tmux session restore
 

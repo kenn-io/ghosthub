@@ -9944,6 +9944,8 @@ pub(crate) fn set_inventory_state(runtime: &Runtime, state: &WorkspaceContent) {
                     }
                     host.endpoint.clone_from(endpoint);
                     host.connection = HostConnectionState::Ready;
+                    host.tmux_available = true;
+                    host.tmux_diagnostic = None;
                     host.sessions.clone_from(sessions);
                     reconcile_kwt_session_availability(host);
                     host.diagnostic = None;

@@ -1,15 +1,18 @@
 //! Live local Linux (`[local]`) and Windows WSL2 (`[wsl]`) settings
 //! validation, persistence, and runtime reconfiguration.
 
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use config::{LocalSettings, WslSettings};
 use host::LocalConfig;
 
 use crate::{
-    HostConnectionState, KwtState, Workspace, WorkspaceError, begin_snapshot_write,
-    invalidate_kwt_inventory, is_local_host_id, lock_live_navigation,
-    reserve_constructive_inventory,
+    HostConnectionState, KwtState, NavigationFence, RetainedPresentations, Workspace,
+    WorkspaceContent, WorkspaceError, begin_snapshot_write, bump_scene_revision,
+    detach_scene_locked, drop_matching_kill_confirmations, finish_pending_creation,
+    invalidate_kwt_inventory, invalidate_pending_herdr_lifecycle, is_local_host_id, live_scenes,
+    lock_live_navigation, reserve_constructive_inventory,
 };
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -119,7 +122,7 @@ impl Workspace {
             .settings_mutation
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _navigation = lock_live_navigation(&self.scene)?;
+        let navigation = lock_live_navigation(&self.scene)?;
         let validated = WslSettings::new(
             Some(draft.distro.clone()),
             &draft.tmux_binary,
@@ -154,6 +157,7 @@ impl Workspace {
             )
             .map_err(|error| WorkspaceError::new(error.to_string()))?;
             self.reconfigure_local_runtime(
+                &navigation,
                 next_config,
                 Some(validated.distro().unwrap_or("Default distro")),
                 validated.socket_directory(),
@@ -183,7 +187,7 @@ impl Workspace {
             .settings_mutation
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _navigation = lock_live_navigation(&self.scene)?;
+        let navigation = lock_live_navigation(&self.scene)?;
         let validated =
             LocalSettings::new(&draft.tmux_binary, Some(draft.socket_directory.clone()))
                 .map_err(|error| WorkspaceError::new(error.to_string()))?;
@@ -222,7 +226,12 @@ impl Workspace {
                 validated.socket_directory().map(str::to_owned),
             )
             .map_err(|error| WorkspaceError::new(error.to_string()))?;
-            self.reconfigure_local_runtime(next_config, None, validated.socket_directory())?;
+            self.reconfigure_local_runtime(
+                &navigation,
+                next_config,
+                None,
+                validated.socket_directory(),
+            )?;
         } else {
             self.scene.runtime.revision.fetch_add(1, Ordering::Release);
         }
@@ -230,18 +239,25 @@ impl Workspace {
         Ok(LocalSettingsDraft::from(&validated))
     }
 
+    #[allow(clippy::too_many_lines)]
     fn reconfigure_local_runtime(
         &self,
+        navigation: &NavigationFence<'_>,
         next_config: LocalConfig,
         wsl_endpoint_label: Option<&str>,
         socket_directory: Option<&str>,
     ) -> Result<(), WorkspaceError> {
+        debug_assert!(
+            navigation.fences(&self.scene),
+            "the fence must belong to the initiating scene"
+        );
         // Fence any in-flight local discovery and KWT inventory reads before
         // clearing the cached host handle so stale projects or sessions from
         // the previous distro or socket cannot linger or publish after the switch.
         let _generation = reserve_constructive_inventory(&self.scene.runtime);
         invalidate_kwt_inventory(&self.scene.runtime);
-        {
+        let mut retired_retained = Vec::new();
+        let local_host_id = {
             let _snapshot_write = begin_snapshot_write(&self.scene.runtime);
             {
                 let mut guard = self
@@ -263,9 +279,7 @@ impl Workspace {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .take()
                 .map(|published| published.value.snapshot.endpoint().host_id().to_owned());
-            if let Some(host_id) = old_host_id {
-                crate::agent_hooks::cancel_host(&self.scene.runtime, &host_id);
-            }
+            let mut local_host_id = old_host_id;
             if let Some(local_host) = self
                 .scene
                 .runtime
@@ -275,6 +289,9 @@ impl Workspace {
                 .iter_mut()
                 .find(|host| is_local_host_id(&host.id))
             {
+                if local_host_id.is_none() {
+                    local_host_id = Some(local_host.id.clone());
+                }
                 local_host.connection = HostConnectionState::Disconnected;
                 local_host.diagnostic = None;
                 local_host.sessions.clear();
@@ -305,8 +322,85 @@ impl Workspace {
                 }
                 local_host.socket_directory = socket_directory.map(str::to_owned);
             }
+            if let Some(host_id) = local_host_id.as_deref() {
+                crate::agent_attention::clear_host(&self.scene.runtime, host_id);
+                crate::agent_hooks::cancel_host(&self.scene.runtime, host_id);
+                crate::kwt_directory::cancel_host(&self.scene.runtime, host_id);
+                self.scene
+                    .runtime
+                    .saved_tmux_restores
+                    .cancel_listing(host_id);
+            }
+            // Tear down active and retained local terminals, pending local
+            // attachments, and local confirmation dialogs across every window
+            // (without killing backend sessions or disturbing active SSH views).
+            for scene in live_scenes(&self.scene.runtime) {
+                let _scene_nav = if Arc::ptr_eq(&scene, &self.scene) {
+                    None
+                } else {
+                    Some(
+                        scene
+                            .navigation
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner),
+                    )
+                };
+                let active_is_local = matches!(
+                    &*scene
+                        .state
+                        .read()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner),
+                    WorkspaceContent::Terminal { host_id, .. }
+                        | WorkspaceContent::Attaching { host_id, .. }
+                        | WorkspaceContent::SessionEnded { host_id, .. }
+                        if is_local_host_id(host_id)
+                ) || local_host_id.as_deref().is_some_and(|host_id| {
+                    crate::rex::is_on_host(&scene, host_id)
+                        || crate::herdr_tab::is_on_host(&scene, host_id)
+                });
+                if active_is_local {
+                    detach_scene_locked(&scene);
+                } else {
+                    if let Some(pending) = scene
+                        .pending_creation
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .take()
+                    {
+                        pending.cancellation.cancel();
+                        finish_pending_creation(&scene.runtime, &pending);
+                    }
+                    scene
+                        .attachment
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .invalidate();
+                    invalidate_pending_herdr_lifecycle(&scene);
+                }
+                crate::scene::invalidate_pending_kwt_removal(&scene);
+                let retained = std::mem::replace(
+                    &mut *scene
+                        .retained_presentations
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner),
+                    RetainedPresentations::new(),
+                );
+                retired_retained.push(retained);
+                if let Some(host_id) = local_host_id.as_deref() {
+                    crate::ended_session::forget_host(&scene, host_id);
+                }
+                bump_scene_revision(&scene);
+            }
             self.scene.runtime.revision.fetch_add(1, Ordering::Release);
-        }
+            local_host_id
+        };
+        drop(retired_retained);
+        let _ = local_host_id;
+        drop_matching_kill_confirmations(
+            &self.scene.runtime,
+            |pending| is_local_host_id(pending.selection.host_id()),
+            |selection| is_local_host_id(selection.host_id()),
+        );
         self.refresh_locked()
     }
 }
@@ -327,7 +421,16 @@ mod tests {
         fn new(endpoint_label: &str) -> Self {
             Self {
                 calls: Mutex::new(Vec::new()),
-                snapshot: host::HostSnapshot::test_fixture(endpoint_label, "boot-new", 99, vec![]),
+                snapshot: host::HostSnapshot::test_fixture(
+                    endpoint_label,
+                    "boot-new",
+                    99,
+                    vec![session::DiscoveredSession::new(
+                        "work",
+                        session::SessionIdentity::new(42, "$1", 100),
+                        0,
+                    )],
+                ),
             }
         }
     }
@@ -469,6 +572,20 @@ mod tests {
         );
         drop(calls);
 
+        // Successful discovery must restore tmux creation and session rename
+        // availability after reconfiguration cleared them.
+        {
+            let mut hosts = workspace.scene.runtime.hosts.write().unwrap();
+            hosts[0].kwt_state = KwtState::Ready;
+            hosts[0].kwt_diagnostic = None;
+        }
+        let snapshot = workspace.snapshot();
+        let host = &snapshot.hosts()[0];
+        assert!(host.tmux_available());
+        assert!(host.tmux_diagnostic().is_none());
+        let selection = crate::SessionSelection::new(host.id(), host.endpoint(), "work");
+        assert!(crate::can_rename_session(host, &selection));
+
         let reloaded = config::ApplicationConfig::load(&roots).unwrap();
         assert_eq!(reloaded.wsl().distro(), Some("Ubuntu-24.04"));
         assert_eq!(reloaded.wsl().tmux_binary(), "/opt/tmux/bin/tmux");
@@ -545,10 +662,320 @@ mod tests {
         );
         drop(calls);
 
+        // Successful discovery must restore tmux creation and session rename
+        // availability after reconfiguration cleared them.
+        {
+            let mut hosts = workspace.scene.runtime.hosts.write().unwrap();
+            hosts[0].kwt_state = KwtState::Ready;
+            hosts[0].kwt_diagnostic = None;
+        }
+        let snapshot = workspace.snapshot();
+        let host = &snapshot.hosts()[0];
+        assert!(host.tmux_available());
+        assert!(host.tmux_diagnostic().is_none());
+        let selection = crate::SessionSelection::new(host.id(), host.endpoint(), "work");
+        assert!(crate::can_rename_session(host, &selection));
+
         let reloaded = config::ApplicationConfig::load(&roots).unwrap();
         assert_eq!(reloaded.local().tmux_binary(), "/usr/local/bin/tmux");
         assert_eq!(reloaded.local().socket_directory(), Some("/tmp/local-tmux"));
         let tasks = refresh.work.lock().unwrap().drain(..).collect::<Vec<_>>();
         drop(tasks);
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn reconfigure_local_runtime_detaches_local_terminals_clears_retained_and_cancels_local_kills_across_windows()
+     {
+        let root = tempfile::tempdir().unwrap();
+        let roots = config::Roots {
+            ghosthub_home: root.path().display().to_string(),
+            config: root.path().join("config").display().to_string(),
+            state: root.path().join("state").display().to_string(),
+            helpers: root.path().join("helpers").display().to_string(),
+        };
+        let refresh = Arc::new(ManualRefreshRuntime::default());
+        let discovery = Arc::new(RecordingDiscovery::new("Local"));
+        let spec = crate::LocalHostSpec::native(LocalConfig::default());
+        let workspace = Workspace::application_with_services(
+            config::TerminalAppearance::default(),
+            Some(spec),
+            discovery,
+            refresh.clone(),
+        );
+        *workspace.scene.runtime.settings.lock().unwrap() = Some(crate::SettingsState {
+            roots,
+            config: config::ApplicationConfig::default(),
+        });
+        seed_ready_local_host_with_project(&workspace, "Local", host::LocalExecutable::Native);
+
+        let other = workspace.open_scene();
+        let remote_window = workspace.open_scene();
+
+        let local_snapshot = workspace
+            .scene
+            .runtime
+            .host
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .value
+            .snapshot
+            .clone();
+        let local_host = workspace
+            .scene
+            .runtime
+            .host
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .value
+            .host
+            .clone();
+        let local_id = local_snapshot.endpoint().host_id().to_owned();
+        let local_selection = crate::SessionSelection::new(&local_id, "Local", "work");
+        let attach_request = crate::AttachRequest {
+            host_id: local_id.clone(),
+            host: local_host.clone(),
+            endpoint: local_snapshot.endpoint().clone(),
+            runtime: local_snapshot.runtime().clone(),
+            target: crate::AttachTarget::Tmux(session::SessionIdentity::new(42, "$1", 100)),
+            attached_tmux_client: None,
+            exact_worktree_attach: false,
+            name: "work".to_owned(),
+            inventory_generation: 1,
+        };
+
+        let blank_surface = || {
+            Arc::new(surface::SurfaceStore::new(surface::SurfaceFrame::blank(
+                1,
+                surface::GridSize::new(80, 24).unwrap(),
+            )))
+        };
+        let local_target = |name: &str, id: &str| crate::KillTarget::Tmux {
+            host: local_host.clone(),
+            target: Arc::new(host::LiveSessionTarget::test_fixture(
+                &local_snapshot,
+                name,
+                session::SessionIdentity::new(42, id, 100),
+            )),
+        };
+
+        // Window 1 (`workspace`): active local terminal + pending local attachment + local kill confirmation.
+        *workspace.scene.state.write().unwrap() = WorkspaceContent::Terminal {
+            host_id: local_id.clone(),
+            endpoint: "Local".to_owned(),
+            session: "work".to_owned(),
+            kind: crate::SessionKind::Tmux,
+            presentation_id: 7,
+            surface: blank_surface(),
+        };
+        workspace
+            .scene
+            .attachment
+            .lock()
+            .unwrap()
+            .reserve(attach_request.clone(), host::AttachTerm::Xterm256Color);
+        let kill_gen = crate::invalidate_pending_kill(&workspace.scene);
+        assert!(crate::publish_pending_kill(
+            &workspace.scene,
+            crate::PendingKill {
+                generation: kill_gen,
+                selection: local_selection.clone(),
+                target: local_target("work", "$1"),
+            },
+        ));
+
+        // Window 2 (`other`): retained local restart + local kill confirmation.
+        other
+            .scene
+            .retained_presentations
+            .lock()
+            .unwrap()
+            .restarting
+            .push(crate::RetainedRestart {
+                key: attach_request.presentation_key(),
+                selection: local_selection.clone(),
+                attachment: crate::ActiveAttachment {
+                    request: attach_request,
+                    term: host::AttachTerm::Xterm256Color,
+                    generation: 1,
+                    fallback: None,
+                },
+                presentation_id: 9,
+            });
+        let other_kill_gen = crate::invalidate_pending_kill(&other.scene);
+        assert!(crate::publish_pending_kill(
+            &other.scene,
+            crate::PendingKill {
+                generation: other_kill_gen,
+                selection: local_selection,
+                target: local_target("work", "$1"),
+            },
+        ));
+
+        // Window 3 (`remote_window`): unrelated SSH session view + SSH kill confirmation must survive.
+        *remote_window.scene.state.write().unwrap() = WorkspaceContent::Terminal {
+            host_id: "ssh:studio".to_owned(),
+            endpoint: "studio.example".to_owned(),
+            session: "build".to_owned(),
+            kind: crate::SessionKind::Tmux,
+            presentation_id: 11,
+            surface: blank_surface(),
+        };
+        let remote_kill_gen = crate::invalidate_pending_kill(&remote_window.scene);
+        assert!(crate::publish_pending_kill(
+            &remote_window.scene,
+            crate::PendingKill {
+                generation: remote_kill_gen,
+                selection: crate::SessionSelection::new("ssh:studio", "studio.example", "build"),
+                target: local_target("build", "$2"),
+            },
+        ));
+
+        workspace
+            .save_local_settings(&LocalSettingsDraft {
+                tmux_binary: "/usr/local/bin/tmux".to_owned(),
+                socket_directory: "/tmp/reconfigured-tmux".to_owned(),
+            })
+            .unwrap();
+
+        // Local active terminal is detached, pending attachment cleared, retained
+        // presentations cleared across all windows, and local kill confirmations
+        // dropped.
+        assert!(matches!(
+            workspace.snapshot().content(),
+            WorkspaceContent::Shell
+        ));
+        assert!(
+            workspace
+                .scene
+                .attachment
+                .lock()
+                .unwrap()
+                .active()
+                .is_none()
+        );
+        assert!(workspace.session_kill_confirmation().is_none());
+        assert!(other.session_kill_confirmation().is_none());
+        assert!(
+            !other
+                .scene
+                .retained_presentations
+                .lock()
+                .unwrap()
+                .has_workers()
+        );
+
+        // Unrelated SSH terminal view and SSH kill confirmation remain intact.
+        assert!(matches!(
+            remote_window.snapshot().content(),
+            WorkspaceContent::Terminal { host_id, .. } if host_id == "ssh:studio"
+        ));
+        assert!(remote_window.session_kill_confirmation().is_some());
+
+        let tasks = refresh.work.lock().unwrap().drain(..).collect::<Vec<_>>();
+        drop(tasks);
+    }
+
+    #[test]
+    fn reconfigure_local_runtime_cancels_and_rejects_stale_saved_session_listings() {
+        let root = tempfile::tempdir().unwrap();
+        let roots = config::Roots {
+            ghosthub_home: root.path().display().to_string(),
+            config: root.path().join("config").display().to_string(),
+            state: root.path().join("state").display().to_string(),
+            helpers: root.path().join("helpers").display().to_string(),
+        };
+        let refresh = Arc::new(ManualRefreshRuntime::default());
+        let discovery = Arc::new(RecordingDiscovery::new("Local"));
+        let kwt_bundle = host::KwtBundle::new(
+            "0123456789abcdef0123456789abcdef01234567",
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            b"kwt-stub".as_slice(),
+        )
+        .unwrap();
+        let spec = crate::LocalHostSpec::native(LocalConfig::default().with_kwt_bundle(kwt_bundle));
+        let workspace = Workspace::application_with_services(
+            config::TerminalAppearance::default(),
+            Some(spec),
+            discovery,
+            refresh.clone(),
+        );
+        *workspace.scene.runtime.settings.lock().unwrap() = Some(crate::SettingsState {
+            roots,
+            config: config::ApplicationConfig::default(),
+        });
+        seed_ready_local_host_with_project(&workspace, "Local", host::LocalExecutable::Native);
+
+        let local_snapshot = workspace
+            .scene
+            .runtime
+            .host
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .value
+            .snapshot
+            .clone();
+        let local_id = local_snapshot.endpoint().host_id().to_owned();
+        let stale_saved = host::SavedTmuxSession {
+            id: "saved-old".to_owned(),
+            session: "legacy".to_owned(),
+            socket: host::SavedTmuxSocket {
+                name: Some("default".to_owned()),
+                path: "/tmp/old-tmux/tmux-1000/default".to_owned(),
+            },
+            windows: 1,
+            panes: 1,
+            agents: Vec::new(),
+            interrupted: Vec::new(),
+            worktree: false,
+            name_taken: false,
+            saved_at: 1_766_448_000_000,
+            is_restoring: false,
+        };
+
+        // Queue an in-flight saved-session refresh for the old local host.
+        crate::saved_sessions::refresh_local(&workspace.scene);
+        assert_eq!(refresh.work.lock().unwrap().len(), 1);
+
+        // Reconfigure local socket directory: cancels the in-flight listing and
+        // clears cached host generation.
+        workspace
+            .save_local_settings(&LocalSettingsDraft {
+                tmux_binary: "/usr/local/bin/tmux".to_owned(),
+                socket_directory: "/tmp/new-tmux".to_owned(),
+            })
+            .unwrap();
+        // Run the new local discovery so the host is Ready again on generation > 1.
+        let mut queued = refresh.work.lock().unwrap().drain(..).collect::<Vec<_>>();
+        assert!(queued.len() >= 2);
+        // Run the stale saved-session task first, then the new discovery task.
+        queued.remove(0)();
+        for task in queued {
+            task();
+        }
+
+        // Also directly test that publishing saved sessions captured against
+        // the old generation (1) is rejected even once the new host is Ready.
+        crate::saved_sessions::publish_local_saved_sessions(
+            &workspace.scene,
+            &local_id,
+            1,
+            local_snapshot.endpoint(),
+            local_snapshot.runtime(),
+            None,
+            vec![stale_saved],
+        );
+        assert!(
+            workspace.snapshot().hosts()[0]
+                .saved_tmux_sessions()
+                .is_empty(),
+            "stale saved-session listing from prior local config must be rejected"
+        );
     }
 }

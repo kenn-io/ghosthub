@@ -168,8 +168,9 @@ impl SavedTmuxRestoreCoordinator {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .refreshes_in_flight
-            .get(host_id)
+            .get_mut(host_id)
         {
+            listing.again = false;
             listing.cancellation.cancel();
         }
     }
@@ -494,13 +495,12 @@ pub(crate) fn hide_fenced_entries(scene: &Scene, host_id: &str) {
     }
 }
 
-fn publish_saved_sessions(
+fn publish_saved_sessions_locked(
     scene: &Scene,
     host_id: &str,
     socket_directory: Option<&str>,
     sessions: Vec<SavedTmuxSession>,
 ) {
-    let _snapshot_write = begin_snapshot_write(&scene.runtime);
     let coordinator = &scene.runtime.saved_tmux_restores;
     let mut hosts = scene
         .runtime
@@ -539,6 +539,44 @@ fn publish_saved_sessions(
     }
 }
 
+fn publish_saved_sessions(
+    scene: &Scene,
+    host_id: &str,
+    socket_directory: Option<&str>,
+    sessions: Vec<SavedTmuxSession>,
+) {
+    let _snapshot_write = begin_snapshot_write(&scene.runtime);
+    publish_saved_sessions_locked(scene, host_id, socket_directory, sessions);
+}
+
+pub(crate) fn publish_local_saved_sessions(
+    scene: &Scene,
+    host_id: &str,
+    host_generation: u64,
+    endpoint: &host::LocalEndpoint,
+    runtime: &host::LinuxRuntimeIdentity,
+    socket_directory: Option<&str>,
+    sessions: Vec<SavedTmuxSession>,
+) {
+    let _snapshot_write = begin_snapshot_write(&scene.runtime);
+    let host_guard = scene
+        .runtime
+        .host
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let still_current = host_guard.as_ref().is_some_and(|published| {
+        published.generation == host_generation
+            && published.value.snapshot.endpoint() == endpoint
+            && published.value.snapshot.runtime() == runtime
+            && published.value.host.socket_directory() == socket_directory
+    });
+    if !still_current {
+        return;
+    }
+    publish_saved_sessions_locked(scene, host_id, socket_directory, sessions);
+    drop(host_guard);
+}
+
 /// The scene that started a background task, or another live scene when that
 /// one has closed. Saved sessions and kill fences belong to the host, which
 /// every scene shows, so their follow-up work must outlive one window.
@@ -557,7 +595,7 @@ pub(crate) fn refresh_local(scene: &Arc<Scene>) {
     if scene.closed.load(Ordering::Acquire) {
         return;
     }
-    let Some((host_id, host, endpoint, runtime)) = ({
+    let Some((host_id, host_generation, host, endpoint, runtime)) = ({
         let host_lock = scene
             .runtime
             .host
@@ -582,6 +620,7 @@ pub(crate) fn refresh_local(scene: &Arc<Scene>) {
                 .map(|item| item.id().to_owned())?;
             Some((
                 host_id,
+                published.generation,
                 context.host.clone(),
                 context.snapshot.endpoint().clone(),
                 context.snapshot.runtime().clone(),
@@ -610,10 +649,15 @@ pub(crate) fn refresh_local(scene: &Arc<Scene>) {
             };
             if stale {
                 refresh_local(&scene);
-            } else if let Ok(Some(sessions)) = result {
-                publish_saved_sessions(
+            } else if !cancellation.is_cancelled()
+                && let Ok(Some(sessions)) = result
+            {
+                publish_local_saved_sessions(
                     &scene,
                     &task_host_id,
+                    host_generation,
+                    &endpoint,
+                    &runtime,
                     socket_directory.as_deref(),
                     sessions,
                 );
