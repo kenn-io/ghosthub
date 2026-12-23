@@ -22,6 +22,9 @@ Windows packages ship.
   server stops being available, its host is removed, or its workspace window
   closes, it now holds the page's local port until the page unloads, so another
   program on your Mac can't take the port and receive your sign-in cookie.
+- When the worktree you are viewing on macOS is removed outside Ghosthub, for
+  example by an agent, the window now shows its project. Before, it opened
+  another worktree of the project and sent it your next keys.
 
 ## [0.16.0] - 2026-12-23
 
