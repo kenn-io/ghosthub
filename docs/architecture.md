@@ -783,7 +783,11 @@ None of those paths runs `kill-session`.
   attachment's route, so it never takes a terminal's place, refused if the route changed and released when the download ends), frames
   the bytes with a per-request marker, and writes them into a private copy
   under `StateHome/previews/`. `TerminalFilePreviewPresenter` shows the copy in
-  a `QLPreviewView` window and deletes it on close. Relative paths use the
+  a `QLPreviewView` window and deletes it on close. For decodable raster images,
+  the preview window also exposes **Copy Image** (`Cmd-C`, **Edit → Copy**, or
+  its title bar button), opening a read-only handle immediately and encoding
+  in-memory PNG/TIFF pasteboard data off the main actor so closing the window
+  right away does not break an in-flight copy. Relative paths use the
   folder of the tmux pane under the click, checked on the host against the
   bound client's server and session. The surface reports where the clicked
   link starts on screen (the word under the mouse, which stops at tmux's `│`

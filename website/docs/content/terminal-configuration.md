@@ -143,6 +143,13 @@ open **Terminal**, and turn off **Copy selections directly to the clipboard** to
 copy only with **Ctrl+Shift+C**. Changes save right away across all windows, and
 manual copies still work even when **Allow remote clipboard writes** is off.
 
+To paste a clipboard image into a local Linux, WSL, or SSH POSIX tmux session,
+press **Ctrl+Shift+V**: Ghosthub encodes the image as PNG, stages it under
+`~/.ghosthub/paste-images/` on that host (pruning images older than 7 days), and
+pastes the full path into the active pane. Non-empty text wins when both text
+and an image are on the clipboard, **Ctrl+V** passes straight through to the
+terminal, and Herdr, Zellij, and Rex sessions ignore image-only pastes.
+
 ![Selecting terminal text in the Rust app](/docs/assets/guide-rust-selection.png)
 
 ![Rust Terminal settings with automatic selection copying](/docs/assets/guide-rust-terminal-settings.png)
