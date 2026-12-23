@@ -4865,29 +4865,22 @@ fn collect_prior_pull_requests(
         .collect()
 }
 
-fn merge_worktree_metadata(
+fn preserved_worktree_pull_request(
     repository: &str,
     worktree: &host::KwtWorktree,
     prior_pull_requests: &std::collections::HashMap<(String, String), WorktreeItem>,
-) -> host::KwtWorktreeMetadata {
-    let mut metadata = worktree.metadata();
-    if metadata.linked_pull_request_number.is_none()
-        && let Some(generation) = worktree.generation()
-        && let Some(existing) = prior_pull_requests.get(&(
-            repository.to_owned(),
-            host::normalize_posix_path(worktree.path()),
-        ))
-        && existing.generation() == Some(generation)
+) -> Option<host::KwtWorktreePullRequest> {
+    let generation = worktree.generation()?;
+    let existing = prior_pull_requests.get(&(
+        repository.to_owned(),
+        host::normalize_posix_path(worktree.path()),
+    ))?;
+    (existing.generation() == Some(generation)
         && existing.branch() == worktree.branch()
         && existing.is_main() == worktree.is_main()
-        && existing.session_name() == worktree.session_name()
-    {
-        metadata.linked_pull_request_number = existing.linked_pull_request_number();
-        metadata.pull_request_title = existing.pull_request_title().map(str::to_owned);
-        metadata.pull_request_state = existing.pull_request_state();
-        metadata.pull_request_url = existing.pull_request_url().map(str::to_owned);
-    }
-    metadata
+        && existing.session_name() == worktree.session_name())
+    .then(|| existing.pull_request().cloned())
+    .flatten()
 }
 
 pub(crate) fn apply_kwt_inventory(host: &mut HostItem, inventory: &KwtInventory) {
@@ -4914,12 +4907,7 @@ pub(crate) fn apply_kwt_inventory(host: &mut HostItem, inventory: &KwtInventory)
                             == host::KwtTmuxAttachMode::Direct
                             && worktree.tmux_socket_name().is_none()
                             && session_names.contains(worktree.session_name());
-                        let metadata = merge_worktree_metadata(
-                            project.project().repository(),
-                            worktree,
-                            &prior_pull_requests,
-                        );
-                        WorktreeItem::new(
+                        let mut item = WorktreeItem::new(
                             worktree.path(),
                             worktree.branch(),
                             worktree.is_main(),
@@ -4930,8 +4918,15 @@ pub(crate) fn apply_kwt_inventory(host: &mut HostItem, inventory: &KwtInventory)
                                 worktree.tmux_attach_mode(),
                             ),
                             available,
-                        )
-                        .with_metadata(metadata)
+                        );
+                        if let Some(pull_request) = preserved_worktree_pull_request(
+                            project.project().repository(),
+                            worktree,
+                            &prior_pull_requests,
+                        ) {
+                            item = item.with_pull_request(pull_request);
+                        }
+                        item
                     })
                     .collect(),
             )

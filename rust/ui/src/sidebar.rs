@@ -449,43 +449,20 @@ pub(super) fn activity_badge(activity: &workspace::AgentActivity) -> gpui::Div {
         .child(activity.title())
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum ChecksGlyph {
-    Success,
-    Failure,
-    Pending,
-}
-
-/// Derived sidebar badges for one worktree row.
+/// Derived pull-request badge state for one worktree row.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(super) struct WorktreeRowStatus {
-    pub(super) diff_added: Option<u64>,
-    pub(super) diff_removed: Option<u64>,
-    pub(super) sync_ahead: Option<u64>,
-    pub(super) sync_behind: Option<u64>,
     pub(super) pr_number: Option<u64>,
     pub(super) pr_title: Option<String>,
     pub(super) is_draft: bool,
-    pub(super) checks: Option<ChecksGlyph>,
 }
 
 impl WorktreeRowStatus {
     pub(super) fn from_worktree(worktree: &workspace::WorktreeItem) -> Self {
-        let checks = match worktree.checks_status() {
-            Some(workspace::KwtChecksStatus::Success) => Some(ChecksGlyph::Success),
-            Some(workspace::KwtChecksStatus::Failure) => Some(ChecksGlyph::Failure),
-            Some(workspace::KwtChecksStatus::Pending) => Some(ChecksGlyph::Pending),
-            Some(workspace::KwtChecksStatus::None) | None => None,
-        };
         Self {
-            diff_added: worktree.diff_added().filter(|&count| count > 0),
-            diff_removed: worktree.diff_removed().filter(|&count| count > 0),
-            sync_ahead: worktree.sync_ahead().filter(|&count| count > 0),
-            sync_behind: worktree.sync_behind().filter(|&count| count > 0),
             pr_number: worktree.linked_pull_request_number(),
             pr_title: worktree.pull_request_title().map(str::to_owned),
             is_draft: worktree.pull_request_state() == Some(workspace::KwtPullRequestState::Draft),
-            checks,
         }
     }
 
@@ -498,19 +475,7 @@ impl WorktreeRowStatus {
         })
     }
 
-    pub(super) fn is_empty(&self) -> bool {
-        self.diff_added.is_none()
-            && self.diff_removed.is_none()
-            && self.sync_ahead.is_none()
-            && self.sync_behind.is_none()
-            && self.pr_number.is_none()
-    }
-
-    pub(super) fn tooltip(
-        &self,
-        activity: Option<&workspace::AgentActivity>,
-        is_hidden: bool,
-    ) -> Option<String> {
+    pub(super) fn tooltip(&self, activity: Option<&workspace::AgentActivity>) -> Option<String> {
         let mut parts = Vec::new();
         if let Some(number) = self.pr_number {
             let mut pr = match self.pr_title.as_deref().map(str::trim) {
@@ -521,39 +486,6 @@ impl WorktreeRowStatus {
                 pr.push_str(" (draft)");
             }
             parts.push(pr);
-            if let Some(checks) = self.checks {
-                parts.push(
-                    match checks {
-                        ChecksGlyph::Success => "Checks passing",
-                        ChecksGlyph::Failure => "Checks failing",
-                        ChecksGlyph::Pending => "Checks pending",
-                    }
-                    .to_owned(),
-                );
-            }
-        }
-        let mut diff_parts = Vec::new();
-        if let Some(added) = self.diff_added {
-            diff_parts.push(format!("+{added}"));
-        }
-        if let Some(removed) = self.diff_removed {
-            diff_parts.push(format!("−{removed}"));
-        }
-        if !diff_parts.is_empty() {
-            parts.push(diff_parts.join(" "));
-        }
-        let mut sync_parts = Vec::new();
-        if let Some(ahead) = self.sync_ahead {
-            sync_parts.push(format!("↑{ahead}"));
-        }
-        if let Some(behind) = self.sync_behind {
-            sync_parts.push(format!("↓{behind}"));
-        }
-        if !sync_parts.is_empty() {
-            parts.push(sync_parts.join(" "));
-        }
-        if is_hidden {
-            parts.push("Hidden worktree".to_owned());
         }
         if let Some(activity) = activity {
             parts.push(activity.label());
@@ -562,97 +494,17 @@ impl WorktreeRowStatus {
     }
 }
 
-fn checks_glyph_badge(glyph: ChecksGlyph) -> gpui::AnyElement {
-    match glyph {
-        ChecksGlyph::Success => div()
-            .flex_none()
-            .size(px(12.0))
-            .rounded_full()
-            .bg(rgb(0x4c_b86b))
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_size(px(8.5))
-            .font_weight(gpui::FontWeight::BOLD)
-            .text_color(rgb(0x0f_141b))
-            .child("✓")
-            .into_any_element(),
-        ChecksGlyph::Failure => div()
-            .flex_none()
-            .size(px(12.0))
-            .rounded_full()
-            .bg(rgb(0xd4_5862))
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_size(px(9.0))
-            .font_weight(gpui::FontWeight::BOLD)
-            .text_color(rgb(0x0f_141b))
-            .child("×")
-            .into_any_element(),
-        ChecksGlyph::Pending => div()
-            .flex_none()
-            .size(px(12.0))
-            .rounded_full()
-            .border_1()
-            .border_color(rgb(0x97_a3b5))
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(div().size(px(4.0)).rounded_full().bg(rgb(0x97_a3b5)))
-            .into_any_element(),
-    }
-}
-
 pub(super) fn worktree_status_cluster(status: &WorktreeRowStatus) -> Option<gpui::AnyElement> {
-    if status.is_empty() {
-        return None;
-    }
-    let mut cluster = div().flex_none().flex().items_center().gap(px(4.0));
-    if status.diff_added.is_some()
-        || status.diff_removed.is_some()
-        || status.sync_ahead.is_some()
-        || status.sync_behind.is_some()
-    {
-        let mut metrics = div()
+    let pr_label = status.pr_label()?;
+    Some(
+        div()
             .flex_none()
-            .flex()
-            .items_center()
-            .gap(px(3.0))
-            .text_size(px(10.0))
-            .font_family(UI_MONOSPACE_FONT);
-        if let Some(added) = status.diff_added {
-            metrics = metrics.child(div().text_color(rgb(0x66_c482)).child(format!("+{added}")));
-        }
-        if let Some(removed) = status.diff_removed {
-            metrics = metrics.child(
-                div()
-                    .text_color(rgb(0xe0_6c75))
-                    .child(format!("−{removed}")),
-            );
-        }
-        if let Some(ahead) = status.sync_ahead {
-            metrics = metrics.child(div().text_color(rgb(0x8a_96a8)).child(format!("↑{ahead}")));
-        }
-        if let Some(behind) = status.sync_behind {
-            metrics = metrics.child(div().text_color(rgb(0x8a_96a8)).child(format!("↓{behind}")));
-        }
-        cluster = cluster.child(metrics);
-    }
-    if let Some(pr_label) = status.pr_label() {
-        let mut pr = div().flex_none().flex().items_center().gap(px(3.0)).child(
-            div()
-                .text_size(px(10.5))
-                .font_family(UI_MONOSPACE_FONT)
-                .text_color(rgb(0x97_a3b5))
-                .child(pr_label),
-        );
-        if let Some(checks) = status.checks {
-            pr = pr.child(checks_glyph_badge(checks));
-        }
-        cluster = cluster.child(pr);
-    }
-    Some(cluster.into_any_element())
+            .text_size(px(10.5))
+            .font_family(UI_MONOSPACE_FONT)
+            .text_color(rgb(0x97_a3b5))
+            .child(pr_label)
+            .into_any_element(),
+    )
 }
 
 fn title_element(row: &SidebarSession) -> gpui::AnyElement {

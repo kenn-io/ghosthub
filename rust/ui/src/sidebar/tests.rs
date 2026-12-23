@@ -774,8 +774,8 @@ fn a_host_wide_restore_covers_the_saved_rows_shown_and_not_already_restoring() {
     );
 }
 #[test]
-fn worktree_row_status_omits_zero_counters_formats_pr_draft_and_maps_checks() {
-    let clean = workspace::WorktreeItem::new(
+fn worktree_row_status_formats_open_draft_and_untitled_pull_requests() {
+    let plain = workspace::WorktreeItem::new(
         "/projects/atlas",
         "main",
         true,
@@ -783,81 +783,52 @@ fn worktree_row_status_omits_zero_counters_formats_pr_draft_and_maps_checks() {
         "atlas/main",
         (None, KwtTmuxAttachMode::Direct),
         true,
+    );
+    let plain_status = WorktreeRowStatus::from_worktree(&plain);
+    assert_eq!(plain_status.pr_label(), None);
+    assert_eq!(plain_status.tooltip(None), None);
+
+    let open_pr = workspace::WorktreeItem::new(
+        "/projects/atlas-open",
+        "feat/open",
+        false,
+        Some("g2".into()),
+        "atlas/open",
+        (Some("kwt".into()), KwtTmuxAttachMode::Direct),
+        true,
     )
-    .with_metadata(workspace::KwtWorktreeMetadata {
-        diff_added: Some(0),
-        diff_removed: Some(0),
-        sync_ahead: Some(0),
-        sync_behind: Some(0),
-        checks_status: Some(workspace::KwtChecksStatus::None),
-        ..workspace::KwtWorktreeMetadata::default()
+    .with_pull_request(workspace::KwtWorktreePullRequest {
+        number: 482,
+        title: String::new(),
+        state: Some(workspace::KwtPullRequestState::Open),
+        url: "https://example.com/acme/atlas/pull/482".into(),
     });
-    let clean_status = WorktreeRowStatus::from_worktree(&clean);
-    assert!(clean_status.is_empty());
-    assert_eq!(clean_status.checks, None);
-    assert_eq!(clean_status.tooltip(None, false), None);
+    let open_status = WorktreeRowStatus::from_worktree(&open_pr);
+    assert_eq!(open_status.pr_label().as_deref(), Some("#482"));
+    assert_eq!(open_status.tooltip(None).as_deref(), Some("PR #482"));
 
     let draft_pr = workspace::WorktreeItem::new(
         "/projects/atlas-pr",
         "feat/checkout",
         false,
-        Some("g2".into()),
+        Some("g3".into()),
         "atlas/feat",
         (Some("kwt".into()), KwtTmuxAttachMode::Direct),
         true,
     )
-    .with_metadata(workspace::KwtWorktreeMetadata {
-        diff_added: Some(42),
-        diff_removed: Some(7),
-        sync_ahead: Some(2),
-        sync_behind: Some(1),
-        linked_pull_request_number: Some(482),
-        pull_request_title: Some("Show delivery estimate".into()),
-        pull_request_state: Some(workspace::KwtPullRequestState::Draft),
-        checks_status: Some(workspace::KwtChecksStatus::Failure),
-        ..workspace::KwtWorktreeMetadata::default()
+    .with_pull_request(workspace::KwtWorktreePullRequest {
+        number: 483,
+        title: "Show delivery estimate".into(),
+        state: Some(workspace::KwtPullRequestState::Draft),
+        url: "https://example.com/acme/atlas/pull/483".into(),
     });
     let status = WorktreeRowStatus::from_worktree(&draft_pr);
-    assert!(!status.is_empty());
-    assert_eq!(status.diff_added, Some(42));
-    assert_eq!(status.diff_removed, Some(7));
-    assert_eq!(status.sync_ahead, Some(2));
-    assert_eq!(status.sync_behind, Some(1));
-    assert_eq!(status.pr_label().as_deref(), Some("#482·draft"));
-    assert_eq!(status.checks, Some(ChecksGlyph::Failure));
+    assert_eq!(status.pr_label().as_deref(), Some("#483·draft"));
     let activity = workspace::AgentActivity::parse("approval 100 codex").unwrap();
     assert_eq!(
-        status.tooltip(Some(&activity), true).as_deref(),
-        Some(
-            "PR #482: Show delivery estimate (draft) · Checks failing · +42 −7 · ↑2 ↓1 · Hidden worktree · Codex needs approval"
-        )
+        status.tooltip(Some(&activity)).as_deref(),
+        Some("PR #483: Show delivery estimate (draft) · Codex needs approval")
     );
-}
-
-#[test]
-fn sample_host_worktrees_follow_root_and_hidden_visibility_rules() {
-    let host = settings::sample_host();
-    let worktrees = host.projects()[0].worktrees();
-
-    let default_vis = workspace::WorktreeVisibility::from_sidebar(&SidebarPreferences::default());
-    let default_branches: Vec<_> = worktrees
-        .iter()
-        .filter(|w| default_vis.includes(w))
-        .map(workspace::WorktreeItem::branch)
-        .collect();
-    assert_eq!(default_branches, ["main", "feature/theme"]);
-
-    let show_hidden_hide_root = workspace::WorktreeVisibility::from_sidebar(&SidebarPreferences {
-        hide_root_checkout: true,
-        show_hidden_worktrees: true,
-        ..SidebarPreferences::default()
-    });
-    let filtered_branches: Vec<_> = worktrees
-        .iter()
-        .filter(|w| show_hidden_hide_root.includes(w))
-        .map(workspace::WorktreeItem::branch)
-        .collect();
-    assert_eq!(filtered_branches, ["feature/theme", "spike/old-cart"]);
 }
 
 #[test]

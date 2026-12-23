@@ -579,3 +579,91 @@ fn remote_pull_request_import_annotates_exact_worktree_metadata() {
     drop(event);
     workspace.close();
 }
+
+#[test]
+fn remote_pull_request_listing_annotates_matching_generation_and_rejects_mismatch() {
+    let repository = json!({"provider":"github", "identity":"github.com/acme/widget",
+        "host":"github.com", "owner":"acme", "name":"widget"});
+    let branch = json!({"branch":"main", "repository":repository, "is_fork":false});
+    let two_worktrees = r#"[
+        {"repository":"github.com/acme/widget","branch":"pr-17","path":"/work/widget/pr-17","commit_hash":"abc","is_main":false,"generation":"checkout-17","session_name":"widget-pr-17","tmux_socket_name":"kwt-pr-17","tmux_attach_mode":"protected"},
+        {"repository":"github.com/acme/widget","branch":"pr-18","path":"/work/widget/pr-18","commit_hash":"def","is_main":false,"generation":"checkout-18","session_name":"widget-pr-18","tmux_socket_name":"kwt-pr-18","tmux_attach_mode":"protected"}
+    ]"#;
+    let pr_list = json!({
+        "pull_requests": [
+            {
+                "id":"github:github.com/acme/widget#17", "provider":"github", "repository":repository,
+                "number":17, "url":"https://github.com/acme/widget/pull/17", "title":"Improve rendering",
+                "author":"octocat", "source":branch, "target":branch, "draft":false, "state":"open",
+                "head_sha":"0123456789abcdef0123456789abcdef01234567", "imported":true,
+                "workspace":{"id":"pr-17", "repository":"github.com/acme/widget", "branch":"pr-17",
+                    "path":"/work/widget/pr-17", "generation":"checkout-17", "state":"ready",
+                    "session_name":"widget-pr-17", "tmux_socket_name":"kwt-pr-17", "tmux_attach_mode":"protected"}
+            },
+            {
+                "id":"github:github.com/acme/widget#18", "provider":"github", "repository":repository,
+                "number":18, "url":"https://github.com/acme/widget/pull/18", "title":"Stale checkout",
+                "author":"octocat", "source":branch, "target":branch, "draft":true, "state":"open",
+                "head_sha":"fedcba9876543210fedcba9876543210fedcba98", "imported":true,
+                "workspace":{"id":"pr-18", "repository":"github.com/acme/widget", "branch":"pr-18",
+                    "path":"/work/widget/pr-18", "generation":"stale-gen", "state":"ready",
+                    "session_name":"widget-pr-18", "tmux_socket_name":"kwt-pr-18", "tmux_attach_mode":"protected"}
+            }
+        ]
+    });
+    let (workspace, refresh, runner) = fixture(vec![
+        ("projects", output(0, PROJECTS)),
+        ("--global", output(0, two_worktrees)),
+        ("workspace", output(0, "[]")),
+        ("pr", output(0, &pr_list.to_string())),
+    ]);
+    // Publish both worktrees into the host snapshot before listing PRs.
+    let inventory =
+        host::KwtInventory::parse(PROJECTS.as_bytes(), two_worktrees.as_bytes(), b"[]").unwrap();
+    {
+        let mut hosts = workspace.scene.runtime.hosts.write().unwrap();
+        let host = hosts.iter_mut().find(|h| h.id == "ssh:studio").unwrap();
+        scene::apply_kwt_inventory(host, &inventory);
+    }
+
+    workspace
+        .load_kwt_pull_requests(
+            "ssh:studio",
+            "studio.example",
+            "github.com/acme/widget",
+            "/code/widget",
+            "registration",
+        )
+        .unwrap();
+    refresh.run_next_work();
+    let event = result(&workspace, &runner);
+    assert!(matches!(
+        event,
+        WorkspaceEvent::KwtPullRequestsLoaded { .. }
+    ));
+
+    let snapshot = workspace.snapshot();
+    let worktrees = snapshot
+        .hosts()
+        .iter()
+        .find(|host| host.id() == "ssh:studio")
+        .expect("studio host")
+        .projects()[0]
+        .worktrees();
+    let matched = worktrees
+        .iter()
+        .find(|w| w.path() == "/work/widget/pr-17")
+        .expect("pr-17 worktree");
+    assert_eq!(matched.linked_pull_request_number(), Some(17));
+    assert_eq!(matched.pull_request_title(), Some("Improve rendering"));
+    assert_eq!(
+        matched.pull_request_state(),
+        Some(crate::KwtPullRequestState::Open)
+    );
+    let mismatched = worktrees
+        .iter()
+        .find(|w| w.path() == "/work/widget/pr-18")
+        .expect("pr-18 worktree");
+    assert_eq!(mismatched.linked_pull_request_number(), None);
+    workspace.close();
+}

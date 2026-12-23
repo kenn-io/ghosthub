@@ -143,7 +143,6 @@ fn sidebar_edits_merge_across_windows_and_survive_restart_without_changing_hosts
             settings.backend_label = BackendLabel::Dot;
             settings.row_height = SidebarRowHeight::Compact;
             settings.hide_root_checkout = true;
-            settings.show_hidden_worktrees = true;
             settings.hidden_session_patterns =
                 vec![" scratch-* ".into(), String::new(), "scratch-*".into()];
         })
@@ -160,11 +159,9 @@ fn sidebar_edits_merge_across_windows_and_survive_restart_without_changing_hosts
         workspace.configured_sidebar().session_sort,
         SidebarSort::Name
     );
-    assert!(other.configured_sidebar().show_hidden_worktrees);
     let loaded = ApplicationConfig::load(&roots).unwrap();
     assert_eq!(loaded.sidebar().row_height, SidebarRowHeight::Compact);
     assert!(loaded.sidebar().hide_root_checkout);
-    assert!(loaded.sidebar().show_hidden_worktrees);
     assert!(other.configured_sidebar().hides_tmux_session("scratch-api"));
     assert_eq!(loaded.sidebar().hidden_session_patterns, ["scratch-*"]);
     assert_eq!(loaded.ssh_hosts()[0].name(), "Studio");

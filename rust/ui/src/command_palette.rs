@@ -107,10 +107,9 @@ fn entries(
                 });
             }
         }
-        let visibility = workspace::WorktreeVisibility::from_sidebar(preferences);
         for project in host.projects() {
             for worktree in project.worktrees() {
-                if !visibility.includes(worktree) {
+                if worktree.is_main() && preferences.hide_root_checkout {
                     continue;
                 }
                 let selection = SessionSelection::kwt_workspace(
@@ -130,7 +129,7 @@ fn entries(
                 if mode == WorktreeOpenMode::Disabled {
                     continue;
                 }
-                let mut subtitle = format!("{} · Worktree · {}", host.name(), worktree.path());
+                let mut subtitle = format!("{} · Worktree", host.name());
                 if let Some(number) = worktree.linked_pull_request_number() {
                     use std::fmt::Write as _;
                     if worktree.pull_request_state() == Some(workspace::KwtPullRequestState::Draft)
@@ -140,6 +139,8 @@ fn entries(
                         let _ = write!(subtitle, " · #{number}");
                     }
                 }
+                subtitle.push_str(" · ");
+                subtitle.push_str(worktree.path());
                 rows.push(Entry {
                     title: format!("{} / {}", project.name(), worktree.branch()),
                     subtitle,
@@ -1114,14 +1115,14 @@ mod tests {
     }
 
     #[test]
-    fn hidden_worktrees_follow_visibility_and_pr_numbers_appear_in_palette_subtitles() {
+    fn pr_numbers_and_draft_state_appear_in_palette_worktree_subtitles() {
         let host = HostItem::wsl(
             "Linux",
             None,
             HostConnectionState::Ready,
             vec![
-                workspace::SessionItem::new("atlas-feat", 0),
-                workspace::SessionItem::new("atlas-spike", 0),
+                workspace::SessionItem::new("atlas-draft", 0),
+                workspace::SessionItem::new("atlas-open", 0),
             ],
             None,
         )
@@ -1133,47 +1134,55 @@ mod tests {
                 "registration",
                 vec![
                     workspace::WorktreeItem::new(
-                        "/work/atlas-feat",
+                        "/work/atlas-draft",
                         "feat/checkout",
                         false,
                         Some("g1".into()),
-                        "atlas-feat",
+                        "atlas-draft",
                         (None, KwtTmuxAttachMode::Direct),
                         true,
                     )
-                    .with_metadata(workspace::KwtWorktreeMetadata {
-                        linked_pull_request_number: Some(482),
-                        pull_request_state: Some(workspace::KwtPullRequestState::Draft),
-                        ..workspace::KwtWorktreeMetadata::default()
+                    .with_pull_request(workspace::KwtWorktreePullRequest {
+                        number: 482,
+                        title: "Draft checkout flow".into(),
+                        state: Some(workspace::KwtPullRequestState::Draft),
+                        url: "https://example.com/team/atlas/pull/482".into(),
                     }),
                     workspace::WorktreeItem::new(
-                        "/work/atlas-spike",
-                        "spike/old",
+                        "/work/atlas-open",
+                        "fix/sidebar",
                         false,
                         Some("g2".into()),
-                        "atlas-spike",
+                        "atlas-open",
                         (None, KwtTmuxAttachMode::Direct),
                         true,
                     )
-                    .with_metadata(workspace::KwtWorktreeMetadata {
-                        is_hidden: true,
-                        ..workspace::KwtWorktreeMetadata::default()
+                    .with_pull_request(workspace::KwtWorktreePullRequest {
+                        number: 483,
+                        title: "Fix sidebar badge".into(),
+                        state: Some(workspace::KwtPullRequestState::Open),
+                        url: "https://example.com/team/atlas/pull/483".into(),
                     }),
                 ],
             )],
             Vec::new(),
         );
-        let mut preferences = workspace::SidebarPreferences::default();
-        let hidden_off = entries(std::slice::from_ref(&host), None, &[], &preferences, true);
-        let feat = matching(&hidden_off, "482");
-        assert_eq!(feat.len(), 1);
-        assert!(feat[0].subtitle.contains("#482·draft"));
-        assert!(matching(&hidden_off, "spike/old").is_empty());
+        let preferences = workspace::SidebarPreferences::default();
+        let host_name = host.name().to_owned();
+        let rows = entries(&[host], None, &[], &preferences, true);
+        let draft = matching(&rows, "482");
+        assert_eq!(draft.len(), 1);
+        assert_eq!(
+            draft[0].subtitle,
+            format!("{host_name} · Worktree · #482·draft · /work/atlas-draft")
+        );
 
-        preferences.show_hidden_worktrees = true;
-        let hidden_on = entries(&[host], None, &[], &preferences, true);
-        let spike = matching(&hidden_on, "spike/old");
-        assert_eq!(spike.len(), 1);
+        let open = matching(&rows, "483");
+        assert_eq!(open.len(), 1);
+        assert_eq!(
+            open[0].subtitle,
+            format!("{host_name} · Worktree · #483 · /work/atlas-open")
+        );
     }
 
     #[test]
