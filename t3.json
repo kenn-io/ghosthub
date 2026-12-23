@@ -3,7 +3,7 @@
   "scripts": [
     {
       "name": "Clean",
-      "command": "make clean",
+      "command": "rm -rf .build dist rust/target website/node_modules website/dist website/.astro docs/.venv",
       "icon": "build",
       "runOnSettle": true
     }
