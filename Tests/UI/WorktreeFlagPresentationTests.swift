@@ -45,6 +45,29 @@ struct WorktreeFlagPresentationTests {
         #expect(groups[1].allSatisfy { $0.isDestructive })
     }
 
+    @Test("only worktrees with a web pull request link can open it")
+    func pullRequestAction() throws {
+        func groups(_ link: String?) -> [[WorktreeMenuAction]] {
+            WorktreeMenuAction.groups(
+                flagKey: nil, isFlagged: false, isExpanded: false,
+                pullRequestURL: PullRequestLinkStore.webURL(link),
+                canKill: false, canRemove: true
+            )
+        }
+        let link = "https://github.com/acme/widget/pull/17"
+        let url = try #require(URL(string: link))
+        #expect(groups(link) == [
+            [.setFlagged(nil, true), .setChangesExpanded(true), .openPullRequest(url)],
+            [.removeWorktree],
+        ])
+        for unusable in [nil, "", "file:///etc/hosts", "example-app://pull/17", "https://"] {
+            #expect(groups(unusable) == [
+                [.setFlagged(nil, true), .setChangesExpanded(true)],
+                [.removeWorktree],
+            ])
+        }
+    }
+
     @Test("missing identity disables only flagging")
     func missingIdentity() {
         let groups = WorktreeMenuAction.groups(

@@ -1,5 +1,8 @@
 ---
+type: Guide
+title: Remote hosts
 description: Connect SSH hosts, review host keys, handle logins, and configure reconnects and remote helpers.
+generated: { by: antigravity/gemini-4-neon-xhigh, at: "2026-12-04T23:55:12Z" }
 icon: lucide/server
 ---
 
@@ -245,8 +248,9 @@ The unreleased Rust Linux and Windows builds also connect to macOS and Linux
 SSH hosts natively through their bundled KWT helper without WSL. For Windows
 OpenSSH Client and Linux setup, engineering details, and current limits, see the
 [Rust development guide](https://github.com/kenn-io/ghosthub/blob/main/docs/rust-port.md).
-Connected hosts support remote tmux, Herdr, and Zellij sessions, plus
-[projects and worktrees](projects-worktrees.md#rust-source-builds).
+Connected hosts support remote tmux, Herdr TUI, Herdr desktop (`herdr-core`),
+Zellij, remote Rex (Linux), and [T3 Code](t3-code.md#windows-and-linux)
+sessions, plus [projects, worktrees, and directories](projects-worktrees.md#rust-source-builds).
 
 When an active tmux session loses its SSH connection, Ghosthub retries after 1,
 2, 4, 8, 16, and then 30 seconds, with a 15-second timeout per attempt. Click

@@ -9,6 +9,13 @@ pub(super) enum SidebarSession {
         entry: workspace::SavedTmuxSession,
     },
     Herdr(TreeHerdrSession),
+    HerdrCore {
+        selection: SessionSelection,
+        title: String,
+        detail: Option<String>,
+        active: bool,
+        available: bool,
+    },
     Rex {
         selection: SessionSelection,
         title: String,
@@ -20,13 +27,14 @@ pub(super) enum SidebarSession {
 
 impl SidebarSession {
     pub(super) fn title(&self) -> String {
-        if let Self::Rex { title, .. } = self {
-            return title.clone();
+        match self {
+            Self::Rex { title, .. } | Self::HerdrCore { title, .. } => return title.clone(),
+            _ => {}
         }
         let show_endpoint = match self {
             Self::Session(row) => row.show_endpoint,
             Self::Herdr(row) => row.show_endpoint,
-            Self::SavedTmux { .. } | Self::Rex { .. } => false,
+            Self::SavedTmux { .. } | Self::HerdrCore { .. } | Self::Rex { .. } => false,
         };
         let selection = self.selection();
         if show_endpoint {
@@ -39,7 +47,9 @@ impl SidebarSession {
     pub(super) fn selection(&self) -> &SessionSelection {
         match self {
             Self::Session(row) => &row.selection,
-            Self::SavedTmux { selection, .. } | Self::Rex { selection, .. } => selection,
+            Self::SavedTmux { selection, .. }
+            | Self::HerdrCore { selection, .. }
+            | Self::Rex { selection, .. } => selection,
             Self::Herdr(row) => &row.selection,
         }
     }
@@ -47,7 +57,9 @@ impl SidebarSession {
     fn action_selection(&self) -> &SessionSelection {
         match self {
             Self::Session(row) => &row.kill_selection,
-            Self::SavedTmux { selection, .. } | Self::Rex { selection, .. } => selection,
+            Self::SavedTmux { selection, .. }
+            | Self::HerdrCore { selection, .. }
+            | Self::Rex { selection, .. } => selection,
             Self::Herdr(row) => &row.selection,
         }
     }
@@ -55,7 +67,7 @@ impl SidebarSession {
     pub(super) fn saved_tmux(&self) -> Option<&workspace::SavedTmuxSession> {
         match self {
             Self::SavedTmux { entry, .. } => Some(entry),
-            Self::Session(_) | Self::Herdr(_) | Self::Rex { .. } => None,
+            Self::Session(_) | Self::Herdr(_) | Self::HerdrCore { .. } | Self::Rex { .. } => None,
         }
     }
 
@@ -72,7 +84,7 @@ impl SidebarSession {
             Self::Session(row) => row.state.is_active(),
             Self::SavedTmux { .. } => false,
             Self::Herdr(row) => row.active,
-            Self::Rex { active, .. } => *active,
+            Self::HerdrCore { active, .. } | Self::Rex { active, .. } => *active,
         }
     }
 
@@ -80,7 +92,10 @@ impl SidebarSession {
         match self {
             Self::Session(row) => row.state.can_open(),
             Self::SavedTmux { .. } => false,
-            Self::Rex {
+            Self::HerdrCore {
+                available, active, ..
+            }
+            | Self::Rex {
                 available, active, ..
             } => *available || *active,
             Self::Herdr(row) => {
@@ -104,7 +119,9 @@ impl SidebarSession {
     fn activity(&self) -> Option<&workspace::AgentActivity> {
         match self {
             Self::Session(row) => row.agent_activity.as_ref(),
-            Self::SavedTmux { .. } | Self::Herdr(_) | Self::Rex { .. } => None,
+            Self::SavedTmux { .. } | Self::Herdr(_) | Self::HerdrCore { .. } | Self::Rex { .. } => {
+                None
+            }
         }
     }
 
@@ -122,6 +139,13 @@ impl SidebarSession {
 
     fn actions(&self, host: &HostItem, continue_interrupted_agents: bool) -> Vec<SessionRowAction> {
         match self {
+            Self::HerdrCore { active, .. } => {
+                if *active {
+                    vec![SessionRowAction::Detach]
+                } else {
+                    Vec::new()
+                }
+            }
             Self::Rex {
                 active, available, ..
             } => {
@@ -178,8 +202,9 @@ fn backend_rank(kind: workspace::SessionKind) -> u8 {
     match kind {
         workspace::SessionKind::Tmux => 0,
         workspace::SessionKind::Zellij => 1,
-        workspace::SessionKind::Herdr => 2,
-        workspace::SessionKind::Rex => 3,
+        workspace::SessionKind::HerdrCore => 2,
+        workspace::SessionKind::Herdr => 3,
+        workspace::SessionKind::Rex => 4,
     }
 }
 
@@ -247,6 +272,17 @@ pub(super) fn sessions(
                 entry,
             }),
     );
+    rows.extend(host.herdr_core_rows().iter().map(|row| {
+        let selection = SessionSelection::herdr_core(host.id(), host.endpoint(), &row.address);
+        let is_active = active == Some(&selection);
+        SidebarSession::HerdrCore {
+            selection,
+            title: row.title.clone(),
+            detail: row.detail.clone(),
+            active: is_active,
+            available: host.accepts_session_actions() && host.herdr_core_diagnostic().is_none(),
+        }
+    }));
     rows.extend(host.rex_sessions().iter().map(|session| {
         let selection = SessionSelection::rex(host.id(), host.endpoint(), &session.id);
         let is_active = active == Some(&selection);
@@ -354,6 +390,7 @@ pub(super) fn backend_label(kind: workspace::SessionKind) -> &'static str {
     match kind {
         workspace::SessionKind::Tmux => "tmux",
         workspace::SessionKind::Zellij => "zellij",
+        workspace::SessionKind::HerdrCore => "herdr",
         workspace::SessionKind::Herdr => "herdr tui",
         workspace::SessionKind::Rex => "rex",
     }
@@ -363,7 +400,7 @@ fn backend_tint(kind: workspace::SessionKind) -> u32 {
     match kind {
         workspace::SessionKind::Tmux => 0x54_c4bd,
         workspace::SessionKind::Zellij => 0xd9_b552,
-        workspace::SessionKind::Herdr => 0x85_a3f2,
+        workspace::SessionKind::HerdrCore | workspace::SessionKind::Herdr => 0x85_a3f2,
         workspace::SessionKind::Rex => 0xc3_9ff0,
     }
 }
@@ -618,6 +655,44 @@ pub(super) fn worktree_status_cluster(status: &WorktreeRowStatus) -> Option<gpui
     Some(cluster.into_any_element())
 }
 
+fn title_element(row: &SidebarSession) -> gpui::AnyElement {
+    let title = row.title();
+    if matches!(row, SidebarSession::HerdrCore { .. })
+        && let Some(split) = title.rfind(" / ")
+    {
+        let prefix = title[..split + 3].to_owned();
+        let suffix = title[split + 3..].to_owned();
+        return div()
+            .min_w_0()
+            .flex_1()
+            .flex()
+            .items_center()
+            .overflow_hidden()
+            .text_size(px(13.0))
+            .child(div().flex_none().text_color(rgb(0x84_8c9a)).child(prefix))
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .truncate()
+                    .text_color(rgb(0xd4_dae4))
+                    .child(suffix),
+            )
+            .into_any_element();
+    }
+    div()
+        .min_w_0()
+        .flex_1()
+        .truncate()
+        .text_size(px(13.0))
+        .text_color(rgb(if row.is_inactive() {
+            0x84_8c9a
+        } else {
+            0xd4_dae4
+        }))
+        .child(title)
+        .into_any_element()
+}
 fn content(row: &SidebarSession, preferences: &SidebarPreferences) -> gpui::AnyElement {
     let selection = row.selection();
     let mut body = div()
@@ -629,20 +704,19 @@ fn content(row: &SidebarSession, preferences: &SidebarPreferences) -> gpui::AnyE
         .when(preferences.backend_label == BackendLabel::Dot, |el| {
             el.child(label(selection.kind(), BackendLabel::Dot))
         })
-        .child(
-            div()
-                .min_w_0()
-                .flex_1()
-                .truncate()
-                .text_size(px(13.0))
-                .text_color(rgb(if row.is_inactive() {
-                    0x84_8c9a
-                } else {
-                    0xd4_dae4
-                }))
-                .child(row.title()),
-        );
+        .child(title_element(row));
     if let SidebarSession::Rex { detail, .. } = row {
+        body = body.child(
+            div()
+                .text_size(px(10.0))
+                .text_color(rgb(0x84_8c9a))
+                .child(detail.clone()),
+        );
+    } else if let SidebarSession::HerdrCore {
+        detail: Some(detail),
+        ..
+    } = row
+    {
         body = body.child(
             div()
                 .text_size(px(10.0))

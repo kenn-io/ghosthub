@@ -284,6 +284,40 @@ impl TerminalWorker {
         )
     }
 
+    /// Spawn an attach-only Herdr Core terminal client (`herdr-core attach`),
+    /// optionally keeping a leased SSH connection alive with the worker.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the PTY, child process, or relay containment
+    /// cannot be established.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Remote Herdr Core panes keep their SSH lease slot alive with the worker."
+    )]
+    pub fn attach_herdr_core_with_metadata(
+        plan: &session::HerdrCorePlan,
+        connection: Option<Box<dyn Send>>,
+        size: GridSize,
+        resize_sequence: u64,
+        pixel_size: PixelSize,
+        clipboard_policy: ClipboardPolicy,
+        default_colors: DefaultColors,
+        default_cursor_shape: CursorShape,
+    ) -> Result<Self, WorkerError> {
+        Self::launch(
+            plan.program(),
+            plan.args(),
+            size,
+            resize_sequence,
+            pixel_size,
+            clipboard_policy,
+            default_colors,
+            default_cursor_shape,
+            connection,
+        )
+    }
+
     /// Spawn an attach-only Herdr client with UI-derived initial dimensions.
     ///
     /// # Errors

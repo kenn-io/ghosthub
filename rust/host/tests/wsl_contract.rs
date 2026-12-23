@@ -44,6 +44,7 @@ struct RecordingRunner {
     admission_directory: Mutex<AdmissionDirectoryState>,
     post_kill_server: Mutex<PostKillServerState>,
     herdr_outputs: Mutex<VecDeque<CommandOutput>>,
+    herdr_core_outputs: Mutex<VecDeque<CommandOutput>>,
     zellij_outputs: Mutex<VecDeque<CommandOutput>>,
     agent_outputs: Mutex<VecDeque<CommandOutput>>,
 }
@@ -91,6 +92,7 @@ impl RecordingRunner {
             admission_directory: Mutex::new(AdmissionDirectoryState::default()),
             post_kill_server: Mutex::new(PostKillServerState::default()),
             herdr_outputs: Mutex::new(VecDeque::new()),
+            herdr_core_outputs: Mutex::new(VecDeque::new()),
             zellij_outputs: Mutex::new(VecDeque::new()),
             agent_outputs: Mutex::new(VecDeque::new()),
         }
@@ -115,6 +117,7 @@ impl RecordingRunner {
             admission_directory: Mutex::new(AdmissionDirectoryState::default()),
             post_kill_server: Mutex::new(PostKillServerState::default()),
             herdr_outputs: Mutex::new(VecDeque::new()),
+            herdr_core_outputs: Mutex::new(VecDeque::new()),
             zellij_outputs: Mutex::new(VecDeque::new()),
             agent_outputs: Mutex::new(VecDeque::new()),
         }
@@ -143,6 +146,7 @@ impl RecordingRunner {
             admission_directory: Mutex::new(AdmissionDirectoryState::default()),
             post_kill_server: Mutex::new(PostKillServerState::default()),
             herdr_outputs: Mutex::new(VecDeque::new()),
+            herdr_core_outputs: Mutex::new(VecDeque::new()),
             zellij_outputs: Mutex::new(VecDeque::new()),
             agent_outputs: Mutex::new(VecDeque::new()),
         }
@@ -175,6 +179,7 @@ impl RecordingRunner {
             admission_directory: Mutex::new(AdmissionDirectoryState::default()),
             post_kill_server: Mutex::new(PostKillServerState::default()),
             herdr_outputs: Mutex::new(VecDeque::new()),
+            herdr_core_outputs: Mutex::new(VecDeque::new()),
             zellij_outputs: Mutex::new(VecDeque::new()),
             agent_outputs: Mutex::new(VecDeque::new()),
         }
@@ -199,6 +204,7 @@ impl RecordingRunner {
             admission_directory: Mutex::new(AdmissionDirectoryState::default()),
             post_kill_server: Mutex::new(PostKillServerState::default()),
             herdr_outputs: Mutex::new(VecDeque::new()),
+            herdr_core_outputs: Mutex::new(VecDeque::new()),
             zellij_outputs: Mutex::new(VecDeque::new()),
             agent_outputs: Mutex::new(VecDeque::new()),
         }
@@ -247,6 +253,7 @@ impl RecordingRunner {
             .filter(|(_, args)| {
                 !is_admission_call(args)
                     && !is_herdr_call(args)
+                    && !is_herdr_core_call(args)
                     && !is_zellij_call(args)
                     && !args.iter().any(|arg| arg == "list-panes")
             })
@@ -260,6 +267,13 @@ impl RecordingRunner {
 
     fn set_herdr_outputs(&self, outputs: Vec<CommandOutput>) {
         *self.herdr_outputs.lock().expect("Herdr outputs lock") = outputs.into();
+    }
+
+    fn set_herdr_core_outputs(&self, outputs: Vec<CommandOutput>) {
+        *self
+            .herdr_core_outputs
+            .lock()
+            .expect("Herdr Core outputs lock") = outputs.into();
     }
 
     fn set_zellij_outputs(&self, outputs: Vec<CommandOutput>) {
@@ -394,6 +408,14 @@ impl CommandRunner for RecordingRunner {
                 .expect("Herdr outputs lock")
                 .pop_front()
                 .unwrap_or_else(|| output(127, "", "herdr: not found")));
+        }
+        if is_herdr_core_call(args) {
+            return Ok(self
+                .herdr_core_outputs
+                .lock()
+                .expect("Herdr Core outputs lock")
+                .pop_front()
+                .unwrap_or_else(|| output(127, "", "herdr-core: not found")));
         }
         if is_zellij_call(args) {
             return Ok(self
@@ -566,6 +588,16 @@ fn is_herdr_call(args: &[OsString]) -> bool {
         || args
             .windows(2)
             .any(|arguments| arguments == ["session", "stop"] || arguments == ["session", "delete"])
+}
+
+fn is_herdr_core_call(args: &[OsString]) -> bool {
+    args.iter().any(|argument| {
+        argument.to_str().is_some_and(|argument| {
+            argument.contains("GHOSTHUB_HC_PATH")
+                || argument.contains("GHOSTHUB_HC_JSON")
+                || argument.contains("GHOSTHUB_HC_EVENTS")
+        })
+    })
 }
 
 fn is_zellij_call(args: &[OsString]) -> bool {
@@ -2718,4 +2750,94 @@ fn optional_agent_probe_enriches_inventory_and_does_not_hide_sessions_on_failure
                 .any(|pair| pair == ["-F", session::AGENT_PANE_FORMAT])
         );
     }
+}
+
+#[test]
+fn herdr_core_inventory_uses_login_shell_scrubs_env_and_verifies_runtime() {
+    let restarted_instance = output(
+        0,
+        "Linux version 6.6.87.2-microsoft-standard-WSL2\n\
+         aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\n\
+         1 (init) S 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 99 0\n",
+        "",
+    );
+    let runner = RecordingRunner::new(vec![
+        instance_output(),
+        output(0, "4242|$3|1700000000|1|4|work\n", ""),
+        instance_output(),
+        // Runtime check during verify_runtime (matches)
+        instance_output(),
+        // Runtime check during refresh_herdr_core after WSL restart (mismatches)
+        restarted_instance,
+    ]);
+    runner.set_herdr_core_outputs(vec![
+        output(0, "GHOSTHUB_HC_PATH\n/home/dev/.local/bin/herdr-core\n", ""),
+        output(
+            0,
+            concat!(
+                "GHOSTHUB_HC_JSON\n",
+                r#"{"terminals":[{"address":"t1","name":"shell","cwd":"/workspace","state":"live"}]}"#,
+                "\n",
+                "GHOSTHUB_HC_DOC\n",
+                r#"{"jsonrpc":"2.0","id":1,"result":{"value":{"spaces":[{"name":"Work","tabs":[{"id":"dev","name":"Dev","root":{"type":"block","content":{"terminal":"t1"}}}]}]}}}"#,
+                "\n",
+            ),
+            "",
+        ),
+    ]);
+    let host = test_host(
+        LocalConfig::with_distro("Ubuntu").expect("valid config"),
+        runner,
+    );
+
+    let snapshot = discover(&host).expect("tmux discovery remains authoritative");
+    let host::HerdrCoreInventory::Available {
+        executable,
+        listing,
+    } = snapshot.herdr_core()
+    else {
+        panic!("expected Herdr Core inventory");
+    };
+    assert_eq!(executable, "/home/dev/.local/bin/herdr-core");
+    assert_eq!(listing.tabs.len(), 1);
+    assert_eq!(listing.tabs[0].address, "tab:dev");
+
+    let resolve_call = host
+        .runner()
+        .all_calls()
+        .into_iter()
+        .find(|(_, args)| {
+            args.iter()
+                .any(|arg| arg.to_string_lossy().contains("GHOSTHUB_HC_PATH"))
+        })
+        .expect("Herdr Core executable resolution call");
+    assert!(
+        resolve_call
+            .1
+            .windows(2)
+            .any(|pair| pair == ["-u", "HC_SESSION"]),
+        "Herdr Core probe must scrub HC_* variables before invoking the login shell"
+    );
+    let resolve_script = resolve_call.1.last().expect("script").to_string_lossy();
+    assert!(
+        resolve_script.contains("${SHELL:-}") && resolve_script.contains("getent passwd"),
+        "Herdr Core probe must resolve the account's configured login shell: {resolve_script}"
+    );
+
+    host.verify_runtime(
+        snapshot.endpoint(),
+        snapshot.runtime(),
+        &CancellationToken::new(),
+    )
+    .expect("matching runtime identity passes");
+
+    let refreshed = host.refresh_herdr_core(
+        snapshot.endpoint(),
+        snapshot.runtime(),
+        &CancellationToken::new(),
+    );
+    assert!(
+        matches!(refreshed, host::HerdrCoreInventory::Failed(_)),
+        "restarted WSL runtime must reject stale Herdr Core refresh"
+    );
 }

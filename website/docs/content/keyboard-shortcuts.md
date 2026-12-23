@@ -1,5 +1,8 @@
 ---
-description: Default and configurable keyboard shortcuts in Ghosthub.
+type: Guide
+title: Keyboard shortcuts
+description: Ghosthub supports default and configurable shortcuts for its windows and sessions.
+generated: { by: antigravity/gemini-4-neon-high, at: "2026-12-10T02:47:46Z" }
 icon: lucide/keyboard
 ---
 

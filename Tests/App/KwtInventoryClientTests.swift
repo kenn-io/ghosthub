@@ -1358,7 +1358,7 @@ struct KwtInventoryClientTests {
         #expect(merged.worktrees[0].tmuxSocketName == nil)
     }
 
-    @Test("a canonical replacement cannot inherit a reused path socket")
+    @Test("a canonical replacement cannot inherit a reused path socket or pull request")
     func canonicalReplacementDoesNotInheritPathSocket() {
         let hostID = UUID()
         let projectID = UUID()
@@ -1380,6 +1380,10 @@ struct KwtInventoryClientTests {
                 path: "/reused-path",
                 branch: "feature/old",
                 generation: "0123456789abcdef0123456789abcdef",
+                linkedPullRequestNumber: 17,
+                pullRequestTitle: "Old change",
+                pullRequestState: .open,
+                pullRequestURL: "https://github.com/acme/widget/pull/17",
                 tmuxSessionName: "kwt-repo-old",
                 tmuxSocketName: "protected-socket"
             )]
@@ -1414,6 +1418,10 @@ struct KwtInventoryClientTests {
         #expect(merged.worktrees.count == 1)
         #expect(merged.worktrees[0].generation == replacementGeneration)
         #expect(merged.worktrees[0].tmuxSocketName == nil)
+        #expect(merged.worktrees[0].linkedPullRequestNumber == nil)
+        #expect(merged.worktrees[0].pullRequestTitle == nil)
+        #expect(merged.worktrees[0].pullRequestState == nil)
+        #expect(merged.worktrees[0].pullRequestURL == nil)
     }
 
     @Test("a failed project listing preserves its last successful worktrees")

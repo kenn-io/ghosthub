@@ -1,3 +1,10 @@
+---
+type: Guide
+title: Launch-profile documentation
+description: Locate launch profile guidance and reproduce its screenshot.
+generated: { by: antigravity/gemini-4-neon, at: "2026-11-23T02:51:43Z" }
+---
+
 # Launch-profile documentation
 
 The public [Launch profiles guide](https://ghosthub.ai/docs/launch-profiles/)

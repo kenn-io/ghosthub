@@ -83,6 +83,7 @@ pub(crate) fn pump_once(runtime: &Runtime) -> bool {
     let scenes = live_scenes(runtime);
     for scene in &scenes {
         crate::rex::tick(scene);
+        crate::herdr_tab::tick(scene);
         let workspace = Workspace {
             scene: Arc::clone(scene),
         };
@@ -537,7 +538,8 @@ impl Workspace {
             )
         };
         if let Some((surface, message, refused)) = failed
-            && crate::rex::pane_failed(&self.scene, &surface, message, refused)
+            && (crate::rex::pane_failed(&self.scene, &surface, message.clone(), refused)
+                || crate::herdr_tab::pane_failed(&self.scene, &surface, message, refused))
         {
             return Some((Ok(None), worker_generation, confirmed));
         }

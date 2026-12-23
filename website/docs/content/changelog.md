@@ -12,12 +12,17 @@ Windows packages ship.
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-23
+
 ### Added
 
 - Copy previewed images to the clipboard directly from Quick Look preview
   windows with **Command-C**, **Edit → Copy**, or the **Copy Image** title bar
   button. The copied PNG and TIFF data stays on the clipboard after closing the
   preview window.
+- Worktrees imported from a GitHub pull request on macOS now have **Open Pull
+  Request in Browser** in their sidebar menu. For worktrees imported with an
+  earlier version, import the same pull request again to add the link.
 
 ### Fixed
 
@@ -794,13 +799,18 @@ from source; not yet packaged as public releases).
 
 ### Added
 
-- Worktree rows in the Rust sidebar now display diff (`+N −N`), sync
-  (`↑N ↓N`), pull request (`#N` or `#N·draft`), and CI check indicators on one
-  line with details in the row tooltip, preserving PR annotations across
-  refreshes only when the checkout's exact generation matches. Hidden worktrees
-  stay filtered out of the sidebar and Command Palette by default and appear
-  dimmed when you turn on **Show hidden worktrees** in **Settings → Worktrees**,
-  **Settings → Sidebar** (with live preview), or the Sidebar options menu.
+- Worktree rows in the Rust sidebar now display pull request numbers (`#N` or
+  `#N·draft`) with the PR title in the row tooltip, and Command Palette worktree
+  entries include the PR number in their subtitle. Annotations populate from
+  kwt PR import and PR listing on local Linux/WSL and SSH hosts and persist
+  across inventory refreshes only when the checkout's exact path, branch,
+  session name, and generation match. They live in memory and clear on relaunch
+  or host runtime changes until PRs are listed or imported again.
+- Herdr desktop terminals (`herdr-core`) now appear in the Rust sidebar on local
+  Linux/WSL and connected POSIX SSH hosts with a `herdr` badge (distinct from
+  `herdr tui`). Live desktop tabs open as read-only multi-pane split views with
+  local pane focus, zoom, and live layout updates via `herdr-core connect`, and
+  standalone `herdr-core` terminals open directly in the terminal view.
 - Paste a clipboard image into local Linux, WSL, or SSH tmux sessions in the
   Rust app with **Ctrl+Shift+V**: Ghosthub encodes the image as PNG, stages it
   in `~/.ghosthub/paste-images/` on that host (pruning images older than 7
@@ -941,7 +951,8 @@ from source; not yet packaged as public releases).
   session. Previously, if the browser was still sending data when the server
   closed the connection, the connection could reset and hide the reason.
 
-[Unreleased]: https://github.com/kenn-io/ghosthub/compare/v0.15.0...HEAD
+[Unreleased]: https://github.com/kenn-io/ghosthub/compare/v0.16.0...HEAD
+[0.16.0]: https://github.com/kenn-io/ghosthub/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/kenn-io/ghosthub/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/kenn-io/ghosthub/compare/v0.13.1...v0.14.0
 [0.13.1]: https://github.com/kenn-io/ghosthub/compare/v0.13.0...v0.13.1

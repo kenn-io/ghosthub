@@ -17,13 +17,13 @@ type Usage = Mutex<[Master; MASTERS]>;
 #[derive(Default)]
 pub(crate) struct Connections(Mutex<HashMap<String, Weak<Usage>>>);
 
-pub(super) struct Slot {
+pub(crate) struct Slot {
     usage: Arc<Usage>,
     index: usize,
 }
 
 impl Connections {
-    pub(super) fn pool(&self, route: &str) -> Pool {
+    pub(crate) fn pool(&self, route: &str) -> Pool {
         let mut routes = self
             .0
             .lock()
@@ -46,7 +46,7 @@ impl Connections {
     }
 }
 
-pub(super) struct Pool(Arc<Usage>);
+pub(crate) struct Pool(Arc<Usage>);
 
 impl Pool {
     fn reserve(&self) -> Result<Slot, WorkspaceError> {
@@ -74,7 +74,7 @@ impl Pool {
 }
 
 impl Slot {
-    pub(super) fn refused(&self) {
+    pub(crate) fn refused(&self) {
         let mut counts = self
             .usage
             .lock()
@@ -96,13 +96,13 @@ impl Drop for Slot {
     }
 }
 
-pub(super) struct Connection {
-    pub(super) lease: host::SshLease,
-    pub(super) slot: Arc<Slot>,
+pub(crate) struct Connection {
+    pub(crate) lease: host::SshLease,
+    pub(crate) slot: Arc<Slot>,
 }
 
 impl Pool {
-    pub(super) fn acquire(
+    pub(crate) fn acquire(
         &self,
         scene: &Scene,
         host: &RuntimeRemoteHost,

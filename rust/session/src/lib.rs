@@ -599,6 +599,34 @@ impl RexPlan {
     }
 }
 
+/// An attach-only Herdr Core terminal client (`herdr-core attach`), or a
+/// non-interactive `herdr-core connect` event stream.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HerdrCorePlan {
+    program: OsString,
+    args: Vec<OsString>,
+}
+
+impl HerdrCorePlan {
+    #[must_use]
+    pub fn attach_only(program: impl Into<OsString>, args: Vec<OsString>) -> Self {
+        Self {
+            program: program.into(),
+            args,
+        }
+    }
+
+    #[must_use]
+    pub fn program(&self) -> &OsStr {
+        &self.program
+    }
+
+    #[must_use]
+    pub fn args(&self) -> &[OsString] {
+        &self.args
+    }
+}
+
 /// A re-runnable KWT repair-or-open action for one exact registered
 /// worktree. Unlike one-shot session creation, reconnecting through this plan
 /// is intentional: KWT probes and repairs the workspace before attaching its

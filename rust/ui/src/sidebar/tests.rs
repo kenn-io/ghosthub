@@ -773,7 +773,6 @@ fn a_host_wide_restore_covers_the_saved_rows_shown_and_not_already_restoring() {
         "Restore Saved tmux Session"
     );
 }
-
 #[test]
 fn worktree_row_status_omits_zero_counters_formats_pr_draft_and_maps_checks() {
     let clean = workspace::WorktreeItem::new(
@@ -859,4 +858,77 @@ fn sample_host_worktrees_follow_root_and_hidden_visibility_rules() {
         .map(workspace::WorktreeItem::branch)
         .collect();
     assert_eq!(filtered_branches, ["feature/theme", "spike/old-cart"]);
+}
+
+#[test]
+fn herdr_core_sidebar_rows_sort_label_and_expose_detach_only() {
+    let host = HostItem::ssh(
+        "studio",
+        "Studio",
+        "studio.example",
+        HostConnectionState::Ready,
+        vec![workspace::SessionItem::new("work", 0)],
+        None,
+    )
+    .with_zellij_sessions(vec![workspace::SessionItem::new("z1", 0)])
+    .with_herdr_sessions(vec![workspace::HerdrSessionItem::new(
+        "tui-box",
+        true,
+        workspace::HerdrSessionState::Running,
+    )])
+    .with_herdr_core_rows(vec![
+        workspace::HerdrCoreRow {
+            address: "tab:main".to_owned(),
+            title: "Dev".to_owned(),
+            detail: Some("Work · 2 panes".to_owned()),
+            is_tab: true,
+        },
+        workspace::HerdrCoreRow {
+            address: "t3".to_owned(),
+            title: "ops / logs".to_owned(),
+            detail: Some("t3".to_owned()),
+            is_tab: false,
+        },
+    ])
+    .with_rex_sessions(vec![workspace::RexSession {
+        id: "session:studio".to_owned(),
+        title: "Studio".to_owned(),
+        raw_label: "Studio".to_owned(),
+        detail: "1 window".to_owned(),
+        window_ids: vec!["window:w1".to_owned()],
+    }]);
+
+    let active = SessionSelection::herdr_core("studio", "studio.example", "tab:main");
+    let rows = sessions(&host, Some(&active), &[], &SidebarPreferences::default());
+    let kinds: Vec<_> = rows
+        .iter()
+        .map(|row| {
+            (
+                row.title(),
+                row.selection().kind(),
+                backend_label(row.selection().kind()),
+            )
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        vec![
+            ("work".to_owned(), workspace::SessionKind::Tmux, "tmux"),
+            ("z1".to_owned(), workspace::SessionKind::Zellij, "zellij"),
+            ("Dev".to_owned(), workspace::SessionKind::HerdrCore, "herdr"),
+            (
+                "ops / logs".to_owned(),
+                workspace::SessionKind::HerdrCore,
+                "herdr",
+            ),
+            (
+                "tui-box".to_owned(),
+                workspace::SessionKind::Herdr,
+                "herdr tui",
+            ),
+            ("Studio".to_owned(), workspace::SessionKind::Rex, "rex"),
+        ]
+    );
+    assert_eq!(rows[2].actions(&host, false), [SessionRowAction::Detach]);
+    assert_eq!(rows[3].actions(&host, false), [] as [SessionRowAction; 0]);
 }
