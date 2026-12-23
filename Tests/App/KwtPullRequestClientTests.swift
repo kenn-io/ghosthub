@@ -75,6 +75,7 @@ struct KwtPullRequestClientTests {
         ) == true)
         #expect(result.status == "created")
         #expect(result.workspace.path == "/tmp/ghosthub-pr-32")
+        #expect(result.workspace.generation == "0123456789abcdef0123456789abcdef")
         #expect(result.workspace.sessionName == "kwt-workspace-pr-32")
         #expect(
             result.workspace.tmuxSocketName
@@ -391,6 +392,7 @@ struct KwtPullRequestClientTests {
         "repository": "github.com/kenn-io/ghosthub",
         "branch": "pr-32-feature-pr-import",
         "path": "/tmp/ghosthub-pr-32",
+        "generation": "0123456789abcdef0123456789abcdef",
         "state": "ready",
         "session_name": "kwt-workspace-pr-32",
         "tmux_socket_name": "kwt-pr-0123456789abcdef",

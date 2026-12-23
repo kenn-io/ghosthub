@@ -9,7 +9,7 @@ import Testing
 @MainActor
 struct WorktreeFlagViewTests {
     @Test(
-        "real row actions flag primary and linked rows without attaching",
+        "real row actions flag rows and open pull requests without attaching",
         arguments: [false, true]
     )
     func flagRows(dark: Bool) throws {
@@ -44,13 +44,22 @@ struct WorktreeFlagViewTests {
         )
         let originalSelection = selection
         var attachments = 0
+        let pullRequestURL = try #require(URL(string: "https://github.com/acme/widget/pull/17"))
+        let links = PullRequestLinkStore(userDefaults: fixture.defaults)
+        links.record(
+            pullRequestURL.absoluteString,
+            for: try #require(WorktreeFlagKey.resolve(worktreeID: linked.id, in: snapshot))
+        )
+        var openedPullRequests: [URL] = []
         let view = hostView(
             WorkspaceSidebarView(
                 snapshot: snapshot, sectionCache: WorkspaceSidebarSectionCache(),
                 worktreeFlagStore: store,
+                pullRequestLinks: links,
                 selection: Binding(get: { selection }, set: { selection = $0 }),
                 visibility: WorktreeVisibility(),
                 onOpenTmuxSession: { _, _ in attachments += 1 },
+                onOpenPullRequest: { openedPullRequests.append($0) },
                 onOpen: { _ in attachments += 1 }
             )
             .background(Color(nsColor: .windowBackgroundColor))
@@ -94,6 +103,12 @@ struct WorktreeFlagViewTests {
             let row = try #require(find(worktree.name, attribute: "accessibilityLabel", in: view))
             let actions = try #require(row
                 .value(forKey: "accessibilityCustomActions") as? [NSAccessibilityCustomAction])
+            let openPullRequest = actions.first { $0.name == "Open Pull Request in Browser" }
+            #expect((openPullRequest != nil) == (worktree.id == linked.id))
+            if let openPullRequest {
+                try perform(openPullRequest)
+                #expect(openedPullRequests == [pullRequestURL])
+            }
             let flag = try #require(actions.first { $0.name == "Flag Worktree" })
             try perform(flag)
             settle()

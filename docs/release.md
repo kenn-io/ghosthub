@@ -1,3 +1,10 @@
+---
+type: Guide
+title: Ghosthub release playbook
+description: Build and publish a Ghosthub macOS release.
+generated: { by: claude-code/claude-opus-5-5, at: "2026-12-11T00:38:31Z" }
+---
+
 # Ghosthub release playbook
 
 Ghosthub macOS releases are built from pinned `kenn-io/ghosthub` commits by

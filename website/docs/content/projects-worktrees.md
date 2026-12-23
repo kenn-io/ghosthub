@@ -1,5 +1,8 @@
 ---
+type: Guide
+title: Projects, worktrees, and directories
 description: Register Git projects or plain directories and manage their worktrees and sessions.
+generated: { by: claude-code/claude-opus-5-5, at: "2026-12-05T20:08:02Z" }
 icon: lucide/git-branch
 ---
 
@@ -280,6 +283,14 @@ Then select the project in Ghosthub, press ++shift+cmd+n++, choose **Pull
 Request**, and search for an open PR. Ghosthub asks kwt to import it and opens
 the new worktree session.
 
+On macOS, to view the pull request on GitHub, open the **…** menu beside the
+imported worktree (or Control-click its row, or use VoiceOver actions) and
+choose **Open Pull Request in Browser**. The link appears in every window and
+persists across relaunches when kwt returns a checkout identity (otherwise it
+stays in the importing window until relaunch). If the item is missing—such as
+for a worktree imported with an earlier version—import the same PR again:
+Ghosthub reopens the existing worktree and remembers its link.
+
 ## Remove a worktree
 
 Open the **…** menu beside a linked worktree (or Control-click its row) and
@@ -372,12 +383,21 @@ result cannot be confirmed, refresh the host before trying again because the
 worktree may already exist. If you navigate somewhere else while creation runs,
 Ghosthub respects your newer selection instead of yanking focus back.
 
-To register a plain directory, run `kwt workspace add /absolute/path` on the
-remote host, refresh that host in Ghosthub, and click its row under **Directory
-Workspaces**. Ghosthub opens the session and reuses it when you switch away and
-back.
+To register a plain directory on a local Linux, WSL, or SSH host, click **+**
+beside **Projects**, switch **Add Project** to **Directory**, enter the path,
+and confirm (or run `kwt workspace add /absolute/path` on that host and
+refresh). Click a registered directory row to open its session and reuse it when
+switching away and back. Expand a registered directory to browse unregistered
+child folders one level at a time, open a child folder's **⋯** menu to promote
+it with **Add Project** or **Add Directory** (or reload it with **Refresh
+Folders**), or choose **Remove Directory…** and confirm to unregister a
+directory without deleting files or stopping running sessions.
 
 ![A registered remote directory opened from its idle row](/docs/assets/guide-rust-remote-directory.png)
+
+If kwt ignored a project or directory's `.kwt.toml` because it is untrusted or
+unsafe, the Rust sidebar marks the row with an amber **!** badge. Click the
+badge to see why and copy the `kwt config trust` command for that host.
 
 To stop a running worktree or directory session without deleting its files, open
 its **⋯** menu, choose **Kill**, and confirm **Kill Session**.
@@ -420,5 +440,4 @@ changes, refresh the host and review again. kwt also refuses removal while that
 workspace session name still exists on either shared tmux server, and a failed
 status check blocks removal.
 
-Registering directories from the remote Rust UI is still in development, and
-arbitrary named SSH tmux sockets are not supported.
+Arbitrary named SSH tmux sockets are not supported.

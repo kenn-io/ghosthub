@@ -7,7 +7,7 @@ pub(crate) const RESOLVE_SCRIPT: &str = concat!(
     "unset HERDR_ENV HERDR_SESSION HERDR_SOCKET_PATH HERDR_CLIENT_SOCKET_PATH ",
     "HERDR_PANE_ID HERDR_TAB_ID HERDR_WORKSPACE_ID HERDR_BIN_PATH ",
     "HERDR_ACTIVE_WORKSPACE_ID HERDR_ACTIVE_TAB_ID HERDR_ACTIVE_PANE_ID ",
-    "HERDR_ACTIVE_PANE_CWD; ",
+    "HERDR_ACTIVE_PANE_CWD HC_SESSION HC_SOCKET HC_TERMINAL_ID HC_TERMINAL_SOCKET; ",
     "ghosthub_herdr_path=$(command -v herdr) || exit 127; ",
     "[ -n \"$ghosthub_herdr_path\" ] || exit 127; ",
     "case \"$ghosthub_herdr_path\" in /*) ;; *) exit 127 ;; esac; ",
@@ -19,7 +19,7 @@ pub(crate) const RESOLVE_SCRIPT: &str = concat!(
 
 const VERSION_MARKER: &str = "GHOSTHUB_HERDR_VERSION";
 
-pub(crate) const CONTROL_VARIABLES: [&str; 12] = [
+pub(crate) const CONTROL_VARIABLES: [&str; 16] = [
     "HERDR_ENV",
     "HERDR_SESSION",
     "HERDR_SOCKET_PATH",
@@ -32,6 +32,10 @@ pub(crate) const CONTROL_VARIABLES: [&str; 12] = [
     "HERDR_ACTIVE_TAB_ID",
     "HERDR_ACTIVE_PANE_ID",
     "HERDR_ACTIVE_PANE_CWD",
+    "HC_SESSION",
+    "HC_SOCKET",
+    "HC_TERMINAL_ID",
+    "HC_TERMINAL_SOCKET",
 ];
 
 pub(crate) enum ExecutableProbe {

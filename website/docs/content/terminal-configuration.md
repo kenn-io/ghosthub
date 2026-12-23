@@ -1,5 +1,8 @@
 ---
+type: Guide
+title: Terminal configuration
 description: Configure Ghosthub's libghostty rendering, fonts, colors, clipboard, and tmux themes.
+generated: { by: antigravity/gemini-4-neon, at: "2026-11-23T01:11:31Z" }
 icon: lucide/settings-2
 ---
 
@@ -139,6 +142,13 @@ Selections copy to the clipboard automatically by default. Click the gear icon,
 open **Terminal**, and turn off **Copy selections directly to the clipboard** to
 copy only with **Ctrl+Shift+C**. Changes save right away across all windows, and
 manual copies still work even when **Allow remote clipboard writes** is off.
+
+To paste a clipboard image into a local Linux, WSL, or SSH POSIX tmux session,
+press **Ctrl+Shift+V**: Ghosthub encodes the image as PNG, stages it under
+`~/.ghosthub/paste-images/` on that host (pruning images older than 7 days), and
+pastes the full path into the active pane. Non-empty text wins when both text
+and an image are on the clipboard, **Ctrl+V** passes straight through to the
+terminal, and Herdr, Zellij, and Rex sessions ignore image-only pastes.
 
 ![Selecting terminal text in the Rust app](/docs/assets/guide-rust-selection.png)
 

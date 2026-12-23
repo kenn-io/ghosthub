@@ -17,11 +17,11 @@ pub use config::{
 };
 use config::{ApplicationConfig, Roots, SshHostSettings, TerminalAppearance};
 use host::{
-    AdmissionAttacher, AttachTerm, CancellationToken, CommandRunner, HerdrInventory, HostError,
-    HostSnapshot, KwtInventory, KwtPullRequestImportRequest, KwtSshExecutable, LiveSessionTarget,
-    LocalConfig, LocalExecutable, LocalHost, RemoteSessionInventory, RemoteTmuxConfig,
-    RemoteTmuxHost, RemoteTmuxSnapshot, SshExecutable, SshLeasePrompt, SshPromptKind, SshTarget,
-    StdCommandRunner, WslExecutable, ZellijInventory,
+    AdmissionAttacher, AttachTerm, CancellationToken, CommandRunner, HerdrCoreInventory,
+    HerdrInventory, HostError, HostSnapshot, KwtInventory, KwtPullRequestImportRequest,
+    KwtSshExecutable, LiveSessionTarget, LocalConfig, LocalExecutable, LocalHost,
+    RemoteSessionInventory, RemoteTmuxConfig, RemoteTmuxHost, RemoteTmuxSnapshot, SshExecutable,
+    SshLeasePrompt, SshPromptKind, SshTarget, StdCommandRunner, WslExecutable, ZellijInventory,
 };
 pub use host::{
     AgentHookAction, AgentHookStatus, ForeignAgentHook, KwtTmuxAttachMode, PaneSplitDirection,
@@ -55,6 +55,7 @@ pub use last_session::{PendingSessionRestore, RestoreStep};
 pub use model::link_policy::{FileBase, FileTarget, LinkDecision, LinkHost, LinkKind, Refusal};
 pub use window_state::WindowFrame;
 mod font_zoom;
+mod herdr_tab;
 mod image_paste;
 mod keyboard;
 mod kwt_directory;
@@ -68,6 +69,7 @@ mod remote_herdr;
 mod remote_kwt;
 mod rex;
 mod saved_sessions;
+pub use host::herdr_core::Row as HerdrCoreRow;
 pub use host::rex::Session as RexSession;
 pub use host::t3::{
     T3DiscoveryResult, T3PreparedEndpoint, T3SessionCookie, T3SessionCookieStore, T3ViewLease,
@@ -111,17 +113,18 @@ use runtime::{
     Runtime, SceneId, ZellijKillKey, ZellijKillReservation, ZellijKillState, begin_snapshot_write,
     cadence_fallback_scene, cancel_refresh, cancel_scene_remote_attachments,
     cancel_superseded_remote_constructive_navigation, capture_kwt_worktree_removal_context,
-    capture_remote_herdr_attach_request, capture_remote_herdr_create_request,
-    capture_remote_herdr_restart_request, capture_remote_tmux_attach_request,
-    capture_remote_tmux_create_request, capture_remote_zellij_attach_request,
-    capture_remote_zellij_create_request, clear_pending_remote_constructive,
-    clear_remote_attachment_registration, clear_remote_constructive_registration,
-    current_inventory_session_name, equivalent_tmux_presentation_key, finish_herdr_launch,
-    finish_herdr_lifecycle_state, finish_pending_creation, for_each_scene,
-    herdr_operation_pending_for_selection, invalidate_kwt_inventory, live_scenes,
-    next_operation_id, next_presentation_id, next_scene_id, pending_remote_constructive_snapshot,
-    publish_herdr_lifecycle_uncertain, publish_refresh, read_scene_revision_consistent,
-    recapture_remote_herdr_attach_request, recapture_remote_herdr_create_request,
+    capture_remote_herdr_attach_request, capture_remote_herdr_core_attach_request,
+    capture_remote_herdr_create_request, capture_remote_herdr_restart_request,
+    capture_remote_tmux_attach_request, capture_remote_tmux_create_request,
+    capture_remote_zellij_attach_request, capture_remote_zellij_create_request,
+    clear_pending_remote_constructive, clear_remote_attachment_registration,
+    clear_remote_constructive_registration, current_inventory_session_name,
+    equivalent_tmux_presentation_key, finish_herdr_launch, finish_herdr_lifecycle_state,
+    finish_pending_creation, for_each_scene, herdr_operation_pending_for_selection,
+    invalidate_kwt_inventory, live_scenes, next_operation_id, next_presentation_id, next_scene_id,
+    pending_remote_constructive_snapshot, publish_herdr_lifecycle_uncertain, publish_refresh,
+    read_scene_revision_consistent, recapture_remote_herdr_attach_request,
+    recapture_remote_herdr_core_attach_request, recapture_remote_herdr_create_request,
     recapture_remote_tmux_attach_request, recapture_remote_tmux_create_request,
     recapture_remote_zellij_attach_request, recapture_remote_zellij_create_request,
     reconcile_herdr_lifecycle_fences, refresh_is_in_flight, register_remote_attachment,
@@ -129,9 +132,10 @@ use runtime::{
     remember_pending_kwt_creation, remote_constructive_is_current, remote_host_for_connection,
     remove_killed_zellij_session, require_current_kwt_selection, require_host_session_actions,
     reserve_constructive_inventory, reserve_refresh, reserve_zellij_kill, scene_by_id,
-    set_herdr_inventory, set_remote_herdr_launch_pending, set_remote_host_snapshot,
-    set_remote_host_state, set_zellij_inventory, settle_remote_constructive_task, unregister_scene,
-    with_current_remote_constructive, zellij_kill_is_current,
+    set_herdr_core_inventory, set_herdr_inventory, set_remote_herdr_launch_pending,
+    set_remote_host_snapshot, set_remote_host_state, set_zellij_inventory,
+    settle_remote_constructive_task, unregister_scene, with_current_remote_constructive,
+    zellij_kill_is_current,
 };
 use scene::{
     NavigationFence, Scene, activate_retained_presentation, attach_scene, begin_refresh,
@@ -155,11 +159,11 @@ use scene::{
     restore_inventory_after_creation_failure, restore_pending_kwt_removal,
     restore_scene_inventory_state, retire_clipboard_writes, run_attach, run_attach_over_remote,
     run_create, run_herdr_create, run_kwt_project_mutation, run_kwt_worktree_operation,
-    run_remote_herdr_attach, run_remote_herdr_create, run_remote_tmux_attach,
-    run_remote_tmux_create, run_remote_zellij_attach, run_remote_zellij_create, run_retained_retry,
-    run_zellij_create, schedule_inventory_refresh, schedule_kwt_refresh,
-    set_local_host_unavailable, set_scene_state, set_terminal_notice, start_initial_kwt_refresh,
-    start_kwt_refresh, take_pending_kwt_removal,
+    run_remote_herdr_attach, run_remote_herdr_core_attach, run_remote_herdr_create,
+    run_remote_tmux_attach, run_remote_tmux_create, run_remote_zellij_attach,
+    run_remote_zellij_create, run_retained_retry, run_zellij_create, schedule_inventory_refresh,
+    schedule_kwt_refresh, set_local_host_unavailable, set_scene_state, set_terminal_notice,
+    start_initial_kwt_refresh, start_kwt_refresh, take_pending_kwt_removal,
 };
 
 const REDUCED_COLOR_NOTICE: &str =
@@ -419,6 +423,7 @@ pub struct SessionSelection {
 pub enum SessionKind {
     Tmux,
     Herdr,
+    HerdrCore,
     Zellij,
     Rex,
 }
@@ -457,6 +462,7 @@ impl SessionSelection {
         match kind {
             SessionKind::Tmux => Self::new(host_id, endpoint, session),
             SessionKind::Herdr => Self::herdr(host_id, endpoint, session),
+            SessionKind::HerdrCore => Self::herdr_core(host_id, endpoint, session),
             SessionKind::Zellij => Self::zellij(host_id, endpoint, session),
             SessionKind::Rex => Self::rex(host_id, endpoint, session),
         }
@@ -518,6 +524,17 @@ impl SessionSelection {
             worktree_path: None,
             worktree_generation: None,
         }
+    }
+
+    #[must_use]
+    pub fn herdr_core(
+        host_id: impl Into<String>,
+        endpoint: impl Into<String>,
+        address: impl Into<String>,
+    ) -> Self {
+        let mut selection = Self::new(host_id, endpoint, address);
+        selection.kind = SessionKind::HerdrCore;
+        selection
     }
 
     #[must_use]
@@ -649,6 +666,9 @@ pub struct HostItem {
     herdr_pane_split: bool,
     herdr_sessions: Vec<HerdrSessionItem>,
     herdr_diagnostic: Option<HostDiagnostic>,
+    herdr_core_available: bool,
+    herdr_core_rows: Vec<HerdrCoreRow>,
+    herdr_core_diagnostic: Option<HostDiagnostic>,
     zellij_available: bool,
     zellij_sessions: Vec<SessionItem>,
     zellij_diagnostic: Option<HostDiagnostic>,
@@ -993,6 +1013,9 @@ impl HostItem {
             herdr_pane_split: false,
             herdr_sessions: Vec::new(),
             herdr_diagnostic: None,
+            herdr_core_available: false,
+            herdr_core_rows: Vec::new(),
+            herdr_core_diagnostic: None,
             zellij_available: false,
             zellij_sessions: Vec::new(),
             zellij_diagnostic: None,
@@ -1041,6 +1064,9 @@ impl HostItem {
             herdr_pane_split: false,
             herdr_sessions: Vec::new(),
             herdr_diagnostic: None,
+            herdr_core_available: false,
+            herdr_core_rows: Vec::new(),
+            herdr_core_diagnostic: None,
             zellij_available: false,
             zellij_sessions: Vec::new(),
             zellij_diagnostic: None,
@@ -1098,6 +1124,19 @@ impl HostItem {
     #[must_use]
     pub fn with_herdr_diagnostic(mut self, diagnostic: HostDiagnostic) -> Self {
         self.herdr_diagnostic = Some(diagnostic);
+        self
+    }
+
+    #[must_use]
+    pub fn with_herdr_core_rows(mut self, rows: Vec<HerdrCoreRow>) -> Self {
+        self.herdr_core_available = true;
+        self.herdr_core_rows = rows;
+        self
+    }
+
+    #[must_use]
+    pub fn with_herdr_core_diagnostic(mut self, diagnostic: HostDiagnostic) -> Self {
+        self.herdr_core_diagnostic = Some(diagnostic);
         self
     }
 
@@ -1290,6 +1329,21 @@ impl HostItem {
     #[must_use]
     pub const fn herdr_diagnostic(&self) -> Option<&HostDiagnostic> {
         self.herdr_diagnostic.as_ref()
+    }
+
+    #[must_use]
+    pub const fn herdr_core_available(&self) -> bool {
+        self.herdr_core_available
+    }
+
+    #[must_use]
+    pub fn herdr_core_rows(&self) -> &[HerdrCoreRow] {
+        &self.herdr_core_rows
+    }
+
+    #[must_use]
+    pub const fn herdr_core_diagnostic(&self) -> Option<&HostDiagnostic> {
+        self.herdr_core_diagnostic.as_ref()
     }
 
     #[must_use]
@@ -2509,6 +2563,7 @@ enum RemoteSessionIdentity {
         session_directory: String,
         socket_path: String,
     },
+    HerdrCore(String),
     Zellij(String),
 }
 
@@ -2562,6 +2617,7 @@ struct RemoteInventory<'a> {
     tmux: Option<&'a [session::DiscoveredSession]>,
     kwt_tmux: Option<&'a [session::DiscoveredSession]>,
     herdr: Option<&'a [session::HerdrSessionRecord]>,
+    herdr_core: Option<&'a [HerdrCoreRow]>,
     zellij: Option<&'a [session::ZellijSessionRecord]>,
 }
 
@@ -2580,6 +2636,11 @@ impl<'a> From<&'a RemoteTmuxSnapshot> for RemoteInventory<'a> {
                 HerdrInventory::Available { sessions, .. } => Some(sessions),
                 HerdrInventory::Unavailable => Some(&[]),
                 HerdrInventory::Failed(_) => None,
+            },
+            herdr_core: match snapshot.herdr_core() {
+                HerdrCoreInventory::Available { listing, .. } => Some(&listing.rows),
+                HerdrCoreInventory::Unavailable => Some(&[]),
+                HerdrCoreInventory::Failed(_) => None,
             },
             zellij: match snapshot.zellij() {
                 ZellijInventory::Available { sessions, .. } => Some(sessions),
@@ -2668,6 +2729,19 @@ impl RemotePresentationKey {
                     return RemoteReconcile::Stale;
                 };
                 (SessionKind::Herdr, session.name().to_owned())
+            }
+            RemoteSessionIdentity::HerdrCore(address) => {
+                let Some(rows) = inventory.herdr_core else {
+                    self.lease_generation = lease_generation;
+                    return RemoteReconcile::Unknown;
+                };
+                let Some(row) = rows
+                    .iter()
+                    .find(|row| !row.is_tab && row.address == *address)
+                else {
+                    return RemoteReconcile::Stale;
+                };
+                (SessionKind::HerdrCore, row.address.clone())
             }
             RemoteSessionIdentity::Zellij(name) => {
                 let Some(sessions) = inventory.zellij else {
@@ -3460,7 +3534,9 @@ fn attach_target_matches_killed_tmux(
             name.is_some_and(|name| session_name == name)
                 && socket_name.is_some_and(|socket| tmux_socket_name == socket)
         }
-        AttachTarget::Herdr { .. } | AttachTarget::Zellij { .. } => false,
+        AttachTarget::Herdr { .. }
+        | AttachTarget::HerdrCore { .. }
+        | AttachTarget::Zellij { .. } => false,
     }
 }
 
@@ -3529,6 +3605,10 @@ enum AttachTarget {
         session_directory: String,
         socket_path: String,
     },
+    HerdrCore {
+        executable: String,
+        address: String,
+    },
     Zellij {
         executable: String,
         name: String,
@@ -3558,6 +3638,7 @@ impl AttachTarget {
             | Self::DirectoryWorkspace { .. }
             | Self::ProtectedWorktree { .. } => SessionKind::Tmux,
             Self::Herdr { .. } => SessionKind::Herdr,
+            Self::HerdrCore { .. } => SessionKind::HerdrCore,
             Self::Zellij { .. } => SessionKind::Zellij,
         }
     }
@@ -3657,6 +3738,17 @@ struct RemoteHerdrAttachRequest {
     snapshot: RemoteTmuxSnapshot,
     executable: String,
     session: session::HerdrSessionRecord,
+}
+
+#[derive(Clone)]
+struct RemoteHerdrCoreAttachRequest {
+    host_id: String,
+    connection_generation: u64,
+    selection: SessionSelection,
+    host: RuntimeRemoteHost,
+    snapshot: RemoteTmuxSnapshot,
+    executable: String,
+    address: String,
 }
 
 impl HerdrCreateRequest {
@@ -4328,6 +4420,20 @@ fn refreshed_session_name(
                         && session.socket_path() == socket_path
                 })
                 .map(|session| session.name().to_owned()),
+            _ => None,
+        },
+        AttachTarget::HerdrCore {
+            executable,
+            address,
+        } => match snapshot.herdr_core() {
+            HerdrCoreInventory::Available {
+                executable: current_executable,
+                listing,
+            } if current_executable == executable => listing
+                .rows
+                .iter()
+                .find(|row| !row.is_tab && row.address == *address)
+                .map(|row| row.address.clone()),
             _ => None,
         },
         AttachTarget::Zellij { executable, name } => match snapshot.zellij() {
@@ -5655,7 +5761,8 @@ impl Workspace {
 
     #[must_use]
     pub fn ssh_prompt_is_current(&self, host_id: &str, generation: u64) -> bool {
-        let rex_generation = rex::prompt_connection_generation(&self.scene, host_id, generation);
+        let rex_generation = rex::prompt_connection_generation(&self.scene, host_id, generation)
+            .or_else(|| herdr_tab::prompt_connection_generation(&self.scene, host_id, generation));
         self.scene
             .runtime
             .remote_hosts
@@ -5910,7 +6017,7 @@ impl Workspace {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .as_ref()
                 .is_some_and(|active| active.selection.host_id() == id);
-            if active_matches || rex::is_on_host(&scene, id) {
+            if active_matches || rex::is_on_host(&scene, id) || herdr_tab::is_on_host(&scene, id) {
                 workspace.detach_locked();
             }
             remote_recovery::forget_tmux_host(&scene, id);
@@ -6893,7 +7000,8 @@ impl Workspace {
                 &self.scene.runtime,
                 local_t3.iter_mut().map(Box::as_mut).chain(&mut hosts),
             );
-            let rex_window = rex::snapshot(&self.scene);
+            let rex_window =
+                rex::snapshot(&self.scene).or_else(|| herdr_tab::snapshot(&self.scene));
             let active_selection = rex_window
                 .as_ref()
                 .map(|w| w.selection.clone())
@@ -6925,6 +7033,11 @@ impl Workspace {
     pub fn attach(&self, selection: &SessionSelection) -> Result<(), WorkspaceError> {
         if selection.kind() == SessionKind::Rex {
             return rex::open(self, selection);
+        }
+        if selection.kind() == SessionKind::HerdrCore
+            && host::herdr_core::is_tab_address(selection.session())
+        {
+            return herdr_tab::open(self, selection);
         }
         if self.is_remote_host(selection.host_id()) {
             if self
@@ -6986,6 +7099,11 @@ impl Workspace {
         if selection.kind() == SessionKind::Rex {
             return rex::open(self, selection);
         }
+        if selection.kind() == SessionKind::HerdrCore
+            && host::herdr_core::is_tab_address(selection.session())
+        {
+            return herdr_tab::open(self, selection);
+        }
         if self.is_remote_host(selection.host_id()) {
             if selection.tmux_attach_mode() == Some(host::KwtTmuxAttachMode::Protected) {
                 return remote_workspace::open_protected_selection(self, selection);
@@ -7025,6 +7143,11 @@ impl Workspace {
             if selection.kind() == SessionKind::Herdr {
                 let request = capture_remote_herdr_attach_request(&self.scene.runtime, selection)?;
                 return self.start_remote_herdr_attachment(request, navigation_generation);
+            }
+            if selection.kind() == SessionKind::HerdrCore {
+                let request =
+                    capture_remote_herdr_core_attach_request(&self.scene.runtime, selection)?;
+                return self.start_remote_herdr_core_attachment(request, navigation_generation);
             }
             if selection.kind() == SessionKind::Zellij {
                 let request = capture_remote_zellij_attach_request(&self.scene.runtime, selection)?;
@@ -7115,6 +7238,16 @@ impl Workspace {
                     socket_path: session.socket_path().to_owned(),
                 }
             }
+            SessionKind::HerdrCore => RemoteSessionIdentity::HerdrCore(
+                context
+                    .snapshot
+                    .herdr_core()
+                    .rows()
+                    .iter()
+                    .find(|row| !row.is_tab && row.address == selection.session())?
+                    .address
+                    .clone(),
+            ),
             SessionKind::Zellij => RemoteSessionIdentity::Zellij(
                 context
                     .snapshot
@@ -8031,6 +8164,46 @@ impl Workspace {
         Ok(())
     }
 
+    fn start_remote_herdr_core_attachment(
+        &self,
+        request: RemoteHerdrCoreAttachRequest,
+        navigation_generation: u64,
+    ) -> Result<(), WorkspaceError> {
+        let cancellation = CancellationToken::new();
+        register_remote_attachment(
+            &self.scene.runtime,
+            self.scene.id,
+            &request.host_id,
+            request.connection_generation,
+            &request.snapshot,
+            navigation_generation,
+            &cancellation,
+        )?;
+        let scene = Arc::clone(&self.scene);
+        let host_id = request.host_id.clone();
+        if let Err(error) = thread::Builder::new()
+            .name("ghosthub-remote-herdr-core-attach".to_owned())
+            .spawn(move || {
+                run_remote_herdr_core_attach(
+                    &scene,
+                    &request,
+                    navigation_generation,
+                    &cancellation,
+                );
+            })
+        {
+            clear_remote_attachment_registration(
+                &self.scene.runtime,
+                &host_id,
+                navigation_generation,
+            );
+            return Err(WorkspaceError::new(format!(
+                "start remote Herdr terminal attachment task: {error}"
+            )));
+        }
+        Ok(())
+    }
+
     fn start_remote_zellij_attachment(
         &self,
         request: RemoteZellijAttachRequest,
@@ -8545,6 +8718,7 @@ impl Workspace {
     // cannot change between validation and queueing.
     fn accepts_terminal_input(&self, presentation: Option<u64>) -> bool {
         rex::accepts_input(&self.scene, presentation)
+            && herdr_tab::accepts_input(&self.scene, presentation)
             && presentation.is_none_or(|id| {
                 matches!(
                     &*self.scene.state.read().unwrap_or_else(std::sync::PoisonError::into_inner),
@@ -10811,6 +10985,35 @@ fn resolve_remote_zellij_attach_target(
     Ok((executable.clone(), session))
 }
 
+fn resolve_remote_herdr_core_attach_target(
+    inventory: &HerdrCoreInventory,
+    expected_executable: &str,
+    expected_address: &str,
+) -> Result<(String, String), WorkspaceError> {
+    let HerdrCoreInventory::Available {
+        executable,
+        listing,
+    } = inventory
+    else {
+        return Err(WorkspaceError::new(
+            "Herdr Core is not available on this SSH host",
+        ));
+    };
+    if executable != expected_executable {
+        return Err(WorkspaceError::new(
+            "the remote Herdr Core executable changed; refresh before opening the terminal",
+        ));
+    }
+    let row = listing
+        .rows
+        .iter()
+        .find(|row| !row.is_tab && row.address == expected_address)
+        .ok_or_else(|| {
+            WorkspaceError::new("Herdr terminal is no longer live; refresh before opening it")
+        })?;
+    Ok((executable.clone(), row.address.clone()))
+}
+
 fn lock_session_operations<'a>(
     scene: &'a Scene,
     cancellation: &CancellationToken,
@@ -11462,6 +11665,24 @@ fn apply_herdr_inventory(host: &mut HostItem, inventory: &HerdrInventory) {
         }
         HerdrInventory::Failed(error) => {
             host.herdr_diagnostic = Some(HostDiagnostic::new(error.kind(), error.to_string()));
+        }
+    }
+}
+
+fn apply_herdr_core_inventory(host: &mut HostItem, inventory: &HerdrCoreInventory) {
+    match inventory {
+        HerdrCoreInventory::Unavailable => {
+            host.herdr_core_available = false;
+            host.herdr_core_rows.clear();
+            host.herdr_core_diagnostic = None;
+        }
+        HerdrCoreInventory::Available { listing, .. } => {
+            host.herdr_core_available = true;
+            host.herdr_core_rows.clone_from(&listing.rows);
+            host.herdr_core_diagnostic = None;
+        }
+        HerdrCoreInventory::Failed(error) => {
+            host.herdr_core_diagnostic = Some(HostDiagnostic::new(error.kind(), error.to_string()));
         }
     }
 }

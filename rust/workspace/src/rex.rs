@@ -21,7 +21,7 @@ mod focus;
 mod inventory;
 mod kill;
 mod pane;
-mod ssh;
+pub(crate) mod ssh;
 pub(crate) use inventory::{Refresh, cancel, cancel_scene, refresh};
 pub(crate) use kill::KillCoordinator;
 pub(crate) use pane::prompt_connection_generation;
@@ -80,6 +80,7 @@ pub struct RexWindowSnapshot {
     pub windows: Vec<RexWindowTab>,
     pub active_window_id: Option<String>,
     pub has_view: bool,
+    pub read_only: bool,
     pub panes: Vec<RexPaneSnapshot>,
     pub dividers: Vec<RexDivider>,
     pub error: Option<String>,
@@ -188,6 +189,7 @@ pub(crate) fn snapshot(scene: &Scene) -> Option<RexWindowSnapshot> {
         windows: w.windows.clone(),
         active_window_id: w.active_window_id.clone(),
         has_view: w.has_view,
+        read_only: false,
         error: w.error.clone(),
         panes: w
             .panes
@@ -1430,6 +1432,9 @@ impl Workspace {
     /// # Errors
     /// Returns a closed-window, stale-connection, or request failure.
     pub fn move_rex_focus(&self, cycle: i8, dx: i8, dy: i8) -> Result<(), WorkspaceError> {
+        if crate::herdr_tab::is_open(&self.scene) {
+            return crate::herdr_tab::move_focus(&self.scene, cycle, dx, dy);
+        }
         self.with_rex(|w, scene| {
             let Some(layout) = w.view.as_ref().and_then(WindowView::layout) else {
                 return Ok(());
@@ -1499,6 +1504,9 @@ impl Workspace {
     /// # Errors
     /// Rejects a stale pane or SSH connection, or returns a client startup error.
     pub fn reconnect_rex_pane(&self, presentation: u64) -> Result<(), WorkspaceError> {
+        if crate::herdr_tab::is_open(&self.scene) {
+            return crate::herdr_tab::reconnect_pane(&self.scene, presentation);
+        }
         self.with_rex(|w, scene| {
             if w.error.is_some() {
                 return Err(error("Reconnect the Rex window first."));
@@ -1519,6 +1527,9 @@ impl Workspace {
     /// # Errors
     /// Rejects a closed pane or a changed SSH connection.
     pub fn focus_rex_pane(&self, presentation: u64) -> Result<(), WorkspaceError> {
+        if crate::herdr_tab::is_open(&self.scene) {
+            return crate::herdr_tab::focus_pane(&self.scene, presentation);
+        }
         self.with_rex(|w, scene| {
             let id = w
                 .block_for_presentation(presentation)
@@ -1536,6 +1547,9 @@ impl Workspace {
     /// # Errors
     /// Rejects a closed window or a changed SSH connection.
     pub fn split_rex_pane(&self, presentation: u64, down: bool) -> Result<(), WorkspaceError> {
+        if crate::herdr_tab::is_open(&self.scene) {
+            return Err(crate::herdr_tab::read_only_error());
+        }
         self.with_rex(|w, _| {
             let id = w.block_for_presentation(presentation)?;
             w.request(
@@ -1551,6 +1565,9 @@ impl Workspace {
     /// # Errors
     /// Rejects a closed pane or a changed SSH connection.
     pub fn zoom_rex_pane(&self, presentation: u64) -> Result<(), WorkspaceError> {
+        if crate::herdr_tab::is_open(&self.scene) {
+            return crate::herdr_tab::zoom_pane(&self.scene, presentation);
+        }
         self.with_rex(|w, _| {
             let id = w.block_for_presentation(presentation)?;
             w.request(
@@ -1567,6 +1584,9 @@ impl Workspace {
     /// # Errors
     /// Rejects confirmations from closed or replaced panes and connections.
     pub fn close_rex_pane(&self, presentation: u64) -> Result<(), WorkspaceError> {
+        if crate::herdr_tab::is_open(&self.scene) {
+            return Err(crate::herdr_tab::read_only_error());
+        }
         self.with_rex(|w, _| {
             let id = w.block_for_presentation(presentation)?;
             w.request("block.close", &json!({"block_id":id}), RequestKind::Other)?;
@@ -1577,6 +1597,9 @@ impl Workspace {
     /// # Errors
     /// Rejects an obsolete divider or a changed SSH connection.
     pub fn resize_rex_split(&self, id: &str, ratio: f64) -> Result<(), WorkspaceError> {
+        if crate::herdr_tab::is_open(&self.scene) {
+            return Err(crate::herdr_tab::read_only_error());
+        }
         self.with_rex(|w, _| {
             if !ratio.is_finite() || !(0.05..=0.95).contains(&ratio) || !w.dividers.iter().any(|d| d.id == id) {
                 return Err(error("The Rex divider changed."));
@@ -1597,6 +1620,9 @@ impl Workspace {
     /// # Errors
     /// Rejects an unknown window ID, closed session, or changed SSH connection.
     pub fn focus_rex_window(&self, window_id: &str) -> Result<(), WorkspaceError> {
+        if crate::herdr_tab::is_open(&self.scene) {
+            return Err(crate::herdr_tab::read_only_error());
+        }
         self.with_rex(|w, _| {
             if !host::rex::valid_id(window_id, "window")
                 || !w.windows.iter().any(|tab| tab.id == window_id)
@@ -1623,6 +1649,9 @@ impl Workspace {
     /// # Errors
     /// Rejects a closed session or changed SSH connection.
     pub fn cycle_rex_window(&self, delta: i8) -> Result<(), WorkspaceError> {
+        if crate::herdr_tab::is_open(&self.scene) {
+            return Err(crate::herdr_tab::read_only_error());
+        }
         self.with_rex(|w, _| {
             if w.windows.len() <= 1 {
                 return Ok(());
@@ -1644,6 +1673,9 @@ impl Workspace {
     /// # Errors
     /// Rejects a session without a view, closed session, or changed SSH connection.
     pub fn new_rex_window(&self) -> Result<(), WorkspaceError> {
+        if crate::herdr_tab::is_open(&self.scene) {
+            return Err(crate::herdr_tab::read_only_error());
+        }
         self.with_rex(|w, _| {
             if !w.has_view {
                 return Err(error("Rex session is still loading."));
@@ -1665,6 +1697,9 @@ impl Workspace {
     /// # Errors
     /// Rejects invalid labels, unknown window IDs, or changed SSH connections.
     pub fn rename_rex_window(&self, window_id: &str, label: &str) -> Result<(), WorkspaceError> {
+        if crate::herdr_tab::is_open(&self.scene) {
+            return Err(crate::herdr_tab::read_only_error());
+        }
         let label = validate_rex_label(label)?;
         self.with_rex(|w, _| {
             if !host::rex::valid_id(window_id, "window")
@@ -1686,6 +1721,9 @@ impl Workspace {
     /// # Errors
     /// Rejects unknown window IDs or changed SSH connections.
     pub fn close_rex_window(&self, window_id: &str) -> Result<(), WorkspaceError> {
+        if crate::herdr_tab::is_open(&self.scene) {
+            return Err(crate::herdr_tab::read_only_error());
+        }
         self.with_rex(|w, _| {
             if !host::rex::valid_id(window_id, "window")
                 || !w.windows.iter().any(|tab| tab.id == window_id)
@@ -1813,6 +1851,9 @@ impl Workspace {
         cell: f32,
         line: f32,
     ) -> Result<(), WorkspaceError> {
+        if crate::herdr_tab::is_open(&self.scene) {
+            return crate::herdr_tab::resize_window(&self.scene, width, height, cell, line);
+        }
         let _navigation = scene::lock_live_navigation(&self.scene)?;
         if ![width, height, cell, line]
             .into_iter()

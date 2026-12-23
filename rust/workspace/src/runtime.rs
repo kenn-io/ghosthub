@@ -2,20 +2,22 @@
 
 use crate::{
     Appearance, Arc, AtomicBool, AtomicU64, AtomicUsize, AttachRequest, CancellationToken,
-    DiagnosticKind, HashMap, HerdrInventory, HerdrLaunchPrecondition, HerdrLaunchTarget,
-    HerdrLifecycleReconciliation, HerdrLifecycleState, HerdrOperationKey, HerdrSessionName,
-    HerdrSessionState, HostConnectionState, HostContext, HostDiagnostic, HostItem, HostSnapshot,
-    KwtSshExecutable, KwtState, KwtWorktreeListing, LocalConfig, LocalDiscovery, LocalExecutable,
-    LocalHerdrLifecycle, Mutex, Ordering, PendingCreation, PendingKwtCreation, PresentationKey,
-    ProjectItem, Published, RefreshRuntime, RemoteAttachmentAttempt, RemoteConstructiveState,
-    RemoteConstructiveTarget, RemoteEntry, RemoteHerdrAttachRequest, RemoteHerdrCreateRequest,
+    DiagnosticKind, HashMap, HerdrCoreInventory, HerdrInventory, HerdrLaunchPrecondition,
+    HerdrLaunchTarget, HerdrLifecycleReconciliation, HerdrLifecycleState, HerdrOperationKey,
+    HerdrSessionName, HerdrSessionState, HostConnectionState, HostContext, HostDiagnostic,
+    HostItem, HostSnapshot, KwtSshExecutable, KwtState, KwtWorktreeListing, LocalConfig,
+    LocalDiscovery, LocalExecutable, LocalHerdrLifecycle, Mutex, Ordering, PendingCreation,
+    PendingKwtCreation, PresentationKey, ProjectItem, Published, RefreshRuntime,
+    RemoteAttachmentAttempt, RemoteConstructiveState, RemoteConstructiveTarget, RemoteEntry,
+    RemoteHerdrAttachRequest, RemoteHerdrCoreAttachRequest, RemoteHerdrCreateRequest,
     RemoteTmuxAttachRequest, RemoteTmuxCreateRequest, RemoteTmuxSnapshot,
     RemoteZellijAttachRequest, RemoteZellijCreateRequest, RuntimeHost, RuntimeRemoteHost, RwLock,
     Scene, SessionItem, SessionKind, SessionName, SessionSelection, SettingsState,
     SharedCommandRunner, SshExecutable, SuppressedHerdrPresentation, Weak, WorkspaceContent,
-    WorkspaceError, ZellijInventory, ZellijSessionName, apply_herdr_inventory,
-    apply_zellij_inventory, current_remote_context, is_local_host_id, kwt_tmux_presentation_key,
-    refreshed_session_name, remote_snapshot_authority_matches, resolve_remote_herdr_attach_target,
+    WorkspaceError, ZellijInventory, ZellijSessionName, apply_herdr_core_inventory,
+    apply_herdr_inventory, apply_zellij_inventory, current_remote_context, is_local_host_id,
+    kwt_tmux_presentation_key, refreshed_session_name, remote_snapshot_authority_matches,
+    resolve_remote_herdr_attach_target, resolve_remote_herdr_core_attach_target,
     resolve_remote_zellij_attach_target, validate_herdr_launch_precondition,
 };
 pub(crate) fn equivalent_tmux_presentation_key(
@@ -411,6 +413,7 @@ pub(crate) fn set_remote_host_snapshot(
         .map(|error| HostDiagnostic::new(error.kind(), error.to_string()));
     crate::reconcile_kwt_session_availability(host);
     apply_herdr_inventory(host, snapshot.herdr());
+    apply_herdr_core_inventory(host, snapshot.herdr_core());
     apply_zellij_inventory(host, snapshot.zellij());
     host.inventory_reads += 1;
     drop(hosts);
@@ -881,6 +884,58 @@ pub(crate) fn capture_remote_zellij_request(
     })
 }
 
+pub(crate) fn capture_remote_herdr_core_attach_request(
+    runtime: &Runtime,
+    selection: &SessionSelection,
+) -> Result<RemoteHerdrCoreAttachRequest, WorkspaceError> {
+    if selection.kind() != SessionKind::HerdrCore {
+        return Err(WorkspaceError::new(
+            "the selected session is not a Herdr terminal",
+        ));
+    }
+    if !host::herdr_core::is_terminal_address(selection.session()) {
+        return Err(WorkspaceError::new("Invalid Herdr terminal address."));
+    }
+    require_host_session_actions(runtime, selection)?;
+    let entries = runtime
+        .remote_hosts
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let entry = entries
+        .get(selection.host_id())
+        .ok_or_else(|| WorkspaceError::new("SSH host is no longer configured"))?;
+    let context = current_remote_context(entry)
+        .ok_or_else(|| WorkspaceError::new("Connect this SSH host before opening a terminal"))?;
+    if context.snapshot.endpoint() != selection.endpoint() {
+        return Err(WorkspaceError::new(
+            "SSH endpoint changed; refresh before opening the terminal",
+        ));
+    }
+    let HerdrCoreInventory::Available {
+        executable,
+        listing,
+    } = context.snapshot.herdr_core()
+    else {
+        return Err(WorkspaceError::new(
+            "Herdr Core is not available on this SSH host",
+        ));
+    };
+    let row = listing
+        .rows
+        .iter()
+        .find(|row| !row.is_tab && row.address == selection.session())
+        .ok_or_else(|| WorkspaceError::new("Herdr terminal is no longer live"))?;
+    Ok(RemoteHerdrCoreAttachRequest {
+        host_id: selection.host_id().to_owned(),
+        connection_generation: entry.generation,
+        selection: selection.clone(),
+        host: context.host.clone(),
+        snapshot: context.snapshot.clone(),
+        executable: executable.clone(),
+        address: row.address.clone(),
+    })
+}
+
 pub(crate) fn capture_remote_herdr_attach_request(
     runtime: &Runtime,
     selection: &SessionSelection,
@@ -1012,12 +1067,21 @@ pub(crate) fn require_host_session_actions(
                 "refresh Herdr inventory before changing a session",
             ));
         }
+        SessionKind::HerdrCore if host.herdr_core_diagnostic.is_some() => {
+            return Err(WorkspaceError::new(
+                "refresh Herdr terminal inventory before opening a terminal",
+            ));
+        }
         SessionKind::Zellij if host.zellij_diagnostic.is_some() => {
             return Err(WorkspaceError::new(
                 "refresh Zellij inventory before changing a session",
             ));
         }
-        SessionKind::Tmux | SessionKind::Herdr | SessionKind::Zellij | SessionKind::Rex => {}
+        SessionKind::Tmux
+        | SessionKind::Herdr
+        | SessionKind::HerdrCore
+        | SessionKind::Zellij
+        | SessionKind::Rex => {}
     }
     Ok(())
 }
@@ -1710,6 +1774,32 @@ pub(crate) fn recapture_remote_zellij_attach_request(
     })
 }
 
+pub(crate) fn recapture_remote_herdr_core_attach_request(
+    runtime: &Runtime,
+    request: &RemoteHerdrCoreAttachRequest,
+) -> Result<RemoteHerdrCoreAttachRequest, WorkspaceError> {
+    let (host, snapshot) = recapture_remote_attachment_context(
+        runtime,
+        &request.host_id,
+        request.connection_generation,
+        &request.snapshot,
+    )?;
+    let (executable, address) = resolve_remote_herdr_core_attach_target(
+        snapshot.herdr_core(),
+        &request.executable,
+        &request.address,
+    )?;
+    Ok(RemoteHerdrCoreAttachRequest {
+        host_id: request.host_id.clone(),
+        connection_generation: request.connection_generation,
+        selection: SessionSelection::herdr_core(&request.host_id, snapshot.endpoint(), &address),
+        host,
+        snapshot,
+        executable,
+        address,
+    })
+}
+
 /// Recapture a queued remote Herdr construction against the latest
 /// same-connection snapshot and revalidate its launch target.
 ///
@@ -1976,6 +2066,17 @@ pub(crate) fn remove_killed_zellij_session(
             runtime.revision.fetch_add(1, Ordering::Release);
         }
     }
+}
+
+pub(crate) fn set_herdr_core_inventory(runtime: &Runtime, inventory: &HerdrCoreInventory) {
+    let mut hosts = runtime
+        .hosts
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(host) = hosts.iter_mut().find(|host| is_local_host_id(&host.id)) else {
+        return;
+    };
+    apply_herdr_core_inventory(host, inventory);
 }
 
 pub(crate) fn set_zellij_inventory(runtime: &Runtime, inventory: &ZellijInventory) {

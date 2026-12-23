@@ -1,3 +1,10 @@
+---
+type: Explanation
+title: Windows and Linux Rust Port
+description: Describe the native Windows and Linux Rust port.
+generated: { by: antigravity/gemini-4-neon-high, at: "2026-12-14T22:02:51Z" }
+---
+
 # Windows and Linux Rust Port
 
 This document is the maintained design for the native Rust Ghosthub apps on
@@ -39,9 +46,11 @@ rules live in [architecture.md](architecture.md) and
   the tmux sessions kwt saved from a server that has since stopped, restores
   them (optionally continuing interrupted agents), and dismisses them. See
   [Saved tmux session restore](#saved-tmux-session-restore).
-- **Herdr scope:** Herdr support in the Rust port currently covers the older
-  Herdr TUI. The macOS app's `herdr-core` desktop-terminal integration remains
-  separate parity work.
+- **Herdr scope:** Both Herdr TUI (`herdr`) and read-only Herdr desktop
+  terminals (`herdr-core`) are supported on local Linux/WSL hosts and connected
+  POSIX SSH hosts. Desktop tabs appear as single read-only split-pane rows
+  (`herdr` badge, distinct from `herdr tui`) updated live over `herdr-core
+  connect`, with local focus and zoom while keeping layout ownership in Herdr.
 - **T3 Code threads:** Both platforms discover local and connected SSH
   servers, search across hosts in the T3 Thread Finder (`Ctrl+Shift+T`),
   create and settle threads, and list watched or active-and-watched threads.
@@ -1930,13 +1939,14 @@ purpose is not started again.
 
 | Swift domain | Rust state |
 | --- | --- |
-| Hosts | Native add, edit, remove, explicit connect, and SSH prompt UI |
+| Hosts | Native add, edit, remove, explicit connect, SSH prompt UI, and per-host agent hook status (`Install Hooks` / `Replace Hooks`) |
 | Appearance | Built-in themes, Custom colors, installed-font and size pickers, live preview, and atomic persistence |
 | Sidebar | Shared session list; Manual, Name, Backend, and Needs Attention sorting; saved drag order; Chip, Text, or Dot labels; Regular or Compact rows; worktree-session and root-checkout visibility; live preview |
 | Terminal | Window-scoped font zoom, cursor shape, shell-controlled cursor permission, mouse hiding while typing, drag selection, explicit/automatic selection copying, remote clipboard writes, local and SSH tmux image paste, and atomic persistence |
-| Keyboard | Record, clear, and restore sidebar, session navigation, and font zoom shortcuts; validate conflicts; save immediately across windows; remaining actions follow their feature work |
+| Keyboard | Record, clear, and restore Command Palette, T3 Thread Finder, sidebar, session navigation, pane split, terminal Find, and font zoom shortcuts; validate conflicts; save immediately across windows; remaining actions follow their feature work |
 | Worktrees | Saved wildcard patterns hide tmux rows from the sidebar and sibling navigation; project worktrees and terminals stay available |
 | Agents | Live approval, input, unseen done, and working badges with active-client tmux observation and persistent done acknowledgement; **Continue interrupted agents after a restart** in the Agents pane; per-host hook status and explicit installation in Hosts; automatic multi-host hook status in the Agents pane remains unimplemented |
+| T3 Code | Sidebar thread visibility (**Watched only** / **Active & watched**) on Linux and Windows, plus embedded appearance controls (color scheme, chat width, font sizes, diff layout, diff colors, word wrap) on Windows |
 | Privacy | Anonymous usage-reporting preference not yet implemented |
 | Integrations | Not yet implemented |
 
