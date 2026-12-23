@@ -17,7 +17,7 @@
   <a href="https://ghosthub.ai/overview/">Visual Overview</a>
 </p>
 
-**A native Mac hub for local and remote multiplexers.**
+**A native hub for local and remote multiplexers.**
 
 Ghosthub is a dedicated Mac app for the multiplexer sessions on your Mac and SSH
 hosts, not just a terminal. Alongside tmux, Herdr, Rex, Zellij, and experimental
@@ -47,9 +47,9 @@ requests in [GitHub issues](https://github.com/kenn-io/ghosthub/issues).
 
 ## What you can do
 
-- **See every session in one sidebar.** Manage tmux, Herdr, Rex, Zellij, and
-  local or remote T3 Code threads across your Mac and SSH hosts, with each
-  session labeled, without opening a local shell.
+- **Manage your sessions in one sidebar.** Work with tmux, Herdr, Rex, Zellij,
+  and local or remote T3 Code threads across your Mac and SSH hosts, each
+  labeled, without opening a local shell.
 - **Work across T3 Code threads.** Search live and settled threads on all
   reachable hosts with **Command-Shift-T**, create new threads and settle
   finished ones from the sidebar, and open several side by side in native
@@ -61,19 +61,20 @@ requests in [GitHub issues](https://github.com/kenn-io/ghosthub/issues).
 - **Pick up after a reboot.** Bring tmux sessions back after a host reboot and
   resume Claude Code, Codex, and Antigravity CLI (`agy`) conversations inside
   them.
-- **Paste images and preview files.** Paste Mac clipboard images with
-  **Command-V** into local or remote tmux sessions, and **Command-click** local
-  or remote file paths to preview images, PDFs, and files in a Ghosthub Quick
-  Look window without `scp`.
-- **Search and peek.** Search scrollback with **Command-F**, and preview tmux
-  sessions in the sidebar.
+- **Paste images.** Paste Mac clipboard images with **Command-V** into local or
+  remote tmux sessions.
+- **Preview files without `scp`.** **Command-click** local or remote file paths
+  to preview images, PDFs, and files in a Ghosthub Quick Look window.
+- **Search scrollback.** Find text in a session with **Command-F**.
+- **Preview tmux sessions.** See what a session is showing from the sidebar.
 - **Manage worktrees and directories.** Create Git worktrees from branches or
   pull requests, register plain directories to browse nested folders, inspect
   changed files, and flag work to come back to.
 - **Jump anywhere.** Reach any session, host, project, or action with
   **Command-Shift-P**.
-- **Configure the terminal separately.** Attached sessions render with libghostty
-  1.4.0, configured in Ghosthub's own `ghostty.conf` separate from Ghostty.app.
+- **Keep your Ghostty settings separate.** Attached sessions render with
+  libghostty 1.4.0, configured in Ghosthub's own `ghostty.conf` rather than
+  Ghostty.app's.
 
 Take the [visual overview](https://ghosthub.ai/overview/) for a quick tour, read
 the [public guides](https://ghosthub.ai/docs/) for setup, controls, and limits,
