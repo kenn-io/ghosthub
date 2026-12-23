@@ -245,6 +245,7 @@ jobs:
             !.build/libghostty-variants/*/source
           key: ${{ steps.libghostty-cache.outputs.cache-primary-key }}
 
+      # Must run before the Python tests: the appcast test skips unless a Swift build has downloaded Sparkle.
       - name: Build Ghosthub and Swift tests with warnings as errors
         run: make swift-warning-check
 
