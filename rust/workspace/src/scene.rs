@@ -2954,18 +2954,28 @@ pub(crate) fn run_kwt_worktree_operation(scene: &Arc<Scene>, task: &KwtWorktreeT
                 &task.project_path,
                 &task.cancellation,
             ) {
-                Ok(pull_requests) => push_kwt_listing_event(
-                    scene,
-                    task,
-                    WorkspaceEvent::KwtPullRequestsLoaded {
-                        operation_id: task.operation_id,
-                        project_path: task.project_path.clone(),
-                        pull_requests: pull_requests
-                            .iter()
-                            .map(KwtPullRequestItem::from_host)
-                            .collect(),
-                    },
-                ),
+                Ok(pull_requests) => {
+                    annotate_local_pull_requests(
+                        scene,
+                        task.generation,
+                        &task.endpoint,
+                        &task.runtime,
+                        &task.repository,
+                        &pull_requests,
+                    );
+                    push_kwt_listing_event(
+                        scene,
+                        task,
+                        WorkspaceEvent::KwtPullRequestsLoaded {
+                            operation_id: task.operation_id,
+                            project_path: task.project_path.clone(),
+                            pull_requests: pull_requests
+                                .iter()
+                                .map(KwtPullRequestItem::from_host)
+                                .collect(),
+                        },
+                    );
+                }
                 Err(error) => push_kwt_listing_event(
                     scene,
                     task,
@@ -3172,12 +3182,15 @@ pub(crate) fn run_kwt_pull_request_import(
         tmux_socket_name: exact.tmux_socket_name().map(str::to_owned),
         tmux_attach_mode: exact.tmux_attach_mode(),
     };
-    publish_kwt_inventory(
+    publish_kwt_inventory_with_pull_request(
         scene,
         task.generation,
         &task.endpoint,
         &task.runtime,
         &inventory,
+        &task.repository,
+        imported.pull_request(),
+        imported.workspace(),
     );
     broadcast_event_with_lossless_owner(&scene.runtime, scene.id, || {
         WorkspaceEvent::KwtWorktreeCreated {
@@ -4748,12 +4761,135 @@ pub(crate) fn publish_kwt_inventory(
     published
 }
 
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn publish_kwt_inventory_with_pull_request(
+    scene: &Scene,
+    generation: u64,
+    endpoint: &host::LocalEndpoint,
+    runtime: &host::LinuxRuntimeIdentity,
+    inventory: &KwtInventory,
+    repository: &str,
+    pull_request: &host::KwtPullRequest,
+    workspace: &host::KwtImportedWorkspace,
+) -> bool {
+    let published = publish_kwt(scene, generation, endpoint, runtime, |host| {
+        apply_kwt_inventory(host, inventory);
+        annotate_imported_pull_request(host, repository, pull_request, workspace);
+    });
+    if published {
+        resolve_pending_kwt_creations(scene, endpoint, inventory);
+    }
+    published
+}
+
+fn annotate_local_pull_requests(
+    scene: &Scene,
+    generation: u64,
+    endpoint: &host::LocalEndpoint,
+    runtime: &host::LinuxRuntimeIdentity,
+    repository: &str,
+    pull_requests: &[host::KwtPullRequest],
+) {
+    if !pull_requests
+        .iter()
+        .any(|pr| pr.imported() && pr.workspace().is_some())
+    {
+        return;
+    }
+    let _ = publish_kwt(scene, generation, endpoint, runtime, |host| {
+        annotate_listed_pull_requests(host, repository, pull_requests);
+    });
+}
+
+fn repository_matches(left: &str, right: &str) -> bool {
+    left == right || (left.starts_with("github.com/") && right.eq_ignore_ascii_case(left))
+}
+
+pub(crate) fn annotate_imported_pull_request(
+    host: &mut HostItem,
+    repository: &str,
+    pull_request: &host::KwtPullRequest,
+    workspace: &host::KwtImportedWorkspace,
+) {
+    let Some(expected_generation) = workspace.generation() else {
+        return;
+    };
+    let expected_path = host::normalize_posix_path(workspace.path());
+    for project in &mut host.projects {
+        if !repository_matches(project.repository(), repository) {
+            continue;
+        }
+        for worktree in &mut project.worktrees {
+            if host::normalize_posix_path(worktree.path()) == expected_path
+                && worktree.generation() == Some(expected_generation)
+                && worktree.session_name() == workspace.session_name()
+            {
+                worktree.annotate_pull_request(pull_request);
+            }
+        }
+    }
+}
+
+pub(crate) fn annotate_listed_pull_requests(
+    host: &mut HostItem,
+    repository: &str,
+    pull_requests: &[host::KwtPullRequest],
+) {
+    for pull_request in pull_requests {
+        if pull_request.imported()
+            && let Some(workspace) = pull_request.workspace()
+        {
+            annotate_imported_pull_request(host, repository, pull_request, workspace);
+        }
+    }
+}
+
+fn collect_prior_pull_requests(
+    projects: &[ProjectItem],
+) -> std::collections::HashMap<(String, String), WorktreeItem> {
+    projects
+        .iter()
+        .flat_map(|project| {
+            project.worktrees.iter().filter_map(|worktree| {
+                worktree.linked_pull_request_number()?;
+                worktree.generation()?;
+                Some((
+                    (
+                        project.repository().to_owned(),
+                        host::normalize_posix_path(worktree.path()),
+                    ),
+                    worktree.clone(),
+                ))
+            })
+        })
+        .collect()
+}
+
+fn preserved_worktree_pull_request(
+    repository: &str,
+    worktree: &host::KwtWorktree,
+    prior_pull_requests: &std::collections::HashMap<(String, String), WorktreeItem>,
+) -> Option<host::KwtWorktreePullRequest> {
+    let generation = worktree.generation()?;
+    let existing = prior_pull_requests.get(&(
+        repository.to_owned(),
+        host::normalize_posix_path(worktree.path()),
+    ))?;
+    (existing.generation() == Some(generation)
+        && existing.branch() == worktree.branch()
+        && existing.is_main() == worktree.is_main()
+        && existing.session_name() == worktree.session_name())
+    .then(|| existing.pull_request().cloned())
+    .flatten()
+}
+
 pub(crate) fn apply_kwt_inventory(host: &mut HostItem, inventory: &KwtInventory) {
     let session_names = host
         .sessions
         .iter()
         .map(|session| session.name.as_str())
         .collect::<std::collections::HashSet<_>>();
+    let prior_pull_requests = collect_prior_pull_requests(&host.projects);
     host.projects = inventory
         .projects()
         .iter()
@@ -4771,7 +4907,7 @@ pub(crate) fn apply_kwt_inventory(host: &mut HostItem, inventory: &KwtInventory)
                             == host::KwtTmuxAttachMode::Direct
                             && worktree.tmux_socket_name().is_none()
                             && session_names.contains(worktree.session_name());
-                        WorktreeItem::new(
+                        let mut item = WorktreeItem::new(
                             worktree.path(),
                             worktree.branch(),
                             worktree.is_main(),
@@ -4782,7 +4918,15 @@ pub(crate) fn apply_kwt_inventory(host: &mut HostItem, inventory: &KwtInventory)
                                 worktree.tmux_attach_mode(),
                             ),
                             available,
-                        )
+                        );
+                        if let Some(pull_request) = preserved_worktree_pull_request(
+                            project.project().repository(),
+                            worktree,
+                            &prior_pull_requests,
+                        ) {
+                            item = item.with_pull_request(pull_request);
+                        }
+                        item
                     })
                     .collect(),
             )

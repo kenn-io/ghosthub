@@ -129,9 +129,21 @@ fn entries(
                 if mode == WorktreeOpenMode::Disabled {
                     continue;
                 }
+                let mut subtitle = format!("{} · Worktree", host.name());
+                if let Some(number) = worktree.linked_pull_request_number() {
+                    use std::fmt::Write as _;
+                    if worktree.pull_request_state() == Some(workspace::KwtPullRequestState::Draft)
+                    {
+                        let _ = write!(subtitle, " · #{number}·draft");
+                    } else {
+                        let _ = write!(subtitle, " · #{number}");
+                    }
+                }
+                subtitle.push_str(" · ");
+                subtitle.push_str(worktree.path());
                 rows.push(Entry {
                     title: format!("{} / {}", project.name(), worktree.branch()),
-                    subtitle: format!("{} · Worktree · {}", host.name(), worktree.path()),
+                    subtitle,
                     action: if mode == WorktreeOpenMode::RepairOrOpen {
                         Action::Worktree(WorktreeOpenTarget {
                             host_id: host.id().into(),
@@ -1099,6 +1111,77 @@ mod tests {
                 "atlas main"
             )
             .is_empty()
+        );
+    }
+
+    #[test]
+    fn pr_numbers_and_draft_state_appear_in_palette_worktree_subtitles() {
+        let host = HostItem::wsl(
+            "Linux",
+            None,
+            HostConnectionState::Ready,
+            vec![
+                workspace::SessionItem::new("atlas-draft", 0),
+                workspace::SessionItem::new("atlas-open", 0),
+            ],
+            None,
+        )
+        .with_kwt_inventory(
+            vec![workspace::ProjectItem::new(
+                "example.com/team/atlas",
+                "Atlas",
+                "/work/atlas",
+                "registration",
+                vec![
+                    workspace::WorktreeItem::new(
+                        "/work/atlas-draft",
+                        "feat/checkout",
+                        false,
+                        Some("g1".into()),
+                        "atlas-draft",
+                        (None, KwtTmuxAttachMode::Direct),
+                        true,
+                    )
+                    .with_pull_request(workspace::KwtWorktreePullRequest {
+                        number: 482,
+                        title: "Draft checkout flow".into(),
+                        state: Some(workspace::KwtPullRequestState::Draft),
+                        url: "https://example.com/team/atlas/pull/482".into(),
+                    }),
+                    workspace::WorktreeItem::new(
+                        "/work/atlas-open",
+                        "fix/sidebar",
+                        false,
+                        Some("g2".into()),
+                        "atlas-open",
+                        (None, KwtTmuxAttachMode::Direct),
+                        true,
+                    )
+                    .with_pull_request(workspace::KwtWorktreePullRequest {
+                        number: 483,
+                        title: "Fix sidebar badge".into(),
+                        state: Some(workspace::KwtPullRequestState::Open),
+                        url: "https://example.com/team/atlas/pull/483".into(),
+                    }),
+                ],
+            )],
+            Vec::new(),
+        );
+        let preferences = workspace::SidebarPreferences::default();
+        let host_name = host.name().to_owned();
+        let rows = entries(&[host], None, &[], &preferences, true);
+        let draft = matching(&rows, "482");
+        assert_eq!(draft.len(), 1);
+        assert_eq!(
+            draft[0].subtitle,
+            format!("{host_name} · Worktree · #482·draft · /work/atlas-draft")
+        );
+
+        let open = matching(&rows, "483");
+        assert_eq!(open.len(), 1);
+        assert_eq!(
+            open[0].subtitle,
+            format!("{host_name} · Worktree · #483 · /work/atlas-open")
         );
     }
 

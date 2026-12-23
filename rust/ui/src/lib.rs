@@ -9391,11 +9391,13 @@ impl RootView {
                     authority: None,
                     operation_id: None,
                 });
+                let status = sidebar::WorktreeRowStatus::from_worktree(worktree);
                 tree = tree.child(Self::worktree_row(
                     host_index,
                     project_index,
                     worktree_index,
                     worktree.branch().to_owned(),
+                    &status,
                     host.tmux_agent_activity(worktree.session_name(), worktree.tmux_socket_name()),
                     selection,
                     if is_active {
@@ -9431,6 +9433,7 @@ impl RootView {
         project_index: usize,
         worktree_index: usize,
         label: String,
+        status: &sidebar::WorktreeRowStatus,
         activity: Option<&workspace::AgentActivity>,
         selection: SessionSelection,
         presence: WorktreeRowPresence,
@@ -9493,11 +9496,14 @@ impl RootView {
                     .text_color(rgb(if is_active { 0xe5_ed_f7 } else { 0xc4_c9_d2 }))
                     .child(label),
             );
+        if let Some(cluster) = sidebar::worktree_status_cluster(status) {
+            row = row.child(cluster);
+        }
         if let Some(activity) = activity {
-            let hint = activity.label();
-            row = row
-                .child(sidebar::activity_badge(activity))
-                .tooltip(move |_, cx| sidebar::tooltip(hint.clone(), cx));
+            row = row.child(sidebar::activity_badge(activity));
+        }
+        if let Some(hint) = status.tooltip(activity) {
+            row = row.tooltip(move |_, cx| sidebar::tooltip(hint.clone(), cx));
         }
         let mut actions = tmux_row_actions(is_active, can_kill);
         if let Some(target) = remove_target {

@@ -277,6 +277,52 @@ pub fn kwt_command_failure_message(output: &[u8]) -> Option<String> {
     Some(format!("{} ({})", failure.message(), failure.code()))
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum KwtPullRequestState {
+    Open,
+    Closed,
+    Merged,
+    Draft,
+}
+
+impl KwtPullRequestState {
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        if value.eq_ignore_ascii_case("open") {
+            Some(Self::Open)
+        } else if value.eq_ignore_ascii_case("closed") {
+            Some(Self::Closed)
+        } else if value.eq_ignore_ascii_case("merged") {
+            Some(Self::Merged)
+        } else if value.eq_ignore_ascii_case("draft") {
+            Some(Self::Draft)
+        } else {
+            None
+        }
+    }
+}
+
+/// Pull request metadata associated with a KWT worktree from PR import or listing.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct KwtWorktreePullRequest {
+    pub number: u64,
+    pub title: String,
+    pub state: Option<KwtPullRequestState>,
+    pub url: String,
+}
+
+impl KwtWorktreePullRequest {
+    #[must_use]
+    pub fn from_pull_request(pull_request: &KwtPullRequest) -> Self {
+        Self {
+            number: pull_request.number(),
+            title: pull_request.title().to_owned(),
+            state: pull_request.pr_state(),
+            url: pull_request.url().to_owned(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct KwtWorktree {
@@ -731,8 +777,24 @@ impl KwtPullRequest {
         self.draft
     }
     #[must_use]
+    pub fn state(&self) -> &str {
+        &self.state
+    }
+    #[must_use]
+    pub fn pr_state(&self) -> Option<KwtPullRequestState> {
+        if self.draft {
+            Some(KwtPullRequestState::Draft)
+        } else {
+            KwtPullRequestState::parse(&self.state)
+        }
+    }
+    #[must_use]
     pub const fn imported(&self) -> bool {
         self.imported
+    }
+    #[must_use]
+    pub const fn workspace(&self) -> Option<&KwtImportedWorkspace> {
+        self.workspace.as_ref()
     }
 }
 
@@ -768,6 +830,10 @@ impl KwtImportedWorkspace {
 }
 
 impl KwtPullRequestImport {
+    #[must_use]
+    pub const fn pull_request(&self) -> &KwtPullRequest {
+        &self.pull_request
+    }
     #[must_use]
     pub fn workspace(&self) -> &KwtImportedWorkspace {
         &self.workspace

@@ -799,6 +799,13 @@ from source; not yet packaged as public releases).
 
 ### Added
 
+- Worktree rows in the Rust sidebar now display pull request numbers (`#N` or
+  `#N·draft`) with the PR title in the row tooltip, and Command Palette worktree
+  entries include the PR number in their subtitle. Annotations populate from
+  kwt PR import and PR listing on local Linux/WSL and SSH hosts and persist
+  across inventory refreshes only when the checkout's exact path, branch,
+  session name, and generation match. They live in memory and clear on relaunch
+  or host runtime changes until PRs are listed or imported again.
 - Herdr desktop terminals (`herdr-core`) now appear in the Rust sidebar on local
   Linux/WSL and connected POSIX SSH hosts with a `herdr` badge (distinct from
   `herdr tui`). Live desktop tabs open as read-only multi-pane split views with
