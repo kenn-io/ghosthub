@@ -1910,13 +1910,14 @@ purpose is not started again.
 
 | Swift domain | Rust state |
 | --- | --- |
-| Hosts | Native add, edit, remove, explicit connect, and SSH prompt UI |
+| Hosts | Native add, edit, remove, explicit connect, SSH prompt UI, and per-host agent hook status (`Install Hooks` / `Replace Hooks`) |
 | Appearance | Built-in themes, Custom colors, installed-font and size pickers, live preview, and atomic persistence |
 | Sidebar | Shared session list; Manual, Name, Backend, and Needs Attention sorting; saved drag order; Chip, Text, or Dot labels; Regular or Compact rows; worktree-session and root-checkout visibility; live preview |
 | Terminal | Window-scoped font zoom, cursor shape, shell-controlled cursor permission, mouse hiding while typing, drag selection, explicit/automatic selection copying, remote clipboard writes, local and SSH tmux image paste, and atomic persistence |
-| Keyboard | Record, clear, and restore sidebar, session navigation, and font zoom shortcuts; validate conflicts; save immediately across windows; remaining actions follow their feature work |
+| Keyboard | Record, clear, and restore Command Palette, T3 Thread Finder, sidebar, session navigation, pane split, terminal Find, and font zoom shortcuts; validate conflicts; save immediately across windows; remaining actions follow their feature work |
 | Worktrees | Saved wildcard patterns hide tmux rows from the sidebar and sibling navigation; project worktrees and terminals stay available |
 | Agents | Live approval, input, unseen done, and working badges with active-client tmux observation and persistent done acknowledgement; **Continue interrupted agents after a restart** in the Agents pane; per-host hook status and explicit installation in Hosts; automatic multi-host hook status in the Agents pane remains unimplemented |
+| T3 Code | Sidebar thread visibility (**Watched only** / **Active & watched**) on Linux and Windows, plus embedded appearance controls (color scheme, chat width, font sizes, diff layout, diff colors, word wrap) on Windows |
 | Privacy | Anonymous usage-reporting preference not yet implemented |
 | Integrations | Not yet implemented |
 
