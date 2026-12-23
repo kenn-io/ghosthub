@@ -353,6 +353,8 @@ struct WorkspaceSidebarView: View {
     let sectionCache: WorkspaceSidebarSectionCache?
     let snapshotRevision: UInt64
     private let worktreeFlagStore: WorktreeFlagStore
+    private let pullRequestLinks: PullRequestLinkStore
+    private let onOpenPullRequest: (URL) -> Void
     private let onWorktreeFlagFailure: (WorktreeSummary, String) -> Void
     @Binding var selection: WorkspaceSelection
     let visibility: WorktreeVisibility
@@ -460,6 +462,7 @@ struct WorkspaceSidebarView: View {
         sectionCache: WorkspaceSidebarSectionCache? = nil,
         snapshotRevision: UInt64 = 0,
         worktreeFlagStore: WorktreeFlagStore = .shared,
+        pullRequestLinks: PullRequestLinkStore = .shared,
         selection: Binding<WorkspaceSelection>,
         visibility: WorktreeVisibility,
         tmuxSessionVisibility: TmuxSessionVisibility = TmuxSessionVisibility(),
@@ -597,9 +600,12 @@ struct WorkspaceSidebarView: View {
         sidebarPreferences: SidebarPreferences = SidebarPreferences(),
         onSidebarOptionChange: @escaping (SidebarOptionChange) -> Void = { _ in },
         onWorktreeFlagFailure: @escaping (WorktreeSummary, String) -> Void = { _, _ in },
+        onOpenPullRequest: @escaping (URL) -> Void = { NSWorkspace.shared.open($0) },
         onOpen: @escaping (WorktreeSummary) -> Void = { _ in }
     ) {
         self.worktreeFlagStore = worktreeFlagStore
+        self.pullRequestLinks = pullRequestLinks
+        self.onOpenPullRequest = onOpenPullRequest
         self.onWorktreeFlagFailure = onWorktreeFlagFailure
         self.snapshot = snapshot
         self.sectionCache = sectionCache
@@ -2197,6 +2203,10 @@ struct WorkspaceSidebarView: View {
             flagKey: row.worktreeFlagKey,
             isFlagged: isFlagged,
             isExpanded: isExpanded,
+            pullRequestURL: PullRequestLinkStore.webURL(
+                worktree.pullRequestURL
+                    ?? row.worktreeFlagKey.flatMap { pullRequestLinks.link(for: $0) }
+            ),
             canKill: runningTmuxSession != nil,
             canRemove: isRemovable
         )
@@ -2328,6 +2338,8 @@ struct WorkspaceSidebarView: View {
             break
         case let .setChangesExpanded(expanded):
             worktreeChanges.setExpanded(expanded, worktreeID: worktree.id)
+        case let .openPullRequest(url):
+            onOpenPullRequest(url)
         case .killSession:
             if let runningTmuxSession {
                 onRequestKillTmuxSession(runningTmuxSession)

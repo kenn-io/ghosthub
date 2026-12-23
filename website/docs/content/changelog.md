@@ -12,12 +12,17 @@ Windows packages ship.
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-23
+
 ### Added
 
 - Copy previewed images to the clipboard directly from Quick Look preview
   windows with **Command-C**, **Edit → Copy**, or the **Copy Image** title bar
   button. The copied PNG and TIFF data stays on the clipboard after closing the
   preview window.
+- Worktrees imported from a GitHub pull request on macOS now have **Open Pull
+  Request in Browser** in their sidebar menu. For worktrees imported with an
+  earlier version, import the same pull request again to add the link.
 
 ### Fixed
 
@@ -798,11 +803,16 @@ from source; not yet packaged as public releases).
   persistence: **Settings → Agents** now shows multi-host agent hook status,
   **Install and update agent hooks automatically**, and **Install on Connected
   Hosts** alongside **Continue interrupted agents after a restart**;
-  **Settings → Privacy** controls anonymous daily usage reporting;
   **Settings → Integrations** configures `exe.dev` accounts with tag filters
-  and explicit **Connect and Discover VMs**; **Settings → WSL** (on Windows)
-  and **Settings → Hosts → Local** (on Linux) edit tmux binary, socket
-  directory, and WSL distro settings without restarting Ghosthub.
+  and explicit **Connect and Discover VMs** (discovered VMs require re-discovery
+  on relaunch); **Settings → WSL** (on Windows) and **Settings → Hosts → Local**
+  (on Linux) edit tmux binary, socket directory, and WSL distro settings without
+  restarting Ghosthub.
+- Herdr desktop terminals (`herdr-core`) now appear in the Rust sidebar on local
+  Linux/WSL and connected POSIX SSH hosts with a `herdr` badge (distinct from
+  `herdr tui`). Live desktop tabs open as read-only multi-pane split views with
+  local pane focus, zoom, and live layout updates via `herdr-core connect`, and
+  standalone `herdr-core` terminals open directly in the terminal view.
 - Paste a clipboard image into local Linux, WSL, or SSH tmux sessions in the
   Rust app with **Ctrl+Shift+V**: Ghosthub encodes the image as PNG, stages it
   in `~/.ghosthub/paste-images/` on that host (pruning images older than 7
@@ -943,7 +953,8 @@ from source; not yet packaged as public releases).
   session. Previously, if the browser was still sending data when the server
   closed the connection, the connection could reset and hide the reason.
 
-[Unreleased]: https://github.com/kenn-io/ghosthub/compare/v0.15.0...HEAD
+[Unreleased]: https://github.com/kenn-io/ghosthub/compare/v0.16.0...HEAD
+[0.16.0]: https://github.com/kenn-io/ghosthub/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/kenn-io/ghosthub/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/kenn-io/ghosthub/compare/v0.13.1...v0.14.0
 [0.13.1]: https://github.com/kenn-io/ghosthub/compare/v0.13.0...v0.13.1

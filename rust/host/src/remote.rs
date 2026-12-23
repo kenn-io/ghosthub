@@ -8,15 +8,16 @@ use std::time::{Duration, Instant};
 
 use model::DiagnosticKind;
 use session::{
-    AttachPlan, CreateOnce, DiscoveredSession, HerdrAttachPlan, HerdrLaunchOnce, HerdrLaunchTarget,
-    HerdrLifecycleAction, HerdrSessionRecord, SessionIdentity, SessionName, ZellijAttachPlan,
-    ZellijLaunchOnce, ZellijSessionName, ZellijSessionRecord,
+    AttachPlan, CreateOnce, DiscoveredSession, HerdrAttachPlan, HerdrCorePlan, HerdrLaunchOnce,
+    HerdrLaunchTarget, HerdrLifecycleAction, HerdrSessionRecord, SessionIdentity, SessionName,
+    ZellijAttachPlan, ZellijLaunchOnce, ZellijSessionName, ZellijSessionRecord,
 };
 
 use crate::{
-    AttachTerm, CancellationToken, CommandPrefix, CommandRunner, CreationReceipt, HerdrInventory,
-    HostError, KwtSshExecutable, KwtSshLeaseClient, KwtSshResolver, SshLease, SshLeaseEvent,
-    SshLeasePrompt, SshTarget, ZellijInventory, herdr, local::INVENTORY_FORMAT, zellij,
+    AttachTerm, CancellationToken, CommandPrefix, CommandRunner, CreationReceipt,
+    HerdrCoreInventory, HerdrInventory, HostError, KwtSshExecutable, KwtSshLeaseClient,
+    KwtSshResolver, SshLease, SshLeaseEvent, SshLeasePrompt, SshTarget, ZellijInventory, herdr,
+    herdr_core, local::INVENTORY_FORMAT, zellij,
 };
 
 mod kwt;
@@ -27,6 +28,8 @@ const TMUX_PATH_MARKER: &str = "GHOSTHUB_TMUX_PATH=";
 const TMUX_PROBE_PREFIX: &str = "GHOSTHUB_TMUX_PROBE_";
 const HERDR_PROBE_PREFIX: &str = "GHOSTHUB_HERDR_PROBE_";
 const HERDR_INVENTORY_PREFIX: &str = "GHOSTHUB_HERDR_INVENTORY_";
+const HERDR_CORE_PROBE_PREFIX: &str = "GHOSTHUB_HERDR_CORE_PROBE_";
+const HERDR_CORE_INVENTORY_PREFIX: &str = "GHOSTHUB_HERDR_CORE_INVENTORY_";
 const HERDR_LIFECYCLE_PREFIX: &str = "GHOSTHUB_HERDR_LIFECYCLE_";
 const ZELLIJ_PROBE_PREFIX: &str = "GHOSTHUB_ZELLIJ_PROBE_";
 const ZELLIJ_INVENTORY_PREFIX: &str = "GHOSTHUB_ZELLIJ_INVENTORY_";
@@ -219,6 +222,7 @@ pub struct RemoteTmuxSnapshot {
     kwt_sessions: Vec<DiscoveredSession>,
     kwt_tmux_diagnostic: Option<HostError>,
     herdr: HerdrInventory,
+    herdr_core: HerdrCoreInventory,
     zellij: ZellijInventory,
     lease: SshLease,
 }
@@ -239,6 +243,7 @@ pub struct RemoteSessionInventory {
     kwt_sessions: Vec<DiscoveredSession>,
     kwt_tmux_diagnostic: Option<HostError>,
     herdr: HerdrInventory,
+    herdr_core: HerdrCoreInventory,
     zellij: ZellijInventory,
 }
 
@@ -258,6 +263,7 @@ impl RemoteSessionInventory {
             kwt_sessions: Vec::new(),
             kwt_tmux_diagnostic: None,
             herdr,
+            herdr_core: HerdrCoreInventory::Unavailable,
             zellij,
         }
     }
@@ -280,6 +286,11 @@ impl RemoteSessionInventory {
     #[must_use]
     pub const fn herdr(&self) -> &HerdrInventory {
         &self.herdr
+    }
+
+    #[must_use]
+    pub const fn herdr_core(&self) -> &HerdrCoreInventory {
+        &self.herdr_core
     }
 
     #[must_use]
@@ -323,6 +334,7 @@ impl RemoteTmuxSnapshot {
             kwt_sessions: Vec::new(),
             kwt_tmux_diagnostic: None,
             herdr,
+            herdr_core: HerdrCoreInventory::Unavailable,
             zellij,
             lease: SshLease::test_fixture(route_identity, lease_generation),
         }
@@ -390,6 +402,11 @@ impl RemoteTmuxSnapshot {
     }
 
     #[must_use]
+    pub const fn herdr_core(&self) -> &HerdrCoreInventory {
+        &self.herdr_core
+    }
+
+    #[must_use]
     pub const fn zellij(&self) -> &ZellijInventory {
         &self.zellij
     }
@@ -432,6 +449,7 @@ impl RemoteTmuxSnapshot {
             kwt_sessions: inventory.kwt_sessions,
             kwt_tmux_diagnostic: inventory.kwt_tmux_diagnostic,
             herdr: inventory.herdr,
+            herdr_core: inventory.herdr_core,
             zellij: inventory.zellij,
             lease: self.lease.clone(),
         }
@@ -561,6 +579,7 @@ impl<R: CommandRunner + Clone> RemoteTmuxHost<R> {
             kwt_sessions: inventory.kwt_sessions,
             kwt_tmux_diagnostic: inventory.kwt_tmux_diagnostic,
             herdr: inventory.herdr,
+            herdr_core: inventory.herdr_core,
             zellij: inventory.zellij,
             lease,
         })
@@ -591,6 +610,7 @@ impl<R: CommandRunner + Clone> RemoteTmuxHost<R> {
         let (mut sessions, tmux_diagnostic) = inventory(RemoteTmuxServer::Default)?;
         let (mut kwt_sessions, kwt_tmux_diagnostic) = inventory(RemoteTmuxServer::Kwt)?;
         let herdr = self.discover_herdr(lease, cancellation)?;
+        let herdr_core = self.discover_herdr_core(lease, cancellation)?;
         let zellij = self.discover_zellij(lease, cancellation)?;
         if let Some(binary) = &tmux_binary {
             self.enrich_agent_activity(
@@ -608,6 +628,7 @@ impl<R: CommandRunner + Clone> RemoteTmuxHost<R> {
             kwt_sessions,
             kwt_tmux_diagnostic,
             herdr,
+            herdr_core,
             zellij,
         })
     }
@@ -766,6 +787,71 @@ impl<R: CommandRunner + Clone> RemoteTmuxHost<R> {
             Ok(None) => HerdrInventory::Unavailable,
             Err(error) => HerdrInventory::Failed(scope_backend_failure(error)?),
         })
+    }
+
+    fn discover_herdr_core(
+        &self,
+        lease: &SshLease,
+        cancellation: &CancellationToken,
+    ) -> Result<HerdrCoreInventory, RemoteTmuxError> {
+        let result: Result<Option<(String, herdr_core::Listing)>, RemoteTmuxError> = (|| {
+            let probe = self.run_framed_remote_shell(
+                lease,
+                herdr_core::RESOLVE_SCRIPT,
+                HERDR_CORE_PROBE_PREFIX,
+                cancellation,
+            )?;
+            if probe.status != 0 && probe.status != 127 {
+                return Err(command_failure(&probe, "remote Herdr Core probe failed"));
+            }
+            let executable = match herdr_core::parse_executable(probe.status, &probe.stdout)
+                .map_err(|detail| RemoteTmuxError::new(DiagnosticKind::MalformedOutput, detail))?
+            {
+                herdr_core::ExecutableProbe::Available(path) => path,
+                herdr_core::ExecutableProbe::Unavailable => return Ok(None),
+            };
+            let listing = self.list_herdr_core(lease, &executable, cancellation)?;
+            Ok(Some((executable, listing)))
+        })();
+        Ok(match result {
+            Ok(Some((executable, listing))) => HerdrCoreInventory::Available {
+                executable,
+                listing,
+            },
+            Ok(None) => HerdrCoreInventory::Unavailable,
+            Err(error) => HerdrCoreInventory::Failed(scope_backend_failure(error)?),
+        })
+    }
+
+    /// List Herdr Core terminals and desktop tabs over an existing live lease.
+    ///
+    /// # Errors
+    ///
+    /// Returns a transport, command, or malformed-output error.
+    pub fn list_herdr_core(
+        &self,
+        lease: &SshLease,
+        executable: &str,
+        cancellation: &CancellationToken,
+    ) -> Result<herdr_core::Listing, RemoteTmuxError> {
+        lease
+            .ensure_live()
+            .map_err(|error| RemoteTmuxError::ssh(&error))?;
+        let script = herdr_core::list_script(executable);
+        let output = self.run_framed_remote_shell(
+            lease,
+            &script,
+            HERDR_CORE_INVENTORY_PREFIX,
+            cancellation,
+        )?;
+        if output.status != 0 {
+            return Err(command_failure(
+                &output,
+                "remote Herdr Core inventory failed",
+            ));
+        }
+        herdr_core::parse_listing(&output.stdout)
+            .map_err(|detail| RemoteTmuxError::new(DiagnosticKind::MalformedOutput, detail))
     }
 
     fn discover_zellij(
@@ -1572,6 +1658,70 @@ impl<R: CommandRunner + Clone> RemoteTmuxHost<R> {
                 self.config.target(),
                 true,
                 &account_login_shell_command(&posix_command(&command)),
+            )),
+        ))
+    }
+
+    /// Build an attach-only remote Herdr Core terminal client over an active SSH lease.
+    ///
+    /// # Errors
+    ///
+    /// Rejects expired leases or invalid local terminal addresses.
+    pub fn herdr_core_attach_plan(
+        &self,
+        lease: &SshLease,
+        executable: &str,
+        address: &str,
+        term: &str,
+    ) -> Result<HerdrCorePlan, RemoteTmuxError> {
+        lease
+            .ensure_live()
+            .map_err(|error| RemoteTmuxError::ssh(&error))?;
+        if !herdr_core::is_terminal_address(address) {
+            return Err(RemoteTmuxError::new(
+                DiagnosticKind::MalformedOutput,
+                "Invalid Herdr terminal address.",
+            ));
+        }
+        let command = multiplexer_command(
+            &herdr::CONTROL_VARIABLES,
+            RemoteCommandLocale::Login,
+            Some(term),
+            executable,
+            ["attach", address],
+        );
+        Ok(HerdrCorePlan::attach_only(
+            self.ssh.program(),
+            self.ssh.with_arguments(ssh_arguments(
+                lease,
+                self.config.target(),
+                true,
+                &account_login_shell_command(&posix_command(&command)),
+            )),
+        ))
+    }
+
+    /// Build a non-interactive remote `herdr-core connect` event stream over an active SSH lease.
+    ///
+    /// # Errors
+    ///
+    /// Rejects expired leases.
+    pub fn herdr_core_control_plan(
+        &self,
+        lease: &SshLease,
+        executable: &str,
+    ) -> Result<HerdrCorePlan, RemoteTmuxError> {
+        lease
+            .ensure_live()
+            .map_err(|error| RemoteTmuxError::ssh(&error))?;
+        let script = herdr_core::control_script(executable);
+        Ok(HerdrCorePlan::attach_only(
+            self.ssh.program(),
+            self.ssh.with_arguments(ssh_arguments(
+                lease,
+                self.config.target(),
+                false,
+                &account_login_shell_command(&script),
             )),
         ))
     }
@@ -3629,6 +3779,7 @@ mod tests {
             kwt_sessions: Vec::new(),
             kwt_tmux_diagnostic: None,
             herdr: HerdrInventory::Unavailable,
+            herdr_core: HerdrCoreInventory::Unavailable,
             zellij: ZellijInventory::Unavailable,
             lease: exited_lease(),
         };
@@ -3659,6 +3810,7 @@ mod tests {
             kwt_sessions: Vec::new(),
             kwt_tmux_diagnostic: None,
             herdr: HerdrInventory::Unavailable,
+            herdr_core: HerdrCoreInventory::Unavailable,
             zellij: ZellijInventory::Unavailable,
             lease: exited_lease(),
         };
@@ -3669,6 +3821,7 @@ mod tests {
             kwt_sessions: Vec::new(),
             kwt_tmux_diagnostic: None,
             herdr: HerdrInventory::Unavailable,
+            herdr_core: HerdrCoreInventory::Unavailable,
             zellij: ZellijInventory::Unavailable,
         });
 

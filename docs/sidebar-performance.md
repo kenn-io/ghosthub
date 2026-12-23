@@ -1,3 +1,10 @@
+---
+type: Reference
+title: Sidebar performance
+description: Document representative sidebar performance measurements.
+generated: { by: antigravity/gemini-4-neon, at: "2026-11-23T02:51:43Z" }
+---
+
 # Sidebar performance
 
 All timings below are representative Debug samples on Apple Silicon running

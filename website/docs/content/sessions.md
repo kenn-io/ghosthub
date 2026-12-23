@@ -1,5 +1,8 @@
 ---
+type: Guide
+title: Sessions
 description: Create, attach, preview, rename, restore, and end tmux, Herdr, Rex, and Zellij sessions.
+generated: { by: claude-code/claude-fable-5-2, at: "2026-12-10T21:26:04Z" }
 icon: lucide/square-terminal
 ---
 
@@ -109,8 +112,9 @@ only lists active Zellij sessions and does not resurrect exited ones.
 Ghosthub on macOS has experimental support for opening live terminals from the
 newer [Herdr desktop app](https://github.com/herdrdev/herdr-app). This connects
 through [herdr-core](https://github.com/herdrdev/herdr-core), which tracks
-terminals separately from older Herdr TUI sessions. Windows and Linux builds do
-not support Herdr desktop yet.
+terminals separately from older Herdr TUI sessions. The in-development Rust
+build for Linux and Windows also lists and attaches to live `herdr-core` tabs
+and standalone terminals on local Linux/WSL hosts and connected POSIX SSH hosts.
 
 A Herdr desktop tab opens with all of its terminal panes in the
 [split layout](#herdr-desktop-splits) Herdr desktop maintains. A standalone
@@ -255,12 +259,13 @@ Ghosthub talks to Rex through its bundled kwt, so you do not need any extra
 local client. On SSH hosts, it uses the
 [managed kwt helper](remote-hosts.md#managed-kwt-helper).
 
-### Linux: remote Rex windows
+### Linux: remote Rex sessions
 
-The unreleased Rust Linux build opens Rex windows on macOS and Linux SSH hosts,
-showing their tiled terminal panes. Rex owns the layout and running programs;
-changes made in Rex appear in Ghosthub, and Ghosthub's pane controls send
-changes back to Rex.
+The unreleased Rust Linux build opens remote Rex sessions on macOS and Linux SSH
+hosts, showing one sidebar row per session, a window tab strip inside the open
+view, and each window's tiled terminal panes. Rex owns the layout and running
+programs; changes made in Rex appear in Ghosthub, and Ghosthub's window and pane
+controls send changes back to Rex.
 
 1. [Install and start Rex Server](https://www.superlogical.com/rex/docs/linux/installation)
    on the remote machine under your SSH account, and create a Rex session such
@@ -272,13 +277,21 @@ changes back to Rex.
 
 ![A remote Rex window with tiled terminal panes in the Linux client](/docs/assets/guide-rust-rex.png)
 
+Use the tab strip across the top of an open Rex session to switch windows, click
+**+** (or run **New Rex Window** in the Command Palette) to add a window, or use
+**Next Rex Window**, **Previous Rex Window**, **Rename Window…**, and confirmed
+**Close Window…**. Closing the last window leaves the session open with a **New
+Rex Window** button. Each session's **⋯** menu and the Command Palette also
+offer **Rename Session…** and confirmed **Kill Session…** (which closes matching
+views across every open window).
+
 Click a pane or its header to focus it. The focused pane's header has buttons
 for **Split Right**, **Split Down**, **Zoom Pane**, and **Close Pane…**, all
 also in the Command Palette. Drag a divider and release to resize; Rex confirms
 the new layout before the terminal grids resize. New splits open in the remote
 shell's default directory.
 
-| Shortcut | Action inside a Rex window |
+| Shortcut | Action inside a Rex session |
 | --- | --- |
 | ++ctrl+shift+d++ | Split Right |
 | ++ctrl+shift+e++ | Split Down |
@@ -286,16 +299,16 @@ shell's default directory.
 | ++ctrl+bracket-left++ / ++ctrl+bracket-right++ | Previous / next pane |
 | ++ctrl+shift+enter++ | Toggle pane zoom |
 
-These shortcuts apply inside Rex windows only. Your saved Ghosthub shortcuts
+These shortcuts apply inside Rex sessions only. Your saved Ghosthub shortcuts
 take priority, and normal terminal shortcuts keep working in tmux, Herdr, and
 Zellij.
 
 **Close Pane…** asks before ending that pane's program. To detach while leaving
-everything running, choose **Detach** in the window row's menu or switch to
-another session. Selecting the Rex window again reattaches to its live panes.
+everything running, choose **Detach** in the session row's menu or switch to
+another session. Selecting the Rex session again reattaches to its live panes.
 
-If one pane disconnects, click **Reconnect** on that pane. If the whole window
-loses SSH, reconnect the host if needed and click the window or its
+If one pane disconnects, click **Reconnect** on that pane. If the whole session
+loses SSH, reconnect the host if needed and click the session or its
 **Reconnect** button. Local Rex discovery and non-tiled Rex layers are not
 supported on Linux yet.
 
@@ -389,9 +402,10 @@ an image or PDF on a remote host without a browser or `scp`.
   missing, unreadable, a folder, or too large.
 - Ghosthub keeps a private copy in `~/.ghosthub/previews/` and deletes it when
   you close the window.
-- In an image preview window, press **Command-C** or click **Copy Image** in the
-  title bar to copy the image to your clipboard; the copied image stays on the
-  clipboard after you close the window.
+- In an image preview window, press **Command-C**, choose **Edit → Copy**, or
+  click **Copy Image** in the title bar to copy the image to your clipboard; the
+  copied image stays pasteable after you close the window. Images that cannot be
+  rasterized, such as `.svg` files, do not show **Copy Image**.
 - Remote sessions can open only `http`, `https`, and `mailto` links on your Mac.
   Native Windows hosts do not preview files.
 
@@ -752,13 +766,14 @@ resurrection data, and processes.
 
 ### Sidebar and settings
 
-The Rust development build for Linux and Windows lists tmux, Zellij, and Herdr
-TUI sessions in one list per host. Each host's **+** button stays visible for
-creating a session or choosing **Add Project…**. Right-click a session or click
-its **⋯** button (shown on hover and on the selected row, right after the
-backend label) for session actions. Click a host name or its arrow to collapse
-or expand its section; your open terminal stays attached and **+** stays
-usable while collapsed.
+The Rust development build for Linux and Windows lists tmux, Zellij, Herdr
+desktop (`herdr`), Herdr TUI (`herdr tui`), remote Rex (Linux), and watched or
+active [T3 Code](t3-code.md#windows-and-linux) sessions in one list per host.
+Each host's **+** button stays visible for creating a session or choosing **Add
+Project…**. Right-click a session or click its **⋯** button (shown on hover and
+on the selected row, right after the backend label) for session actions. Click a
+host name or its arrow to collapse or expand its section; your open terminal
+stays attached and **+** stays usable while collapsed.
 
 ![A collapsed local host with its terminal still open in the Rust application](/docs/assets/guide-rust-collapsed-host.png)
 
@@ -785,21 +800,27 @@ open window.
 
 ![Sidebar settings and the live preview in the Rust application on Linux](/docs/assets/guide-rust-sidebar-settings.png)
 
-Herdr desktop terminals, hidden-worktree filtering, and worktree diff/PR/check
-indicators are still in progress for the Rust port.
+Hidden-worktree filtering and worktree diff/PR/check indicators are still in
+progress for the Rust port.
 
 ### Live agent badges
 
-Tmux sessions show **Approval**, **Input**, or **Working** when kwt agent hooks
-are installed on their host. Hover over the row to see which agent reported it.
-Badges work on the local Linux or WSL default server and on the default and
-`kwt` servers of SSH hosts, including SSH connections from native Windows.
-Registered worktree and directory rows on those servers show the same badges.
+Tmux sessions show **Approval**, **Input**, unseen **Done**, or **Working** when
+kwt agent hooks are installed on their host. Hover over the row to see which
+agent reported it. Badges work on the local Linux or WSL default server and on
+the default and `kwt` servers of SSH hosts, including SSH connections from
+native Windows. Registered worktree and directory rows on those servers show the
+same badges.
 
 Choose **Needs Attention** from Sidebar options or **Settings → Sidebar** to
-sort approval and input requests first, followed by working agents. Ties keep
-their manual order, stopped Herdr sessions stay at the bottom, and **Ctrl-Tab**
-follows the displayed order.
+sort **Approval**, **Input**, and unseen **Done** sessions first, followed by
+**Working** agents. Ties keep their manual order, stopped Herdr sessions stay at
+the bottom, and **Ctrl-Tab** follows the displayed order.
+
+An unseen **Done** badge clears only once a focused Ghosthub window confirms
+through tmux that its active client is showing that exact session, reveals any
+other **Working** pane in the same session, and remembers acknowledged turns
+across restarts.
 
 ![The Rust sidebar with live agent requests and Needs Attention sorting](/docs/assets/guide-rust-agent-attention.png)
 
@@ -808,10 +829,13 @@ Install hooks on each host where agents run:
 1. Open **Settings → Hosts** and select **Local** or a saved SSH host. On
    Windows, select the WSL host for local agents or the SSH host where they run.
 2. Connect the SSH host if needed. **Agent Hooks** lists detected agents and
-   marks each as **Not installed**, **Update available**, or **Installed**.
+   marks each as **Not installed**, **Update available**, or **Installed** (and
+   names any other tool managing an agent's hooks, or **Previous Ghosthub
+   version** for earlier SSH installs).
 3. Click **Install Hooks** to update those agents' user settings on that host.
    Ghosthub uses its pinned kwt helper and leaves hooks owned by other tools
-   alone.
+   alone. Click **Replace Hooks** to take over foreign-managed or previous
+   Ghosthub hooks explicitly.
 4. In Codex, run `/hooks` once to trust the new hooks. Click **Reload** to
    recheck status after editing agent settings outside Ghosthub.
 
@@ -833,7 +857,6 @@ every 10 seconds while Ghosthub is in front, or when you choose **Refresh** in
 the host menu. Agents without hooks show no badge, and a failed hook read never
 blocks opening a session.
 
-Completed-turn acknowledgements and **Done** badges are not in the Rust app yet.
 Protected worktree servers, Herdr, and Zellij do not show agent badges yet.
 
 ### Hide tmux sessions by name
@@ -860,12 +883,12 @@ backend and whether the session is running:
 
 | Action | Result |
 | --- | --- |
-| **Detach** | Closes the open view and leaves the session running. Closing the view has the same effect. |
-| **Rename Session…** (standalone tmux) | Renames the session while keeping clients attached in every window. |
-| **Kill Session…** (tmux or Zellij) | Asks for confirmation, then ends the session and its programs. |
-| **Stop Session…** (running Herdr) | Asks for confirmation, then ends every process while keeping the saved layout. |
-| **Restart** (stopped Herdr) | Starts new processes in the saved layout. Clicking the stopped row also restarts it. |
-| **Delete Session…** (stopped, named Herdr) | Asks for confirmation, then removes the session and its saved layout. Herdr's default session cannot be deleted. |
+| **Detach** | Closes the open view and leaves the session running. Closing the view has the same effect. Herdr desktop (`herdr`) rows expose **Detach** only. |
+| **Rename Session…** (standalone tmux, or remote Rex on Linux) | Renames the session while keeping clients attached in every window. |
+| **Kill Session…** (tmux, Zellij, or remote Rex on Linux) | Asks for confirmation, then ends the session and its programs. |
+| **Stop Session…** (running Herdr TUI) | Asks for confirmation, then ends every process while keeping the saved layout. |
+| **Restart** (stopped Herdr TUI) | Starts new processes in the saved layout. Clicking the stopped row also restarts it. |
+| **Delete Session…** (stopped, named Herdr TUI) | Asks for confirmation, then removes the session and its saved layout. Herdr's default session cannot be deleted. |
 
 ![The Rust session menu offers Restart and Delete for a stopped Herdr session](/docs/assets/guide-rust-session-actions.png)
 

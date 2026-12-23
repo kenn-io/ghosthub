@@ -1,5 +1,8 @@
 ---
-description: Move between hosts and sessions using the sidebar, Command Palette, native Mac windows, and tabs.
+type: Guide
+title: Windows and navigation
+description: Use the sidebar, Command Palette, windows, and tabs to navigate Ghosthub.
+generated: { by: claude-code/claude-opus-5-5, at: "2026-12-06T15:55:03Z" }
 icon: lucide/panels-top-left
 ---
 
@@ -48,8 +51,10 @@ Press **Return** to run the highlighted item.
 ### Windows and Linux
 
 In the Rust app, click **Commands** in the title bar or press **Ctrl+Shift+P**
-to search sessions, worktrees, registered directories, hosts, Settings pages, or
-the sidebar toggle. Results match your sidebar visibility settings, and
+to search sessions, worktrees, registered directories, hosts, Settings pages,
+and supported actions (including **Toggle Sidebar**, **Find in Terminal**, pane
+splits, saved tmux restore and dismiss, remote Rex window/pane/session actions,
+and T3 Code thread actions). Results match your sidebar visibility settings, and
 collapsing a host does not hide its sessions from search.
 
 Words can match different parts of a result, such as `studio review tmux`. Every
@@ -60,8 +65,8 @@ current session.
 Stopped Herdr sessions appear as **Restart** items; selecting one restarts it,
 while selecting a running Herdr session attaches to it.
 
-Create, Kill, Stop, Delete, and Rename stay in the sidebar menus for now; the
-Rust palette covers navigation and Settings. Change or disable its shortcut in
+tmux, Herdr, and Zellij create, kill, stop, delete, and rename actions stay in
+the sidebar menus for now. Change or disable the palette shortcut in
 [Settings → Keyboard](keyboard-shortcuts.md#windows-and-linux).
 
 ![Command Palette offering Restart for stopped Herdr sessions on local and SSH hosts](/docs/assets/guide-rust-command-palette.png)

@@ -50,6 +50,8 @@ public struct PullRequestWorkspace: Equatable, Sendable {
     public let repository: String
     public let branch: String
     public let path: String
+    /// Durable worktree identity, when kwt could establish it.
+    public let generation: String?
     public let state: String
     public let sessionName: String
     public let tmuxSocketName: String
@@ -60,6 +62,7 @@ public struct PullRequestWorkspace: Equatable, Sendable {
         repository: String,
         branch: String,
         path: String,
+        generation: String? = nil,
         state: String,
         sessionName: String,
         tmuxSocketName: String,
@@ -69,6 +72,7 @@ public struct PullRequestWorkspace: Equatable, Sendable {
         self.repository = repository
         self.branch = branch
         self.path = path
+        self.generation = generation
         self.state = state
         self.sessionName = sessionName
         self.tmuxSocketName = tmuxSocketName

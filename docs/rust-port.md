@@ -1,3 +1,10 @@
+---
+type: Explanation
+title: Windows and Linux Rust Port
+description: Describe the native Windows and Linux Rust port.
+generated: { by: antigravity/gemini-4-neon-high, at: "2026-12-14T22:02:51Z" }
+---
+
 # Windows and Linux Rust Port
 
 This document is the maintained design for the native Rust Ghosthub apps on
@@ -39,9 +46,11 @@ rules live in [architecture.md](architecture.md) and
   the tmux sessions kwt saved from a server that has since stopped, restores
   them (optionally continuing interrupted agents), and dismisses them. See
   [Saved tmux session restore](#saved-tmux-session-restore).
-- **Herdr scope:** Herdr support in the Rust port currently covers the older
-  Herdr TUI. The macOS app's `herdr-core` desktop-terminal integration remains
-  separate parity work.
+- **Herdr scope:** Both Herdr TUI (`herdr`) and read-only Herdr desktop
+  terminals (`herdr-core`) are supported on local Linux/WSL hosts and connected
+  POSIX SSH hosts. Desktop tabs appear as single read-only split-pane rows
+  (`herdr` badge, distinct from `herdr tui`) updated live over `herdr-core
+  connect`, with local focus and zoom while keeping layout ownership in Herdr.
 - **T3 Code threads:** Both platforms discover local and connected SSH
   servers, search across hosts in the T3 Thread Finder (`Ctrl+Shift+T`),
   create and settle threads, and list watched or active-and-watched threads.
@@ -1901,15 +1910,16 @@ purpose is not started again.
 
 | Swift domain | Rust state |
 | --- | --- |
-| Hosts | Native add, edit, remove, explicit connect, SSH prompt UI, and live `[local]` tmux settings on Linux |
+| Hosts | Native add, edit, remove, explicit connect, SSH prompt UI, per-host agent hook status (`Install Hooks` / `Replace Hooks`), and live `[local]` tmux settings on Linux |
 | Appearance | Built-in themes, Custom colors, installed-font and size pickers, live preview, and atomic persistence |
 | Sidebar | Shared session list; Manual, Name, Backend, and Needs Attention sorting; saved drag order; Chip, Text, or Dot labels; Regular or Compact rows; worktree-session and root-checkout visibility; live preview |
 | Terminal | Window-scoped font zoom, cursor shape, shell-controlled cursor permission, mouse hiding while typing, drag selection, explicit/automatic selection copying, remote clipboard writes, local and SSH tmux image paste, and atomic persistence |
-| Keyboard | Record, clear, and restore sidebar, session navigation, and font zoom shortcuts; validate conflicts; save immediately across windows; remaining actions follow their feature work |
+| Keyboard | Record, clear, and restore Command Palette, T3 Thread Finder, sidebar, session navigation, pane split, terminal Find, and font zoom shortcuts; validate conflicts; save immediately across windows; remaining actions follow their feature work |
 | Worktrees | Saved wildcard patterns hide tmux rows from the sidebar and sibling navigation; project worktrees and terminals stay available |
 | Agents | Live approval, input, unseen done, and working badges with active-client tmux observation and persistent done acknowledgement; automatic and on-demand multi-host hook status and installation across connected hosts; **Continue interrupted agents after a restart** (macOS notification and sound controls stay omitted until Windows/Linux desktop notifications exist) |
-| Privacy | Anonymous daily usage-reporting toggle (`[privacy] share-anonymous-usage-data`) backed by non-blocking `PostHog` reporting on packaged builds |
-| Integrations | Configure `exe.dev` accounts (`[[exe-account]]`) with tag filtering, explicit **Connect and Discover VMs** over KWT-leased SSH, and live VM host reconciliation |
+| T3 Code | Sidebar thread visibility (**Watched only** / **Active & watched**) on Linux and Windows, plus embedded appearance controls (color scheme, chat width, font sizes, diff layout, diff colors, word wrap) on Windows |
+| Privacy | Omitted (telemetry is disabled in the Rust port) |
+| Integrations | Configure `exe.dev` accounts (`[[exe-account]]`) with tag filtering, explicit **Connect and Discover VMs** over KWT-leased SSH, and live VM host reconciliation (discovered VMs require re-discovery on relaunch) |
 | WSL | Windows-only **Settings → WSL** pane for distro, tmux binary, and `TMUX_TMPDIR` with live reconfiguration; omitted on Linux where `[local]` lives under **Settings → Hosts → Local** |
 
 #### Configuration schema (`config.toml`)
@@ -1952,10 +1962,6 @@ auto-install-agent-hooks = false
 # Add --continue to every saved tmux session restore.
 continue-interrupted-agents = false
 
-[privacy]
-# Send at most one anonymous application-active event per UTC day on release builds.
-share-anonymous-usage-data = true
-
 [keyboard.shortcuts]
 # Overrides only; omitted actions keep their defaults. "none" disables one.
 toggle-sidebar = "alt+b"
@@ -1979,7 +1985,7 @@ tag-filter = "dev, prod"
 enabled = true
 ~~~
 
-All `[local]`, `[wsl]`, `[terminal]`, `[sidebar]`, `[agents]`, `[privacy]`, and
+All `[local]`, `[wsl]`, `[terminal]`, `[sidebar]`, `[agents]`, and
 `[keyboard.shortcuts]` fields are optional. `[[ssh-host]]` requires `name` and
 `hostname`; `user`, `port`, `tmux-binary`, and `socket-directory` are optional.
 `[[exe-account]]` requires `config-key`, `name`, and `ssh-destination`; enabled

@@ -1,3 +1,10 @@
+---
+type: Guide
+title: Troubleshooting
+description: Resolve common bootstrap, build, and runtime failures.
+generated: { by: antigravity/gemini-4-neon, at: "2026-11-23T02:51:43Z" }
+---
+
 # Troubleshooting
 
 Common local bootstrap, build, and runtime failures and how to fix them.

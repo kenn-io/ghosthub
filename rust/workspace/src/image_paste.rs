@@ -275,7 +275,9 @@ impl Workspace {
             RemoteSessionIdentity::Tmux(_)
             | RemoteSessionIdentity::KwtTmux(_)
             | RemoteSessionIdentity::ProtectedWorktree { .. } => {}
-            RemoteSessionIdentity::Herdr { .. } | RemoteSessionIdentity::Zellij(_) => {
+            RemoteSessionIdentity::Herdr { .. }
+            | RemoteSessionIdentity::HerdrCore(_)
+            | RemoteSessionIdentity::Zellij(_) => {
                 return Err(WorkspaceError::new(
                     "Image paste is available only in tmux sessions.",
                 ));
@@ -328,7 +330,9 @@ fn local_image_paste_target_from_request(
             endpoint: request.endpoint,
             runtime: request.runtime,
         }),
-        AttachTarget::Herdr { .. } | AttachTarget::Zellij { .. } => Err(WorkspaceError::new(
+        AttachTarget::Herdr { .. }
+        | AttachTarget::HerdrCore { .. }
+        | AttachTarget::Zellij { .. } => Err(WorkspaceError::new(
             "Image paste is available only in tmux sessions.",
         )),
     }
@@ -688,6 +692,13 @@ mod tests {
                     socket_path: "/tmp/herdr.sock".to_owned(),
                     is_default: false,
                     session_directory: "/tmp".to_owned(),
+                },
+                ..local_tmux_request()
+            },
+            SessionKind::HerdrCore => AttachRequest {
+                target: AttachTarget::HerdrCore {
+                    executable: "/usr/bin/herdr-core".to_owned(),
+                    address: "t1".to_owned(),
                 },
                 ..local_tmux_request()
             },

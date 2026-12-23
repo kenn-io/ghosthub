@@ -17,6 +17,7 @@ pub use agent_hooks::{AgentHookAction, AgentHookStatus, ForeignAgentHook};
 pub mod exe_dev;
 mod find;
 mod herdr;
+pub mod herdr_core;
 mod image_paste;
 mod kwt;
 mod local;
@@ -43,9 +44,10 @@ pub use kwt::{
     local_config_trust_command, normalize_posix_path, posix_path_contains,
 };
 pub use local::{
-    AdmissionAttacher, AttachTerm, CreationReceipt, HerdrInventory, HostError, HostSnapshot,
-    KwtHostSnapshot, LinuxRuntimeIdentity, LiveSessionTarget, LocalConfig, LocalEndpoint,
-    LocalExecutable, LocalHost, SystemWslPresence, WslExecutable, WslPresence, ZellijInventory,
+    AdmissionAttacher, AttachTerm, CreationReceipt, HerdrCoreInventory, HerdrInventory, HostError,
+    HostSnapshot, KwtHostSnapshot, LinuxRuntimeIdentity, LiveSessionTarget, LocalConfig,
+    LocalEndpoint, LocalExecutable, LocalHost, SystemWslPresence, WslExecutable, WslPresence,
+    ZellijInventory,
 };
 pub use remote::{
     RemoteKwtTarget, RemoteSessionInventory, RemoteTmuxConfig, RemoteTmuxError, RemoteTmuxHost,

@@ -79,7 +79,9 @@ impl WorkspaceSnapshot {
     #[must_use]
     pub fn supports_pane_split(&self) -> bool {
         if let Some(rex) = self.rex_window() {
-            return rex.error.is_none() && rex.panes.iter().any(|pane| pane.focused);
+            return !rex.read_only
+                && rex.error.is_none()
+                && rex.panes.iter().any(|pane| pane.focused);
         }
         match self.content() {
             WorkspaceContent::Terminal {
@@ -114,6 +116,9 @@ impl Workspace {
             && rex.error.is_none()
             && let Some(pane) = rex.panes.iter().find(|pane| pane.focused)
         {
+            if rex.read_only {
+                return Err(crate::herdr_tab::read_only_error());
+            }
             return self
                 .split_rex_pane(pane.presentation_id, direction == PaneSplitDirection::Down);
         }
@@ -139,6 +144,9 @@ impl Workspace {
             return Err(WorkspaceError::new(
                 "Zellij sessions manage pane splits inside Zellij.",
             ));
+        }
+        if kind == SessionKind::HerdrCore {
+            return Err(crate::herdr_tab::read_only_error());
         }
 
         let navigation_generation = self.scene.navigation_generation.load(Ordering::Acquire);
@@ -242,6 +250,9 @@ impl Workspace {
                     socket_path,
                 }
             }
+            RemoteSessionIdentity::HerdrCore(_) => {
+                return Err(crate::herdr_tab::read_only_error());
+            }
             RemoteSessionIdentity::Zellij(_) => {
                 return Err(WorkspaceError::new(
                     "Zellij sessions manage pane splits inside Zellij.",
@@ -271,6 +282,10 @@ fn unsupported_tmux() -> WorkspaceError {
     WorkspaceError::new("Split Right and Split Down need tmux 3.4 or newer on this host.")
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "Maps every local AttachTarget variant to its split capability or refusal."
+)]
 fn local_split_target_from_request(request: AttachRequest) -> Result<SplitTarget, WorkspaceError> {
     let missing_identity = || {
         WorkspaceError::new(
@@ -371,6 +386,7 @@ fn local_split_target_from_request(request: AttachRequest) -> Result<SplitTarget
         AttachTarget::Zellij { .. } => Err(WorkspaceError::new(
             "Zellij sessions manage pane splits inside Zellij.",
         )),
+        AttachTarget::HerdrCore { .. } => Err(crate::herdr_tab::read_only_error()),
     }
 }
 

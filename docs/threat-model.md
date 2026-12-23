@@ -1,6 +1,8 @@
 ---
+type: Guide
 title: Threat Model
-description: Security boundaries and trust assumptions for Ghosthub
+description: Ghosthub security boundaries and trust assumptions guide security triage.
+generated: { by: codex/gpt-6.3-astra, at: "2026-12-13T22:15:28Z" }
 ---
 
 # Threat model

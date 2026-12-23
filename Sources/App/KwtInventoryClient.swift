@@ -1027,6 +1027,20 @@ enum KwtSnapshotMerger {
                     path: record.path,
                     branch: record.branch
                 )
+                // A checkout that replaced another at this path did not come
+                // from the earlier checkout's pull request.
+                let isSameCheckout = if let previous = existing?.generation,
+                                        let current = record.generation {
+                    previous == current
+                } else {
+                    consistentExisting != nil
+                }
+                if !isSameCheckout {
+                    worktree.linkedPullRequestNumber = nil
+                    worktree.pullRequestTitle = nil
+                    worktree.pullRequestState = nil
+                    worktree.pullRequestURL = nil
+                }
                 worktree.hostID = hostID
                 worktree.projectID = projectID
                 worktree.scopedKey = record.path

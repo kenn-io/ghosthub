@@ -492,23 +492,29 @@ impl RootView {
         if let Some(rex) = snapshot.rex_window() {
             if rex.error.is_none() {
                 use rex_window::{PaneAction, WindowAction};
+                let backend = if rex.read_only { "Herdr" } else { "Rex" };
                 if let Some(pane) = rex.panes.iter().find(|p| p.focused) {
-                    for action in [
-                        PaneAction::SplitRight,
-                        PaneAction::SplitDown,
-                        PaneAction::Zoom,
-                        PaneAction::Next,
-                        PaneAction::Previous,
-                        PaneAction::Close,
-                    ] {
+                    let actions: &[PaneAction] = if rex.read_only {
+                        &[PaneAction::Zoom, PaneAction::Next, PaneAction::Previous]
+                    } else {
+                        &[
+                            PaneAction::SplitRight,
+                            PaneAction::SplitDown,
+                            PaneAction::Zoom,
+                            PaneAction::Next,
+                            PaneAction::Previous,
+                            PaneAction::Close,
+                        ]
+                    };
+                    for &action in actions {
                         rows.push(Entry {
                             title: action.title().into(),
-                            subtitle: format!("Rex · {}", rex.title),
+                            subtitle: format!("{backend} · {}", rex.title),
                             action: Action::Rex(pane.presentation_id, action),
                         });
                     }
                 }
-                if rex.has_view {
+                if !rex.read_only && rex.has_view {
                     rows.push(Entry {
                         title: WindowAction::New.title().into(),
                         subtitle: format!("Rex · {}", rex.title),

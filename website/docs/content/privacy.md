@@ -1,5 +1,8 @@
 ---
-description: Anonymous usage reporting, macOS permission prompts, and where Ghosthub stores local and remote files.
+type: Guide
+title: Privacy
+description: Ghosthub's privacy guide covers usage reporting, macOS permissions, and local and remote files.
+generated: { by: antigravity/gemini-4-neon-high, at: "2026-12-06T03:23:48Z" }
 icon: lucide/shield-check
 ---
 
