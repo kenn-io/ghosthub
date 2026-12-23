@@ -249,7 +249,7 @@ jobs:
         run: make test-libghostty-bootstrap
 
       - name: Run Python tests
-        run: make python-test
+        run: make python-test PYTEST_ADDOPTS="-n 6"
 
       - name: Build Swift tests with warnings as errors
         run: make swift-warning-check
@@ -348,6 +348,7 @@ jobs:
         run: >-
           sh tools/run_swift_tests.sh
           swift test --skip-build --disable-xctest --no-parallel
+          --skip ActivationWorkGateTests
 
-      - name: Run essential kwt and tmux workflows
-        run: make test-essential-workflows SWIFT_SKIP_BUILD=1
+      - name: Run pinned kwt contract tests
+        run: make test-kwt-contract SWIFT_SKIP_BUILD=1

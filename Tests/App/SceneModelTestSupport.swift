@@ -674,6 +674,7 @@ func makeModel(
             kwtLoader: kwtInventoryLoader,
             kwtProvisioner: kwtRemoteProvisioner,
             tmuxLoader: tmuxSessionDiscovery,
+            transportRetryDelays: [.zero, .zero],
             mutationCoordinator: worktreeMutationCoordinator
         )
     return try WorkspaceSceneModel(
