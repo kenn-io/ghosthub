@@ -245,14 +245,14 @@ jobs:
             !.build/libghostty-variants/*/source
           key: ${{ steps.libghostty-cache.outputs.cache-primary-key }}
 
+      - name: Build Ghosthub and Swift tests with warnings as errors
+        run: make swift-warning-check
+
       - name: Test libghostty bootstrap tooling
         run: make test-libghostty-bootstrap
 
       - name: Run Python tests
         run: make python-test
-
-      - name: Build Ghosthub and Swift tests with warnings as errors
-        run: make swift-warning-check
 
       # Runs before the long test lanes so a window-switch render
       # regression fails the build in seconds with a legible step name.
