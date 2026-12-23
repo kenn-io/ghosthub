@@ -11,9 +11,9 @@ use std::time::{Duration, Instant};
 
 pub use config::{
     AgentPreferences, CursorStyle, ExeAccountIdentity, ExeTagFilter, KeyChord, KeyboardPreferences,
-    PrivacyPreferences, ShortcutAction, SidebarT3ThreadVisibility, T3AppearanceColorScheme,
-    T3AppearancePreferences, T3ChatWidth, T3CodePreferences, T3DesktopClientSettingsReader,
-    T3DiffColorScheme, T3DiffLayout, T3ResolvedAppearancePayload, TerminalTheme,
+    ShortcutAction, SidebarT3ThreadVisibility, T3AppearanceColorScheme, T3AppearancePreferences,
+    T3ChatWidth, T3CodePreferences, T3DesktopClientSettingsReader, T3DiffColorScheme, T3DiffLayout,
+    T3ResolvedAppearancePayload, TerminalTheme,
 };
 use config::{ApplicationConfig, Roots, SshHostSettings, TerminalAppearance};
 use host::{
@@ -49,7 +49,6 @@ pub use integrations::{ExeAccountDraft, ExeAccountStatus};
 mod last_session;
 mod local_settings;
 pub use local_settings::{LocalSettingsDraft, WslSettingsDraft};
-mod telemetry;
 mod window_state;
 pub use last_session::{PendingSessionRestore, RestoreStep};
 pub use window_state::WindowFrame;
@@ -1771,25 +1770,6 @@ pub struct SshPromptRequest {
 }
 
 impl SshPromptRequest {
-    pub(crate) fn new(
-        host_id: String,
-        generation: u64,
-        connecting_host: bool,
-        prompt: SshLeasePrompt,
-    ) -> (Self, std::sync::mpsc::Receiver<Option<String>>) {
-        let (sender, receiver) = sync_channel(1);
-        (
-            Self {
-                host_id,
-                generation,
-                connecting_host,
-                prompt,
-                response: Arc::new(Mutex::new(Some(sender))),
-            },
-            receiver,
-        )
-    }
-
     #[must_use]
     pub fn host_id(&self) -> &str {
         &self.host_id
@@ -4803,7 +4783,6 @@ impl Workspace {
                     agent_attention: Mutex::new(agent_attention::State::default()),
                     agent_hooks: Mutex::new(agent_hooks::State::default()),
                     integrations: Mutex::new(integrations::State::default()),
-                    telemetry: Mutex::new(telemetry::State::default()),
                     app_update: Mutex::new(update::State::default()),
                     kwt_cadence_started: AtomicBool::new(false),
                     kwt_refresh_generation: AtomicU64::new(0),
@@ -5007,7 +4986,6 @@ impl Workspace {
                 agent_attention: Mutex::new(agent_attention::State::default()),
                 agent_hooks: Mutex::new(agent_hooks::State::default()),
                 integrations: Mutex::new(integrations::State::default()),
-                telemetry: Mutex::new(telemetry::State::default()),
                 app_update: Mutex::new(update::State::default()),
                 kwt_cadence_started: AtomicBool::new(false),
                 kwt_refresh_generation: AtomicU64::new(0),
@@ -5082,7 +5060,6 @@ impl Workspace {
                     agent_attention: Mutex::new(agent_attention::State::default()),
                     agent_hooks: Mutex::new(agent_hooks::State::default()),
                     integrations: Mutex::new(integrations::State::default()),
-                    telemetry: Mutex::new(telemetry::State::default()),
                     app_update: Mutex::new(update::State::default()),
                     kwt_cadence_started: AtomicBool::new(false),
                     kwt_refresh_generation: AtomicU64::new(0),
@@ -6862,9 +6839,6 @@ impl Workspace {
     /// agent turns.
     pub fn set_window_focused(&self, focused: bool) {
         agent_attention::on_window_focus_changed(&self.scene, focused);
-        if focused {
-            self.record_application_active();
-        }
     }
 
     fn refresh_if_ready(&self) -> Result<bool, WorkspaceError> {
@@ -10356,12 +10330,29 @@ impl Workspace {
                     )
                 });
                 let mut delayed_recoveries = Vec::new();
+                let mut initial_hook_maintenance_host = None;
                 let published = publish_refresh(&task_scene.runtime, generation, || {
                     if task_cancellation.is_cancelled() {
                         return;
                     }
                     match resolved {
                         Ok(context) => {
+                            let is_first_for_epoch = task_scene
+                                .runtime
+                                .host
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .as_ref()
+                                .is_none_or(|published| {
+                                    published.value.snapshot.endpoint()
+                                        != context.snapshot.endpoint()
+                                        || published.value.snapshot.runtime()
+                                            != context.snapshot.runtime()
+                                });
+                            if is_first_for_epoch {
+                                initial_hook_maintenance_host =
+                                    Some(context.snapshot.endpoint().host_id().to_owned());
+                            }
                             delayed_recoveries =
                                 publish_discovered_host(&task_scene, context, generation);
                         }
@@ -10390,6 +10381,9 @@ impl Workspace {
                 if published {
                     Self::restore_delayed_herdr_presentations(&task_scene, delayed_recoveries);
                     start_initial_kwt_refresh(&task_scene);
+                    if let Some(host_id) = initial_hook_maintenance_host {
+                        agent_hooks::maybe_maintain_host(&task_scene.runtime, &host_id);
+                    }
                 }
             }),
         );

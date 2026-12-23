@@ -499,28 +499,6 @@ fn agents_preferences_round_trip_and_default_false() {
 }
 
 #[test]
-fn privacy_preference_defaults_true_and_round_trips() {
-    let root = temporary_root("privacy-preferences");
-    let roots = roots_at(&root);
-
-    let mut config = ApplicationConfig::load(&roots).unwrap();
-    assert!(config.privacy().share_anonymous_usage_data);
-
-    config
-        .replace_privacy(
-            &roots,
-            config::PrivacyPreferences {
-                share_anonymous_usage_data: false,
-            },
-        )
-        .unwrap();
-    let loaded = ApplicationConfig::load(&roots).unwrap();
-    assert!(!loaded.privacy().share_anonymous_usage_data);
-
-    fs::remove_dir_all(root).unwrap();
-}
-
-#[test]
 fn exe_accounts_validate_normalize_tags_and_reject_duplicate_enabled_destinations() {
     let root = temporary_root("exe-accounts");
     let roots = roots_at(&root);

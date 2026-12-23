@@ -1,5 +1,5 @@
 use super::*;
-use workspace::{AgentHookAction, AgentHookStatus};
+use workspace::{AgentHookAction, AgentHookOverviewPhase, AgentHookStatus};
 
 fn note(text: &str, error: bool) -> gpui::Div {
     div()
@@ -8,34 +8,31 @@ fn note(text: &str, error: bool) -> gpui::Div {
         .child(text.to_owned())
 }
 
+/// An agent kwt can set up without touching another tool's hooks.
+fn statuses_need_install(statuses: &[AgentHookStatus]) -> bool {
+    workspace::agent_hooks_need_install(statuses)
+}
+
+fn statuses_have_foreign_hooks(statuses: &[AgentHookStatus]) -> bool {
+    statuses
+        .iter()
+        .any(|status| status.available && !status.foreign.is_empty())
+}
+
+/// The buttons after Reload.
+fn extra_actions_for(statuses: &[AgentHookStatus]) -> usize {
+    usize::from(statuses_need_install(statuses))
+        + usize::from(statuses_have_foreign_hooks(statuses))
+}
+
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(super) struct Panel {
-    attempted: bool,
     pending: Option<(u64, AgentHookAction)>,
-    statuses: Vec<AgentHookStatus>,
     error: Option<String>,
     focus: usize,
 }
 
 impl Panel {
-    /// An agent kwt can set up without touching another tool's hooks.
-    fn needs_install(&self) -> bool {
-        self.statuses
-            .iter()
-            .any(|status| status.available && !status.current && status.foreign.is_empty())
-    }
-
-    fn has_foreign_hooks(&self) -> bool {
-        self.statuses
-            .iter()
-            .any(|status| status.available && !status.foreign.is_empty())
-    }
-
-    /// The buttons after Reload.
-    fn extra_actions(&self) -> usize {
-        usize::from(self.needs_install()) + usize::from(self.has_foreign_hooks())
-    }
-
     pub(super) fn finish(&mut self, id: u64, result: Result<Vec<AgentHookStatus>, String>) {
         if self.pending.is_none_or(|(current, _)| current != id) {
             return;
@@ -43,12 +40,14 @@ impl Panel {
         self.pending = None;
         match result {
             Ok(statuses) => {
-                self.statuses = statuses;
                 self.error = None;
+                self.focus = self.focus.min(extra_actions_for(&statuses));
             }
-            Err(error) => self.error = Some(error),
+            Err(error) => {
+                self.error = Some(error);
+                self.focus = 0;
+            }
         }
-        self.focus = self.focus.min(self.extra_actions());
     }
 }
 
@@ -194,15 +193,14 @@ impl RootView {
             return vec![Action::Connect];
         }
         let mut actions = vec![Action::Reload];
-        let panel = self
-            .settings_dialog
-            .as_ref()
-            .and_then(|dialog| dialog.hook_panels.get(host.id()));
-        if panel.is_some_and(Panel::needs_install) {
-            actions.push(Action::Install);
-        }
-        if panel.is_some_and(Panel::has_foreign_hooks) {
-            actions.push(Action::Replace);
+        let overview = self.workspace.agent_hook_overview();
+        if let Some(AgentHookOverviewPhase::Ready(statuses)) = overview.get(host.id()) {
+            if statuses_need_install(statuses) {
+                actions.push(Action::Install);
+            }
+            if statuses_have_foreign_hooks(statuses) {
+                actions.push(Action::Replace);
+            }
         }
         actions
     }
@@ -221,11 +219,14 @@ impl RootView {
         else {
             return false;
         };
+        if self.workspace.agent_hook_overview().contains_key(host.id()) {
+            return false;
+        }
         if self
             .settings_dialog
             .as_ref()
             .and_then(|dialog| dialog.hook_panels.get(host.id()))
-            .is_some_and(|panel| panel.attempted)
+            .is_some_and(|panel| panel.pending.is_some() || panel.error.is_some())
         {
             return false;
         }
@@ -237,7 +238,6 @@ impl RootView {
         let result = self.workspace.agent_hooks(id, action);
         if let Some(dialog) = &mut self.settings_dialog {
             let panel = dialog.hook_panels.entry(id.to_owned()).or_default();
-            panel.attempted = true;
             panel.error = None;
             match result {
                 Ok(operation_id) => panel.pending = Some((operation_id, action)),
@@ -253,11 +253,17 @@ impl RootView {
         let Some(host) = self.hook_host() else {
             return;
         };
-        let busy = self
-            .settings_dialog
-            .as_ref()
-            .and_then(|dialog| dialog.hook_panels.get(host.id()))
-            .is_some_and(|panel| panel.pending.is_some());
+        let phase = self.workspace.agent_hook_overview().remove(host.id());
+        let shared_busy = matches!(
+            phase,
+            Some(AgentHookOverviewPhase::Checking | AgentHookOverviewPhase::Installing)
+        );
+        let busy = shared_busy
+            || self
+                .settings_dialog
+                .as_ref()
+                .and_then(|dialog| dialog.hook_panels.get(host.id()))
+                .is_some_and(|panel| panel.pending.is_some());
         if busy {
             return;
         }
@@ -412,7 +418,22 @@ impl RootView {
                 .child("Save Host before setting up agent hooks.")
                 .into_any_element();
         };
-        let pending = panel.pending.map(|(_, action)| action);
+        let phase = self.workspace.agent_hook_overview().remove(id);
+        let statuses = match &phase {
+            Some(AgentHookOverviewPhase::Ready(statuses)) => statuses.as_slice(),
+            _ => &[],
+        };
+        let display_error = match &phase {
+            Some(AgentHookOverviewPhase::Failed(message)) => {
+                panel.error.as_deref().or(Some(message.as_str()))
+            }
+            None => panel.error.as_deref(),
+            Some(
+                AgentHookOverviewPhase::Checking
+                | AgentHookOverviewPhase::Installing
+                | AgentHookOverviewPhase::Ready(_),
+            ) => None,
+        };
         let mut section = div()
             .id("agent-hooks-settings")
             .track_focus(&self.hooks_focus)
@@ -434,16 +455,16 @@ impl RootView {
                 "Edits each agent's user settings on this host.",
                 false,
             ));
-        let available: Vec<_> = panel
-            .statuses
-            .iter()
-            .filter(|status| status.available)
-            .collect();
+        let available: Vec<_> = statuses.iter().filter(|status| status.available).collect();
         if !host.accepts_session_actions() {
             section = section.child(note("Connect this host to read agent hook status.", false));
-        } else if pending == Some(AgentHookAction::Status) || !panel.attempted {
+        } else if matches!(phase, Some(AgentHookOverviewPhase::Installing)) {
+            section = section.child(note("Installing…", false));
+        } else if matches!(phase, None | Some(AgentHookOverviewPhase::Checking))
+            && display_error.is_none()
+        {
             section = section.child(note("Loading…", false));
-        } else if available.is_empty() && panel.error.is_none() {
+        } else if available.is_empty() && display_error.is_none() {
             section = section.child(note("No supported agents found", false));
         }
         for status in available {
@@ -457,35 +478,42 @@ impl RootView {
                     .child(div().text_color(rgb(0x8f_96a3)).child(label)),
             );
         }
-        if panel
-            .statuses
+        if statuses
             .iter()
             .any(|status| status.agent == "codex" && status.installed)
         {
             section = section.child(note("Codex: open /hooks once to trust new hooks.", false));
         }
-        if let Some(error) = &panel.error {
+        if let Some(error) = display_error {
             section = section.child(note(error, true));
         }
-        if panel.has_foreign_hooks() {
+        if statuses_have_foreign_hooks(statuses) {
             section = section.child(note(
                 "Replacing overwrites existing kwt hooks managed outside Ghosthub.",
                 false,
             ));
         }
         section
-            .child(self.hook_buttons(&panel, &host, window, cx))
+            .child(self.hook_buttons(&panel, phase.as_ref(), &host, window, cx))
             .into_any_element()
     }
 
     fn hook_buttons(
         &self,
         panel: &Panel,
+        phase: Option<&AgentHookOverviewPhase>,
         host: &HostItem,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let pending = panel.pending.map(|(_, action)| action);
+        let shared_busy = matches!(
+            phase,
+            Some(AgentHookOverviewPhase::Checking | AgentHookOverviewPhase::Installing)
+        );
+        let busy = pending.is_some() || shared_busy;
+        let installing = pending == Some(AgentHookAction::Install)
+            || matches!(phase, Some(AgentHookOverviewPhase::Installing));
         let mut buttons = div().flex().gap_2().justify_end();
         for (index, action) in self.hook_actions().iter().enumerate() {
             let title = match action {
@@ -494,7 +522,7 @@ impl RootView {
                 }
                 Action::Connect => "Connect",
                 Action::Reload => "Reload",
-                Action::Install if pending == Some(AgentHookAction::Install) => "Installing…",
+                Action::Install if installing => "Installing…",
                 Action::Install => "Install Hooks",
                 Action::Replace if pending == Some(AgentHookAction::Replace) => "Replacing…",
                 Action::Replace => "Replace Hooks",
@@ -515,8 +543,8 @@ impl RootView {
                         self.hooks_focus.is_focused(window) && panel.focus == index,
                         |el| el.border_1().border_color(rgb(0x4a_8fcf)),
                     )
-                    .when(pending.is_some(), |el| el.opacity(0.5))
-                    .when(pending.is_none(), |el| {
+                    .when(busy, |el| el.opacity(0.5))
+                    .when(!busy, |el| {
                         el.cursor_pointer()
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.focus_agent_hooks(false, window, cx);
@@ -547,16 +575,14 @@ impl RootView {
             .iter()
             .find(|host| host.id() == id)
             .map_or_else(|| "Local".to_owned(), |host| host.name().to_owned());
-        let mut content = div().w_full().max_w(px(620.0)).child(
+        let content = div().w_full().max_w(px(620.0)).child(
             div()
                 .text_lg()
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(name),
         );
         #[cfg(not(windows))]
-        {
-            content = content.child(self.local_tmux_settings_section(cx));
-        }
+        let content = content.child(self.local_tmux_settings_section(cx));
         div()
             .id("local-host-settings")
             .flex_1()
@@ -599,32 +625,32 @@ mod tests {
         let mut owned = status(false);
         owned.foreign = vec![foreign("/opt/tools/kwt agent-hook run", Some("skillshare"))];
         let mut panel = Panel {
-            attempted: true,
             pending: Some((7, AgentHookAction::Install)),
-            statuses: vec![owned],
             focus: 2,
             ..Panel::default()
         };
         assert!(
-            !panel.needs_install(),
+            !statuses_need_install(std::slice::from_ref(&owned)),
             "Install would skip these hooks again"
         );
-        assert!(panel.has_foreign_hooks());
+        assert!(statuses_have_foreign_hooks(std::slice::from_ref(&owned)));
 
         // A clean agent next to it still needs Install, so both buttons show.
         let mut clean = status(false);
         clean.agent = "claude".to_owned();
-        panel.finish(7, Ok(vec![panel.statuses[0].clone(), clean]));
-        assert!(panel.needs_install());
+        let mixed = vec![owned, clean];
+        assert!(statuses_need_install(&mixed));
+        panel.finish(7, Ok(mixed));
         assert_eq!(
             panel.focus, 2,
             "Reload, Install, and Replace are all present"
         );
 
         // Replacing takes the hooks over; nothing is left to offer.
+        let installed = vec![status(true)];
+        assert!(!statuses_have_foreign_hooks(&installed));
         panel.pending = Some((8, AgentHookAction::Replace));
-        panel.finish(8, Ok(vec![status(true)]));
-        assert!(!panel.has_foreign_hooks());
+        panel.finish(8, Ok(installed));
         assert_eq!(panel.focus, 0, "focus returns to Reload");
     }
 
@@ -659,17 +685,14 @@ mod tests {
     #[test]
     fn completed_setup_updates_the_button_and_old_results_do_not_replace_a_new_request() {
         let mut panel = Panel {
-            attempted: true,
             pending: Some((12, AgentHookAction::Install)),
-            statuses: vec![status(false)],
             focus: 1,
             ..Panel::default()
         };
         panel.finish(11, Ok(vec![status(true)]));
-        assert!(panel.needs_install());
         assert!(panel.pending.is_some());
+        assert_eq!(panel.focus, 1);
         panel.finish(12, Ok(vec![status(true)]));
-        assert!(!panel.needs_install());
         assert!(panel.pending.is_none());
         assert_eq!(
             panel.focus, 0,
@@ -678,7 +701,6 @@ mod tests {
         panel.pending = Some((13, AgentHookAction::Status));
         panel.finish(13, Err("Could not read hooks".to_owned()));
         assert_eq!(panel.error.as_deref(), Some("Could not read hooks"));
-        assert!(panel.statuses[0].current);
     }
 
     #[test]

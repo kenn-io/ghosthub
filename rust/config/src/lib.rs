@@ -171,25 +171,6 @@ pub struct AgentPreferences {
     pub continue_interrupted_agents: bool,
 }
 
-const fn default_share_anonymous_usage_data() -> bool {
-    true
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
-pub struct PrivacyPreferences {
-    #[serde(default = "default_share_anonymous_usage_data")]
-    pub share_anonymous_usage_data: bool,
-}
-
-impl Default for PrivacyPreferences {
-    fn default() -> Self {
-        Self {
-            share_anonymous_usage_data: true,
-        }
-    }
-}
-
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ApplicationConfig {
     local: LocalSettings,
@@ -198,7 +179,6 @@ pub struct ApplicationConfig {
     sidebar: SidebarPreferences,
     keyboard: KeyboardPreferences,
     agents: AgentPreferences,
-    privacy: PrivacyPreferences,
     t3_code: T3CodePreferences,
     ssh_hosts: Vec<SshHostSettings>,
     exe_accounts: Vec<ExeAccountSettings>,
@@ -396,11 +376,6 @@ impl ApplicationConfig {
     }
 
     #[must_use]
-    pub const fn privacy(&self) -> PrivacyPreferences {
-        self.privacy
-    }
-
-    #[must_use]
     pub const fn t3_code(&self) -> T3CodePreferences {
         self.t3_code
     }
@@ -408,22 +383,6 @@ impl ApplicationConfig {
     #[must_use]
     pub fn exe_accounts(&self) -> &[ExeAccountSettings] {
         &self.exe_accounts
-    }
-
-    /// Save privacy preferences without changing hosts or terminal settings.
-    ///
-    /// # Errors
-    /// Returns an error if configuration cannot be written.
-    pub fn replace_privacy(
-        &mut self,
-        roots: &Roots,
-        privacy: PrivacyPreferences,
-    ) -> Result<(), ConfigError> {
-        let mut candidate = self.clone();
-        candidate.privacy = privacy;
-        candidate.save(roots)?;
-        *self = candidate;
-        Ok(())
     }
 
     /// Save local Linux tmux settings without changing other sections.
@@ -650,7 +609,6 @@ struct ConfigFile {
     sidebar: SidebarPreferences,
     keyboard: KeyboardPreferences,
     agents: AgentPreferences,
-    privacy: PrivacyPreferences,
     #[serde(rename = "t3-code")]
     t3_code: T3CodePreferences,
     #[serde(rename = "ssh-host")]
@@ -798,7 +756,6 @@ impl TryFrom<ConfigFile> for ApplicationConfig {
             sidebar: file.sidebar,
             keyboard: file.keyboard,
             agents: file.agents,
-            privacy: file.privacy,
             t3_code,
             ssh_hosts,
             exe_accounts,
@@ -872,7 +829,6 @@ impl From<&ApplicationConfig> for ConfigFile {
             sidebar: config.sidebar.clone(),
             keyboard: config.keyboard.clone(),
             agents: config.agents,
-            privacy: config.privacy,
             t3_code: config.t3_code,
             local: LocalFile {
                 tmux_binary: Some(config.local.tmux_binary.clone()),

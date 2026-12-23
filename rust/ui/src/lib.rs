@@ -20,7 +20,6 @@ mod integrations_settings;
 mod keyboard_settings;
 mod kwt_directories;
 mod pane_find;
-mod privacy_settings;
 mod rex_window;
 mod session_rename;
 mod sidebar;
@@ -574,7 +573,6 @@ enum SettingsPane {
     Keyboard,
     Worktrees,
     Agents,
-    Privacy,
     Hosts,
     Integrations,
     #[cfg(windows)]
@@ -584,22 +582,6 @@ enum SettingsPane {
 
 impl SettingsPane {
     #[cfg(windows)]
-    const ALL: [Self; 12] = [
-        Self::Appearance,
-        Self::Sidebar,
-        Self::Terminal,
-        Self::T3Code,
-        Self::Keyboard,
-        Self::Worktrees,
-        Self::Agents,
-        Self::Privacy,
-        Self::Hosts,
-        Self::Integrations,
-        Self::Wsl,
-        Self::About,
-    ];
-
-    #[cfg(not(windows))]
     const ALL: [Self; 11] = [
         Self::Appearance,
         Self::Sidebar,
@@ -608,7 +590,21 @@ impl SettingsPane {
         Self::Keyboard,
         Self::Worktrees,
         Self::Agents,
-        Self::Privacy,
+        Self::Hosts,
+        Self::Integrations,
+        Self::Wsl,
+        Self::About,
+    ];
+
+    #[cfg(not(windows))]
+    const ALL: [Self; 10] = [
+        Self::Appearance,
+        Self::Sidebar,
+        Self::Terminal,
+        Self::T3Code,
+        Self::Keyboard,
+        Self::Worktrees,
+        Self::Agents,
         Self::Hosts,
         Self::Integrations,
         Self::About,
@@ -623,7 +619,6 @@ impl SettingsPane {
             Self::Keyboard => "Keyboard",
             Self::Worktrees => "Worktrees",
             Self::Agents => "Agents",
-            Self::Privacy => "Privacy",
             Self::Hosts => "Hosts",
             Self::Integrations => "Integrations",
             #[cfg(windows)]
@@ -642,7 +637,6 @@ impl SettingsPane {
             | Self::Hosts
             | Self::About => "",
             Self::Agents => "Agent hooks and interrupted-agent restarts.",
-            Self::Privacy => "Control anonymous usage reporting.",
             Self::Integrations => "Connect third-party services that contribute hosts.",
             #[cfg(windows)]
             Self::Wsl => "Configure the local Windows WSL2 distro and tmux paths.",
@@ -896,7 +890,6 @@ fn focus_settings_detail(
             dialog.agents_editor.focus_edge(reverse, agents_controls);
             true
         }
-        SettingsPane::Privacy => true,
         SettingsPane::Integrations => {
             dialog.integrations_editor.focus_edge(reverse);
             dialog.integrations_editor.focus.is_some()
@@ -1013,9 +1006,6 @@ fn advance_settings_focus(
             if dialog.agents_editor.advance_focus(reverse, agents_controls) {
                 dialog.sidebar_focus = edge;
             }
-        }
-        SettingsPane::Privacy => {
-            dialog.sidebar_focus = edge;
         }
         SettingsPane::Integrations => {
             if dialog.integrations_editor.advance_focus(reverse) {
@@ -3003,10 +2993,6 @@ impl RootView {
         }
         if detail_pane == Some(SettingsPane::Agents) && key != "tab" {
             self.edit_agents_setting(event, cx);
-            return;
-        }
-        if detail_pane == Some(SettingsPane::Privacy) && key != "tab" {
-            self.edit_privacy_setting(event, cx);
             return;
         }
         if detail_pane == Some(SettingsPane::Integrations) && key != "tab" {
@@ -7959,7 +7945,6 @@ impl RootView {
             SettingsPane::Keyboard => self.settings_keyboard_editor(window, cx),
             SettingsPane::Worktrees => self.settings_worktrees_editor(cx),
             SettingsPane::Agents => self.settings_agents_editor(cx),
-            SettingsPane::Privacy => self.settings_privacy_editor(cx),
             SettingsPane::Hosts => div()
                 .flex_1()
                 .min_h_0()
@@ -11819,7 +11804,6 @@ mod tests {
                 SettingsPane::Keyboard,
                 SettingsPane::Worktrees,
                 SettingsPane::Agents,
-                SettingsPane::Privacy,
                 SettingsPane::Hosts,
                 SettingsPane::Integrations,
                 SettingsPane::Wsl,
@@ -11837,7 +11821,6 @@ mod tests {
                 SettingsPane::Keyboard,
                 SettingsPane::Worktrees,
                 SettingsPane::Agents,
-                SettingsPane::Privacy,
                 SettingsPane::Hosts,
                 SettingsPane::Integrations,
                 SettingsPane::About,
@@ -11887,8 +11870,6 @@ mod tests {
         assert_eq!(dialog.sidebar_focus, Some(SettingsPane::Worktrees));
         advance_settings_focus(&mut dialog, false, 1, 2);
         assert_eq!(dialog.sidebar_focus, Some(SettingsPane::Agents));
-        advance_settings_focus(&mut dialog, false, 1, 2);
-        assert_eq!(dialog.sidebar_focus, Some(SettingsPane::Privacy));
         advance_settings_focus(&mut dialog, false, 1, 2);
         assert_eq!(dialog.sidebar_focus, Some(SettingsPane::Hosts));
         advance_settings_focus(&mut dialog, false, 1, 2);
@@ -11944,7 +11925,7 @@ mod tests {
             Some(SettingsPane::Keyboard)
         );
 
-        // Agents, Privacy, and Integrations panes participate in Tab focus order.
+        // Agents and Integrations panes participate in Tab focus order.
         dialog.pane = SettingsPane::Agents;
         dialog.sidebar_focus = Some(SettingsPane::About);
         advance_settings_focus(&mut dialog, false, 1, 3);
@@ -11955,16 +11936,6 @@ mod tests {
         advance_settings_focus(&mut dialog, false, 1, 3);
         assert_eq!(dialog.agents_editor.focus, 2);
         advance_settings_focus(&mut dialog, false, 1, 3);
-        assert_eq!(dialog.sidebar_focus, Some(SettingsPane::Appearance));
-
-        dialog.pane = SettingsPane::Privacy;
-        dialog.sidebar_focus = Some(SettingsPane::About);
-        advance_settings_focus(&mut dialog, false, 1, 2);
-        assert_eq!(
-            focused_settings_detail(&dialog),
-            Some(SettingsPane::Privacy)
-        );
-        advance_settings_focus(&mut dialog, false, 1, 2);
         assert_eq!(dialog.sidebar_focus, Some(SettingsPane::Appearance));
 
         dialog.pane = SettingsPane::Integrations;

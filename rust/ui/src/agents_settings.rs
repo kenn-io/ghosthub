@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use gpui::{Context, FontWeight, KeyDownEvent, div, prelude::*, px, rgb};
 use workspace::{AgentHookOverviewPhase, AgentHookStatus, agent_hooks_need_install};
 
@@ -11,7 +13,7 @@ use super::{RootView, SettingsPane, agent_hooks_settings};
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(super) struct Editor {
     pub(super) focus: usize,
-    pub(super) overview_polled: bool,
+    pub(super) failed_polls: HashSet<String>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -107,26 +109,47 @@ impl RootView {
     }
 
     pub(super) fn poll_agents_overview(&mut self) -> bool {
-        let should_poll = self.settings_dialog.as_ref().is_some_and(|dialog| {
-            dialog.pane == SettingsPane::Agents && !dialog.agents_editor.overview_polled
-        });
-        if !should_poll {
+        let Some(failed_polls) = self
+            .settings_dialog
+            .as_ref()
+            .filter(|dialog| dialog.pane == SettingsPane::Agents)
+            .map(|dialog| dialog.agents_editor.failed_polls.clone())
+        else {
             return false;
-        }
-        let has_connected = self
-            .workspace
-            .snapshot()
+        };
+        let snapshot = self.workspace.snapshot();
+        let overview = self.workspace.agent_hook_overview();
+        let missing: Vec<String> = snapshot
             .hosts()
             .iter()
-            .any(workspace::HostItem::accepts_session_actions);
-        if let Some(dialog) = &mut self.settings_dialog {
-            dialog.agents_editor.overview_polled = true;
-        }
-        if !has_connected {
+            .filter(|host| {
+                host.accepts_session_actions()
+                    && !overview.contains_key(host.id())
+                    && !failed_polls.contains(host.id())
+            })
+            .map(|host| host.id().to_owned())
+            .collect();
+        if missing.is_empty() {
             return false;
         }
-        let _ignored = self.workspace.refresh_all_agent_hooks(false);
-        true
+        match self.workspace.poll_unloaded_agent_hooks(&missing) {
+            Ok((started, failed)) => {
+                if !failed.is_empty()
+                    && let Some(dialog) = &mut self.settings_dialog
+                {
+                    dialog.agents_editor.failed_polls.extend(failed);
+                    dialog.error = Some("Could not start agent hook check".to_owned());
+                }
+                started
+            }
+            Err(error) => {
+                if let Some(dialog) = &mut self.settings_dialog {
+                    dialog.agents_editor.failed_polls.extend(missing);
+                    dialog.error = Some(error.to_string());
+                }
+                false
+            }
+        }
     }
 
     fn set_auto_install_agent_hooks(&mut self, enabled: bool, cx: &mut Context<Self>) {
@@ -161,6 +184,9 @@ impl RootView {
             }
             AgentsControl::InstallAll => {
                 if matches!(key.as_str(), "enter" | "space") {
+                    if let Some(dialog) = &mut self.settings_dialog {
+                        dialog.agents_editor.failed_polls.clear();
+                    }
                     let result = self.workspace.refresh_all_agent_hooks(true);
                     if let Some(dialog) = &mut self.settings_dialog {
                         dialog.error = result.err().map(|error| error.to_string());
@@ -170,6 +196,9 @@ impl RootView {
             }
             AgentsControl::CheckAgain => {
                 if matches!(key.as_str(), "enter" | "space") {
+                    if let Some(dialog) = &mut self.settings_dialog {
+                        dialog.agents_editor.failed_polls.clear();
+                    }
                     let result = self.workspace.refresh_all_agent_hooks(false);
                     if let Some(dialog) = &mut self.settings_dialog {
                         dialog.error = result.err().map(|error| error.to_string());
@@ -374,6 +403,7 @@ impl RootView {
                         if let Some(dialog) = &mut this.settings_dialog {
                             dialog.sidebar_focus = None;
                             dialog.agents_editor.focus = index;
+                            dialog.agents_editor.failed_polls.clear();
                         }
                         window.focus(&this.settings_focus);
                         let result = this.workspace.refresh_all_agent_hooks(true);
@@ -411,6 +441,7 @@ impl RootView {
                         if let Some(dialog) = &mut this.settings_dialog {
                             dialog.sidebar_focus = None;
                             dialog.agents_editor.focus = index;
+                            dialog.agents_editor.failed_polls.clear();
                         }
                         window.focus(&this.settings_focus);
                         let result = this.workspace.refresh_all_agent_hooks(false);

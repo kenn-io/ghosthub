@@ -203,17 +203,27 @@ impl Workspace {
     #[must_use]
     pub fn agent_hook_overview(&self) -> HashMap<String, AgentHookOverviewPhase> {
         let runtime = &self.scene.runtime;
-        let state = runtime
-            .agent_hooks
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Clone cached entries and release `agent_hooks` before calling
+        // `capture` (which locks `host` / `remote_hosts`) so we never invert
+        // the `remote_hosts -> agent_hooks` lock order.
+        let cached: Vec<(String, HostHookEpoch, AgentHookOverviewPhase)> = {
+            let state = runtime
+                .agent_hooks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            state
+                .cache
+                .iter()
+                .map(|(host_id, entry)| (host_id.clone(), entry.epoch.clone(), entry.phase.clone()))
+                .collect()
+        };
         let mut overview = HashMap::new();
-        for (host_id, entry) in &state.cache {
-            let matches_current = capture(runtime, host_id)
+        for (host_id, epoch, phase) in cached {
+            let matches_current = capture(runtime, &host_id)
                 .ok()
-                .is_some_and(|target| target.epoch() == entry.epoch);
+                .is_some_and(|target| target.epoch() == epoch);
             if matches_current {
-                overview.insert(host_id.clone(), entry.phase.clone());
+                overview.insert(host_id, phase);
             }
         }
         overview
@@ -238,7 +248,7 @@ impl Workspace {
             .collect();
         drop(navigation);
         for host_id in host_ids {
-            spawn_host_check(
+            let _started = spawn_host_check(
                 &self.scene.runtime,
                 &host_id,
                 installing,
@@ -247,6 +257,52 @@ impl Workspace {
             );
         }
         Ok(())
+    }
+
+    /// Check agent hook status on each ready host in `host_ids` that does not
+    /// yet have a cached overview entry for its current connection epoch.
+    ///
+    /// Returns `(started_any, failed_host_ids)` so callers can avoid
+    /// re-polling hosts whose background worker failed to start.
+    ///
+    /// # Errors
+    /// Returns an error if the scene is closed.
+    pub fn poll_unloaded_agent_hooks(
+        &self,
+        host_ids: &[String],
+    ) -> Result<(bool, Vec<String>), WorkspaceError> {
+        let navigation = lock_live_navigation(&self.scene)?;
+        let ready_ids: HashSet<String> = self
+            .scene
+            .runtime
+            .hosts
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter(|host| host.accepts_session_actions())
+            .map(|host| host.id().to_owned())
+            .collect();
+        drop(navigation);
+        let overview = self.agent_hook_overview();
+        let mut started = false;
+        let mut failed = Vec::new();
+        for host_id in host_ids {
+            if !ready_ids.contains(host_id) || overview.contains_key(host_id) {
+                continue;
+            }
+            match spawn_host_check(
+                &self.scene.runtime,
+                host_id,
+                false,
+                Some(self.scene.id),
+                false,
+            ) {
+                SpawnOutcome::Started => started = true,
+                SpawnOutcome::Skipped => {}
+                SpawnOutcome::Failed => failed.push(host_id.clone()),
+            }
+        }
+        Ok((started, failed))
     }
 
     /// Read setup status or explicitly install agent hooks on one connected host.
@@ -349,7 +405,7 @@ impl Workspace {
                 if current {
                     record_phase(&runtime, &pending_host, &epoch, action, read_token, &result);
                 }
-                finish(&runtime, id);
+                finish(&runtime, id, !current);
                 if let Some(scene) = scene
                     .upgrade()
                     .filter(|scene| !scene.closed.load(Ordering::Acquire))
@@ -366,13 +422,19 @@ impl Workspace {
                 }
             }),
         ) {
-            finish(&self.scene.runtime, id);
+            finish(&self.scene.runtime, id, true);
             return Err(WorkspaceError::new(format!(
                 "Could not start agent hook setup: {error}"
             )));
         }
         Ok(id)
     }
+}
+
+enum SpawnOutcome {
+    Started,
+    Skipped,
+    Failed,
 }
 
 /// Automatically check and install missing non-foreign agent hooks on
@@ -388,7 +450,7 @@ pub(crate) fn maybe_maintain_host(runtime: &Arc<Runtime>, host_id: &str) {
     if !enabled {
         return;
     }
-    spawn_host_check(runtime, host_id, true, None, true);
+    let _outcome = spawn_host_check(runtime, host_id, true, None, true);
 }
 
 /// Trigger auto-maintenance for every currently connected host (used when
@@ -414,13 +476,13 @@ fn spawn_host_check(
     installing: bool,
     scene_id: Option<crate::SceneId>,
     auto_maintain: bool,
-) {
+) -> SpawnOutcome {
     let publication = runtime
         .remote_publication
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let Ok(target) = capture(runtime, host_id) else {
-        return;
+        return SpawnOutcome::Skipped;
     };
     let epoch = target.epoch();
     let id = next_operation_id(runtime);
@@ -440,7 +502,7 @@ fn spawn_host_check(
                 .maintained
                 .contains(&(host_id.to_owned(), epoch.clone()))
         {
-            return;
+            return SpawnOutcome::Skipped;
         }
         if installing
             && state
@@ -448,7 +510,7 @@ fn spawn_host_check(
                 .values()
                 .any(|operation| operation.host_id == host_id && operation.action.mutates())
         {
-            return;
+            return SpawnOutcome::Skipped;
         }
         if auto_maintain {
             state.maintained.insert((host_id.to_owned(), epoch.clone()));
@@ -569,7 +631,7 @@ fn spawn_host_check(
                         .maintained
                         .remove(&(pending_host.clone(), spawn_epoch));
                 }
-                finish(&bg_runtime, id);
+                finish(&bg_runtime, id, !current);
             }),
         )
         .is_err()
@@ -582,17 +644,50 @@ fn spawn_host_check(
                 .maintained
                 .remove(&(host_id.to_owned(), epoch));
         }
-        finish(runtime, id);
+        finish(runtime, id, true);
+        return SpawnOutcome::Failed;
+    }
+    SpawnOutcome::Started
+}
+
+fn clear_unfinished_cache_entry(state: &mut State, host_id: &str) -> bool {
+    let has_live_operation = state
+        .operations
+        .values()
+        .any(|operation| operation.host_id == host_id && !operation.cancellation.is_cancelled());
+    if has_live_operation {
+        return false;
+    }
+    let is_unfinished = state.cache.get(host_id).is_some_and(|entry| {
+        matches!(
+            entry.phase,
+            AgentHookOverviewPhase::Checking | AgentHookOverviewPhase::Installing
+        )
+    });
+    if is_unfinished {
+        state.cache.remove(host_id);
+        true
+    } else {
+        false
     }
 }
 
-fn finish(runtime: &Runtime, id: u64) {
-    runtime
-        .agent_hooks
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .operations
-        .remove(&id);
+fn finish(runtime: &Runtime, id: u64, clear_unfinished: bool) {
+    let cleared = {
+        let mut state = runtime
+            .agent_hooks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let removed = state.operations.remove(&id);
+        if clear_unfinished && let Some(operation) = removed {
+            clear_unfinished_cache_entry(&mut state, &operation.host_id)
+        } else {
+            false
+        }
+    };
+    if cleared {
+        runtime.revision.fetch_add(1, Ordering::Release);
+    }
 }
 
 pub(crate) fn install_active(runtime: &Runtime, host_id: &str) -> bool {
@@ -624,17 +719,29 @@ pub(crate) fn cancel_host(runtime: &Runtime, host_id: &str) {
 }
 
 pub(crate) fn cancel_scene(scene: &Scene) {
-    for operation in scene
-        .runtime
-        .agent_hooks
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .operations
-        .values()
-    {
-        if operation.scene == Some(scene.id) {
-            operation.cancellation.cancel();
+    let cleared = {
+        let mut state = scene
+            .runtime
+            .agent_hooks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut affected_hosts = Vec::new();
+        for operation in state.operations.values() {
+            if operation.scene == Some(scene.id) {
+                operation.cancellation.cancel();
+                affected_hosts.push(operation.host_id.clone());
+            }
         }
+        let mut any_cleared = false;
+        for host_id in affected_hosts {
+            if clear_unfinished_cache_entry(&mut state, &host_id) {
+                any_cleared = true;
+            }
+        }
+        any_cleared
+    };
+    if cleared {
+        scene.runtime.revision.fetch_add(1, Ordering::Release);
     }
 }
 
@@ -947,5 +1054,103 @@ mod tests {
             workspace.agent_hook_overview().get("ssh:studio"),
             Some(&AgentHookOverviewPhase::Ready(installed))
         );
+    }
+
+    #[test]
+    fn closing_scene_or_spawn_failure_clears_unfinished_overview_phase() {
+        let (workspace, refresh) = fixture();
+        let other = workspace.open_scene();
+
+        // Spawn failure clears the unfinished Checking/Installing entry immediately.
+        refresh.fail_next_work(|| {});
+        assert!(
+            workspace
+                .agent_hooks("ssh:studio", AgentHookAction::Install)
+                .is_err()
+        );
+        assert!(
+            !other.agent_hook_overview().contains_key("ssh:studio"),
+            "failed spawn must not leave overview stuck in Installing"
+        );
+
+        // Closing the initiating scene cancels the request and clears Checking/Installing
+        // so other windows do not keep buttons disabled.
+        workspace
+            .agent_hooks("ssh:studio", AgentHookAction::Install)
+            .unwrap();
+        assert_eq!(
+            other.agent_hook_overview().get("ssh:studio"),
+            Some(&AgentHookOverviewPhase::Installing)
+        );
+        workspace.close();
+        assert!(
+            !other.agent_hook_overview().contains_key("ssh:studio"),
+            "closing the owning window must clear unfinished Installing cache state"
+        );
+        refresh.run_next_work();
+        assert!(!other.agent_hook_overview().contains_key("ssh:studio"));
+    }
+
+    #[test]
+    fn local_connect_and_refresh_do_not_deadlock_with_auto_install_enabled() {
+        let root = tempfile::tempdir().unwrap();
+        let roots = config::Roots {
+            ghosthub_home: root.path().display().to_string(),
+            config: root.path().join("config").display().to_string(),
+            state: root.path().join("state").display().to_string(),
+            helpers: root.path().join("helpers").display().to_string(),
+        };
+        let mut app_config = config::ApplicationConfig::default();
+        app_config
+            .replace_agents(
+                &roots,
+                config::AgentPreferences {
+                    auto_install_agent_hooks: true,
+                    continue_interrupted_agents: false,
+                },
+            )
+            .unwrap();
+
+        let refresh = Arc::new(ManualRefreshRuntime::default());
+        let spec = crate::LocalHostSpec::native(host::LocalConfig::default());
+        let workspace = Workspace::application_with_services(
+            config::TerminalAppearance::default(),
+            Some(spec),
+            Arc::new(crate::SystemLocalDiscovery::new()),
+            refresh.clone(),
+        );
+        *workspace.scene.runtime.settings.lock().unwrap() = Some(crate::SettingsState {
+            roots,
+            config: app_config,
+        });
+
+        let snapshot = host::HostSnapshot::test_fixture("Local", "boot-1", 42, Vec::new());
+        let local_host_id = snapshot.endpoint().host_id().to_owned();
+        let runner: Arc<dyn host::CommandRunner> = Arc::new(host::StdCommandRunner);
+        let local_host = host::LocalHost::with_executable(
+            host::LocalConfig::default(),
+            runner,
+            host::LocalExecutable::Native,
+        );
+        *workspace.scene.runtime.host.lock().unwrap() = Some(crate::Published::new(
+            crate::HostContext {
+                host: local_host,
+                snapshot,
+            },
+            1,
+        ));
+        {
+            let mut hosts = workspace.scene.runtime.hosts.write().unwrap();
+            hosts[0].id = local_host_id.clone();
+            hosts[0].connection = crate::HostConnectionState::Ready;
+        }
+
+        // Neither connect_host(local) (holds remote_publication -> navigation)
+        // nor refresh() (holds navigation) may acquire remote_publication again
+        // via start_kwt_refresh.
+        workspace.connect_host(&local_host_id).unwrap();
+        workspace.refresh().unwrap();
+        let tasks = refresh.work.lock().unwrap().drain(..).collect::<Vec<_>>();
+        drop(tasks);
     }
 }

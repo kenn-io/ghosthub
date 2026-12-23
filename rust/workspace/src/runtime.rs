@@ -98,7 +98,6 @@ pub(crate) struct Runtime {
     pub(crate) agent_attention: Mutex<crate::agent_attention::State>,
     pub(crate) agent_hooks: Mutex<crate::agent_hooks::State>,
     pub(crate) integrations: Mutex<crate::integrations::State>,
-    pub(crate) telemetry: Mutex<crate::telemetry::State>,
     pub(crate) app_update: Mutex<crate::update::State>,
     pub(crate) attention_polls: Mutex<crate::remote_attention::Polls>,
     pub(crate) kwt_cadence_started: AtomicBool,

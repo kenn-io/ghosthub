@@ -28,7 +28,6 @@ mod saved_sessions;
 mod split;
 mod ssh;
 pub mod t3;
-pub mod telemetry;
 pub mod update;
 #[cfg(windows)]
 mod windows_system;

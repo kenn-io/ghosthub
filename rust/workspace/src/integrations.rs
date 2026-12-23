@@ -13,8 +13,8 @@ use model::DiagnosticKind;
 
 use crate::{
     CancellationToken, HostConnectionState, HostDiagnostic, HostItem, NavigationFence, RemoteEntry,
-    Runtime, SshPromptRequest, Workspace, WorkspaceError, WorkspaceEvent, begin_snapshot_write,
-    lock_live_navigation, next_operation_id,
+    Runtime, Scene, Workspace, WorkspaceError, begin_snapshot_write, lock_live_navigation,
+    next_operation_id,
 };
 
 #[cfg(test)]
@@ -67,8 +67,20 @@ pub(crate) struct State {
 
 struct ActiveDiscovery {
     generation: u64,
+    scene_id: crate::SceneId,
     cancellation: CancellationToken,
     accounts: BTreeMap<String, ExeAccountIdentity>,
+}
+
+fn clear_active_loading(state: &mut State, active: &ActiveDiscovery) -> bool {
+    let mut cleared = false;
+    for key in active.accounts.keys() {
+        if matches!(state.statuses.get(key), Some(ExeAccountStatus::Loading)) {
+            state.statuses.remove(key);
+            cleared = true;
+        }
+    }
+    cleared
 }
 
 #[derive(Clone)]
@@ -98,15 +110,52 @@ pub(crate) fn prompt_is_current(runtime: &Runtime, host_id: &str, generation: u6
         })
 }
 
-pub(crate) fn cancel_all(runtime: &Runtime) {
-    if let Some(active) = runtime
-        .integrations
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .active_discovery
-        .take()
-    {
+pub(crate) fn cancel_scene(scene: &Scene) {
+    let (cancelled, cleared) = {
+        let mut state = scene
+            .runtime
+            .integrations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let owned = state
+            .active_discovery
+            .as_ref()
+            .is_some_and(|active| active.scene_id == scene.id);
+        if owned {
+            let active = state.active_discovery.take();
+            let cleared = active
+                .as_ref()
+                .is_some_and(|active| clear_active_loading(&mut state, active));
+            (active, cleared)
+        } else {
+            (None, false)
+        }
+    };
+    if let Some(active) = cancelled {
         active.cancellation.cancel();
+    }
+    if cleared {
+        scene.runtime.revision.fetch_add(1, Ordering::Release);
+    }
+}
+
+pub(crate) fn cancel_all(runtime: &Runtime) {
+    let (cancelled, cleared) = {
+        let mut state = runtime
+            .integrations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let active = state.active_discovery.take();
+        let cleared = active
+            .as_ref()
+            .is_some_and(|active| clear_active_loading(&mut state, active));
+        (active, cleared)
+    };
+    if let Some(active) = cancelled {
+        active.cancellation.cancel();
+    }
+    if cleared {
+        runtime.revision.fetch_add(1, Ordering::Release);
     }
 }
 
@@ -251,6 +300,9 @@ impl Workspace {
                 })
                 .then(|| state.active_discovery.take())
                 .flatten();
+            if let Some(active) = &cancelled {
+                clear_active_loading(&mut state, active);
+            }
             (stale_ids, cancelled)
         };
 
@@ -328,16 +380,21 @@ impl Workspace {
                 .integrations
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let previous = state.active_discovery.replace(ActiveDiscovery {
+                generation,
+                scene_id: self.scene.id,
+                cancellation: cancellation.clone(),
+                accounts: identities,
+            });
+            if let Some(previous) = &previous {
+                clear_active_loading(&mut state, previous);
+            }
             for account in &accounts {
                 state
                     .statuses
                     .insert(account.config_key().to_owned(), ExeAccountStatus::Loading);
             }
-            state.active_discovery.replace(ActiveDiscovery {
-                generation,
-                cancellation: cancellation.clone(),
-                accounts: identities,
-            })
+            previous
         };
         if let Some(previous) = previous {
             previous.cancellation.cancel();
@@ -365,18 +422,32 @@ impl Workspace {
                     }
                     workspace.apply_exe_account_discovery(generation, &account, &kwt_home, outcome);
                 }
-                let mut state = workspace
-                    .scene
-                    .runtime
-                    .integrations
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if state
-                    .active_discovery
-                    .as_ref()
-                    .is_some_and(|active| active.generation == generation)
-                {
-                    state.active_discovery = None;
+                let cleared = {
+                    let mut state = workspace
+                        .scene
+                        .runtime
+                        .integrations
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if state
+                        .active_discovery
+                        .as_ref()
+                        .is_some_and(|active| active.generation == generation)
+                    {
+                        let active = state.active_discovery.take();
+                        active
+                            .as_ref()
+                            .is_some_and(|active| clear_active_loading(&mut state, active))
+                    } else {
+                        false
+                    }
+                };
+                if cleared {
+                    workspace
+                        .scene
+                        .runtime
+                        .revision
+                        .fetch_add(1, Ordering::Release);
                 }
             }),
         ) {
@@ -452,31 +523,17 @@ impl Workspace {
             &self.scene.runtime.remote_runner,
             cancellation,
             move |prompt| {
-                let Some(scene) = prompt_scene
-                    .upgrade()
-                    .filter(|scene| !scene.closed.load(Ordering::Acquire))
-                else {
+                let Some(scene) = prompt_scene.upgrade() else {
                     return Err(host::SshError::prompt_cancelled());
                 };
-                let (request, receiver) = SshPromptRequest::new(
-                    control_host_id.clone(),
+                crate::scene::request_ssh_prompt(
+                    &scene,
+                    &control_host_id,
                     generation,
+                    prompt,
+                    &prompt_cancel,
                     false,
-                    prompt.clone(),
-                );
-                crate::scene::push_lossless_event(&scene, WorkspaceEvent::SshPrompt(request));
-                loop {
-                    if prompt_cancel.is_cancelled() {
-                        return Err(host::SshError::prompt_cancelled());
-                    }
-                    match receiver.recv_timeout(std::time::Duration::from_millis(50)) {
-                        Ok(Some(value)) => return Ok(value),
-                        Ok(None) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                            return Err(host::SshError::prompt_cancelled());
-                        }
-                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-                    }
-                }
+                )
             },
             |_status| {},
         )
@@ -516,7 +573,32 @@ impl Workspace {
         if !still_current {
             return;
         }
+        let manual_targets: Vec<host::SshTarget> = self
+            .scene
+            .runtime
+            .settings
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .map(|settings| {
+                settings
+                    .config
+                    .ssh_hosts()
+                    .iter()
+                    .filter_map(|saved| {
+                        host::SshTarget::new(
+                            saved.hostname(),
+                            saved.user().map(str::to_owned),
+                            saved.port(),
+                        )
+                        .ok()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
         let mut retired = Vec::new();
+        let mut published_hosts = false;
         match outcome {
             Ok(vms) => {
                 let matching: Vec<&ExeVmRecord> = vms
@@ -534,6 +616,15 @@ impl Workspace {
                     let Ok(target) = parse_ssh_destination(&vm.ssh_destination) else {
                         continue;
                     };
+                    // Match macOS ConfiguredHostOverlay: skip discovered VMs whose
+                    // SSH destination already belongs to a saved manual SSH host.
+                    if manual_targets.iter().any(|saved| {
+                        saved.hostname().eq_ignore_ascii_case(target.hostname())
+                            && saved.user() == target.user()
+                            && saved.port().unwrap_or(22) == target.port().unwrap_or(22)
+                    }) {
+                        continue;
+                    }
                     let id = exe_vm_host_id(account.config_key(), &vm.vm_name);
                     let Ok(config) =
                         RemoteTmuxConfig::new(id.clone(), vm.vm_name.clone(), target, "", None)
@@ -566,6 +657,7 @@ impl Workspace {
                         retired.push(retired_t3);
                     }
                 }
+                published_hosts = !valid_configs.is_empty();
                 for config in valid_configs {
                     if let Some(retired_t3) =
                         self.upsert_discovered_exe_host(&navigation, config, kwt_home)
@@ -614,6 +706,9 @@ impl Workspace {
         drop(mutation);
         for host in retired {
             host.finish(true);
+        }
+        if published_hosts {
+            let _ = self.start_inventory_cadence();
         }
     }
 
@@ -834,5 +929,246 @@ mod tests {
             .unwrap();
         assert!(workspace.snapshot().hosts().is_empty());
         assert!(workspace.exe_account_statuses().is_empty());
+    }
+
+    #[test]
+    fn saving_or_removing_an_account_mid_discovery_clears_loading_and_drops_late_results() {
+        let (workspace, refresh, _root) = workspace_with_temp_config();
+        workspace
+            .scene
+            .runtime
+            .integrations
+            .lock()
+            .unwrap()
+            .test_discoverer = Some(Arc::new(|_account, _cancel| {
+            Ok(vec![ExeVmRecord {
+                vm_name: "late-box".to_owned(),
+                ssh_destination: "late-box.exe.xyz".to_owned(),
+                status: "running".to_owned(),
+                region: None,
+                region_display_name: None,
+                https_url: None,
+                tags: Vec::new(),
+            }])
+        }));
+
+        workspace
+            .save_exe_accounts(&[
+                ExeAccountDraft {
+                    config_key: "personal".to_owned(),
+                    name: "Personal".to_owned(),
+                    ssh_destination: "personal.exe.dev".to_owned(),
+                    tag_filter: String::new(),
+                    enabled: true,
+                },
+                ExeAccountDraft {
+                    config_key: "work".to_owned(),
+                    name: "Work".to_owned(),
+                    ssh_destination: "work.exe.dev".to_owned(),
+                    tag_filter: String::new(),
+                    enabled: true,
+                },
+            ])
+            .unwrap();
+        workspace.discover_exe_accounts().unwrap();
+        assert_eq!(
+            workspace.exe_account_statuses().get("personal"),
+            Some(&ExeAccountStatus::Loading)
+        );
+        assert_eq!(
+            workspace.exe_account_statuses().get("work"),
+            Some(&ExeAccountStatus::Loading)
+        );
+
+        // Removing one account mid-discovery cancels the run and clears Loading
+        // for the surviving account too so it does not stay stuck.
+        workspace
+            .save_exe_accounts(&[ExeAccountDraft {
+                config_key: "personal".to_owned(),
+                name: "Personal".to_owned(),
+                ssh_destination: "personal.exe.dev".to_owned(),
+                tag_filter: String::new(),
+                enabled: true,
+            }])
+            .unwrap();
+        assert!(
+            !workspace.exe_account_statuses().contains_key("personal"),
+            "cancelled discovery must clear Loading on surviving accounts"
+        );
+        assert!(!workspace.exe_account_statuses().contains_key("work"));
+
+        // Running the stale queued worker must not publish VMs or restore Loading.
+        refresh.run_next_work();
+        assert!(workspace.snapshot().hosts().is_empty());
+        assert!(workspace.exe_account_statuses().is_empty());
+    }
+
+    #[test]
+    fn closing_owning_window_mid_discovery_cancels_and_clears_loading_for_other_windows() {
+        let (workspace, refresh, _root) = workspace_with_temp_config();
+        let other = workspace.open_scene();
+        workspace
+            .scene
+            .runtime
+            .integrations
+            .lock()
+            .unwrap()
+            .test_discoverer = Some(Arc::new(|_account, _cancel| {
+            Ok(vec![ExeVmRecord {
+                vm_name: "orphan-box".to_owned(),
+                ssh_destination: "orphan-box.exe.xyz".to_owned(),
+                status: "running".to_owned(),
+                region: None,
+                region_display_name: None,
+                https_url: None,
+                tags: Vec::new(),
+            }])
+        }));
+
+        workspace
+            .save_exe_accounts(&[ExeAccountDraft {
+                config_key: "exe-dev".to_owned(),
+                name: "Personal".to_owned(),
+                ssh_destination: "exe.dev".to_owned(),
+                tag_filter: String::new(),
+                enabled: true,
+            }])
+            .unwrap();
+        workspace.discover_exe_accounts().unwrap();
+        assert_eq!(
+            other.exe_account_statuses().get("exe-dev"),
+            Some(&ExeAccountStatus::Loading)
+        );
+
+        workspace.close();
+        assert!(
+            !other.exe_account_statuses().contains_key("exe-dev"),
+            "closing the owning window must immediately clear Loading for surviving windows"
+        );
+        refresh.run_next_work();
+        assert!(other.snapshot().hosts().is_empty());
+        assert!(other.exe_account_statuses().is_empty());
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn discovery_skips_vms_matching_saved_ssh_hosts_and_starts_inventory_cadence() {
+        let root = tempfile::tempdir().unwrap();
+        let roots = config::Roots {
+            ghosthub_home: root.path().display().to_string(),
+            config: root.path().join("config").display().to_string(),
+            state: root.path().join("state").display().to_string(),
+            helpers: root.path().join("helpers").display().to_string(),
+        };
+        let refresh = Arc::new(ManualRefreshRuntime::default());
+        let (mut runtime, selected_host) = Workspace::application_runtime(
+            config::TerminalAppearance::default(),
+            None,
+            Arc::new(crate::SystemLocalDiscovery::new()),
+            refresh.clone(),
+        );
+        runtime.remote_controller =
+            Some(host::KwtSshExecutable::from_absolute(std::env::current_exe().unwrap()).unwrap());
+        runtime.ssh_executable =
+            Some(host::SshExecutable::from_absolute(std::env::current_exe().unwrap()).unwrap());
+        let workspace = Workspace {
+            scene: crate::attach_scene(
+                Arc::new(runtime),
+                crate::WorkspaceContent::Shell,
+                selected_host,
+                None,
+            ),
+        };
+        let mut app_config = config::ApplicationConfig::default();
+        app_config
+            .replace_ssh_hosts(
+                &roots,
+                vec![
+                    config::SshHostSettings::new(
+                        "Saved API",
+                        "api-box.exe.xyz",
+                        None,
+                        None,
+                        "",
+                        None,
+                    )
+                    .unwrap(),
+                ],
+            )
+            .unwrap();
+        *workspace.scene.runtime.settings.lock().unwrap() = Some(crate::SettingsState {
+            roots,
+            config: app_config,
+        });
+        assert!(
+            !workspace
+                .scene
+                .runtime
+                .inventory_cadence_started
+                .load(Ordering::Acquire)
+        );
+
+        workspace
+            .scene
+            .runtime
+            .integrations
+            .lock()
+            .unwrap()
+            .test_discoverer = Some(Arc::new(|_account, _cancel| {
+            Ok(vec![
+                ExeVmRecord {
+                    vm_name: "api-box".to_owned(),
+                    ssh_destination: "API-BOX.exe.xyz".to_owned(),
+                    status: "running".to_owned(),
+                    region: None,
+                    region_display_name: None,
+                    https_url: None,
+                    tags: Vec::new(),
+                },
+                ExeVmRecord {
+                    vm_name: "worker-box".to_owned(),
+                    ssh_destination: "worker-box.exe.xyz".to_owned(),
+                    status: "running".to_owned(),
+                    region: None,
+                    region_display_name: None,
+                    https_url: None,
+                    tags: Vec::new(),
+                },
+            ])
+        }));
+
+        workspace
+            .save_exe_accounts(&[ExeAccountDraft {
+                config_key: "exe-dev".to_owned(),
+                name: "Personal".to_owned(),
+                ssh_destination: "exe.dev".to_owned(),
+                tag_filter: String::new(),
+                enabled: true,
+            }])
+            .unwrap();
+        workspace.discover_exe_accounts().unwrap();
+        refresh.run_next_work();
+
+        let hosts = workspace.snapshot().hosts().to_vec();
+        assert_eq!(hosts.len(), 1);
+        assert_eq!(hosts[0].id(), "ssh:exe-dev/exe-dev/worker-box");
+        assert!(
+            workspace
+                .scene
+                .runtime
+                .inventory_cadence_started
+                .load(Ordering::Acquire),
+            "publishing discovered hosts must start the inventory cadence"
+        );
+        assert_eq!(
+            workspace.exe_account_statuses().get("exe-dev"),
+            Some(&ExeAccountStatus::Loaded {
+                total_vms: 2,
+                running_vms: 2,
+                identity: ExeAccountIdentity::new("exe.dev", ""),
+            })
+        );
+        let tasks = refresh.work.lock().unwrap().drain(..).collect::<Vec<_>>();
+        drop(tasks);
     }
 }

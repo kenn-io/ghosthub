@@ -7,8 +7,9 @@ use config::{LocalSettings, WslSettings};
 use host::LocalConfig;
 
 use crate::{
-    Workspace, WorkspaceError, begin_snapshot_write, cancel_refresh, is_local_host_id,
-    lock_live_navigation,
+    HostConnectionState, KwtState, Workspace, WorkspaceError, begin_snapshot_write,
+    invalidate_kwt_inventory, is_local_host_id, lock_live_navigation,
+    reserve_constructive_inventory,
 };
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -235,7 +236,11 @@ impl Workspace {
         wsl_endpoint_label: Option<&str>,
         socket_directory: Option<&str>,
     ) -> Result<(), WorkspaceError> {
-        cancel_refresh(&self.scene.runtime);
+        // Fence any in-flight local discovery and KWT inventory reads before
+        // clearing the cached host handle so stale projects or sessions from
+        // the previous distro or socket cannot linger or publish after the switch.
+        let _generation = reserve_constructive_inventory(&self.scene.runtime);
+        invalidate_kwt_inventory(&self.scene.runtime);
         {
             let _snapshot_write = begin_snapshot_write(&self.scene.runtime);
             {
@@ -250,12 +255,17 @@ impl Workspace {
             }
             // Clear cached admission so a changed distro, binary, or socket
             // directory always runs fresh capability admission.
-            *self
+            let old_host_id = self
                 .scene
                 .runtime
                 .host
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take()
+                .map(|published| published.value.snapshot.endpoint().host_id().to_owned());
+            if let Some(host_id) = old_host_id {
+                crate::agent_hooks::cancel_host(&self.scene.runtime, &host_id);
+            }
             if let Some(local_host) = self
                 .scene
                 .runtime
@@ -265,6 +275,31 @@ impl Workspace {
                 .iter_mut()
                 .find(|host| is_local_host_id(&host.id))
             {
+                local_host.connection = HostConnectionState::Disconnected;
+                local_host.diagnostic = None;
+                local_host.sessions.clear();
+                local_host.tmux_available = false;
+                local_host.tmux_diagnostic = None;
+                local_host.herdr_available = false;
+                local_host.herdr_pane_split = false;
+                local_host.herdr_sessions.clear();
+                local_host.herdr_diagnostic = None;
+                local_host.herdr_core_available = false;
+                local_host.herdr_core_rows.clear();
+                local_host.herdr_core_diagnostic = None;
+                local_host.zellij_available = false;
+                local_host.zellij_sessions.clear();
+                local_host.zellij_diagnostic = None;
+                local_host.projects.clear();
+                local_host.directory_workspaces.clear();
+                local_host.kwt_state = KwtState::Uninitialized;
+                local_host.kwt_diagnostic = None;
+                local_host.kwt_tmux_diagnostic = None;
+                local_host.kwt_sessions.clear();
+                local_host.rex_sessions.clear();
+                local_host.rex_helper = None;
+                local_host.rex_diagnostic = None;
+                local_host.saved_tmux_sessions.clear();
                 if let Some(label) = wsl_endpoint_label {
                     label.clone_into(&mut local_host.endpoint);
                 }
@@ -278,10 +313,78 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
 
     use super::*;
     use crate::tests::ManualRefreshRuntime;
+
+    struct RecordingDiscovery {
+        calls: Mutex<Vec<(LocalConfig, bool)>>,
+        snapshot: host::HostSnapshot,
+    }
+
+    impl RecordingDiscovery {
+        fn new(endpoint_label: &str) -> Self {
+            Self {
+                calls: Mutex::new(Vec::new()),
+                snapshot: host::HostSnapshot::test_fixture(endpoint_label, "boot-new", 99, vec![]),
+            }
+        }
+    }
+
+    impl crate::LocalDiscovery for RecordingDiscovery {
+        fn discover(
+            &self,
+            config: LocalConfig,
+            executable: host::LocalExecutable,
+            existing_host: Option<crate::RuntimeHost>,
+            _cancellation: &host::CancellationToken,
+        ) -> Result<crate::HostContext, host::HostError> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push((config.clone(), existing_host.is_some()));
+            let host = existing_host.unwrap_or_else(|| {
+                host::LocalHost::with_executable(
+                    config,
+                    Arc::new(host::StdCommandRunner),
+                    executable,
+                )
+            });
+            Ok(crate::HostContext {
+                host,
+                snapshot: self.snapshot.clone(),
+            })
+        }
+    }
+
+    fn seed_ready_local_host_with_project(
+        workspace: &Workspace,
+        endpoint_label: &str,
+        executable: host::LocalExecutable,
+    ) {
+        let snapshot = host::HostSnapshot::test_fixture(endpoint_label, "boot-old", 10, vec![]);
+        let runner: Arc<dyn host::CommandRunner> = Arc::new(host::StdCommandRunner);
+        let host = host::LocalHost::with_executable(LocalConfig::default(), runner, executable);
+        *workspace.scene.runtime.host.lock().unwrap() = Some(crate::Published::new(
+            crate::HostContext { host, snapshot },
+            1,
+        ));
+        let mut hosts = workspace.scene.runtime.hosts.write().unwrap();
+        let local = hosts
+            .iter_mut()
+            .find(|host| is_local_host_id(&host.id))
+            .unwrap();
+        local.connection = HostConnectionState::Ready;
+        local.kwt_state = KwtState::Ready;
+        local.projects.push(crate::ProjectItem::new(
+            "widget",
+            "widget",
+            "/work/widget",
+            "fp-1",
+            Vec::new(),
+        ));
+    }
 
     #[test]
     fn wsl_settings_save_reconfigures_only_when_values_change() {
@@ -293,29 +396,42 @@ mod tests {
             helpers: root.path().join("helpers").display().to_string(),
         };
         let refresh = Arc::new(ManualRefreshRuntime::default());
+        let discovery = Arc::new(RecordingDiscovery::new("Ubuntu-24.04"));
         let wsl_exec = host::WslExecutable::from_absolute(std::ffi::OsString::from(
             r"C:\Windows\System32\wsl.exe",
         ))
         .unwrap();
-        let spec = crate::LocalHostSpec::available(LocalConfig::default(), wsl_exec);
+        let spec = crate::LocalHostSpec::available(LocalConfig::default(), wsl_exec.clone());
         let workspace = Workspace::application_with_services(
             config::TerminalAppearance::default(),
             Some(spec),
-            Arc::new(crate::SystemLocalDiscovery::new()),
+            discovery.clone(),
             refresh.clone(),
         );
         *workspace.scene.runtime.settings.lock().unwrap() = Some(crate::SettingsState {
             roots: roots.clone(),
             config: config::ApplicationConfig::default(),
         });
+        seed_ready_local_host_with_project(
+            &workspace,
+            "Default distro",
+            host::LocalExecutable::Wsl(wsl_exec),
+        );
+        assert_eq!(workspace.snapshot().hosts()[0].projects().len(), 1);
 
         assert!(workspace.has_wsl_host());
-        // Saving unchanged defaults must not schedule a refresh.
+        // Saving unchanged defaults must not schedule a refresh or clear live state.
         let unchanged = workspace.configured_wsl_settings();
         workspace.save_wsl_settings(&unchanged).unwrap();
         assert!(refresh.work.lock().unwrap().is_empty());
+        assert_eq!(
+            workspace.snapshot().hosts()[0].connection(),
+            HostConnectionState::Ready
+        );
+        assert_eq!(workspace.snapshot().hosts()[0].projects().len(), 1);
 
-        // Changing distro updates runtime config, host endpoint label, and schedules refresh.
+        // Changing distro clears old projects and cached host, marks host Connecting,
+        // and runs discovery with the updated LocalConfig and no cached host.
         let saved = workspace
             .save_wsl_settings(&WslSettingsDraft {
                 distro: "Ubuntu-24.04".to_owned(),
@@ -326,12 +442,32 @@ mod tests {
         assert_eq!(saved.distro, "Ubuntu-24.04");
         assert_eq!(saved.tmux_binary, "/opt/tmux/bin/tmux");
         assert_eq!(saved.socket_directory, "/run/user/1000/tmux");
+        assert_eq!(
+            workspace.snapshot().hosts()[0].connection(),
+            HostConnectionState::Connecting
+        );
+        assert!(workspace.snapshot().hosts()[0].projects().is_empty());
         assert_eq!(workspace.snapshot().hosts()[0].endpoint(), "Ubuntu-24.04");
         assert_eq!(
             workspace.snapshot().hosts()[0].socket_directory(),
             Some("/run/user/1000/tmux")
         );
-        assert!(!refresh.work.lock().unwrap().is_empty());
+
+        refresh.run_next_work();
+        let expected_config = LocalConfig::configured(
+            Some("Ubuntu-24.04".to_owned()),
+            "/opt/tmux/bin/tmux",
+            Some("/run/user/1000/tmux".to_owned()),
+        )
+        .unwrap();
+        let calls = discovery.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, expected_config);
+        assert!(
+            !calls[0].1,
+            "reconfigured distro must not reuse cached host"
+        );
+        drop(calls);
 
         let reloaded = config::ApplicationConfig::load(&roots).unwrap();
         assert_eq!(reloaded.wsl().distro(), Some("Ubuntu-24.04"));
@@ -354,17 +490,20 @@ mod tests {
             helpers: root.path().join("helpers").display().to_string(),
         };
         let refresh = Arc::new(ManualRefreshRuntime::default());
+        let discovery = Arc::new(RecordingDiscovery::new("Local"));
         let spec = crate::LocalHostSpec::native(LocalConfig::default());
         let workspace = Workspace::application_with_services(
             config::TerminalAppearance::default(),
             Some(spec),
-            Arc::new(crate::SystemLocalDiscovery::new()),
+            discovery.clone(),
             refresh.clone(),
         );
         *workspace.scene.runtime.settings.lock().unwrap() = Some(crate::SettingsState {
             roots: roots.clone(),
             config: config::ApplicationConfig::default(),
         });
+        seed_ready_local_host_with_project(&workspace, "Local", host::LocalExecutable::Native);
+        assert_eq!(workspace.snapshot().hosts()[0].projects().len(), 1);
 
         assert!(!workspace.has_wsl_host());
         assert!(
@@ -385,10 +524,26 @@ mod tests {
         assert_eq!(saved.tmux_binary, "/usr/local/bin/tmux");
         assert_eq!(saved.socket_directory, "/tmp/local-tmux");
         assert_eq!(
+            workspace.snapshot().hosts()[0].connection(),
+            HostConnectionState::Connecting
+        );
+        assert!(workspace.snapshot().hosts()[0].projects().is_empty());
+        assert_eq!(
             workspace.snapshot().hosts()[0].socket_directory(),
             Some("/tmp/local-tmux")
         );
-        assert!(!refresh.work.lock().unwrap().is_empty());
+
+        refresh.run_next_work();
+        let expected_config =
+            LocalConfig::native("/usr/local/bin/tmux", Some("/tmp/local-tmux".to_owned())).unwrap();
+        let calls = discovery.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, expected_config);
+        assert!(
+            !calls[0].1,
+            "reconfigured local host must not reuse cached host"
+        );
+        drop(calls);
 
         let reloaded = config::ApplicationConfig::load(&roots).unwrap();
         assert_eq!(reloaded.local().tmux_binary(), "/usr/local/bin/tmux");

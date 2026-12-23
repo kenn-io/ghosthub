@@ -439,6 +439,7 @@ pub(crate) fn release_scene(scene: &Scene) {
     crate::rex::cancel_scene(scene);
     crate::runtime::cancel_scene_remote_renames(&scene.runtime, scene.id);
     crate::agent_hooks::cancel_scene(scene);
+    crate::integrations::cancel_scene(scene);
     crate::t3::cancel_scene(scene);
     crate::image_paste::cancel_scene(scene);
     {
@@ -2503,6 +2504,16 @@ pub(crate) fn schedule_kwt_refresh(scene: &Arc<Scene>) -> std::io::Result<()> {
                 {
                     start_kwt_refresh(&scene, false);
                 }
+                let local_host_id = scene
+                    .runtime
+                    .host
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .as_ref()
+                    .map(|published| published.value.snapshot.endpoint().host_id().to_owned());
+                if let Some(host_id) = local_host_id {
+                    crate::agent_hooks::maybe_maintain_host(&scene.runtime, &host_id);
+                }
                 crate::remote_kwt::refresh_all(&scene);
                 let ids: Vec<_> = scene
                     .runtime
@@ -2515,6 +2526,7 @@ pub(crate) fn schedule_kwt_refresh(scene: &Arc<Scene>) -> std::io::Result<()> {
                 for id in ids {
                     crate::rex::refresh(&scene, &id);
                     crate::saved_sessions::refresh_remote(&scene, &id);
+                    crate::agent_hooks::maybe_maintain_host(&scene.runtime, &id);
                 }
             }
             if let Err(error) = schedule_kwt_refresh(&scene) {
@@ -4649,16 +4661,6 @@ pub(crate) fn start_kwt_refresh(scene: &Arc<Scene>, supersede: bool) -> bool {
     // Saved sessions come from their own kwt command, so a failing project
     // inventory must not hide them.
     crate::saved_sessions::refresh_local(scene);
-    let local_host_id = scene
-        .runtime
-        .host
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .as_ref()
-        .map(|published| published.value.snapshot.endpoint().host_id().to_owned());
-    if let Some(host_id) = local_host_id {
-        crate::agent_hooks::maybe_maintain_host(&scene.runtime, &host_id);
-    }
     let Some(refresh) = reserve_kwt_refresh(scene, supersede) else {
         return false;
     };

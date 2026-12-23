@@ -94,6 +94,7 @@ impl WslEditor {
     }
 }
 
+#[cfg_attr(windows, allow(dead_code))]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(super) enum LocalField {
     #[default]
@@ -102,10 +103,12 @@ pub(super) enum LocalField {
     Save,
 }
 
+#[cfg_attr(windows, allow(dead_code))]
 impl LocalField {
     const ALL: [Self; 3] = [Self::TmuxBinary, Self::SocketDirectory, Self::Save];
 }
 
+#[cfg_attr(windows, allow(dead_code))]
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(super) struct LocalEditor {
     pub(super) draft: LocalSettingsDraft,
@@ -115,6 +118,7 @@ pub(super) struct LocalEditor {
     pub(super) error: Option<String>,
 }
 
+#[cfg_attr(windows, allow(dead_code))]
 impl LocalEditor {
     pub(super) fn new(draft: LocalSettingsDraft) -> Self {
         Self {
@@ -481,6 +485,7 @@ impl RootView {
             .into_any_element()
     }
 
+    #[cfg(not(windows))]
     pub(super) fn save_local_host_settings(&mut self, cx: &mut Context<Self>) {
         let Some(draft) = self
             .settings_dialog
@@ -507,6 +512,7 @@ impl RootView {
         cx.notify();
     }
 
+    #[cfg(not(windows))]
     pub(super) fn edit_local_host_setting(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         let key = event.keystroke.key.to_ascii_lowercase();
         let paste = is_paste_shortcut(&event.keystroke)
@@ -551,6 +557,7 @@ impl RootView {
         cx.stop_propagation();
     }
 
+    #[cfg(not(windows))]
     #[allow(clippy::too_many_lines)]
     pub(super) fn local_tmux_settings_section(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let dialog = self.settings_dialog.as_ref().expect("settings open");
