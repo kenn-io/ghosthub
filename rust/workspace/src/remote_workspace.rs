@@ -994,7 +994,7 @@ fn error(error: impl std::fmt::Display) -> WorkspaceError {
     WorkspaceError::new(error.to_string())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::tests::{ManualRefreshRuntime, remote_kill_refresh_fixture};

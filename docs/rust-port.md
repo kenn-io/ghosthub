@@ -1494,13 +1494,14 @@ authority.
 - **Last session:** each window saves the session it shows as an attach-only
   `scene_selection` row and clears it on detach. Default-server tmux sessions
   (including ordinary kwt worktrees and directories on the default server),
-  Herdr sessions, Zellij sessions, Rex sessions, and protected pull-request
-  worktrees are persisted; non-protected named tmux servers and unattachable
-  Zellij names clear the row instead. Reopening is strictly attach-only:
+  Herdr TUI sessions, Zellij sessions, Rex sessions, and protected pull-request
+  worktrees are persisted; Herdr desktop terminals (`herdr-core`, tracked as
+  follow-up work), non-protected named tmux servers, and unattachable Zellij
+  names clear the row instead. Reopening is attach-only:
   - Ordinary tmux sessions match fresh default-server inventory by name and
     reopen through identity-checked tmux attach (never `kwt open`).
-  - Herdr reopens only when fresh inventory lists the session as running with
-    no pending lifecycle operation or Herdr diagnostic.
+  - Herdr TUI reopens only when fresh inventory lists the session as running
+    with no pending lifecycle operation or Herdr diagnostic.
   - Zellij reopens only when fresh inventory lists an active session with no
     Zellij diagnostic.
   - Rex watches finished Rex inventory reads independently of tmux reads and
@@ -1510,16 +1511,22 @@ authority.
     independently of tmux reads, require exact worktree path, generation,
     session name, protected socket, and protected attach mode, and probe that
     exact protected tmux socket before calling `kwt pr attach`. If the
-    protected session is not running, Ghosthub does not create it.
+    protected session is absent during the probe, Ghosthub does not call
+    `kwt pr attach`; until pinned `kwt pr attach` gains an attach-only flag, a
+    session that exits in the narrow window between the socket probe and
+    `kwt pr attach` can still be recreated before the post-attach identity
+    check rejects it.
   - Each backend counts its own finished inventory reads (failed or not).
     Automatic waiting stops after three reads without the session, after ten
     minutes, on any user navigation, when the person selects a host other than
     the saved one, or if the host is removed or its endpoint changes. While
     waiting or after expiry, the window shows a pending or expired restore
     indicator with an explicit **Connect** / **Retry** action and **Cancel** /
-    **Dismiss** control so a host returning hours later never steals focus.
-    The row does not record the host's tmux socket directory, and SSH hosts
-    stay disconnected at launch until the user connects or clicks **Connect**.
+    **Dismiss** control so a host returning hours later never steals focus,
+    and quitting while the expired panel is shown keeps the saved row intact
+    until the user dismisses it or opens another session. The row does not
+    record the host's tmux socket directory, and SSH hosts stay disconnected at
+    launch until the user connects or clicks **Connect**.
 - Persisted history is display-only and may hold attach-only descriptors, never
   creation, repair, or kill authority.
 - The Reconciler consumes only published inventory generations from host read

@@ -472,6 +472,17 @@ enum SessionRestoreUi {
     Expired(workspace::ExpiredSessionRestore),
 }
 
+const fn session_restore_holds_saved_selection(restore: Option<&SessionRestoreUi>) -> bool {
+    matches!(
+        restore,
+        Some(
+            SessionRestoreUi::Pending(_)
+                | SessionRestoreUi::Attaching(_)
+                | SessionRestoreUi::Expired(_)
+        )
+    )
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct SessionRestorePanelCopy {
     headline: String,
@@ -563,6 +574,9 @@ fn session_restore_panel_copy(
                             workspace::RestoreExpiryReason::MissingReads
                             | workspace::RestoreExpiryReason::NotRunning => {
                                 format!("Not running on {host_name}.")
+                            }
+                            workspace::RestoreExpiryReason::Failed => {
+                                format!("Unable to attach on {host_name}.")
                             }
                         })
                     }),
@@ -2470,7 +2484,9 @@ impl RootView {
         if let Err(error) = result {
             self.diagnostic = Some(error.to_string());
             self.session_restore = Some(SessionRestoreUi::Expired(
-                pending.into_expired(workspace::RestoreExpiryReason::NotRunning),
+                self.workspace
+                    .begin_attaching_restore(pending, selection.clone())
+                    .into_expired(workspace::RestoreExpiryReason::Failed),
             ));
         } else {
             self.diagnostic = None;
@@ -2516,14 +2532,20 @@ impl RootView {
                 }
             }
             SessionRestoreUi::Attaching(mut attaching) => {
-                if !self.workspace.attaching_restore_is_current(&mut attaching) {
-                    return true;
-                }
                 let opened = matches!(snapshot.content(), WorkspaceContent::Terminal { .. })
                     || snapshot
                         .rex_window()
                         .is_some_and(|rex| rex.has_view && rex.error.is_none());
                 if opened {
+                    return true;
+                }
+                if !self.workspace.attaching_restore_is_current(&mut attaching) {
+                    if self
+                        .workspace
+                        .navigation_intent_is_current(attaching.navigation_generation())
+                    {
+                        self.workspace.detach();
+                    }
                     return true;
                 }
                 let in_flight = self
@@ -2535,7 +2557,7 @@ impl RootView {
                     false
                 } else {
                     self.session_restore = Some(SessionRestoreUi::Expired(
-                        attaching.into_expired(workspace::RestoreExpiryReason::NotRunning),
+                        attaching.into_expired(workspace::RestoreExpiryReason::Failed),
                     ));
                     true
                 }
@@ -4618,16 +4640,15 @@ impl RootView {
                     }
                 }
                 WorkspaceEvent::ProtectedRestoreAbsent { selection } => {
-                    if let Some(SessionRestoreUi::Attaching(attaching)) =
-                        self.session_restore.take()
-                    {
-                        if attaching.matches_selection(&selection) {
+                    match self.session_restore.take() {
+                        Some(SessionRestoreUi::Attaching(attaching))
+                            if attaching.matches_selection(&selection) =>
+                        {
                             self.session_restore = Some(SessionRestoreUi::Expired(
                                 attaching.into_expired(workspace::RestoreExpiryReason::NotRunning),
                             ));
-                        } else {
-                            self.session_restore = Some(SessionRestoreUi::Attaching(attaching));
                         }
+                        other => self.session_restore = other,
                     }
                 }
                 WorkspaceEvent::ConfirmPaste | WorkspaceEvent::RemoteSessionInterrupted(_) => {}
@@ -5640,7 +5661,9 @@ impl RootView {
                     .into_any_element(),
                 WorkspaceContent::Attaching {
                     endpoint, session, ..
-                } => centered(format!("Attaching to {endpoint} · {session}…")),
+                } => self
+                    .session_restore_panel(hosts, cx)
+                    .unwrap_or_else(|| centered(format!("Attaching to {endpoint} · {session}…"))),
                 WorkspaceContent::SessionEnded {
                     host_id, session, ..
                 } => Self::session_ended_element(hosts, host_id, session, cx),
@@ -9044,18 +9067,16 @@ impl RootView {
         let rex_open = snapshot
             .rex_window()
             .is_some_and(|rex| rex.has_view && rex.error.is_none());
-        if matches!(self.session_restore, Some(SessionRestoreUi::Attaching(_)))
-            && (matches!(snapshot.content(), WorkspaceContent::Terminal { .. }) || rex_open)
+        if matches!(
+            self.session_restore,
+            Some(SessionRestoreUi::Attaching(_) | SessionRestoreUi::Expired(_))
+        ) && (matches!(snapshot.content(), WorkspaceContent::Terminal { .. }) || rex_open)
         {
             self.session_restore = None;
         }
-        // Saving waits while the last session is still being reopened, so
-        // the empty window at launch does not replace it.
-        let restore_waiting = matches!(
-            self.session_restore,
-            Some(SessionRestoreUi::Pending(_) | SessionRestoreUi::Attaching(_))
-        );
-        if !restore_waiting
+        // Saving waits while the last session is still waiting, attaching, or
+        // showing the expired Retry panel, so quitting preserves the saved row.
+        if !session_restore_holds_saved_selection(self.session_restore.as_ref())
             && (rex_open
                 || matches!(
                     snapshot.content(),
@@ -14999,12 +15020,30 @@ mod tests {
         assert_eq!(attaching_copy.primary_action, None);
         assert_eq!(attaching_copy.dismiss_label, "Cancel");
 
-        let expired_copy = super::session_restore_panel_copy(
+        let failed_copy = super::session_restore_panel_copy(
             &super::SessionRestoreUi::Expired(
-                pending.into_expired(workspace::RestoreExpiryReason::MissingReads),
+                ws.retry_pending_restore(&pending)
+                    .into_expired(workspace::RestoreExpiryReason::Failed),
             ),
             std::slice::from_ref(&ready_host),
         );
+        assert_eq!(failed_copy.headline, "Couldn’t restore “Alpha”");
+        assert_eq!(
+            failed_copy.detail.as_deref(),
+            Some("Unable to attach on Studio.")
+        );
+        assert_eq!(failed_copy.primary_action, Some("Retry"));
+        assert_eq!(failed_copy.dismiss_label, "Dismiss");
+
+        let expired_state = super::SessionRestoreUi::Expired(
+            pending.into_expired(workspace::RestoreExpiryReason::MissingReads),
+        );
+        assert!(super::session_restore_holds_saved_selection(Some(
+            &expired_state
+        )));
+        assert!(!super::session_restore_holds_saved_selection(None));
+        let expired_copy =
+            super::session_restore_panel_copy(&expired_state, std::slice::from_ref(&ready_host));
         assert_eq!(expired_copy.headline, "Couldn’t restore “Alpha”");
         assert_eq!(
             expired_copy.detail.as_deref(),

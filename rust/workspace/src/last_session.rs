@@ -87,6 +87,7 @@ impl SavedSession {
                 }
             }
             SessionKind::Herdr => SavedSessionKind::Herdr,
+            SessionKind::HerdrCore => return None,
             SessionKind::Zellij => {
                 if session::ZellijSessionRecord::discovered(session)
                     .attach_name()
@@ -353,6 +354,8 @@ pub enum RestoreExpiryReason {
     MissingReads,
     /// An attach-only open found the session is not currently running.
     NotRunning,
+    /// An attach-only open failed before the session could be presented.
+    Failed,
 }
 
 /// The saved session waiting for its host's inventory after launch.
@@ -1213,6 +1216,7 @@ mod tests {
         for selection in [
             on_named_server("/src/app-work", Some("gen-1")),
             on_named_server("/src/notes", None),
+            SessionSelection::herdr_core("ssh:studio", "studio", "t7"),
             SessionSelection::zellij("ssh:studio", "studio", "--bad"),
             SessionSelection::zellij("ssh:studio", "studio", "help"),
             SessionSelection::rex("ssh:studio", "studio", "window:not-a-session"),

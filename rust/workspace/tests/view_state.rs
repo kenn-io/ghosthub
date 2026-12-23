@@ -637,6 +637,64 @@ fn herdr_zellij_rex_and_protected_worktree_descriptors_persist_across_relaunch()
 }
 
 #[test]
+fn quitting_while_restore_is_expired_preserves_the_saved_session() {
+    use std::time::Instant;
+    use workspace::{
+        HostConnectionState, HostItem, RestoreExpiryReason, RestoreStep, SessionSelection,
+    };
+
+    let relaunch = |roots: &Roots| {
+        Workspace::application_with_remote_hosts(
+            TerminalAppearance::default(),
+            None,
+            Vec::new(),
+            ApplicationConfig::load(roots).unwrap(),
+            roots.clone(),
+            None,
+            None,
+            Vec::new(),
+        )
+    };
+    let (root, roots, workspace) = settings_fixture();
+    workspace.remember_open_session(Some(&SessionSelection::herdr(
+        "ssh:studio",
+        "studio",
+        "agent",
+    )));
+    workspace.close();
+
+    // Relaunch and expire the pending restore without dismissing or opening
+    // another session; closing preserves the saved descriptor for the next launch.
+    let first = relaunch(&roots);
+    let mut pending = first.saved_session_restore().expect("saved herdr session");
+    let host = HostItem::ssh(
+        "ssh:studio",
+        "Studio",
+        "studio",
+        HostConnectionState::Ready,
+        Vec::new(),
+        None,
+    );
+    assert_eq!(
+        pending.step(&[host], Instant::now() + std::time::Duration::from_mins(10)),
+        RestoreStep::Expired(RestoreExpiryReason::TimedOut)
+    );
+    let _expired = pending.into_expired(RestoreExpiryReason::TimedOut);
+    first.close();
+
+    let second = relaunch(&roots);
+    let restored = second
+        .saved_session_restore()
+        .expect("saved session preserved across quit while expired");
+    assert_eq!(
+        (restored.host_id(), restored.session()),
+        ("ssh:studio", "agent")
+    );
+    second.close();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn every_open_window_is_reopened_and_a_closed_one_is_forgotten() {
     use workspace::{SessionSelection, WindowFrame};
     let relaunch = |roots: &Roots| {

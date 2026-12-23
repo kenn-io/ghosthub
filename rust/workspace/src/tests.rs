@@ -16429,9 +16429,21 @@ fn a_reopened_session_follows_published_local_inventory() {
         RestoreStep::Expired(RestoreExpiryReason::MissingReads)
     );
 
-    // Explicit retry after expiry resets the read budget and reopens once present.
+    // Explicit retry after expiry resets the read budget: fresh missing reads
+    // keep waiting instead of expiring immediately, then reopen once present.
     let expired = gone.into_expired(RestoreExpiryReason::MissingReads);
     let mut retried = workspace.retry_session_restore(&expired);
+    assert_eq!(
+        retried.step(workspace.snapshot().hosts(), now),
+        RestoreStep::Wait
+    );
+    for _ in 0..2 {
+        set_inventory_state(&workspace.scene.runtime, &ready_content(&empty));
+        assert_eq!(
+            retried.step(workspace.snapshot().hosts(), now),
+            RestoreStep::Wait
+        );
+    }
     set_inventory_state(&workspace.scene.runtime, &ready_content(&snapshot));
     assert_eq!(
         retried.step(workspace.snapshot().hosts(), now),
@@ -16489,6 +16501,34 @@ fn selecting_another_host_cancels_a_pending_reopen() {
     assert!(workspace.expired_restore_is_current(&mut expired));
     workspace.select_host("wsl").expect("select local host");
     assert!(!workspace.expired_restore_is_current(&mut expired));
+
+    // Switching hosts while an attach-only restore is in flight invalidates
+    // `attaching_restore_is_current` while leaving `navigation_intent_is_current`
+    // true so the UI can safely detach the stale attachment without disturbing
+    // newer navigation.
+    workspace
+        .select_host("ssh:build")
+        .expect("select saved host before attaching");
+    let pending_attach = launch_restore(&workspace, &saved);
+    let _nav_gen = workspace.begin_navigation();
+    let mut attaching = workspace.begin_attaching_restore(pending_attach, saved.clone());
+    *workspace.scene.state.write().expect("scene state") = WorkspaceContent::Attaching {
+        host_id: "ssh:build".to_owned(),
+        endpoint: "build.example".to_owned(),
+        session: "work".to_owned(),
+        kind: SessionKind::Tmux,
+    };
+    assert!(workspace.has_pending_attachment(attaching.navigation_generation()));
+    assert!(workspace.attaching_restore_is_current(&mut attaching));
+
+    workspace
+        .select_host("wsl")
+        .expect("switch host mid-attach");
+    assert!(!workspace.attaching_restore_is_current(&mut attaching));
+    assert!(workspace.navigation_intent_is_current(attaching.navigation_generation()));
+    workspace.detach();
+    assert!(!workspace.has_pending_attachment(attaching.navigation_generation()));
+    assert!(!workspace.navigation_intent_is_current(attaching.navigation_generation()));
 
     workspace.close();
 }
@@ -16570,16 +16610,27 @@ impl CommandRunner for AbsentProtectedSocketRunner {
                 stderr: b"no server running on /tmp/tmux-1000/kwt-pr-a1b2\n".to_vec(),
             });
         }
+        // Default tmux server discovery during `discover_fresh_runtime`.
+        if joined.contains("list-sessions") {
+            return Ok(host::CommandOutput {
+                status: 1,
+                stdout: Vec::new(),
+                stderr: b"no server running on /tmp/tmux-1000/default\n".to_vec(),
+            });
+        }
+        // Optional multiplexer executable probes report absent (exit 127).
+        if joined.contains("/bin/sh -lc") || joined.contains("/bin/sh -c") {
+            return Ok(host::CommandOutput {
+                status: 127,
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+            });
+        }
         panic!("unexpected command during absent protected restore: {joined}");
     }
 }
 
-#[test]
-fn attach_restored_protected_worktree_probes_socket_and_never_creates_when_absent() {
-    let (workspace, _refresh) = kwt_worktree_workspace_fixture();
-    let runner = Arc::new(AbsentProtectedSocketRunner {
-        commands: Mutex::new(Vec::new()),
-    });
+fn seed_protected_worktree_host(workspace: &Workspace, runner: &Arc<AbsentProtectedSocketRunner>) {
     let bundle =
         host::KwtBundle::new("a".repeat(40), "b".repeat(64), [1_u8]).expect("valid KWT bundle");
     let config = LocalConfig::with_distro("Ubuntu")
@@ -16589,7 +16640,7 @@ fn attach_restored_protected_worktree_probes_socket_and_never_creates_when_absen
         WslExecutable::from_absolute(r"C:\Windows\System32\wsl.exe").expect("absolute WSL path");
     let local_host = LocalHost::wsl(
         config,
-        Arc::clone(&runner) as SharedCommandRunner,
+        Arc::clone(runner) as SharedCommandRunner,
         executable,
     );
     let fresh = HostSnapshot::test_fixture(
@@ -16598,54 +16649,87 @@ fn attach_restored_protected_worktree_probes_socket_and_never_creates_when_absen
         42,
         Vec::new(),
     );
-
-    let request = AttachRequest {
-        host_id: "wsl".to_owned(),
-        host: local_host,
-        endpoint: fresh.endpoint().clone(),
-        runtime: fresh.runtime().clone(),
-        target: AttachTarget::ProtectedWorktree {
-            repository: "github.com/acme/widget".to_owned(),
-            project_path: "/code/widget".to_owned(),
-            registration_fingerprint: "fp-1".to_owned(),
-            path: "/worktrees/pr-17".to_owned(),
-            generation: "11111111111111111111111111111111".to_owned(),
-            session_name: "widget-pr-17".to_owned(),
-            tmux_socket_name: "kwt-pr-a1b2".to_owned(),
+    local_host.seed_verified_tmux_for_test(fresh.endpoint().clone(), fresh.runtime().clone());
+    *workspace.scene.runtime.host.lock().expect("published host") = Some(Published::new(
+        HostContext {
+            host: local_host,
+            snapshot: fresh,
         },
-        attached_tmux_client: None,
-        exact_worktree_attach: false,
-        attach_only: true,
-        name: "widget-pr-17".to_owned(),
-        inventory_generation: 1,
-    };
-    let open = host::KwtProtectedWorktreeOpen::new(
-        "/worktrees/pr-17",
-        "/code/widget",
+        1,
+    ));
+    let mut hosts = workspace.scene.runtime.hosts.write().expect("hosts");
+    let host = hosts.first_mut().expect("local host");
+    host.kwt_state = KwtState::Ready;
+    host.projects = vec![ProjectItem::new(
         "github.com/acme/widget",
+        "widget",
+        "/code/widget",
         "fp-1",
-        "11111111111111111111111111111111",
+        vec![WorktreeItem::new(
+            "/worktrees/pr-17",
+            "pr-17",
+            false,
+            Some("11111111111111111111111111111111".to_owned()),
+            "widget-pr-17",
+            (
+                Some("kwt-pr-a1b2".to_owned()),
+                host::KwtTmuxAttachMode::Protected,
+            ),
+            false,
+        )],
+    )];
+}
+
+#[test]
+fn attach_restored_protected_worktree_probes_socket_and_never_creates_when_absent() {
+    let (workspace, _refresh) = kwt_worktree_workspace_fixture();
+    let runner = Arc::new(AbsentProtectedSocketRunner {
+        commands: Mutex::new(Vec::new()),
+    });
+    seed_protected_worktree_host(&workspace, &runner);
+
+    let selection = SessionSelection::kwt_workspace(
+        "wsl",
+        "Ubuntu",
         "widget-pr-17",
-        "kwt-pr-a1b2",
+        host::KwtTmuxAttachMode::Protected,
+        Some("kwt-pr-a1b2".to_owned()),
+        "/worktrees/pr-17",
+        Some("11111111111111111111111111111111".to_owned()),
     );
-    let outcome = scene::launch_fresh_protected_worktree_once(
-        &workspace.scene,
-        &request,
-        AttachTerm::Xterm256Color,
-        &fresh,
-        &open,
-        &CancellationToken::new(),
+    workspace
+        .attach_restored(&selection)
+        .expect("start attach-only protected restore");
+
+    let mut saw_absent = false;
+    settle("protected restore absent event", || {
+        let (events, _) = workspace.drain_events();
+        if events.iter().any(|event| {
+            matches!(
+                event,
+                WorkspaceEvent::ProtectedRestoreAbsent { selection: absent } if absent == &selection
+            )
+        }) {
+            saw_absent = true;
+        }
+        saw_absent
+            && workspace
+                .scene
+                .attachment
+                .lock()
+                .expect("attachment")
+                .active()
+                .is_none()
+    });
+    assert!(saw_absent, "expected ProtectedRestoreAbsent event");
+    assert!(
+        !matches!(
+            workspace.snapshot().content(),
+            WorkspaceContent::Terminal { .. }
+        ),
+        "absent protected restore must not open a terminal"
     );
     let recorded = runner.commands.lock().expect("recorded commands");
-    assert!(
-        matches!(
-            outcome,
-            Err(WorktreeLaunchError::Attach(
-                AttachFreshError::ProtectedRestoreAbsent
-            ))
-        ),
-        "expected ProtectedRestoreAbsent; commands: {recorded:?}"
-    );
     assert!(
         recorded
             .iter()
@@ -16654,7 +16738,7 @@ fn attach_restored_protected_worktree_probes_socket_and_never_creates_when_absen
     );
     assert!(
         !recorded.iter().any(|cmd| cmd.contains("pr attach")),
-        "attach-only restore must never invoke kwt pr attach for an absent session: {recorded:?}"
+        "attach-only restore must not invoke kwt pr attach for an absent session: {recorded:?}"
     );
     workspace.close();
 }

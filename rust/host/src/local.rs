@@ -916,6 +916,41 @@ impl<R: CommandRunner> LocalHost<R> {
         &self.runner
     }
 
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    #[allow(clippy::missing_panics_doc)]
+    pub fn seed_verified_tmux_for_test(
+        &self,
+        endpoint: LocalEndpoint,
+        runtime: LinuxRuntimeIdentity,
+    ) {
+        let observations = [
+            observation("atomic-create-or-attach", true),
+            observation("new-session-environment", true),
+            observation("attach-preserve-environment", true),
+            observation("exact-targets", true),
+            observation("stable-session-identity", true),
+            observation("server-instance-identity", true),
+            observation("isolated-namespace", true),
+        ];
+        let binary = resolve_tmux_binary(
+            ExecutablePlatform::Posix,
+            &self.config.tmux_binary,
+            "tmux 3.4",
+            &observations,
+        )
+        .expect("valid test tmux binary");
+        *self
+            .verified_tmux
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(VerifiedAdmission {
+            endpoint,
+            runtime,
+            creation_term: AttachTerm::Xterm256Color,
+            _binary: binary,
+        });
+    }
+
     #[must_use]
     pub fn socket_directory(&self) -> Option<&str> {
         self.config.socket_directory()
