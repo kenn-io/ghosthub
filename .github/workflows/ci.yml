@@ -249,7 +249,8 @@ jobs:
         run: make test-libghostty-bootstrap
 
       - name: Run Python tests
-        run: make python-test PYTEST_ADDOPTS="-n 6"
+        # Keep the Swift wrapper tests on one worker so their stale tmux sweeps can't race.
+        run: make python-test PYTEST_ADDOPTS="-n 6 --dist loadfile"
 
       - name: Build Swift tests with warnings as errors
         run: make swift-warning-check
