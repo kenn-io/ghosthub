@@ -232,8 +232,8 @@ jobs:
             !.build/libghostty-variants/*/source
           key: libghostty-${{ runner.os }}-${{ runner.arch }}-xcode${{ steps.libghostty.outputs.xcode }}-zig${{ steps.zig.outputs.version }}-${{ env.LIBGHOSTTY_XCFRAMEWORK_TARGET }}-${{ hashFiles('Vendor/ghostty.version.json', 'Vendor/ghostty-patches/**', 'tools/libghostty_bootstrap.py') }}
 
-      - name: Build Ghosthub
-        run: make build
+      - name: Bootstrap libghostty
+        run: make bootstrap-libghostty
 
       # Saved before the tests so a failing test does not discard the build.
       - name: Save libghostty
@@ -245,15 +245,16 @@ jobs:
             !.build/libghostty-variants/*/source
           key: ${{ steps.libghostty-cache.outputs.cache-primary-key }}
 
+      # Must run before the Python tests: the appcast test skips unless a Swift build has downloaded Sparkle.
+      - name: Build Ghosthub and Swift tests with warnings as errors
+        run: make swift-warning-check
+
       - name: Test libghostty bootstrap tooling
         run: make test-libghostty-bootstrap
 
       - name: Run Python tests
         # Keep the Swift wrapper tests on one worker so their stale tmux sweeps can't race.
         run: make python-test PYTEST_ADDOPTS="-n 6 --dist loadfile"
-
-      - name: Build Swift tests with warnings as errors
-        run: make swift-warning-check
 
       # Runs before the long test lanes so a window-switch render
       # regression fails the build in seconds with a legible step name.
