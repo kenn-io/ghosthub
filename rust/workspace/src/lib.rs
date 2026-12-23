@@ -1730,6 +1730,30 @@ impl WorkspaceSnapshot {
     pub const fn active_selection(&self) -> Option<&SessionSelection> {
         self.active_selection.as_ref()
     }
+
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_content(mut self, content: WorkspaceContent) -> Self {
+        self.content = content;
+        self
+    }
+
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_active_selection(mut self, selection: Option<SessionSelection>) -> Self {
+        self.active_selection = selection;
+        self
+    }
+
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_rex_window(mut self, rex_window: Option<RexWindowSnapshot>) -> Self {
+        self.rex_window = rex_window;
+        self
+    }
 }
 
 #[derive(Clone)]
@@ -4789,6 +4813,37 @@ impl Workspace {
 
     #[must_use]
     pub fn preview(snapshot: WorkspaceSnapshot) -> Self {
+        Self::preview_with_window_state(snapshot, window_state::WindowState::disabled())
+    }
+
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    #[allow(clippy::missing_panics_doc)]
+    #[must_use]
+    pub fn persisted_restore_test_fixture(state_root: &Path, snapshot: WorkspaceSnapshot) -> Self {
+        Self::preview_with_window_state(
+            snapshot,
+            window_state::WindowState::under(state_root.to_str().expect("utf-8 test state root")),
+        )
+    }
+
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn set_test_content(&self, content: WorkspaceContent) {
+        set_scene_state(&self.scene, content);
+    }
+
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    #[must_use]
+    pub fn test_begin_navigation(&self) -> u64 {
+        self.begin_navigation()
+    }
+
+    fn preview_with_window_state(
+        snapshot: WorkspaceSnapshot,
+        window_state: window_state::WindowState,
+    ) -> Self {
         let presentation_generation = match &snapshot.content {
             WorkspaceContent::Terminal {
                 presentation_id, ..
@@ -4854,7 +4909,7 @@ impl Workspace {
                     refresh_runtime: Arc::new(ThreadRefreshRuntime),
                     scene_sequence: AtomicU64::new(0),
                     scenes: Mutex::new(Vec::new()),
-                    window_state: window_state::WindowState::disabled(),
+                    window_state,
                 }),
                 snapshot.content,
                 snapshot.selected_host,
@@ -7107,6 +7162,12 @@ impl Workspace {
     #[must_use]
     pub fn has_pending_attachment(&self, navigation_generation: u64) -> bool {
         if !self.navigation_intent_is_current(navigation_generation) {
+            return false;
+        }
+        // A Rex window that errored before delivering a layout already cleared
+        // its remote attachment registration even though scene state remains
+        // `Attaching` so interactive Rex opens can show their error overlay.
+        if rex::snapshot(&self.scene).is_some_and(|rex| rex.error.is_some()) {
             return false;
         }
         let local_attaching = matches!(

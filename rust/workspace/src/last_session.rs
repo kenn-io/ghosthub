@@ -664,6 +664,25 @@ impl Workspace {
         }
     }
 
+    /// Expire an in-flight attach-only restoration bound to the current
+    /// navigation generation (for example after detaching an errored Rex view).
+    #[must_use]
+    pub fn expire_attaching_restore(
+        &self,
+        attaching: AttachingSessionRestore,
+        reason: RestoreExpiryReason,
+    ) -> ExpiredSessionRestore {
+        ExpiredSessionRestore {
+            saved: attaching.saved,
+            navigation_generation: self
+                .scene
+                .navigation_generation
+                .load(std::sync::atomic::Ordering::Acquire),
+            selected_host: self.selected_host(),
+            reason,
+        }
+    }
+
     /// Start a fresh attach-only restoration attempt after an explicit user
     /// retry on an expired restore. Resets the 10-minute deadline and 3-read
     /// budget and binds to the current navigation state.
