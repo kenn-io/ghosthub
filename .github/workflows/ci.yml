@@ -341,15 +341,12 @@ jobs:
           test -x "$rex_binary"
           echo "REX_BINARY=$rex_binary" >> "$GITHUB_ENV"
 
-      # Prefer the compatibility job's full bundle. Rex builds only the native
-      # helper, so save it under a suffix that can't occupy the bundle key.
+      # Reuse the kwt bundle cached by the macOS compatibility workflow on main.
       - name: Restore pinned kwt
-        id: kwt-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .build/kwt
           key: kwt-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('KWT_REVISION', 'KWT_GO_VERSION', 'tools/build_pinned_kwt.sh', 'tools/build_pinned_kwt_variants.sh', 'tools/validate_kwt_variants.py', 'tools/validate_kwt_identity.py') }}
-          restore-keys: kwt-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('KWT_REVISION', 'KWT_GO_VERSION', 'tools/build_pinned_kwt.sh', 'tools/build_pinned_kwt_variants.sh', 'tools/validate_kwt_variants.py', 'tools/validate_kwt_identity.py') }}-native
 
       - name: Run GA Rex acceptance tests
         shell: bash
@@ -363,13 +360,6 @@ jobs:
           fi
           grep -q "testRexWindowSplitView" "$rex_test_log"
           grep -q "testRexSessionLifecycleAndProgramStatus" "$rex_test_log"
-
-      - name: Save pinned kwt
-        if: steps.kwt-cache.outputs.cache-matched-key == ''
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .build/kwt
-          key: ${{ steps.kwt-cache.outputs.cache-primary-key }}-native
 
       - name: Run remaining XCTest suites
         # Keep deadline-sensitive monitor and lifecycle tests serialized.
