@@ -773,6 +773,63 @@ fn a_host_wide_restore_covers_the_saved_rows_shown_and_not_already_restoring() {
         "Restore Saved tmux Session"
     );
 }
+#[test]
+fn worktree_row_status_formats_open_draft_and_untitled_pull_requests() {
+    let plain = workspace::WorktreeItem::new(
+        "/projects/atlas",
+        "main",
+        true,
+        Some("g1".into()),
+        "atlas/main",
+        (None, KwtTmuxAttachMode::Direct),
+        true,
+    );
+    let plain_status = WorktreeRowStatus::from_worktree(&plain);
+    assert_eq!(plain_status.pr_label(), None);
+    assert_eq!(plain_status.tooltip(None), None);
+
+    let open_pr = workspace::WorktreeItem::new(
+        "/projects/atlas-open",
+        "feat/open",
+        false,
+        Some("g2".into()),
+        "atlas/open",
+        (Some("kwt".into()), KwtTmuxAttachMode::Direct),
+        true,
+    )
+    .with_pull_request(workspace::KwtWorktreePullRequest {
+        number: 482,
+        title: String::new(),
+        state: Some(workspace::KwtPullRequestState::Open),
+        url: "https://example.com/acme/atlas/pull/482".into(),
+    });
+    let open_status = WorktreeRowStatus::from_worktree(&open_pr);
+    assert_eq!(open_status.pr_label().as_deref(), Some("#482"));
+    assert_eq!(open_status.tooltip(None).as_deref(), Some("PR #482"));
+
+    let draft_pr = workspace::WorktreeItem::new(
+        "/projects/atlas-pr",
+        "feat/checkout",
+        false,
+        Some("g3".into()),
+        "atlas/feat",
+        (Some("kwt".into()), KwtTmuxAttachMode::Direct),
+        true,
+    )
+    .with_pull_request(workspace::KwtWorktreePullRequest {
+        number: 483,
+        title: "Show delivery estimate".into(),
+        state: Some(workspace::KwtPullRequestState::Draft),
+        url: "https://example.com/acme/atlas/pull/483".into(),
+    });
+    let status = WorktreeRowStatus::from_worktree(&draft_pr);
+    assert_eq!(status.pr_label().as_deref(), Some("#483·draft"));
+    let activity = workspace::AgentActivity::parse("approval 100 codex").unwrap();
+    assert_eq!(
+        status.tooltip(Some(&activity)).as_deref(),
+        Some("PR #483: Show delivery estimate (draft) · Codex needs approval")
+    );
+}
 
 #[test]
 fn herdr_core_sidebar_rows_sort_label_and_expose_detach_only() {

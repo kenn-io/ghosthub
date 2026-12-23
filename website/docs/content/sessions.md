@@ -795,13 +795,16 @@ shortcut goes to the terminal.
 The options menu also controls **Backend Label** (Chip, Text, or Dot), **Row
 Height** (Regular or Compact), **Hide Worktree Sessions**, and **Hide Root
 Checkout**. Choose **Sidebar Settings…** (or click the gear icon then
-**Sidebar**) for a live preview. Changes save immediately and apply across every
-open window.
+**Sidebar**) for a live preview. Changes save immediately and apply across
+every open window. Worktree rows imported or discovered via kwt pull-request
+listing display `#N` (or `#N·draft`) on the same line with the PR title in the
+row tooltip; those PR badges live in memory and clear on relaunch or host
+runtime changes until pull requests are listed or imported again.
 
 ![Sidebar settings and the live preview in the Rust application on Linux](/docs/assets/guide-rust-sidebar-settings.png)
 
-Hidden-worktree filtering and worktree diff/PR/check indicators are still in
-progress for the Rust port.
+Hidden-worktree filtering and worktree diff, sync, and CI check indicators are
+still in progress for the Rust port.
 
 ### Live agent badges
 

@@ -6105,6 +6105,369 @@ fn kwt_inventory_projects_worktrees_without_replacing_session_state() {
     assert!(!failed.hosts()[0].kwt_mutating());
 }
 
+#[derive(Clone)]
+struct LocalKwtPrRunner {
+    pr_list: &'static [u8],
+    pr_import: &'static [u8],
+    projects: &'static [u8],
+    worktrees: &'static [u8],
+}
+
+const LOCAL_PR_PROJECTS: &[u8] = br#"[{"repository":"github.com/acme/widget","name":"widget","path":"/repos/widget","last_touched":null,"registration_fingerprint":"fp-1"}]"#;
+const LOCAL_PR_IMPORTED_WORKTREES: &[u8] = br#"[
+    {"path":"/repos/widget","branch":"main","commit_hash":"aaa","is_main":true,"created_at":null,"generation":"g-main","repository":"github.com/acme/widget","session_name":"widget-main","tmux_socket_name":null,"tmux_attach_mode":"direct"},
+    {"path":"/worktrees/pr-17","branch":"pr-17-feature","commit_hash":"bbb","is_main":false,"created_at":null,"generation":"11111111111111111111111111111111","repository":"github.com/acme/widget","session_name":"widget-pr-17","tmux_socket_name":"kwt-pr-a1b2","tmux_attach_mode":"protected"}
+]"#;
+const LOCAL_PR_IMPORT_RECEIPT: &[u8] = br#"{
+    "status":"created",
+    "pull_request":{
+        "id":"github:github.com/acme/widget#17",
+        "provider":"github",
+        "repository":{"provider":"github","identity":"github.com/acme/widget","host":"github.com","owner":"acme","name":"widget"},
+        "number":17,
+        "url":"https://github.com/acme/widget/pull/17",
+        "title":"Improve rendering",
+        "author":"octocat",
+        "source":{"branch":"feature/rendering","repository":{"provider":"github","identity":"github.com/octocat/widget","host":"github.com","owner":"octocat","name":"widget"},"is_fork":true},
+        "target":{"branch":"main","repository":{"provider":"github","identity":"github.com/acme/widget","host":"github.com","owner":"acme","name":"widget"},"is_fork":false},
+        "draft":true,
+        "state":"open",
+        "head_sha":"0123456789abcdef0123456789abcdef01234567",
+        "imported":true
+    },
+    "project":{"identity":"github.com/acme/widget","name":"widget","path":"/repos/widget"},
+    "workspace":{"id":"ws-17","repository":"github.com/acme/widget","branch":"pr-17-feature","path":"/worktrees/pr-17","generation":"11111111111111111111111111111111","state":"ready","session_name":"widget-pr-17","tmux_socket_name":"kwt-pr-a1b2","tmux_attach_mode":"protected"}
+}"#;
+
+impl CommandRunner for LocalKwtPrRunner {
+    fn run(
+        &self,
+        _program: &std::ffi::OsStr,
+        args: &[std::ffi::OsString],
+        _cancellation: &CancellationToken,
+        _timeout: Duration,
+    ) -> std::io::Result<host::CommandOutput> {
+        let args: Vec<String> = args
+            .iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        let stdout = if args.iter().any(|arg| arg == "/usr/bin/cat") {
+            b"Linux 6.6.0-WSL2\n12345678-1234-1234-1234-123456789abc\n1 (init) S 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 42\n".to_vec()
+        } else if args.iter().any(|arg| arg == "/usr/bin/sha256sum") {
+            format!("{}  helper\n", "b".repeat(64)).into_bytes()
+        } else if args.last().is_some_and(|arg| arg == "version") {
+            format!("kwt version {}\n", "a".repeat(40)).into_bytes()
+        } else if args.last().is_some_and(|arg| arg == "/usr/bin/env") {
+            b"HOME=/home/fixture\n".to_vec()
+        } else if args.windows(2).any(|pair| pair == ["pr", "import"]) {
+            self.pr_import.to_vec()
+        } else if args.windows(2).any(|pair| pair == ["pr", "list"]) {
+            self.pr_list.to_vec()
+        } else if args.windows(2).any(|pair| pair == ["projects", "--json"]) {
+            self.projects.to_vec()
+        } else if args.windows(2).any(|pair| pair == ["list", "--global"]) {
+            self.worktrees.to_vec()
+        } else if args.windows(2).any(|pair| pair == ["workspace", "list"]) {
+            b"[]".to_vec()
+        } else if args.iter().any(|arg| {
+            matches!(
+                arg.as_str(),
+                "/usr/bin/install" | "/usr/bin/test" | "/usr/bin/chmod"
+            )
+        }) {
+            Vec::new()
+        } else {
+            return Err(std::io::Error::other(format!(
+                "unexpected command: {args:?}"
+            )));
+        };
+        Ok(host::CommandOutput {
+            status: 0,
+            stdout,
+            stderr: Vec::new(),
+        })
+    }
+}
+
+fn local_pr_workspace_fixture(
+    runner: LocalKwtPrRunner,
+    initial_inventory: &KwtInventory,
+) -> (Workspace, Arc<ManualRefreshRuntime>, HostSnapshot) {
+    let bundle =
+        host::KwtBundle::new("a".repeat(40), "b".repeat(64), [1_u8]).expect("valid bundle");
+    let config = LocalConfig::with_distro("Ubuntu")
+        .expect("valid config")
+        .with_kwt_bundle(bundle);
+    let executable =
+        WslExecutable::from_absolute(r"C:\Windows\System32\wsl.exe").expect("absolute WSL path");
+    let runtime = Arc::new(ManualRefreshRuntime::default());
+    let workspace = Workspace::application_with_services(
+        TerminalAppearance::default(),
+        Some(LocalHostSpec::available(config.clone(), executable.clone())),
+        Arc::new(SystemLocalDiscovery::new()),
+        runtime.clone(),
+    );
+    let snapshot = HostSnapshot::test_fixture(
+        "Ubuntu",
+        "12345678-1234-1234-1234-123456789abc",
+        42,
+        Vec::new(),
+    );
+    *workspace.scene.runtime.host.lock().expect("published host") = Some(Published::new(
+        HostContext {
+            host: LocalHost::wsl(config, Arc::new(runner) as SharedCommandRunner, executable),
+            snapshot: snapshot.clone(),
+        },
+        1,
+    ));
+    set_inventory_state(&workspace.scene.runtime, &ready_content(&snapshot));
+    workspace
+        .scene
+        .runtime
+        .kwt_refresh_generation
+        .store(7, Ordering::Release);
+    publish_kwt_inventory(
+        &workspace.scene,
+        7,
+        snapshot.endpoint(),
+        snapshot.runtime(),
+        initial_inventory,
+    );
+    (workspace, runtime, snapshot)
+}
+
+fn import_local_pr_17(workspace: &Workspace, runtime: &ManualRefreshRuntime) {
+    workspace
+        .import_kwt_pull_request(
+            "wsl",
+            "Ubuntu",
+            "github.com/acme/widget",
+            "/repos/widget",
+            "fp-1",
+            "17",
+        )
+        .expect("start local PR import");
+    runtime.run_next_work();
+    let (events, _) = workspace.drain_events();
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, WorkspaceEvent::KwtWorktreeCreated { .. })),
+        "expected KwtWorktreeCreated event"
+    );
+}
+
+fn worktree_by_path(workspace: &Workspace, path: &str) -> WorktreeItem {
+    workspace.snapshot().hosts()[0].projects()[0]
+        .worktrees()
+        .iter()
+        .find(|w| w.path() == path)
+        .expect("expected worktree at path")
+        .clone()
+}
+
+#[test]
+fn local_pull_request_import_annotates_worktree_and_fences_carryover_by_exact_identity() {
+    let initial = KwtInventory::parse(
+        LOCAL_PR_PROJECTS,
+        br#"[{"path":"/repos/widget","branch":"main","commit_hash":"aaa","is_main":true,"created_at":null,"generation":"g-main","repository":"github.com/acme/widget","session_name":"widget-main","tmux_socket_name":null,"tmux_attach_mode":"direct"}]"#,
+        b"[]",
+    )
+    .expect("initial inventory");
+    let runner = LocalKwtPrRunner {
+        pr_list: br#"{"pull_requests":[]}"#,
+        pr_import: LOCAL_PR_IMPORT_RECEIPT,
+        projects: LOCAL_PR_PROJECTS,
+        worktrees: LOCAL_PR_IMPORTED_WORKTREES,
+    };
+    let (workspace, runtime, snapshot) = local_pr_workspace_fixture(runner, &initial);
+
+    import_local_pr_17(&workspace, &runtime);
+    let imported = worktree_by_path(&workspace, "/worktrees/pr-17");
+    assert_eq!(
+        imported.generation(),
+        Some("11111111111111111111111111111111")
+    );
+    assert_eq!(imported.linked_pull_request_number(), Some(17));
+    assert_eq!(imported.pull_request_title(), Some("Improve rendering"));
+    assert_eq!(
+        imported.pull_request_state(),
+        Some(KwtPullRequestState::Draft)
+    );
+    assert_eq!(
+        imported.pull_request_url(),
+        Some("https://github.com/acme/widget/pull/17")
+    );
+
+    // Same path, branch, main flag, session name, and generation carries PR metadata forward.
+    let same_identity_refresh =
+        KwtInventory::parse(LOCAL_PR_PROJECTS, LOCAL_PR_IMPORTED_WORKTREES, b"[]")
+            .expect("same identity");
+    let generation = workspace
+        .scene
+        .runtime
+        .kwt_refresh_generation
+        .load(Ordering::Acquire);
+    publish_kwt_inventory(
+        &workspace.scene,
+        generation,
+        snapshot.endpoint(),
+        snapshot.runtime(),
+        &same_identity_refresh,
+    );
+    let carried = worktree_by_path(&workspace, "/worktrees/pr-17");
+    assert_eq!(carried.linked_pull_request_number(), Some(17));
+    assert_eq!(carried.pull_request_title(), Some("Improve rendering"));
+    assert_eq!(
+        carried.pull_request_state(),
+        Some(KwtPullRequestState::Draft)
+    );
+
+    // A changed checkout generation at the same path clears the prior PR badge.
+    let replaced_generation = KwtInventory::parse(
+        LOCAL_PR_PROJECTS,
+        br#"[{"path":"/worktrees/pr-17","branch":"pr-17-feature","commit_hash":"ccc","is_main":false,"created_at":null,"generation":"22222222222222222222222222222222","repository":"github.com/acme/widget","session_name":"widget-pr-17","tmux_socket_name":"kwt-pr-a1b2","tmux_attach_mode":"protected"}]"#,
+        b"[]",
+    )
+    .expect("replaced generation");
+    publish_kwt_inventory(
+        &workspace.scene,
+        generation,
+        snapshot.endpoint(),
+        snapshot.runtime(),
+        &replaced_generation,
+    );
+    let cleared = worktree_by_path(&workspace, "/worktrees/pr-17");
+    assert_eq!(
+        cleared.generation(),
+        Some("22222222222222222222222222222222")
+    );
+    assert_eq!(cleared.linked_pull_request_number(), None);
+    assert_eq!(cleared.pull_request_title(), None);
+
+    // Reseed via PR import, then verify a changed branch name also rejects carryover.
+    import_local_pr_17(&workspace, &runtime);
+    assert_eq!(
+        worktree_by_path(&workspace, "/worktrees/pr-17").linked_pull_request_number(),
+        Some(17)
+    );
+    let renamed_branch = KwtInventory::parse(
+        LOCAL_PR_PROJECTS,
+        br#"[{"path":"/worktrees/pr-17","branch":"different-branch","commit_hash":"bbb","is_main":false,"created_at":null,"generation":"11111111111111111111111111111111","repository":"github.com/acme/widget","session_name":"widget-pr-17","tmux_socket_name":"kwt-pr-a1b2","tmux_attach_mode":"protected"}]"#,
+        b"[]",
+    )
+    .expect("renamed branch");
+    let generation = workspace
+        .scene
+        .runtime
+        .kwt_refresh_generation
+        .load(Ordering::Acquire);
+    publish_kwt_inventory(
+        &workspace.scene,
+        generation,
+        snapshot.endpoint(),
+        snapshot.runtime(),
+        &renamed_branch,
+    );
+    assert_eq!(
+        worktree_by_path(&workspace, "/worktrees/pr-17").linked_pull_request_number(),
+        None
+    );
+}
+
+#[test]
+fn local_pull_request_listing_annotates_matching_generation_and_rejects_mismatch() {
+    const WORKTREES: &[u8] = br#"[
+        {"path":"/worktrees/pr-17","branch":"pr-17-feature","commit_hash":"bbb","is_main":false,"created_at":null,"generation":"11111111111111111111111111111111","repository":"github.com/acme/widget","session_name":"widget-pr-17","tmux_socket_name":"kwt-pr-a1b2","tmux_attach_mode":"protected"},
+        {"path":"/worktrees/pr-18","branch":"pr-18-other","commit_hash":"ccc","is_main":false,"created_at":null,"generation":"22222222222222222222222222222222","repository":"github.com/acme/widget","session_name":"widget-pr-18","tmux_socket_name":"kwt-pr-c3d4","tmux_attach_mode":"protected"}
+    ]"#;
+    const PR_LIST: &[u8] = br#"{"pull_requests":[
+        {
+            "id":"github:github.com/acme/widget#17",
+            "provider":"github",
+            "repository":{"provider":"github","identity":"github.com/acme/widget","host":"github.com","owner":"acme","name":"widget"},
+            "number":17,
+            "url":"https://github.com/acme/widget/pull/17",
+            "title":"Matching checkout PR",
+            "author":"octocat",
+            "source":{"branch":"feature/match","repository":{"provider":"github","identity":"github.com/octocat/widget","host":"github.com","owner":"octocat","name":"widget"},"is_fork":true},
+            "target":{"branch":"main","repository":{"provider":"github","identity":"github.com/acme/widget","host":"github.com","owner":"acme","name":"widget"},"is_fork":false},
+            "draft":false,
+            "state":"open",
+            "head_sha":"0123456789abcdef0123456789abcdef01234567",
+            "imported":true,
+            "workspace":{"id":"ws-17","repository":"github.com/acme/widget","branch":"pr-17-feature","path":"/worktrees/pr-17","generation":"11111111111111111111111111111111","state":"ready","session_name":"widget-pr-17","tmux_socket_name":"kwt-pr-a1b2","tmux_attach_mode":"protected"}
+        },
+        {
+            "id":"github:github.com/acme/widget#18",
+            "provider":"github",
+            "repository":{"provider":"github","identity":"github.com/acme/widget","host":"github.com","owner":"acme","name":"widget"},
+            "number":18,
+            "url":"https://github.com/acme/widget/pull/18",
+            "title":"Stale generation PR",
+            "author":"octocat",
+            "source":{"branch":"feature/stale","repository":{"provider":"github","identity":"github.com/octocat/widget","host":"github.com","owner":"octocat","name":"widget"},"is_fork":true},
+            "target":{"branch":"main","repository":{"provider":"github","identity":"github.com/acme/widget","host":"github.com","owner":"acme","name":"widget"},"is_fork":false},
+            "draft":false,
+            "state":"open",
+            "head_sha":"fedcba9876543210fedcba9876543210fedcba98",
+            "imported":true,
+            "workspace":{"id":"ws-18","repository":"github.com/acme/widget","branch":"pr-18-other","path":"/worktrees/pr-18","generation":"99999999999999999999999999999999","state":"ready","session_name":"widget-pr-18","tmux_socket_name":"kwt-pr-c3d4","tmux_attach_mode":"protected"}
+        }
+    ]}"#;
+
+    let initial =
+        KwtInventory::parse(LOCAL_PR_PROJECTS, WORKTREES, b"[]").expect("initial inventory");
+    let runner = LocalKwtPrRunner {
+        pr_list: PR_LIST,
+        pr_import: b"{}",
+        projects: LOCAL_PR_PROJECTS,
+        worktrees: WORKTREES,
+    };
+    let (workspace, runtime, _) = local_pr_workspace_fixture(runner, &initial);
+
+    workspace
+        .load_kwt_pull_requests(
+            "wsl",
+            "Ubuntu",
+            "github.com/acme/widget",
+            "/repos/widget",
+            "fp-1",
+        )
+        .expect("start local PR listing");
+    runtime.run_next_work();
+    let (events, _) = workspace.drain_events();
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, WorkspaceEvent::KwtPullRequestsLoaded { .. })),
+        "expected KwtPullRequestsLoaded event"
+    );
+
+    let snapshot = workspace.snapshot();
+    let worktrees = snapshot.hosts()[0].projects()[0].worktrees();
+    let matched = worktrees
+        .iter()
+        .find(|w| w.path() == "/worktrees/pr-17")
+        .expect("matching generation worktree");
+    assert_eq!(matched.linked_pull_request_number(), Some(17));
+    assert_eq!(matched.pull_request_title(), Some("Matching checkout PR"));
+    assert_eq!(
+        matched.pull_request_state(),
+        Some(KwtPullRequestState::Open)
+    );
+
+    let mismatched = worktrees
+        .iter()
+        .find(|w| w.path() == "/worktrees/pr-18")
+        .expect("mismatched generation worktree");
+    assert_eq!(
+        mismatched.linked_pull_request_number(),
+        None,
+        "mismatched generation in PR listing must not annotate a replaced checkout"
+    );
+}
+
 #[test]
 #[allow(
     clippy::too_many_lines,

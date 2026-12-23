@@ -449,6 +449,64 @@ pub(super) fn activity_badge(activity: &workspace::AgentActivity) -> gpui::Div {
         .child(activity.title())
 }
 
+/// Derived pull-request badge state for one worktree row.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(super) struct WorktreeRowStatus {
+    pub(super) pr_number: Option<u64>,
+    pub(super) pr_title: Option<String>,
+    pub(super) is_draft: bool,
+}
+
+impl WorktreeRowStatus {
+    pub(super) fn from_worktree(worktree: &workspace::WorktreeItem) -> Self {
+        Self {
+            pr_number: worktree.linked_pull_request_number(),
+            pr_title: worktree.pull_request_title().map(str::to_owned),
+            is_draft: worktree.pull_request_state() == Some(workspace::KwtPullRequestState::Draft),
+        }
+    }
+
+    pub(super) fn pr_label(&self) -> Option<String> {
+        let number = self.pr_number?;
+        Some(if self.is_draft {
+            format!("#{number}·draft")
+        } else {
+            format!("#{number}")
+        })
+    }
+
+    pub(super) fn tooltip(&self, activity: Option<&workspace::AgentActivity>) -> Option<String> {
+        let mut parts = Vec::new();
+        if let Some(number) = self.pr_number {
+            let mut pr = match self.pr_title.as_deref().map(str::trim) {
+                Some(title) if !title.is_empty() => format!("PR #{number}: {title}"),
+                _ => format!("PR #{number}"),
+            };
+            if self.is_draft {
+                pr.push_str(" (draft)");
+            }
+            parts.push(pr);
+        }
+        if let Some(activity) = activity {
+            parts.push(activity.label());
+        }
+        (!parts.is_empty()).then(|| parts.join(" · "))
+    }
+}
+
+pub(super) fn worktree_status_cluster(status: &WorktreeRowStatus) -> Option<gpui::AnyElement> {
+    let pr_label = status.pr_label()?;
+    Some(
+        div()
+            .flex_none()
+            .text_size(px(10.5))
+            .font_family(UI_MONOSPACE_FONT)
+            .text_color(rgb(0x97_a3b5))
+            .child(pr_label)
+            .into_any_element(),
+    )
+}
+
 fn title_element(row: &SidebarSession) -> gpui::AnyElement {
     let title = row.title();
     if matches!(row, SidebarSession::HerdrCore { .. })
@@ -487,7 +545,6 @@ fn title_element(row: &SidebarSession) -> gpui::AnyElement {
         .child(title)
         .into_any_element()
 }
-
 fn content(row: &SidebarSession, preferences: &SidebarPreferences) -> gpui::AnyElement {
     let selection = row.selection();
     let mut body = div()

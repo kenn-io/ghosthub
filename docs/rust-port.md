@@ -1815,6 +1815,15 @@ crosses primary/alternate-screen boundaries.
   under `[sidebar].hidden-session-patterns`, with **Clear patterns** restoring
   all rows. Filters only tmux sidebar rows and sibling navigation; worktrees,
   active/retained terminals, and other backends remain available.
+- **Worktree PR badges:** worktree rows display pull request numbers (`#N` or
+  `#N·draft`) on one line with the PR title in the row tooltip, and Command
+  Palette worktree entries include the PR number in their subtitle. Importing
+  or listing pull requests through kwt annotates a matching worktree only when
+  the checkout's exact path, session name, and generation match, and inventory
+  refreshes carry that annotation forward only while the checkout's path,
+  branch, main flag, session name, and generation remain identical. Annotations
+  are held in memory and clear on relaunch or host runtime changes until pull
+  requests are listed or imported again.
 
 #### Live agent attention
 
@@ -1855,8 +1864,8 @@ local timer independent of remote latency.
 
 Completed-turn badges (which require tracking the tmux client's active session,
 including switches inside tmux), protected worktree servers, Herdr, Zellij,
-hook status in the Agents settings pane, Herdr desktop terminals, worktree
-diff/PR/check status, and hidden-worktree metadata remain separate parity work.
+hook status in the Agents settings pane, worktree diff/sync/check status, and
+hidden-worktree metadata remain separate parity work.
 
 #### Saved tmux session restore
 
