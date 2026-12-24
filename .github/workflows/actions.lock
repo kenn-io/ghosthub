@@ -39,8 +39,8 @@ workflows:
         - 'astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e'
         - 'astral-sh/setup-uv@v10.3.2'
         - 'kenn-io/actions@6a8b4227ec7ce3c28c6b042b735781b1601211f4'
-        - 'step-security/rust-cache@8871c8ba063416da7c32246932ea6ae08700453e'
-        - 'step-security/rust-cache@v2.9.2'
+        - 'step-security/rust-cache@1b3ee6282a8cf15b5a9f6e7dca8f9c522280ff34'
+        - 'step-security/rust-cache@v2.9.3'
     '.github/workflows/rust-wsl-live.yml':
         - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
         - 'actions/checkout@v7.0.1'
@@ -48,8 +48,8 @@ workflows:
         - 'actions/setup-go@v7.0.0'
         - 'astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e'
         - 'astral-sh/setup-uv@v10.3.2'
-        - 'step-security/rust-cache@8871c8ba063416da7c32246932ea6ae08700453e'
-        - 'step-security/rust-cache@v2.9.2'
+        - 'step-security/rust-cache@1b3ee6282a8cf15b5a9f6e7dca8f9c522280ff34'
+        - 'step-security/rust-cache@v2.9.3'
     '.github/workflows/website.yml':
         - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
         - 'actions/checkout@v7.0.1'
@@ -136,13 +136,13 @@ dependencies:
         commit: 'sha1-8beec6731697ff7a074963eaa56f6d8e02e1c399'
         owner_id: 88700172
         repo_id: 893833428
-    'step-security/rust-cache@8871c8ba063416da7c32246932ea6ae08700453e':
-        ref: 'v2.9.2'
-        commit: 'sha1-8871c8ba063416da7c32246932ea6ae08700453e'
+    'step-security/rust-cache@1b3ee6282a8cf15b5a9f6e7dca8f9c522280ff34':
+        ref: 'v2.9.3'
+        commit: 'sha1-1b3ee6282a8cf15b5a9f6e7dca8f9c522280ff34'
         owner_id: 88700172
         repo_id: 822636713
-    'step-security/rust-cache@v2.9.2':
-        ref: 'v2.9.2'
-        commit: 'sha1-8871c8ba063416da7c32246932ea6ae08700453e'
+    'step-security/rust-cache@v2.9.3':
+        ref: 'v2.9.3'
+        commit: 'sha1-1b3ee6282a8cf15b5a9f6e7dca8f9c522280ff34'
         owner_id: 88700172
         repo_id: 822636713
