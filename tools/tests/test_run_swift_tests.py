@@ -466,6 +466,7 @@ def test_cleanup_bounds_stalled_tmux_clients(tmp_path: Path) -> None:
         "sock.close()\n"
     )
     tmux_dir_file = tmp_path / "tmux-dir"
+    cleanup_start = tmp_path / "cleanup-start"
     # Six sockets so a serialized one-second-per-socket shutdown would blow
     # the five-second bound; the shared deadline finishes in about a second.
     command = tmp_path / "create-sockets.sh"
@@ -476,6 +477,7 @@ def test_cleanup_bounds_stalled_tmux_clients(tmp_path: Path) -> None:
         f'    "{sys.executable}" "{socket_writer}" '
         '"$TMUX_TMPDIR/stalled-$name"\n'
         "done\n"
+        f'exec "{sys.executable}" -c \'import time; print(time.monotonic())\' > "{cleanup_start}"\n'
     )
     command.chmod(0o755)
     environment = os.environ.copy()
@@ -485,9 +487,10 @@ def test_cleanup_bounds_stalled_tmux_clients(tmp_path: Path) -> None:
         ["sh", str(SCRIPT), str(command)],
         capture_output=True,
         text=True,
-        timeout=5,
+        timeout=60,
         env=environment,
     )
+    cleanup_end = time.monotonic()
 
     assert result.returncode == 0, result.stderr
     fake_pids = [
@@ -504,3 +507,4 @@ def test_cleanup_bounds_stalled_tmux_clients(tmp_path: Path) -> None:
         os.killpg(fake_pid, signal.SIGKILL)
     assert not survivors, "stalled tmux clients survived the shared deadline"
     assert not Path(tmux_dir_file.read_text().strip()).exists()
+    assert cleanup_end - float(cleanup_start.read_text()) < 5
