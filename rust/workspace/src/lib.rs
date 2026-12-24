@@ -46,7 +46,10 @@ mod agent_hooks;
 mod ended_session;
 mod last_session;
 mod window_state;
-pub use last_session::{PendingSessionRestore, RestoreStep};
+pub use last_session::{
+    AttachingSessionRestore, ExpiredSessionRestore, PendingSessionRestore, RestoreExpiryReason,
+    RestoreStep,
+};
 pub use window_state::WindowFrame;
 mod font_zoom;
 mod herdr_tab;
@@ -685,6 +688,12 @@ pub struct HostItem {
     /// How many tmux inventory reads of this host have finished, whether
     /// they listed sessions or failed.
     inventory_reads: u64,
+    /// How many KWT project/worktree inventory reads of this host have
+    /// finished, whether they listed projects or failed.
+    kwt_inventory_reads: u64,
+    /// How many Rex session inventory reads of this host have finished,
+    /// whether they listed sessions or failed.
+    rex_inventory_reads: u64,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1069,6 +1078,8 @@ impl HostItem {
             t3_projects: Vec::new(),
             t3_diagnostic: None,
             inventory_reads: 0,
+            kwt_inventory_reads: 0,
+            rex_inventory_reads: 0,
         }
     }
 
@@ -1120,6 +1131,8 @@ impl HostItem {
             t3_projects: Vec::new(),
             t3_diagnostic: None,
             inventory_reads: 0,
+            kwt_inventory_reads: 0,
+            rex_inventory_reads: 0,
         }
     }
 
@@ -1717,6 +1730,30 @@ impl WorkspaceSnapshot {
     pub const fn active_selection(&self) -> Option<&SessionSelection> {
         self.active_selection.as_ref()
     }
+
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_content(mut self, content: WorkspaceContent) -> Self {
+        self.content = content;
+        self
+    }
+
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_active_selection(mut self, selection: Option<SessionSelection>) -> Self {
+        self.active_selection = selection;
+        self
+    }
+
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_rex_window(mut self, rex_window: Option<RexWindowSnapshot>) -> Self {
+        self.rex_window = rex_window;
+        self
+    }
 }
 
 #[derive(Clone)]
@@ -1894,6 +1931,11 @@ pub enum WorkspaceEvent {
     SavedTmuxSessionRestored {
         selection: SessionSelection,
         intent: SavedRestoreIntent,
+    },
+    /// Attach-only relaunch probed a protected PR worktree's exact tmux socket
+    /// and found no running session, so nothing was created.
+    ProtectedRestoreAbsent {
+        selection: SessionSelection,
     },
     AgentHooksFinished {
         host_id: String,
@@ -3455,6 +3497,9 @@ struct AttachRequest {
     target: AttachTarget,
     attached_tmux_client: Option<session::AttachedTmuxClient>,
     exact_worktree_attach: bool,
+    /// When set, protected worktree opens probe their exact tmux socket first
+    /// and never create a missing session.
+    attach_only: bool,
     name: String,
     inventory_generation: u64,
 }
@@ -3995,6 +4040,9 @@ enum AttachFreshError {
     /// The scene closed between discovery and the fenced launch; the
     /// retry ends silently without spawning anything.
     SceneClosed,
+    /// Attach-only restoration probed a protected PR worktree socket and found
+    /// no running session, so `kwt pr attach` was not invoked.
+    ProtectedRestoreAbsent,
 }
 
 struct ActiveAttachment<T> {
@@ -4765,6 +4813,37 @@ impl Workspace {
 
     #[must_use]
     pub fn preview(snapshot: WorkspaceSnapshot) -> Self {
+        Self::preview_with_window_state(snapshot, window_state::WindowState::disabled())
+    }
+
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    #[allow(clippy::missing_panics_doc)]
+    #[must_use]
+    pub fn persisted_restore_test_fixture(state_root: &Path, snapshot: WorkspaceSnapshot) -> Self {
+        Self::preview_with_window_state(
+            snapshot,
+            window_state::WindowState::under(state_root.to_str().expect("utf-8 test state root")),
+        )
+    }
+
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn set_test_content(&self, content: WorkspaceContent) {
+        set_scene_state(&self.scene, content);
+    }
+
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    #[must_use]
+    pub fn test_begin_navigation(&self) -> u64 {
+        self.begin_navigation()
+    }
+
+    fn preview_with_window_state(
+        snapshot: WorkspaceSnapshot,
+        window_state: window_state::WindowState,
+    ) -> Self {
         let presentation_generation = match &snapshot.content {
             WorkspaceContent::Terminal {
                 presentation_id, ..
@@ -4830,7 +4909,7 @@ impl Workspace {
                     refresh_runtime: Arc::new(ThreadRefreshRuntime),
                     scene_sequence: AtomicU64::new(0),
                     scenes: Mutex::new(Vec::new()),
-                    window_state: window_state::WindowState::disabled(),
+                    window_state,
                 }),
                 snapshot.content,
                 snapshot.selected_host,
@@ -7061,6 +7140,67 @@ impl Workspace {
     /// Returns an error if another presentation is active or the requested
     /// session is not in the latest resolved inventory.
     pub fn attach(&self, selection: &SessionSelection) -> Result<(), WorkspaceError> {
+        self.attach_with_mode(selection, false)
+    }
+
+    /// Begin an attach-only relaunch restoration for one saved session.
+    ///
+    /// Unlike [`Workspace::attach`], restoring a protected PR worktree probes
+    /// its exact tmux socket before invoking `kwt pr attach` and refuses to
+    /// create a missing session.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if another presentation is active or the requested
+    /// session is not in the latest resolved inventory.
+    pub fn attach_restored(&self, selection: &SessionSelection) -> Result<(), WorkspaceError> {
+        self.attach_with_mode(selection, true)
+    }
+
+    /// Whether an asynchronous attachment started at `navigation_generation` is
+    /// still in flight for this scene.
+    #[must_use]
+    pub fn has_pending_attachment(&self, navigation_generation: u64) -> bool {
+        if !self.navigation_intent_is_current(navigation_generation) {
+            return false;
+        }
+        // A Rex window that errored before delivering a layout already cleared
+        // its remote attachment registration even though scene state remains
+        // `Attaching` so interactive Rex opens can show their error overlay.
+        if rex::snapshot(&self.scene).is_some_and(|rex| rex.error.is_some()) {
+            return false;
+        }
+        let local_attaching = matches!(
+            &*self
+                .scene
+                .state
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            WorkspaceContent::Attaching { .. }
+        );
+        if local_attaching {
+            return true;
+        }
+        self.scene
+            .runtime
+            .remote_hosts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values()
+            .any(|entry| {
+                entry.attachment_attempts.iter().any(|attempt| {
+                    attempt.scene == self.scene.id
+                        && attempt.navigation_generation == navigation_generation
+                        && !attempt.cancellation.is_cancelled()
+                })
+            })
+    }
+
+    fn attach_with_mode(
+        &self,
+        selection: &SessionSelection,
+        attach_only: bool,
+    ) -> Result<(), WorkspaceError> {
         if selection.kind() == SessionKind::Rex {
             return rex::open(self, selection);
         }
@@ -7082,6 +7222,11 @@ impl Workspace {
                     "a terminal presentation is already open",
                 ));
             }
+            if attach_only
+                && selection.tmux_attach_mode() == Some(host::KwtTmuxAttachMode::Protected)
+            {
+                return remote_workspace::open_protected_restore(self, selection);
+            }
             return self.switch_session(selection);
         }
         let _navigation = lock_live_navigation(&self.scene)?;
@@ -7098,7 +7243,10 @@ impl Workspace {
             ));
         }
         let navigation_generation = self.begin_navigation();
-        let (key, request) = self.navigation_target(selection)?;
+        let (key, mut request) = self.navigation_target(selection)?;
+        if attach_only && let Some(request) = request.as_mut() {
+            request.attach_only = true;
+        }
         match request {
             None if self.activate_retained_presentation(&key, None)? => Ok(()),
             None => Err(WorkspaceError::new(

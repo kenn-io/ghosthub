@@ -414,8 +414,8 @@ pub struct RootView {
     /// its terminal. The next render does it.
     resize_after_open: bool,
     /// The session the window showed when the app last quit, waiting for
-    /// its host to list it.
-    pending_session_restore: Option<workspace::PendingSessionRestore>,
+    /// its host to list it, attaching, or awaiting an explicit retry.
+    session_restore: Option<SessionRestoreUi>,
     rex_drag: Option<(workspace::RexDivider, f64)>,
     terminal_metrics: TerminalMetrics,
     measured_font: (String, u16),
@@ -464,6 +464,255 @@ struct PendingSavedTmuxDismiss {
     entry_id: String,
     session_name: String,
     confirm_focused: bool,
+}
+
+enum SessionRestoreUi {
+    Pending(workspace::PendingSessionRestore),
+    Attaching(workspace::AttachingSessionRestore),
+    Expired(workspace::ExpiredSessionRestore),
+}
+
+const fn session_restore_holds_saved_selection(restore: Option<&SessionRestoreUi>) -> bool {
+    matches!(
+        restore,
+        Some(
+            SessionRestoreUi::Pending(_)
+                | SessionRestoreUi::Attaching(_)
+                | SessionRestoreUi::Expired(_)
+        )
+    )
+}
+
+fn snapshot_has_open_session(snapshot: &workspace::WorkspaceSnapshot) -> bool {
+    matches!(snapshot.content(), WorkspaceContent::Terminal { .. })
+        || snapshot
+            .rex_window()
+            .is_some_and(|rex| rex.has_view && rex.error.is_none())
+}
+
+/// Settle active restore UI state against `snapshot`, checking host and
+/// navigation guards before accepting completion. When `check_in_flight` is
+/// true (polling cadence), an `Attaching` restore with no remaining in-flight
+/// work transitions to `Expired(Failed)`.
+fn reconcile_restore_state_for_snapshot(
+    workspace: &Workspace,
+    session_restore: &mut Option<SessionRestoreUi>,
+    diagnostic: &mut Option<String>,
+    snapshot: &mut workspace::WorkspaceSnapshot,
+    check_in_flight: bool,
+) -> bool {
+    let Some(state) = session_restore.take() else {
+        return false;
+    };
+    match state {
+        SessionRestoreUi::Pending(mut pending) => {
+            if !workspace.session_restore_is_current(&mut pending) {
+                return true;
+            }
+            *session_restore = Some(SessionRestoreUi::Pending(pending));
+            false
+        }
+        SessionRestoreUi::Attaching(mut attaching) => {
+            if !workspace.attaching_restore_is_current(&mut attaching) {
+                if workspace.navigation_intent_is_current(attaching.navigation_generation()) {
+                    workspace.detach();
+                    *snapshot = workspace.snapshot();
+                }
+                return true;
+            }
+            if snapshot_has_open_session(snapshot) {
+                return true;
+            }
+            if let Some(message) = snapshot.rex_window().and_then(|rex| rex.error.clone()) {
+                *diagnostic = Some(message);
+                workspace.detach();
+                *snapshot = workspace.snapshot();
+                *session_restore = Some(SessionRestoreUi::Expired(
+                    workspace.expire_attaching_restore(
+                        attaching,
+                        workspace::RestoreExpiryReason::Failed,
+                    ),
+                ));
+                return true;
+            }
+            if check_in_flight {
+                let in_flight = workspace.has_pending_attachment(attaching.navigation_generation())
+                    || snapshot
+                        .rex_window()
+                        .is_some_and(|rex| !rex.has_view && rex.error.is_none());
+                if !in_flight {
+                    *session_restore = Some(SessionRestoreUi::Expired(
+                        attaching.into_expired(workspace::RestoreExpiryReason::Failed),
+                    ));
+                    return true;
+                }
+            }
+            *session_restore = Some(SessionRestoreUi::Attaching(attaching));
+            false
+        }
+        SessionRestoreUi::Expired(mut expired) => {
+            if !workspace.expired_restore_is_current(&mut expired)
+                || snapshot_has_open_session(snapshot)
+            {
+                return true;
+            }
+            *session_restore = Some(SessionRestoreUi::Expired(expired));
+            false
+        }
+    }
+}
+
+fn synchronize_session_restore_on_render(
+    workspace: &Workspace,
+    session_restore: &mut Option<SessionRestoreUi>,
+    diagnostic: &mut Option<String>,
+    snapshot: &mut workspace::WorkspaceSnapshot,
+) {
+    let _ = reconcile_restore_state_for_snapshot(
+        workspace,
+        session_restore,
+        diagnostic,
+        snapshot,
+        false,
+    );
+    let rex_open = snapshot
+        .rex_window()
+        .is_some_and(|rex| rex.has_view && rex.error.is_none());
+    // Saving waits while the last session is still waiting, attaching, or
+    // showing the expired Retry panel, so quitting preserves the saved row.
+    if !session_restore_holds_saved_selection(session_restore.as_ref())
+        && (rex_open
+            || matches!(
+                snapshot.content(),
+                WorkspaceContent::Terminal { .. }
+                    | WorkspaceContent::Shell
+                    | WorkspaceContent::Ready { .. }
+            ))
+    {
+        workspace.remember_open_session(snapshot.active_selection());
+    }
+}
+
+fn dismiss_session_restore_state(
+    workspace: &Workspace,
+    session_restore: &mut Option<SessionRestoreUi>,
+) -> bool {
+    let Some(previous) = session_restore.take() else {
+        return false;
+    };
+    if matches!(previous, SessionRestoreUi::Attaching(_)) {
+        workspace.detach();
+    }
+    workspace.remember_open_session(None);
+    true
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct SessionRestorePanelCopy {
+    headline: String,
+    detail: Option<String>,
+    primary_action: Option<&'static str>,
+    dismiss_label: &'static str,
+}
+
+fn session_restore_panel_copy(
+    restore: &SessionRestoreUi,
+    hosts: &[HostItem],
+) -> SessionRestorePanelCopy {
+    match restore {
+        SessionRestoreUi::Pending(pending) => {
+            let host = hosts.iter().find(|host| host.id() == pending.host_id());
+            let name = pending.display_name(hosts);
+            let host_name = host.map_or_else(|| pending.endpoint(), HostItem::name);
+            let target_detail = if pending.kind() == workspace::SessionKind::Tmux
+                && !pending.is_protected_worktree()
+            {
+                host_name.to_owned()
+            } else {
+                format!("{host_name} · {}", pending.backend_label())
+            };
+            match host.map(HostItem::connection) {
+                Some(HostConnectionState::Disconnected) => SessionRestorePanelCopy {
+                    headline: format!("Restore “{name}”"),
+                    detail: Some(format!("{host_name} is disconnected.")),
+                    primary_action: Some("Connect"),
+                    dismiss_label: "Cancel",
+                },
+                Some(HostConnectionState::Unavailable) => SessionRestorePanelCopy {
+                    headline: format!("Restoring “{name}”…"),
+                    detail: host
+                        .and_then(HostItem::diagnostic)
+                        .map(|diagnostic| diagnostic.message().to_owned())
+                        .or_else(|| Some(format!("{host_name} is unavailable."))),
+                    primary_action: Some("Retry"),
+                    dismiss_label: "Cancel",
+                },
+                Some(HostConnectionState::Connecting) => SessionRestorePanelCopy {
+                    headline: format!("Restoring “{name}”…"),
+                    detail: Some(format!("Connecting to {host_name}…")),
+                    primary_action: Some("Retry"),
+                    dismiss_label: "Cancel",
+                },
+                Some(HostConnectionState::Ready) | None => SessionRestorePanelCopy {
+                    headline: format!("Restoring “{name}”…"),
+                    detail: host
+                        .and_then(|host| pending.backend_diagnostic(host))
+                        .map(str::to_owned)
+                        .or(Some(target_detail)),
+                    primary_action: Some("Retry"),
+                    dismiss_label: "Cancel",
+                },
+            }
+        }
+        SessionRestoreUi::Attaching(attaching) => {
+            let host = hosts.iter().find(|host| host.id() == attaching.host_id());
+            let name = attaching.display_name(hosts);
+            let host_name = host.map_or_else(|| attaching.endpoint(), HostItem::name);
+            SessionRestorePanelCopy {
+                headline: format!("Restoring “{name}”…"),
+                detail: Some(host_name.to_owned()),
+                primary_action: None,
+                dismiss_label: "Cancel",
+            }
+        }
+        SessionRestoreUi::Expired(expired) => {
+            let host = hosts.iter().find(|host| host.id() == expired.host_id());
+            let name = expired.display_name(hosts);
+            let host_name = host.map_or_else(|| expired.endpoint(), HostItem::name);
+            let detail = match host.map(HostItem::connection) {
+                Some(HostConnectionState::Disconnected) => {
+                    Some(format!("{host_name} is disconnected."))
+                }
+                Some(HostConnectionState::Unavailable) => host
+                    .and_then(HostItem::diagnostic)
+                    .map(|diagnostic| diagnostic.message().to_owned())
+                    .or_else(|| Some(format!("{host_name} is unavailable."))),
+                _ => host
+                    .and_then(|host| expired.backend_diagnostic(host))
+                    .map(str::to_owned)
+                    .or_else(|| {
+                        Some(match expired.reason() {
+                            workspace::RestoreExpiryReason::TimedOut => {
+                                format!("Timed out waiting for {host_name}.")
+                            }
+                            workspace::RestoreExpiryReason::MissingReads
+                            | workspace::RestoreExpiryReason::NotRunning => {
+                                format!("Not running on {host_name}.")
+                            }
+                            workspace::RestoreExpiryReason::Failed => {
+                                format!("Unable to attach on {host_name}.")
+                            }
+                        })
+                    }),
+            };
+            SessionRestorePanelCopy {
+                headline: format!("Couldn’t restore “{name}”"),
+                detail,
+                primary_action: Some("Retry"),
+                dismiss_label: "Dismiss",
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -2065,7 +2314,9 @@ impl RootView {
 
         let appearance = workspace.snapshot().appearance().clone();
         let terminal_metrics = measure_terminal_metrics(window, &appearance);
-        let pending_session_restore = workspace.saved_session_restore();
+        let session_restore = workspace
+            .saved_session_restore()
+            .map(SessionRestoreUi::Pending);
         let mut view = Self {
             status,
             workspace,
@@ -2097,7 +2348,7 @@ impl RootView {
             rex_tab_menu: None,
             saved_tmux_dismiss: None,
             resize_after_open: false,
-            pending_session_restore,
+            session_restore,
             rex_drag: None,
             terminal_metrics,
             measured_font: (appearance.font_family().to_owned(), appearance.font_size()),
@@ -2342,28 +2593,109 @@ impl RootView {
         }
     }
 
+    /// Open a relaunch-restored session through the attach-only restore path.
+    fn open_relaunch_session(
+        &mut self,
+        pending: workspace::PendingSessionRestore,
+        selection: &SessionSelection,
+    ) {
+        #[cfg(windows)]
+        self.dismiss_t3_view();
+        let result = self
+            .workspace
+            .select_host(selection.host_id())
+            .and_then(|()| self.workspace.attach_restored(selection));
+        if let Err(error) = result {
+            self.diagnostic = Some(error.to_string());
+            self.session_restore = Some(SessionRestoreUi::Expired(
+                self.workspace
+                    .begin_attaching_restore(pending, selection.clone())
+                    .into_expired(workspace::RestoreExpiryReason::Failed),
+            ));
+        } else {
+            self.diagnostic = None;
+            self.observed_presentation_id = None;
+            self.clear_terminal_input();
+            self.paint_cache.clear();
+            self.restore_focus = true;
+            self.resize_after_open = true;
+            self.session_restore = Some(SessionRestoreUi::Attaching(
+                self.workspace
+                    .begin_attaching_restore(pending, selection.clone()),
+            ));
+        }
+    }
+
     /// Reopen the session the window showed when the app last quit once its
     /// host lists it as running. Any navigation before then cancels it.
     fn step_session_restore(&mut self) -> bool {
-        let Some(pending) = self.pending_session_restore.as_mut() else {
-            return false;
-        };
-        if !self.workspace.session_restore_is_current(pending) {
-            self.pending_session_restore = None;
-            return false;
+        let mut snapshot = self.workspace.snapshot();
+        if matches!(self.session_restore, Some(SessionRestoreUi::Pending(_))) {
+            let Some(SessionRestoreUi::Pending(mut pending)) = self.session_restore.take() else {
+                return false;
+            };
+            if !self.workspace.session_restore_is_current(&mut pending) {
+                return true;
+            }
+            return match pending.step(snapshot.hosts(), Instant::now()) {
+                workspace::RestoreStep::Wait => {
+                    self.session_restore = Some(SessionRestoreUi::Pending(pending));
+                    false
+                }
+                workspace::RestoreStep::GiveUp => true,
+                workspace::RestoreStep::Expired(reason) => {
+                    self.session_restore =
+                        Some(SessionRestoreUi::Expired(pending.into_expired(reason)));
+                    true
+                }
+                workspace::RestoreStep::Open(selection) => {
+                    self.open_relaunch_session(pending, &selection);
+                    true
+                }
+            };
         }
+        reconcile_restore_state_for_snapshot(
+            &self.workspace,
+            &mut self.session_restore,
+            &mut self.diagnostic,
+            &mut snapshot,
+            true,
+        )
+    }
+
+    fn retry_session_restore(&mut self, cx: &mut Context<Self>) {
+        let mut next = match self.session_restore.take() {
+            Some(SessionRestoreUi::Pending(pending)) => {
+                self.workspace.retry_pending_restore(&pending)
+            }
+            Some(SessionRestoreUi::Expired(expired)) => {
+                self.workspace.retry_session_restore(&expired)
+            }
+            other => {
+                self.session_restore = other;
+                return;
+            }
+        };
+        let host_id = next.host_id().to_owned();
         let snapshot = self.workspace.snapshot();
-        match pending.step(snapshot.hosts(), Instant::now()) {
-            workspace::RestoreStep::Wait => false,
-            workspace::RestoreStep::GiveUp => {
-                self.pending_session_restore = None;
-                false
-            }
+        match next.step(snapshot.hosts(), Instant::now()) {
             workspace::RestoreStep::Open(selection) => {
-                self.pending_session_restore = None;
-                self.open_restored_session(&selection);
-                true
+                self.open_relaunch_session(next, &selection);
+                cx.notify();
             }
+            workspace::RestoreStep::GiveUp => {
+                cx.notify();
+            }
+            workspace::RestoreStep::Wait | workspace::RestoreStep::Expired(_) => {
+                self.session_restore = Some(SessionRestoreUi::Pending(next));
+                self.connect_host(&host_id, cx);
+            }
+        }
+    }
+
+    fn dismiss_session_restore(&mut self, cx: &mut Context<Self>) {
+        if dismiss_session_restore_state(&self.workspace, &mut self.session_restore) {
+            cx.notify();
         }
     }
 
@@ -4394,6 +4726,18 @@ impl RootView {
                         self.open_restored_session(&selection);
                     }
                 }
+                WorkspaceEvent::ProtectedRestoreAbsent { selection } => {
+                    match self.session_restore.take() {
+                        Some(SessionRestoreUi::Attaching(attaching))
+                            if attaching.matches_selection(&selection) =>
+                        {
+                            self.session_restore = Some(SessionRestoreUi::Expired(
+                                attaching.into_expired(workspace::RestoreExpiryReason::NotRunning),
+                            ));
+                        }
+                        other => self.session_restore = other,
+                    }
+                }
                 WorkspaceEvent::ConfirmPaste | WorkspaceEvent::RemoteSessionInterrupted(_) => {}
                 WorkspaceEvent::SessionRenamed {
                     operation_id,
@@ -5390,7 +5734,13 @@ impl RootView {
             }
             self.rex_paint
                 .retain(|id, _| rex.panes.iter().any(|p| p.presentation_id == *id));
-            self.rex_window_element(snapshot, rex, cx)
+            if !rex.has_view
+                && let Some(panel) = self.session_restore_panel(hosts, cx)
+            {
+                panel
+            } else {
+                self.rex_window_element(snapshot, rex, cx)
+            }
         } else {
             match snapshot.content() {
                 WorkspaceContent::Terminal {
@@ -5404,17 +5754,27 @@ impl RootView {
                     .into_any_element(),
                 WorkspaceContent::Attaching {
                     endpoint, session, ..
-                } => centered(format!("Attaching to {endpoint} · {session}…")),
+                } => self
+                    .session_restore_panel(hosts, cx)
+                    .unwrap_or_else(|| centered(format!("Attaching to {endpoint} · {session}…"))),
                 WorkspaceContent::SessionEnded {
                     host_id, session, ..
                 } => Self::session_ended_element(hosts, host_id, session, cx),
-                WorkspaceContent::Loading => centered("Starting WSL and discovering sessions…"),
-                WorkspaceContent::Error { message } => centered(message.clone()),
+                WorkspaceContent::Loading => self
+                    .session_restore_panel(hosts, cx)
+                    .unwrap_or_else(|| centered("Starting WSL and discovering sessions…")),
+                WorkspaceContent::Error { message } => self
+                    .session_restore_panel(hosts, cx)
+                    .unwrap_or_else(|| centered(message.clone())),
                 WorkspaceContent::Shell if hosts.is_empty() => centered("Choose a T3 thread."),
-                WorkspaceContent::Shell | WorkspaceContent::Ready { .. } => selected.map_or_else(
-                    || centered("No terminal hosts are available."),
-                    |host| Self::host_landing_element(host, cx),
-                ),
+                WorkspaceContent::Shell | WorkspaceContent::Ready { .. } => {
+                    self.session_restore_panel(hosts, cx).unwrap_or_else(|| {
+                        selected.map_or_else(
+                            || centered("No terminal hosts are available."),
+                            |host| Self::host_landing_element(host, cx),
+                        )
+                    })
+                }
             }
         };
         let mut shell = div().size_full().flex().min_w_0();
@@ -8794,22 +9154,15 @@ impl RootView {
             .into_any_element()
     }
 
-    fn synchronize_render_state(&mut self, snapshot: &workspace::WorkspaceSnapshot) {
+    fn synchronize_render_state(&mut self, snapshot: &mut workspace::WorkspaceSnapshot) {
+        synchronize_session_restore_on_render(
+            &self.workspace,
+            &mut self.session_restore,
+            &mut self.diagnostic,
+            snapshot,
+        );
         self.observed_revision = snapshot.revision();
         self.sync_pane_find_lifecycle(snapshot);
-        // Saving waits while the last session is still being reopened, so
-        // the empty window at launch does not replace it.
-        if self.pending_session_restore.is_none()
-            && matches!(
-                snapshot.content(),
-                WorkspaceContent::Terminal { .. }
-                    | WorkspaceContent::Shell
-                    | WorkspaceContent::Ready { .. }
-            )
-        {
-            self.workspace
-                .remember_open_session(snapshot.active_selection());
-        }
         self.terminal_notice.synchronize(
             terminal_presentation_id(snapshot.content()),
             snapshot.notice(),
@@ -9665,6 +10018,75 @@ impl RootView {
         element.into_any_element()
     }
 
+    fn session_restore_panel(
+        &self,
+        hosts: &[HostItem],
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        let restore = self.session_restore.as_ref()?;
+        let copy = session_restore_panel_copy(restore, hosts);
+        let mut actions = div().mt_1().flex().items_center().gap_2();
+        if let Some(primary) = copy.primary_action {
+            actions = actions.child(
+                div()
+                    .id("retry-session-restore")
+                    .px_3()
+                    .py_1()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .bg(rgb(0x2a_2f_3a))
+                    .hover(|style| style.bg(rgb(0x35_3b_48)))
+                    .text_sm()
+                    .text_color(rgb(0xee_f0_f4))
+                    .child(primary)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.retry_session_restore(cx);
+                    })),
+            );
+        }
+        actions = actions.child(
+            div()
+                .id("dismiss-session-restore")
+                .px_3()
+                .py_1()
+                .rounded_md()
+                .cursor_pointer()
+                .border_1()
+                .border_color(rgb(0x2e_33_3f))
+                .hover(|style| style.bg(rgb(0x20_24_2c)).text_color(rgb(0xee_f0_f4)))
+                .text_sm()
+                .text_color(rgb(0xa5_ac_b8))
+                .child(copy.dismiss_label)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.dismiss_session_restore(cx);
+                })),
+        );
+        let mut panel = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .items_center()
+            .justify_center()
+            .px_6()
+            .child(
+                div()
+                    .text_base()
+                    .text_color(rgb(0xee_f0_f4))
+                    .child(copy.headline),
+            );
+        if let Some(detail) = copy.detail {
+            panel = panel.child(
+                div()
+                    .max_w(px(460.0))
+                    .text_sm()
+                    .text_color(rgb(0x8f_96_a3))
+                    .child(detail),
+            );
+        }
+        Some(panel.child(actions).into_any_element())
+    }
+
     fn host_landing_element(host: &HostItem, cx: &mut Context<Self>) -> gpui::AnyElement {
         if host.connection() == HostConnectionState::Ready {
             return centered(host_landing_text(host));
@@ -10420,7 +10842,7 @@ impl Render for RootView {
         self.sync_keyboard_bindings();
         let _scope_changed = self.sync_terminal_scope();
         let _handled = self.handle_events(cx);
-        let snapshot = self.workspace.snapshot();
+        let mut snapshot = self.workspace.snapshot();
         if snapshot.rex_window().is_none() {
             self.rex_paint.clear();
             self.rex_drag = None;
@@ -10469,10 +10891,10 @@ impl Render for RootView {
             self.t3.dismiss_modals();
             window.focus(&self.ssh_prompt_focus);
         }
+        self.synchronize_render_state(&mut snapshot);
         self.directory_browser.sync_hosts(snapshot.hosts());
         let title = workspace_window_title_for_snapshot(&snapshot);
         window.set_window_title(&title);
-        self.synchronize_render_state(&snapshot);
         let content = self.content_element(&snapshot, cx);
         let palette_overlay = self.command_palette_overlay(window, cx);
         let creation_overlay = self.new_session_overlay(&snapshot, window, cx);
@@ -14613,5 +15035,559 @@ mod tests {
             ),
             Some((0, 19))
         );
+    }
+
+    #[test]
+    fn session_restore_panel_copy_reflects_waiting_disconnected_attaching_and_expired() {
+        let ws = super::Workspace::preview(workspace::WorkspaceSnapshot::shell(
+            workspace::Appearance::default(),
+            Vec::new(),
+        ));
+        let rex_sel = SessionSelection::rex("ssh:studio", "studio", "session:alpha");
+        let pending = workspace::PendingSessionRestore::for_selection(&rex_sel)
+            .expect("restorable rex selection");
+        let disconnected_host = HostItem::ssh(
+            "ssh:studio",
+            "Studio",
+            "studio",
+            HostConnectionState::Disconnected,
+            Vec::new(),
+            None,
+        );
+        let ready_host = HostItem::ssh(
+            "ssh:studio",
+            "Studio",
+            "studio",
+            HostConnectionState::Ready,
+            Vec::new(),
+            None,
+        )
+        .with_rex_sessions(vec![workspace::RexSession {
+            id: "session:alpha".to_owned(),
+            title: "Alpha".to_owned(),
+            raw_label: "Alpha".to_owned(),
+            detail: "1 window".to_owned(),
+            window_ids: vec!["window:1".to_owned()],
+        }]);
+
+        let disconnected_copy = super::session_restore_panel_copy(
+            &super::SessionRestoreUi::Pending(ws.retry_pending_restore(&pending)),
+            std::slice::from_ref(&disconnected_host),
+        );
+        assert_eq!(disconnected_copy.headline, "Restore “session:alpha”");
+        assert_eq!(
+            disconnected_copy.detail.as_deref(),
+            Some("Studio is disconnected.")
+        );
+        assert_eq!(disconnected_copy.primary_action, Some("Connect"));
+        assert_eq!(disconnected_copy.dismiss_label, "Cancel");
+
+        let ready_copy = super::session_restore_panel_copy(
+            &super::SessionRestoreUi::Pending(ws.retry_pending_restore(&pending)),
+            std::slice::from_ref(&ready_host),
+        );
+        assert_eq!(ready_copy.headline, "Restoring “Alpha”…");
+        assert_eq!(ready_copy.detail.as_deref(), Some("Studio · Rex"));
+        assert_eq!(ready_copy.primary_action, Some("Retry"));
+        assert_eq!(ready_copy.dismiss_label, "Cancel");
+
+        let attaching_copy = super::session_restore_panel_copy(
+            &super::SessionRestoreUi::Attaching(
+                ws.begin_attaching_restore(ws.retry_pending_restore(&pending), rex_sel),
+            ),
+            std::slice::from_ref(&ready_host),
+        );
+        assert_eq!(attaching_copy.headline, "Restoring “Alpha”…");
+        assert_eq!(attaching_copy.primary_action, None);
+        assert_eq!(attaching_copy.dismiss_label, "Cancel");
+
+        let failed_copy = super::session_restore_panel_copy(
+            &super::SessionRestoreUi::Expired(
+                ws.retry_pending_restore(&pending)
+                    .into_expired(workspace::RestoreExpiryReason::Failed),
+            ),
+            std::slice::from_ref(&ready_host),
+        );
+        assert_eq!(failed_copy.headline, "Couldn’t restore “Alpha”");
+        assert_eq!(
+            failed_copy.detail.as_deref(),
+            Some("Unable to attach on Studio.")
+        );
+        assert_eq!(failed_copy.primary_action, Some("Retry"));
+        assert_eq!(failed_copy.dismiss_label, "Dismiss");
+
+        let expired_state = super::SessionRestoreUi::Expired(
+            pending.into_expired(workspace::RestoreExpiryReason::MissingReads),
+        );
+        assert!(super::session_restore_holds_saved_selection(Some(
+            &expired_state
+        )));
+        assert!(!super::session_restore_holds_saved_selection(None));
+        let expired_copy =
+            super::session_restore_panel_copy(&expired_state, std::slice::from_ref(&ready_host));
+        assert_eq!(expired_copy.headline, "Couldn’t restore “Alpha”");
+        assert_eq!(
+            expired_copy.detail.as_deref(),
+            Some("Not running on Studio.")
+        );
+        assert_eq!(expired_copy.primary_action, Some("Retry"));
+        assert_eq!(expired_copy.dismiss_label, "Dismiss");
+
+        ws.close();
+    }
+
+    fn unique_ui_test_state_dir(label: &str) -> std::path::PathBuf {
+        static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let dir = std::env::temp_dir().join(format!(
+            "ghosthub-ui-{label}-{}-{}",
+            std::process::id(),
+            NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp state dir");
+        dir
+    }
+
+    fn rex_test_snapshot(
+        selection: &SessionSelection,
+        has_view: bool,
+        error: Option<String>,
+    ) -> workspace::RexWindowSnapshot {
+        workspace::RexWindowSnapshot {
+            selection: selection.clone(),
+            session_id: selection.session().to_owned(),
+            title: "Alpha".to_owned(),
+            raw_label: "Alpha".to_owned(),
+            windows: Vec::new(),
+            active_window_id: None,
+            has_view,
+            read_only: false,
+            panes: Vec::new(),
+            dividers: Vec::new(),
+            error,
+        }
+    }
+
+    #[test]
+    fn render_sync_preserves_expired_restore_and_dismiss_clears_even_on_error() {
+        let state_root = unique_ui_test_state_dir("expired-dismiss");
+        let saved = SessionSelection::herdr("ssh:studio", "studio", "agent");
+        let studio = HostItem::ssh(
+            "ssh:studio",
+            "Studio",
+            "studio",
+            HostConnectionState::Ready,
+            Vec::new(),
+            None,
+        );
+        let base_snapshot = || {
+            workspace::WorkspaceSnapshot::shell(
+                workspace::Appearance::default(),
+                vec![studio.clone()],
+            )
+        };
+
+        let first = super::Workspace::persisted_restore_test_fixture(&state_root, base_snapshot());
+        first.remember_open_session(Some(&saved));
+        first.close();
+
+        // Relaunch into empty Shell content with an Expired restore: render sync
+        // must leave the persisted selection intact in SQLite across quit.
+        let second = super::Workspace::persisted_restore_test_fixture(&state_root, base_snapshot());
+        let pending = second
+            .saved_session_restore()
+            .expect("saved session loaded on relaunch");
+        let mut restore = Some(super::SessionRestoreUi::Expired(
+            pending.into_expired(workspace::RestoreExpiryReason::MissingReads),
+        ));
+        let mut diagnostic = None;
+        let mut empty_snapshot = second.snapshot();
+        super::synchronize_session_restore_on_render(
+            &second,
+            &mut restore,
+            &mut diagnostic,
+            &mut empty_snapshot,
+        );
+        assert!(matches!(restore, Some(super::SessionRestoreUi::Expired(_))));
+        second.close();
+
+        let third = super::Workspace::persisted_restore_test_fixture(&state_root, base_snapshot());
+        let reloaded = third
+            .saved_session_restore()
+            .expect("expired restore must survive render sync and quit");
+        assert_eq!(
+            (reloaded.host_id(), reloaded.session()),
+            ("ssh:studio", "agent")
+        );
+
+        // Dismissing while local discovery is in an Error state must still clear
+        // the saved row immediately so the next launch starts clean.
+        third.set_test_content(WorkspaceContent::Error {
+            message: "WSL discovery unavailable".to_owned(),
+        });
+        let mut restore = Some(super::SessionRestoreUi::Expired(
+            reloaded.into_expired(workspace::RestoreExpiryReason::Failed),
+        ));
+        assert!(super::dismiss_session_restore_state(&third, &mut restore));
+        assert!(restore.is_none());
+        let mut error_snapshot = third.snapshot();
+        super::synchronize_session_restore_on_render(
+            &third,
+            &mut restore,
+            &mut diagnostic,
+            &mut error_snapshot,
+        );
+        third.close();
+
+        let fourth = super::Workspace::persisted_restore_test_fixture(&state_root, base_snapshot());
+        assert!(
+            fourth.saved_session_restore().is_none(),
+            "dismissed restore must stay cleared even when discovery was in Error"
+        );
+        fourth.close();
+        let _ = std::fs::remove_dir_all(&state_root);
+    }
+
+    #[test]
+    fn rex_pre_layout_restore_stays_attaching_and_expires_on_error() {
+        let studio = HostItem::ssh(
+            "ssh:studio",
+            "Studio",
+            "studio",
+            HostConnectionState::Ready,
+            Vec::new(),
+            None,
+        );
+        let rex_sel = SessionSelection::rex("ssh:studio", "studio", "session:alpha");
+        let ws = super::Workspace::preview(workspace::WorkspaceSnapshot::shell(
+            workspace::Appearance::default(),
+            vec![studio],
+        ));
+        ws.select_host("ssh:studio").expect("select studio");
+        let pending = workspace::PendingSessionRestore::for_selection(&rex_sel)
+            .expect("restorable rex selection");
+        let mut restore = Some(super::SessionRestoreUi::Attaching(
+            ws.begin_attaching_restore(ws.retry_pending_restore(&pending), rex_sel.clone()),
+        ));
+        let mut diagnostic = None;
+
+        // While waiting for the first Rex layout, restore stays Attaching.
+        let mut waiting_snapshot = ws
+            .snapshot()
+            .with_rex_window(Some(rex_test_snapshot(&rex_sel, false, None)));
+        assert!(!super::reconcile_restore_state_for_snapshot(
+            &ws,
+            &mut restore,
+            &mut diagnostic,
+            &mut waiting_snapshot,
+            true,
+        ));
+        assert!(matches!(
+            restore,
+            Some(super::SessionRestoreUi::Attaching(_))
+        ));
+
+        // If Rex errors before providing a layout, transition out of Attaching
+        // into Expired(Failed) bound to the post-detach navigation generation.
+        let mut errored_snapshot = ws.snapshot().with_rex_window(Some(rex_test_snapshot(
+            &rex_sel,
+            false,
+            Some("Rex did not send a session layout.".to_owned()),
+        )));
+        assert!(super::reconcile_restore_state_for_snapshot(
+            &ws,
+            &mut restore,
+            &mut diagnostic,
+            &mut errored_snapshot,
+            true,
+        ));
+        assert_eq!(
+            diagnostic.as_deref(),
+            Some("Rex did not send a session layout.")
+        );
+        assert!(matches!(
+            restore,
+            Some(super::SessionRestoreUi::Expired(ref expired))
+                if expired.reason() == workspace::RestoreExpiryReason::Failed
+        ));
+        if let Some(super::SessionRestoreUi::Expired(mut expired)) = restore {
+            assert!(
+                ws.expired_restore_is_current(&mut expired),
+                "expired Rex restore must remain bound to the post-detach navigation generation"
+            );
+        }
+
+        // Once Rex delivers a live view without error, Attaching clears cleanly.
+        let mut restore = Some(super::SessionRestoreUi::Attaching(
+            ws.begin_attaching_restore(ws.retry_pending_restore(&pending), rex_sel.clone()),
+        ));
+        let mut live_snapshot = ws
+            .snapshot()
+            .with_rex_window(Some(rex_test_snapshot(&rex_sel, true, None)));
+        assert!(super::reconcile_restore_state_for_snapshot(
+            &ws,
+            &mut restore,
+            &mut diagnostic,
+            &mut live_snapshot,
+            true,
+        ));
+        assert!(restore.is_none());
+        ws.close();
+    }
+
+    #[test]
+    fn render_sync_checks_host_and_navigation_guards_before_accepting_completion() {
+        let studio = HostItem::ssh(
+            "ssh:studio",
+            "Studio",
+            "studio",
+            HostConnectionState::Ready,
+            Vec::new(),
+            None,
+        );
+        let build = HostItem::ssh(
+            "ssh:build",
+            "Build",
+            "build",
+            HostConnectionState::Ready,
+            Vec::new(),
+            None,
+        );
+        let rex_sel = SessionSelection::rex("ssh:studio", "studio", "session:alpha");
+        let ws = super::Workspace::preview(workspace::WorkspaceSnapshot::shell(
+            workspace::Appearance::default(),
+            vec![studio, build],
+        ));
+        ws.select_host("ssh:studio").expect("select studio");
+        let pending = workspace::PendingSessionRestore::for_selection(&rex_sel)
+            .expect("restorable rex selection");
+        let mut diagnostic = None;
+
+        // 1) Host switch supersedes an Attaching restore even if a Terminal snapshot
+        //    arrives on the same frame, detaching while navigation generation matches.
+        let mut restore = Some(super::SessionRestoreUi::Attaching(
+            ws.begin_attaching_restore(ws.retry_pending_restore(&pending), rex_sel.clone()),
+        ));
+        let surface = std::sync::Arc::new(surface::SurfaceStore::new(
+            surface::SurfaceFrame::blank(1, surface::GridSize::new(80, 24).expect("grid size")),
+        ));
+        ws.set_test_content(WorkspaceContent::Terminal {
+            host_id: "ssh:studio".to_owned(),
+            endpoint: "studio".to_owned(),
+            session: "session:alpha".to_owned(),
+            kind: workspace::SessionKind::Rex,
+            presentation_id: 1,
+            surface: std::sync::Arc::clone(&surface),
+        });
+        ws.select_host("ssh:build").expect("switch to build host");
+        let mut switched_snapshot = ws.snapshot();
+        super::synchronize_session_restore_on_render(
+            &ws,
+            &mut restore,
+            &mut diagnostic,
+            &mut switched_snapshot,
+        );
+        assert!(restore.is_none());
+        assert!(
+            !matches!(ws.snapshot().content(), WorkspaceContent::Terminal { .. }),
+            "host switch must detach stale terminal even if it opened before the next poll"
+        );
+
+        // 2) Newer user navigation supersedes an Attaching restore WITHOUT detaching.
+        ws.select_host("ssh:studio").expect("reselect studio");
+        let mut restore = Some(super::SessionRestoreUi::Attaching(
+            ws.begin_attaching_restore(ws.retry_pending_restore(&pending), rex_sel),
+        ));
+        let _newer_nav = ws.test_begin_navigation();
+        ws.set_test_content(WorkspaceContent::Terminal {
+            host_id: "ssh:build".to_owned(),
+            endpoint: "build".to_owned(),
+            session: "manual".to_owned(),
+            kind: workspace::SessionKind::Tmux,
+            presentation_id: 2,
+            surface,
+        });
+        let mut newer_snapshot = ws.snapshot();
+        super::synchronize_session_restore_on_render(
+            &ws,
+            &mut restore,
+            &mut diagnostic,
+            &mut newer_snapshot,
+        );
+        assert!(restore.is_none());
+        assert!(
+            matches!(
+                ws.snapshot().content(),
+                WorkspaceContent::Terminal {
+                    presentation_id: 2,
+                    ..
+                }
+            ),
+            "newer user navigation must not be detached by superseded restore"
+        );
+        ws.close();
+    }
+
+    #[cfg(target_os = "linux")]
+    fn headless_root_view_for_test(
+        workspace: super::Workspace,
+        cx: &mut gpui::Context<super::RootView>,
+    ) -> super::RootView {
+        let appearance = workspace.snapshot().appearance().clone();
+        let session_restore = workspace
+            .saved_session_restore()
+            .map(super::SessionRestoreUi::Pending);
+        super::RootView {
+            status: model::PortStatus::new("linux"),
+            workspace,
+            focus: cx.focus_handle(),
+            create_focus: cx.focus_handle(),
+            project_focus: cx.focus_handle(),
+            settings_focus: cx.focus_handle(),
+            palette_focus: cx.focus_handle(),
+            pane_find_focus: cx.focus_handle(),
+            pane_find: super::pane_find::Controller::default(),
+            palette: None,
+            observed_keyboard: None,
+            keyboard_bindings: Vec::new(),
+            hooks_focus: cx.focus_handle(),
+            host_settings_scroll: gpui::ScrollHandle::new(),
+            ssh_prompt_focus: cx.focus_handle(),
+            kill_focus: cx.focus_handle(),
+            diagnostic: None,
+            terminal_notice: super::TransientNotice::default(),
+            observed_presentation_id: None,
+            observed_revision: u64::MAX,
+            observed_surface_generation: u64::MAX,
+            observed_surface_identity: None,
+            paint_cache: super::SurfacePaintCache::default(),
+            rex_paint: std::collections::HashMap::new(),
+            rex_dimensions: (800.0, 600.0),
+            rex_close: None,
+            rex_rename: None,
+            rex_tab_menu: None,
+            saved_tmux_dismiss: None,
+            resize_after_open: false,
+            session_restore,
+            rex_drag: None,
+            terminal_metrics: super::TerminalMetrics {
+                cell_width: 8.0,
+                line_height: 18.0,
+            },
+            measured_font: (appearance.font_family().to_owned(), appearance.font_size()),
+            pending_input: std::collections::VecDeque::new(),
+            pending_input_bytes: 0,
+            input_refusal: super::InputRefusal::default(),
+            wheel_remainder: 0.0,
+            keyboard: super::TerminalKeyboard::default(),
+            pointer: super::TerminalPointer::default(),
+            links: super::terminal_links::TerminalLinks::default(),
+            terminal_pointer_visibility: super::TerminalPointerVisibility::Visible,
+            sidebar_visible: true,
+            collapsed_hosts: std::collections::HashSet::new(),
+            sidebar_menu: None,
+            sidebar_menu_selected: None,
+            sidebar_menu_focus: cx.focus_handle(),
+            sidebar_preview_revision: 0,
+            new_session: None,
+            renaming_session: None,
+            project_dialog: None,
+            kwt_trust_notice: None,
+            kwt_trust_focus: cx.focus_handle(),
+            directory_browser: super::kwt_directories::BrowserState::default(),
+            directory_menu: None,
+            settings_dialog: None,
+            cached_monospace_fonts: None,
+            ssh_prompts: std::collections::VecDeque::new(),
+            pending_worktree_navigation: None,
+            session_action_menu: None,
+            t3: super::t3_ui::T3UiState::default(),
+            t3_finder_focus: cx.focus_handle(),
+            t3_new_thread_focus: cx.focus_handle(),
+            t3_menu_focus: cx.focus_handle(),
+            restore_focus: false,
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn root_view_synchronize_render_state_preserves_expired_restore_and_dismiss_clears_it() {
+        fn make_workspace(root: &std::path::Path) -> super::Workspace {
+            let studio = HostItem::ssh(
+                "ssh:studio",
+                "Studio",
+                "studio",
+                HostConnectionState::Ready,
+                Vec::new(),
+                None,
+            );
+            super::Workspace::persisted_restore_test_fixture(
+                root,
+                workspace::WorkspaceSnapshot::shell(workspace::Appearance::default(), vec![studio]),
+            )
+        }
+
+        let state_root = unique_ui_test_state_dir("root-view-expired");
+        let saved = SessionSelection::herdr("ssh:studio", "studio", "agent");
+
+        let seed = make_workspace(&state_root);
+        seed.remember_open_session(Some(&saved));
+        seed.close();
+
+        let state_root_for_app = state_root.clone();
+        gpui::Application::headless().run(move |cx: &mut gpui::App| {
+            use gpui::AppContext as _;
+            let ws = make_workspace(&state_root_for_app);
+            let entity = cx.new(|cx| headless_root_view_for_test(ws, cx));
+            entity.update(cx, |view, _cx| {
+                let Some(super::SessionRestoreUi::Pending(pending)) = view.session_restore.take()
+                else {
+                    panic!("expected saved pending restore on launch");
+                };
+                view.session_restore = Some(super::SessionRestoreUi::Expired(
+                    pending.into_expired(workspace::RestoreExpiryReason::TimedOut),
+                ));
+                let mut snapshot = view.workspace.snapshot();
+                view.synchronize_render_state(&mut snapshot);
+                assert!(matches!(
+                    view.session_restore,
+                    Some(super::SessionRestoreUi::Expired(_))
+                ));
+            });
+
+            // Reopen a fresh workspace handle against the same SQLite store:
+            // the saved selection must still be intact after render sync.
+            let verify_preserved = make_workspace(&state_root_for_app);
+            let preserved = verify_preserved
+                .saved_session_restore()
+                .expect("RootView::synchronize_render_state must preserve Expired selection");
+            assert_eq!(
+                (preserved.host_id(), preserved.session()),
+                ("ssh:studio", "agent")
+            );
+            verify_preserved.close();
+
+            // Dismissing on an Error snapshot must clear the persisted selection.
+            entity.update(cx, |view, cx| {
+                view.workspace.set_test_content(WorkspaceContent::Error {
+                    message: "Discovery unavailable".to_owned(),
+                });
+                view.dismiss_session_restore(cx);
+                assert!(view.session_restore.is_none());
+            });
+            // Schedule quit on the foreground executor so calloop stops on its
+            // first tick after `Application::headless().run` enters the loop.
+            cx.spawn(async |cx| {
+                let _ = cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+
+        let after_dismiss = make_workspace(&state_root);
+        assert!(
+            after_dismiss.saved_session_restore().is_none(),
+            "RootView::dismiss_session_restore must clear the persisted row"
+        );
+        after_dismiss.close();
+        let _ = std::fs::remove_dir_all(&state_root);
     }
 }

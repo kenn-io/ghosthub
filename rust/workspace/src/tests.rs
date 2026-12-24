@@ -1586,6 +1586,7 @@ fn retained_herdr_recovery_does_not_block_snapshots_during_discovery() {
         },
         attached_tmux_client: None,
         exact_worktree_attach: false,
+        attach_only: false,
         name: "review".to_owned(),
         inventory_generation: 1,
     };
@@ -1976,6 +1977,7 @@ fn attach_request_fixture_with_runner(
             session::TmuxClientIdentity::new(1001, 1_700_000_000, "/dev/pts/1"),
         )),
         exact_worktree_attach: false,
+        attach_only: false,
         name: name.to_owned(),
         inventory_generation: 1,
     }
@@ -2001,6 +2003,7 @@ fn herdr_attach_request_fixture(snapshot: &HostSnapshot, name: &str) -> AttachRe
         },
         attached_tmux_client: None,
         exact_worktree_attach: false,
+        attach_only: false,
         name: name.to_owned(),
         inventory_generation: 1,
     }
@@ -2024,6 +2027,7 @@ fn zellij_attach_request_fixture(snapshot: &HostSnapshot, name: &str) -> AttachR
         },
         attached_tmux_client: None,
         exact_worktree_attach: false,
+        attach_only: false,
         name: name.to_owned(),
         inventory_generation: 1,
     }
@@ -2417,6 +2421,7 @@ fn hidden_unconfirmed_client_keeps_its_identity_and_fallback_during_terminfo_ret
             session::TmuxClientIdentity::new(1002, 1_700_000_000, "/dev/pts/2"),
         )),
         exact_worktree_attach: false,
+        attach_only: false,
         name: "replacement".to_owned(),
         inventory_generation: 1,
     };
@@ -2955,6 +2960,7 @@ fn detach_invalidates_fallback_authority_before_an_async_failure() {
             session::TmuxClientIdentity::new(1003, 1_700_000_000, "/dev/pts/3"),
         )),
         exact_worktree_attach: false,
+        attach_only: false,
         name: "replacement".to_owned(),
         inventory_generation: 1,
     };
@@ -5405,6 +5411,7 @@ fn a_herdr_stop_revokes_restarts_and_the_delayed_recovery_re_drives_them() {
         },
         attached_tmux_client: None,
         exact_worktree_attach: false,
+        attach_only: false,
         name: "default".to_owned(),
         inventory_generation: 1,
     };
@@ -16848,7 +16855,28 @@ fn a_reopened_session_follows_published_local_inventory() {
     }
     assert_eq!(
         gone.step(workspace.snapshot().hosts(), now),
-        RestoreStep::GiveUp
+        RestoreStep::Expired(RestoreExpiryReason::MissingReads)
+    );
+
+    // Explicit retry after expiry resets the read budget: fresh missing reads
+    // keep waiting instead of expiring immediately, then reopen once present.
+    let expired = gone.into_expired(RestoreExpiryReason::MissingReads);
+    let mut retried = workspace.retry_session_restore(&expired);
+    assert_eq!(
+        retried.step(workspace.snapshot().hosts(), now),
+        RestoreStep::Wait
+    );
+    for _ in 0..2 {
+        set_inventory_state(&workspace.scene.runtime, &ready_content(&empty));
+        assert_eq!(
+            retried.step(workspace.snapshot().hosts(), now),
+            RestoreStep::Wait
+        );
+    }
+    set_inventory_state(&workspace.scene.runtime, &ready_content(&snapshot));
+    assert_eq!(
+        retried.step(workspace.snapshot().hosts(), now),
+        RestoreStep::Open(selection)
     );
 }
 
@@ -16893,5 +16921,253 @@ fn selecting_another_host_cancels_a_pending_reopen() {
     workspace.select_host("wsl").expect("select another host");
     assert!(!workspace.session_restore_is_current(&mut pending));
 
+    // Expired restores follow the same host-selection and navigation cancellation rules.
+    workspace
+        .select_host("ssh:build")
+        .expect("reselect saved host");
+    let mut expired =
+        launch_restore(&workspace, &saved).into_expired(RestoreExpiryReason::TimedOut);
+    assert!(workspace.expired_restore_is_current(&mut expired));
+    workspace.select_host("wsl").expect("select local host");
+    assert!(!workspace.expired_restore_is_current(&mut expired));
+
+    // Switching hosts while an attach-only restore is in flight invalidates
+    // `attaching_restore_is_current` while leaving `navigation_intent_is_current`
+    // true so the UI can safely detach the stale attachment without disturbing
+    // newer navigation.
+    workspace
+        .select_host("ssh:build")
+        .expect("select saved host before attaching");
+    let pending_attach = launch_restore(&workspace, &saved);
+    let _nav_gen = workspace.begin_navigation();
+    let mut attaching = workspace.begin_attaching_restore(pending_attach, saved.clone());
+    *workspace.scene.state.write().expect("scene state") = WorkspaceContent::Attaching {
+        host_id: "ssh:build".to_owned(),
+        endpoint: "build.example".to_owned(),
+        session: "work".to_owned(),
+        kind: SessionKind::Tmux,
+    };
+    assert!(workspace.has_pending_attachment(attaching.navigation_generation()));
+    assert!(workspace.attaching_restore_is_current(&mut attaching));
+
+    workspace
+        .select_host("wsl")
+        .expect("switch host mid-attach");
+    assert!(!workspace.attaching_restore_is_current(&mut attaching));
+    assert!(workspace.navigation_intent_is_current(attaching.navigation_generation()));
+    workspace.detach();
+    assert!(!workspace.has_pending_attachment(attaching.navigation_generation()));
+    assert!(!workspace.navigation_intent_is_current(attaching.navigation_generation()));
+
+    workspace.close();
+}
+
+struct AbsentProtectedSocketRunner {
+    commands: Mutex<Vec<String>>,
+}
+
+impl CommandRunner for AbsentProtectedSocketRunner {
+    fn run(
+        &self,
+        _program: &std::ffi::OsStr,
+        args: &[std::ffi::OsString],
+        _cancellation: &CancellationToken,
+        _timeout: Duration,
+    ) -> std::io::Result<host::CommandOutput> {
+        let joined = args
+            .iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join(" ");
+        self.commands
+            .lock()
+            .expect("recorded commands")
+            .push(joined.clone());
+        if joined.contains("/proc/sys/kernel/random/boot_id") {
+            return Ok(host::CommandOutput {
+                status: 0,
+                stdout: b"Linux version 6.6.0-microsoft-standard-WSL2\n12345678-1234-1234-1234-123456789abc\n1 (init) S 0 0 0 0 0 0 0 0 0 0 0 0 0 0 20 0 1 0 42 0 0\n".to_vec(),
+                stderr: Vec::new(),
+            });
+        }
+        if args.last().and_then(|arg| arg.to_str()) == Some("/usr/bin/env") {
+            return Ok(host::CommandOutput {
+                status: 0,
+                stdout: b"HOME=/home/test\n".to_vec(),
+                stderr: Vec::new(),
+            });
+        }
+        if joined.contains("/usr/bin/sha256sum") {
+            return Ok(host::CommandOutput {
+                status: 0,
+                stdout: format!("{}  /home/test/kwt\n", "b".repeat(64)).into_bytes(),
+                stderr: Vec::new(),
+            });
+        }
+        if args.last().and_then(|arg| arg.to_str()) == Some("version") {
+            return Ok(host::CommandOutput {
+                status: 0,
+                stdout: format!("kwt version {}\n", "a".repeat(40)).into_bytes(),
+                stderr: Vec::new(),
+            });
+        }
+        if joined.contains("projects --json") {
+            return Ok(host::CommandOutput {
+                status: 0,
+                stdout: br#"[{"repository":"github.com/acme/widget","name":"widget","path":"/code/widget","registration_fingerprint":"fp-1"}]"#.to_vec(),
+                stderr: Vec::new(),
+            });
+        }
+        if joined.contains("list --global --json") {
+            return Ok(host::CommandOutput {
+                status: 0,
+                stdout: br#"[{"repository":"github.com/acme/widget","branch":"pr-17","path":"/worktrees/pr-17","commit_hash":"abc","is_main":false,"generation":"11111111111111111111111111111111","session_name":"widget-pr-17","tmux_socket_name":"kwt-pr-a1b2","tmux_attach_mode":"protected"}]"#.to_vec(),
+                stderr: Vec::new(),
+            });
+        }
+        if joined.contains("workspace list --json") {
+            return Ok(host::CommandOutput {
+                status: 0,
+                stdout: b"[]".to_vec(),
+                stderr: Vec::new(),
+            });
+        }
+        if joined.contains("kwt-pr-a1b2") && joined.contains("list-sessions") {
+            return Ok(host::CommandOutput {
+                status: 1,
+                stdout: Vec::new(),
+                stderr: b"no server running on /tmp/tmux-1000/kwt-pr-a1b2\n".to_vec(),
+            });
+        }
+        // Default tmux server discovery during `discover_fresh_runtime`.
+        if joined.contains("list-sessions") {
+            return Ok(host::CommandOutput {
+                status: 1,
+                stdout: Vec::new(),
+                stderr: b"no server running on /tmp/tmux-1000/default\n".to_vec(),
+            });
+        }
+        // Optional multiplexer executable probes report absent (exit 127).
+        if joined.contains("/bin/sh -lc") || joined.contains("/bin/sh -c") {
+            return Ok(host::CommandOutput {
+                status: 127,
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+            });
+        }
+        panic!("unexpected command during absent protected restore: {joined}");
+    }
+}
+
+fn seed_protected_worktree_host(workspace: &Workspace, runner: &Arc<AbsentProtectedSocketRunner>) {
+    let bundle =
+        host::KwtBundle::new("a".repeat(40), "b".repeat(64), [1_u8]).expect("valid KWT bundle");
+    let config = LocalConfig::with_distro("Ubuntu")
+        .expect("valid config")
+        .with_kwt_bundle(bundle);
+    let executable =
+        WslExecutable::from_absolute(r"C:\Windows\System32\wsl.exe").expect("absolute WSL path");
+    let local_host = LocalHost::wsl(
+        config,
+        Arc::clone(runner) as SharedCommandRunner,
+        executable,
+    );
+    let fresh = HostSnapshot::test_fixture(
+        "Ubuntu",
+        "12345678-1234-1234-1234-123456789abc",
+        42,
+        Vec::new(),
+    );
+    local_host.seed_verified_tmux_for_test(fresh.endpoint().clone(), fresh.runtime().clone());
+    *workspace.scene.runtime.host.lock().expect("published host") = Some(Published::new(
+        HostContext {
+            host: local_host,
+            snapshot: fresh,
+        },
+        1,
+    ));
+    let mut hosts = workspace.scene.runtime.hosts.write().expect("hosts");
+    let host = hosts.first_mut().expect("local host");
+    host.kwt_state = KwtState::Ready;
+    host.projects = vec![ProjectItem::new(
+        "github.com/acme/widget",
+        "widget",
+        "/code/widget",
+        "fp-1",
+        vec![WorktreeItem::new(
+            "/worktrees/pr-17",
+            "pr-17",
+            false,
+            Some("11111111111111111111111111111111".to_owned()),
+            "widget-pr-17",
+            (
+                Some("kwt-pr-a1b2".to_owned()),
+                host::KwtTmuxAttachMode::Protected,
+            ),
+            false,
+        )],
+    )];
+}
+
+#[test]
+fn attach_restored_protected_worktree_probes_socket_and_never_creates_when_absent() {
+    let (workspace, _refresh) = kwt_worktree_workspace_fixture();
+    let runner = Arc::new(AbsentProtectedSocketRunner {
+        commands: Mutex::new(Vec::new()),
+    });
+    seed_protected_worktree_host(&workspace, &runner);
+
+    let selection = SessionSelection::kwt_workspace(
+        "wsl",
+        "Ubuntu",
+        "widget-pr-17",
+        host::KwtTmuxAttachMode::Protected,
+        Some("kwt-pr-a1b2".to_owned()),
+        "/worktrees/pr-17",
+        Some("11111111111111111111111111111111".to_owned()),
+    );
+    workspace
+        .attach_restored(&selection)
+        .expect("start attach-only protected restore");
+
+    let mut saw_absent = false;
+    settle("protected restore absent event", || {
+        let (events, _) = workspace.drain_events();
+        if events.iter().any(|event| {
+            matches!(
+                event,
+                WorkspaceEvent::ProtectedRestoreAbsent { selection: absent } if absent == &selection
+            )
+        }) {
+            saw_absent = true;
+        }
+        saw_absent
+            && workspace
+                .scene
+                .attachment
+                .lock()
+                .expect("attachment")
+                .active()
+                .is_none()
+    });
+    assert!(saw_absent, "expected ProtectedRestoreAbsent event");
+    assert!(
+        !matches!(
+            workspace.snapshot().content(),
+            WorkspaceContent::Terminal { .. }
+        ),
+        "absent protected restore must not open a terminal"
+    );
+    let recorded = runner.commands.lock().expect("recorded commands");
+    assert!(
+        recorded
+            .iter()
+            .any(|cmd| cmd.contains("kwt-pr-a1b2") && cmd.contains("list-sessions")),
+        "expected an exact protected-socket list-sessions probe, got {recorded:?}"
+    );
+    assert!(
+        !recorded.iter().any(|cmd| cmd.contains("pr attach")),
+        "attach-only restore must not invoke kwt pr attach for an absent session: {recorded:?}"
+    );
     workspace.close();
 }

@@ -1012,7 +1012,7 @@ impl RootView {
             // Explicit T3 thread selection supersedes any pending startup,
             // saved-session, or worktree auto-open without cancelling the
             // underlying background restoration.
-            self.pending_session_restore = None;
+            self.session_restore = None;
             self.pending_worktree_navigation = None;
             self.workspace.invalidate_saved_restore_intent();
 

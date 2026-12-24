@@ -159,6 +159,7 @@ fn finish(
         }
         Err(e) => host.rex_diagnostic = Some(e),
     }
+    host.rex_inventory_reads += 1;
     scene.runtime.revision.fetch_add(1, Ordering::Release);
 }
 

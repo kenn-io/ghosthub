@@ -32,5 +32,8 @@ wry = { version = "=0.58.2", default-features = false }
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui = { workspace = true, features = ["wayland", "x11"] }
 
+[dev-dependencies]
+ghosthub-workspace = { workspace = true, features = ["test-support"] }
+
 [lints]
 workspace = true
