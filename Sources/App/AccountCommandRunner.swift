@@ -451,6 +451,10 @@ struct AccountCommandRunner: Sendable {
         var outputReachedEOF = false
         var errorReachedEOF = false
         let maximumReadsPerDrain = 16
+        var pipes = [
+            pollfd(fd: outputRead, events: Int16(POLLIN), revents: 0),
+            pollfd(fd: errorRead, events: Int16(POLLIN), revents: 0),
+        ]
 
         func currentInterruptionStatus() -> Int32? {
             if withUnsafeCurrentTask(body: { $0?.isCancelled == true }) {
@@ -529,7 +533,17 @@ struct AccountCommandRunner: Sendable {
                 interruptedStatus = status
                 break
             }
-            usleep(10_000)
+            // EOF stays readable. Once both pipes close, only the child can
+            // finish, so keep the bounded wait without polling a hung-up pipe.
+            pipes.removeAll { $0.fd == outputRead ? outputReachedEOF : errorReachedEOF }
+            if pipes.isEmpty {
+                usleep(10_000)
+            } else {
+                let count = nfds_t(pipes.count)
+                if poll(&pipes, count, 10) < 0, errno != EINTR {
+                    usleep(10_000)
+                }
+            }
         }
         if let interruptedStatus {
             // The child is the leader of an isolated process group. Negative
