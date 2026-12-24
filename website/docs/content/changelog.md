@@ -914,6 +914,8 @@ from source; not yet packaged as public releases).
 
 ### Fixed
 
+- Reopening a remote worktree right after killing its tmux session no longer
+  reports that the SSH connection changed when it stayed connected.
 - On Linux, pressing Ctrl+C while connecting over SSH no longer disconnects
   tmux, Herdr, Herdr Core, Zellij, or Rex panes.
 - On Linux, closing a Rex pane or window that has already ended, such as
