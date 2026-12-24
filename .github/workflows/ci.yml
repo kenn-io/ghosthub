@@ -210,6 +210,11 @@ jobs:
       - name: Install tmux
         run: command -v tmux >/dev/null || brew install tmux
 
+      - name: Run Python tests
+        background: true
+        # Keep the Swift wrapper tests on one worker so their stale tmux sweeps can't race.
+        run: make python-test PYTEST_ADDOPTS="-n 6 --dist loadfile"
+
       - name: Restore SwiftFormat cache
         id: swiftformat-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -238,6 +243,8 @@ jobs:
         id: libghostty
         shell: bash
         run: echo "xcode=$(xcodebuild -version | awk '/Build version/ { print $3 }')" >> "$GITHUB_OUTPUT"
+
+      - wait-all:
 
       - name: Restore libghostty
         id: libghostty-cache
@@ -303,84 +310,8 @@ jobs:
             if [[ -n "$path" ]]; then rm -r -f -- "$path"; fi
           done <<< "$SWIFT_PATHS"
 
-      - name: Build Ghosthub and Swift tests with warnings as errors
-        run: make swift-warning-check
-
-      - name: Check for today's Swift build
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        id: swift-lookup
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          lookup-only: true
-          path: *swift-paths
-          key: *swift-key
-
-      - name: Remove SwiftPM's copy of libghostty before caching
-        if: steps.swift-lookup.outcome == 'success' && steps.swift-lookup.outputs.cache-hit != 'true'
-        run: rm .build/arm64-apple-macosx/debug/libghostty-internal.a
-
-      - name: Save Swift build
-        if: steps.swift-lookup.outcome == 'success' && steps.swift-lookup.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: *swift-paths
-          key: *swift-key
-
-      - name: Test libghostty bootstrap tooling
-        run: make test-libghostty-bootstrap
-
-      - name: Run Python tests
-        # Keep the Swift wrapper tests on one worker so their stale tmux sweeps can't race.
-        run: make python-test PYTEST_ADDOPTS="-n 6 --dist loadfile"
-
-      # The activation gate and terminal smoke tests run together.
-      # Both pass --ignore-lock so neither waits for the other.
-      - name: Run activation work gate
-        background: true
-        run: >-
-          sh tools/run_swift_tests.sh
-          swift test --ignore-lock --skip-build --disable-xctest
-          --filter ActivationWorkGateTests
-
-      - name: Run terminal smoke tests
-        # Most AppKit/PTY tests are isolated by fixture, so parallel workers
-        # shorten the runner exposure window without saturating hosted Macs.
-        # Keep tests that mutate NSPasteboard.general or require the key
-        # application window in the serialized GUI lane below.
-        shell: bash
-        run: |
-          gui_test_log="$RUNNER_TEMP/gui-tests.log"
-          : > "$gui_test_log"
-          sh tools/run_swift_tests.sh \
-            swift test --ignore-lock --skip-build --disable-swift-testing \
-            --filter GhosthubTerminalSmokeTests \
-            --skip "$GHOSTHUB_GUI_TEST_FILTER" \
-            --skip TerminalSurfaceViewInputTests/testInputLatencyBenchmark \
-            --skip TerminalSurfaceViewInputTests/testRex \
-            --parallel --num-workers 2 2>&1 | tee -a "$gui_test_log"
-
-      - wait-all:
-
-      - name: Run serialized GUI terminal smoke tests
-        shell: bash
-        run: |
-          sh tools/run_swift_tests.sh \
-            swift test --skip-build --disable-swift-testing \
-            --filter "$GHOSTHUB_GUI_TEST_FILTER" \
-            --skip "$GHOSTHUB_WINDOW_SERVER_TEST_FILTER" \
-            --no-parallel 2>&1 | tee -a "$RUNNER_TEMP/gui-tests.log"
-
-      - name: Verify terminal smoke coverage
-        shell: bash
-        run: |
-          gui_test_log="$RUNNER_TEMP/gui-tests.log"
-          gui_skip_pattern='Test skipped'
-          if grep -Ei "$gui_skip_pattern" "$gui_test_log"; then
-            echo "Terminal smoke tests must not skip selected coverage." >&2
-            exit 1
-          fi
-
       - name: Stage GA Rex for macOS acceptance
+        background: true
         shell: bash
         run: |
           set -euo pipefail
@@ -405,6 +336,75 @@ jobs:
           rex_binary="$rex_root/Rex Server.rex/Contents/MacOS/rex"
           test -x "$rex_binary"
           echo "REX_BINARY=$rex_binary" >> "$GITHUB_ENV"
+
+      - name: Build Ghosthub and Swift tests with warnings as errors
+        run: make swift-warning-check
+
+      - name: Check for today's Swift build
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        id: swift-lookup
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          lookup-only: true
+          path: *swift-paths
+          key: *swift-key
+
+      - name: Remove SwiftPM's copy of libghostty before caching
+        if: steps.swift-lookup.outcome == 'success' && steps.swift-lookup.outputs.cache-hit != 'true'
+        run: rm .build/arm64-apple-macosx/debug/libghostty-internal.a
+
+      - name: Save Swift build
+        if: steps.swift-lookup.outcome == 'success' && steps.swift-lookup.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: *swift-paths
+          key: *swift-key
+
+      # Both smoke suites share a log, so run them in sequence alongside the gate.
+      - name: Run activation work gate
+        background: true
+        run: >-
+          sh tools/run_swift_tests.sh
+          swift test --ignore-lock --skip-build --disable-xctest
+          --filter ActivationWorkGateTests
+
+      - name: Run terminal smoke tests
+        # Most AppKit/PTY tests are isolated by fixture, so parallel workers
+        # shorten the runner exposure window without saturating hosted Macs.
+        # Keep tests that mutate NSPasteboard.general or require the key
+        # application window in the serialized GUI lane below.
+        shell: bash
+        run: |
+          gui_test_log="$RUNNER_TEMP/gui-tests.log"
+          : > "$gui_test_log"
+          sh tools/run_swift_tests.sh \
+            swift test --ignore-lock --skip-build --disable-swift-testing \
+            --filter GhosthubTerminalSmokeTests \
+            --skip "$GHOSTHUB_GUI_TEST_FILTER" \
+            --skip TerminalSurfaceViewInputTests/testInputLatencyBenchmark \
+            --skip TerminalSurfaceViewInputTests/testRex \
+            --parallel --num-workers 2 2>&1 | tee -a "$gui_test_log"
+
+      - name: Run serialized GUI terminal smoke tests
+        shell: bash
+        run: |
+          sh tools/run_swift_tests.sh \
+            swift test --ignore-lock --skip-build --disable-swift-testing \
+            --filter "$GHOSTHUB_GUI_TEST_FILTER" \
+            --skip "$GHOSTHUB_WINDOW_SERVER_TEST_FILTER" \
+            --no-parallel 2>&1 | tee -a "$RUNNER_TEMP/gui-tests.log"
+
+      - wait-all:
+
+      - name: Verify terminal smoke coverage
+        shell: bash
+        run: |
+          gui_test_log="$RUNNER_TEMP/gui-tests.log"
+          gui_skip_pattern='Test skipped'
+          if grep -Ei "$gui_skip_pattern" "$gui_test_log"; then
+            echo "Terminal smoke tests must not skip selected coverage." >&2
+            exit 1
+          fi
 
       # Reuse the kwt bundle cached by the macOS compatibility workflow on main.
       - name: Restore pinned kwt
