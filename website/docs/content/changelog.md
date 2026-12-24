@@ -921,6 +921,9 @@ from source; not yet packaged as public releases).
 
 ### Fixed
 
+- If creating a remote session fails partway or SSH drops during it, opening a
+  worktree on that host while Ghosthub checks whether the session exists no
+  longer fails with an error that the SSH connection changed.
 - Reopening a remote worktree right after killing its tmux session no longer
   reports that the SSH connection changed when it stayed connected.
 - On Linux, pressing Ctrl+C while connecting over SSH no longer disconnects

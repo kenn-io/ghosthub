@@ -794,6 +794,12 @@ pub(crate) fn reconcile_remote_constructive_with_backoff<E>(
         let Ok(inventory) = refresh(&snapshot, &cancellation) else {
             continue;
         };
+        // Let the SSH probe overlap an open, but don't invalidate its inventory mid-open.
+        let _operation = scene
+            .runtime
+            .session_operations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Ok(refreshed) = publish_remote_inventory(
             scene,
             host_id,
