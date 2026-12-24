@@ -334,7 +334,8 @@ jobs:
         # Keep the Swift wrapper tests on one worker so their stale tmux sweeps can't race.
         run: make python-test PYTEST_ADDOPTS="-n 6 --dist loadfile"
 
-      # Neither suite should wait for the other’s SwiftPM lock.
+      # The activation gate and terminal smoke tests run together.
+      # Both pass --ignore-lock so neither waits for the other.
       - name: Run activation work gate
         background: true
         run: >-
@@ -343,7 +344,10 @@ jobs:
           --filter ActivationWorkGateTests
 
       - name: Run terminal smoke tests
-        # Exclude clipboard and key-window tests from parallel workers.
+        # Most AppKit/PTY tests are isolated by fixture, so parallel workers
+        # shorten the runner exposure window without saturating hosted Macs.
+        # Keep tests that mutate NSPasteboard.general or require the key
+        # application window in the serialized GUI lane below.
         shell: bash
         run: |
           gui_test_log="$RUNNER_TEMP/gui-tests.log"
