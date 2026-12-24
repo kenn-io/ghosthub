@@ -3426,7 +3426,8 @@ struct T3CodeInventoryTests {
               .contains(where: { $0.contains("secret-cookie-rec") }) {
             try await Task.sleep(for: .milliseconds(25))
         }
-        try #require(server1.receivedPollCookies.contains(where: { $0.contains("secret-cookie-rec") }))
+        try #require(server1.receivedPollCookies
+            .contains(where: { $0.contains("secret-cookie-rec") }))
         #expect(model1.loadState == .ready)
         #expect(model2.loadState == .ready)
         let guardedPort = try #require(model1.loadedOrigin?.port)
@@ -3506,7 +3507,8 @@ struct T3CodeInventoryTests {
               .contains(where: { $0.contains("secret-cookie-rec") }) {
             try await Task.sleep(for: .milliseconds(25))
         }
-        try #require(server2.receivedPollCookies.contains(where: { $0.contains("secret-cookie-rec") }))
+        try #require(server2.receivedPollCookies
+            .contains(where: { $0.contains("secret-cookie-rec") }))
         #expect(model1.loadState == .ready)
         #expect(model1.loadedOrigin == listener2.localOrigin)
         #expect(pairCount.get() == 1)
