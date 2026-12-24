@@ -80,28 +80,12 @@ jobs:
 
       # Linux also keeps the pinned Zellij helper. A changed revision is a
       # different git source, so `cargo install` rebuilds it.
-      - name: Restore Linux Rust cache
-        if: runner.os == 'Linux'
-        uses: step-security/rust-cache@8871c8ba063416da7c32246932ea6ae08700453e # v2.9.2
+      - name: Restore Rust cache
+        uses: step-security/rust-cache@1b3ee6282a8cf15b5a9f6e7dca8f9c522280ff34 # v2.9.3
         with:
           workspaces: rust
           cache-directories: .build/zellij-test
           save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      # rust-cache's bundled glob matcher treats backslashes as literal
-      # characters, so it finds no paths to save on Windows.
-      - name: Restore Windows Rust dependencies
-        if: runner.os == 'Windows'
-        id: windows-rust
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: &windows-rust-paths |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            rust/target/debug
-          key: rust-${{ matrix.target }}-${{ hashFiles('rust/rust-toolchain.toml', 'rust/.cargo/config.toml', 'rust/**/Cargo.toml', 'rust/Cargo.lock') }}
-          restore-keys: rust-${{ matrix.target }}-
 
       - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
 
@@ -267,22 +251,6 @@ jobs:
             LICENSES
           if-no-files-found: error
 
-      - name: Remove workspace builds from the Windows dependency cache
-        if: &save-windows-rust runner.os == 'Windows' && github.ref == 'refs/heads/main' && steps.windows-rust.outputs.cache-hit != 'true'
-        shell: pwsh
-        run: |
-          $metadata = cargo metadata --no-deps --format-version 1 --locked | ConvertFrom-Json
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $packages = $metadata.packages | ForEach-Object { '-p'; $_.name }
-          cargo clean @packages
-
-      - name: Save Windows Rust dependencies
-        if: *save-windows-rust
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: *windows-rust-paths
-          key: ${{ steps.windows-rust.outputs.cache-primary-key }}
-
   licenses:
     name: Dependency policy
     runs-on: ubuntu-24.04
@@ -322,9 +290,10 @@ jobs:
         run: rustup toolchain install 1.96.1 --profile minimal
 
       - name: Restore Rust cache
-        uses: step-security/rust-cache@8871c8ba063416da7c32246932ea6ae08700453e # v2.9.2
+        uses: step-security/rust-cache@1b3ee6282a8cf15b5a9f6e7dca8f9c522280ff34 # v2.9.3
         with:
           workspaces: rust
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
 
