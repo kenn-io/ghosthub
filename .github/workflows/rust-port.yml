@@ -74,11 +74,27 @@ jobs:
 
       # Linux also keeps the pinned Zellij helper. A changed revision is a
       # different git source, so `cargo install` rebuilds it.
-      - name: Restore Rust cache
+      - name: Restore Linux Rust cache
+        if: runner.os == 'Linux'
         uses: step-security/rust-cache@8871c8ba063416da7c32246932ea6ae08700453e # v2.9.2
         with:
           workspaces: rust
-          cache-directories: ${{ runner.os == 'Linux' && '.build/zellij-test' || '' }}
+          cache-directories: .build/zellij-test
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      # rust-cache's bundled glob matcher treats backslashes as literal
+      # characters, so it finds no paths to save on Windows.
+      - name: Restore Windows Rust dependencies
+        if: runner.os == 'Windows'
+        id: windows-rust
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: &windows-rust-paths |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            rust/target/debug
+          key: rust-${{ matrix.target }}-${{ hashFiles('rust/rust-toolchain.toml', 'rust/.cargo/config.toml', 'rust/**/Cargo.toml', 'rust/Cargo.lock') }}
 
       - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
 
@@ -143,9 +159,28 @@ jobs:
           bwrap --unshare-user --unshare-pid --unshare-net \
             --ro-bind / / --tmpfs /tmp --proc /proc --dev /dev --chdir / /bin/true
 
+      - name: Restore pinned KWT helpers
+        id: kwt-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .build/kwt
+          key: kwt-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('KWT_REVISION', 'KWT_GO_VERSION', 'Makefile', 'tools/build_pinned_kwt.sh', 'tools/build_pinned_kwt_variants.sh', 'tools/build_rust_kwt.ps1', 'tools/validate_kwt_variants.py', 'tools/validate_kwt_identity.py') }}
+
       - name: Build the pinned Linux KWT helper
         if: runner.os == 'Linux'
         run: make -C .. bootstrap-kwt bootstrap-kwt-variants
+
+      - name: Build the pinned Windows KWT helpers
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ..\tools\build_rust_kwt.ps1 -Architecture amd64 -UseCache
+
+      - name: Save pinned KWT helpers
+        if: github.ref == 'refs/heads/main' && steps.kwt-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .build/kwt
+          key: ${{ steps.kwt-cache.outputs.cache-primary-key }}
 
       - name: Stage Herdr for Linux acceptance
         if: runner.os == 'Linux'
@@ -173,11 +208,6 @@ jobs:
           tar -xzf "$RUNNER_TEMP/ghosthub-rex/rex.tar.gz" -C "$RUNNER_TEMP/ghosthub-rex"
           echo "REX_BINARY_PATH=$RUNNER_TEMP/ghosthub-rex/rex" >> "$GITHUB_ENV"
 
-      - name: Build the pinned Windows KWT helpers
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: ..\tools\build_rust_kwt.ps1 -Architecture amd64
-
       - name: Test and lint on Linux
         if: runner.os == 'Linux'
         shell: bash
@@ -200,6 +230,8 @@ jobs:
         run: make -C .. rust-test-kwt-pr-live rust-test-ssh-pr-live KWT_BINARY_PATH=.build/kwt/kwt
 
       - name: Test and lint on Windows
+        env:
+          CARGO_INCREMENTAL: 0
         if: runner.os == 'Windows'
         shell: cmd
         run: |
@@ -227,6 +259,22 @@ jobs:
             LICENSE
             LICENSES
           if-no-files-found: error
+
+      - name: Remove workspace builds from the Windows dependency cache
+        if: &save-windows-rust runner.os == 'Windows' && github.ref == 'refs/heads/main' && steps.windows-rust.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $metadata = cargo metadata --no-deps --format-version 1 --locked | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $packages = $metadata.packages | ForEach-Object { '-p'; $_.name }
+          cargo clean @packages
+
+      - name: Save Windows Rust dependencies
+        if: *save-windows-rust
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: *windows-rust-paths
+          key: ${{ steps.windows-rust.outputs.cache-primary-key }}
 
   licenses:
     name: Dependency policy
