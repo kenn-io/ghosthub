@@ -261,8 +261,8 @@ jobs:
             !.build/libghostty-variants/*/source
           key: ${{ steps.libghostty-cache.outputs.cache-primary-key }}
 
-      # Reuse one main build per toolchain and package layout. A removed
-      # source must not leave an importable module or object behind.
+      # Save one main build per UTC day and reuse the latest compatible
+      # build until today's is available.
       - name: Read Swift build cache key
         id: swift-build
         shell: bash
@@ -273,9 +273,9 @@ jobs:
           key=$({
             echo "$ImageOS-$ImageVersion-$TERMINAL_KEY-$PACKAGE_KEY-$SWIFT_WARNING_FLAGS"
             xcrun --sdk macosx --show-sdk-build-version
-            git ls-files -z Sources Tests
           } | shasum -a 256 | cut -d' ' -f1)
-          echo "key=swift-build-v1-$key" >> "$GITHUB_OUTPUT"
+          echo "prefix=swift-build-v1-$key-" >> "$GITHUB_OUTPUT"
+          echo "date=$(date -u +%F)" >> "$GITHUB_OUTPUT"
 
       - name: Restore Swift build
         id: swift-cache
@@ -289,12 +289,18 @@ jobs:
             .build/checkouts
             .build/repositories
             .build/artifacts
-          key: ${{ steps.swift-build.outputs.key }}
+          key: ${{ steps.swift-build.outputs.prefix }}${{ steps.swift-build.outputs.date }}
+          restore-keys: ${{ steps.swift-build.outputs.prefix }}
 
       # A failed extraction can leave a partial build on disk.
       - name: Discard incomplete Swift build
-        if: steps.swift-cache.outputs.cache-hit != 'true'
-        run: rm -r -f .build/{arm64-apple-macosx,build.db,debug.yaml,workspace-state.json,checkouts,repositories,artifacts}
+        if: steps.swift-cache.outputs.cache-matched-key == ''
+        env:
+          SWIFT_PATHS: *swift-paths
+        run: |
+          while IFS= read -r path; do
+            if [[ -n "$path" ]]; then rm -r -f -- "$path"; fi
+          done <<< "$SWIFT_PATHS"
 
       # Must run before the Python tests: the appcast test skips unless a Swift build has downloaded Sparkle.
       - name: Build Ghosthub and Swift tests with warnings as errors
@@ -305,7 +311,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: *swift-paths
-          key: ${{ steps.swift-build.outputs.key }}
+          key: ${{ steps.swift-cache.outputs.cache-primary-key }}
 
       - name: Test libghostty bootstrap tooling
         run: make test-libghostty-bootstrap
