@@ -21,6 +21,7 @@ jobs:
       # The bootstrap default is intentionally arm64 for developer Macs.
       # `native` builds the arm64 libghostty slice on each validation runner.
       LIBGHOSTTY_XCFRAMEWORK_TARGET: native
+      SWIFT_WARNING_FLAGS: -Xswiftc -enable-incremental-file-hashing
       GHOSTHUB_GUI_TEST_FILTER: >-
         Clipboard|Paste|TerminalYieldsKeyboardFocusWhenSheetIsAttached|ApplicationDispatchedMouseDownNotifiesPrimaryInteractionExactlyOnce|CmdVWithoutPaneSinkStaysLocal
       # These five tests require an active key window and remain local-only.
@@ -260,9 +261,51 @@ jobs:
             !.build/libghostty-variants/*/source
           key: ${{ steps.libghostty-cache.outputs.cache-primary-key }}
 
+      # Reuse one main build per toolchain and package layout. A removed
+      # source must not leave an importable module or object behind.
+      - name: Read Swift build cache key
+        id: swift-build
+        shell: bash
+        env:
+          TERMINAL_KEY: ${{ steps.libghostty-cache.outputs.cache-primary-key }}
+          PACKAGE_KEY: ${{ hashFiles('Package.swift', 'Package.resolved', 'Makefile') }}
+        run: |
+          key=$({
+            echo "$ImageOS-$ImageVersion-$TERMINAL_KEY-$PACKAGE_KEY-$SWIFT_WARNING_FLAGS"
+            xcrun --sdk macosx --show-sdk-build-version
+            git ls-files -z Sources Tests
+          } | shasum -a 256 | cut -d' ' -f1)
+          echo "key=swift-build-v1-$key" >> "$GITHUB_OUTPUT"
+
+      - name: Restore Swift build
+        id: swift-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: &swift-paths |
+            .build/arm64-apple-macosx
+            .build/build.db
+            .build/debug.yaml
+            .build/workspace-state.json
+            .build/checkouts
+            .build/repositories
+            .build/artifacts
+          key: ${{ steps.swift-build.outputs.key }}
+
+      # A failed extraction can leave a partial build on disk.
+      - name: Discard incomplete Swift build
+        if: steps.swift-cache.outputs.cache-hit != 'true'
+        run: rm -r -f .build/{arm64-apple-macosx,build.db,debug.yaml,workspace-state.json,checkouts,repositories,artifacts}
+
       # Must run before the Python tests: the appcast test skips unless a Swift build has downloaded Sparkle.
       - name: Build Ghosthub and Swift tests with warnings as errors
         run: make swift-warning-check
+
+      - name: Save Swift build
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.swift-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: *swift-paths
+          key: ${{ steps.swift-build.outputs.key }}
 
       - name: Test libghostty bootstrap tooling
         run: make test-libghostty-bootstrap
