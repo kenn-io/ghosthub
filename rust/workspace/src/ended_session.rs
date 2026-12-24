@@ -74,6 +74,12 @@ pub(crate) fn refresh_host(scene: &Arc<Scene>, host_id: &str) {
     let _ = scene.runtime.refresh_runtime.spawn(
         "ghosthub-ended-session-refresh",
         Box::new(move || {
+            // Publishing a new inventory generation would invalidate an in-flight open.
+            let _operation = task_scene
+                .runtime
+                .session_operations
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             saved_sessions::refresh_remote_inventory(&task_scene, &host_id, generation, &snapshot);
             saved_sessions::refresh_remote(&task_scene, &host_id);
         }),
