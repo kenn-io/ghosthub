@@ -1732,15 +1732,12 @@ impl Workspace {
     /// Succeeds without a request when the session no longer lists that window.
     ///
     /// # Errors
-    /// Rejects malformed window IDs or changed SSH connections.
+    /// Rejects changed SSH connections.
     pub fn close_rex_window(&self, window_id: &str) -> Result<(), WorkspaceError> {
         if crate::herdr_tab::is_open(&self.scene) {
             return Err(crate::herdr_tab::read_only_error());
         }
         self.with_rex(|w, _| {
-            if !host::rex::valid_id(window_id, "window") {
-                return Err(error("That Rex window is no longer open."));
-            }
             if !w.windows.iter().any(|tab| tab.id == window_id) {
                 return Ok(());
             }
@@ -2531,7 +2528,19 @@ cat >/dev/null
                 .unwrap();
         };
         show(&two_window_view(1, "window:one"));
-        let pane = lock(&workspace.scene).as_ref().unwrap().panes["block:a"].id;
+        // Attaching renumbers the pane, and the confirmation names the new number.
+        let pane = {
+            let mut state = lock(&workspace.scene);
+            let window = state.as_mut().unwrap();
+            let slot = Arc::clone(&window.control.as_ref().unwrap().connection.slot);
+            window
+                .panes
+                .get_mut("block:a")
+                .unwrap()
+                .finish_launch(spawn_isolated_worker(), slot);
+            window.poll_pane_launch(&workspace.scene).unwrap();
+            window.panes["block:a"].id
+        };
 
         // Another client switched windows, so the program is still running.
         show(&two_window_view(2, "window:two"));
