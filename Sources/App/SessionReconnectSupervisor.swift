@@ -23,6 +23,7 @@ final class SessionReconnectSupervisor {
     private enum Phase {
         case idle
         case probing
+        case retryRequested
         case waiting
     }
 
@@ -83,8 +84,14 @@ final class SessionReconnectSupervisor {
     }
 
     func reconnectNow() {
-        guard isRunning, phase == .waiting else { return }
-        waitTask?.cancel()
+        switch phase {
+        case .probing:
+            phase = .retryRequested
+        case .waiting:
+            waitTask?.cancel()
+        case .idle, .retryRequested:
+            break
+        }
     }
 
     func cancel() {
@@ -134,6 +141,7 @@ final class SessionReconnectSupervisor {
 
             let interval = intervals[min(intervalIndex, intervals.count - 1)]
             intervalIndex += 1
+            if phase == .retryRequested { continue }
             let delay = Self.remainingDelay(
                 interval: interval,
                 elapsed: started.duration(to: clock.now)
