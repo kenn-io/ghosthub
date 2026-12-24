@@ -206,22 +206,6 @@ pub struct TerminalWorker {
     thread: Option<thread::JoinHandle<()>>,
 }
 
-/// The same attach plan can start a local client or an SSH connection.
-pub enum AttachClient<T> {
-    Local(T),
-    Ssh(T),
-}
-
-impl<T> AttachClient<T> {
-    fn into_parts(self) -> (T, PtyInput) {
-        match self {
-            Self::Local(plan) => (plan, PtyInput::Default),
-            // Ctrl+C can kill ssh before it configures the local PTY.
-            Self::Ssh(plan) => (plan, PtyInput::NoSignals),
-        }
-    }
-}
-
 impl TerminalWorker {
     /// Attach to one existing Rex terminal without creating a session.
     ///
@@ -264,7 +248,8 @@ impl TerminalWorker {
     /// before returning.
     pub fn attach(plan: &AttachPlan, size: GridSize) -> Result<Self, WorkerError> {
         Self::attach_with_metadata(
-            AttachClient::Local(plan),
+            plan,
+            PtyInput::Default,
             size,
             0,
             PixelSize::default(),
@@ -280,8 +265,10 @@ impl TerminalWorker {
     ///
     /// Returns an error when the PTY, child process, or relay containment
     /// cannot be established.
+    #[allow(clippy::too_many_arguments)]
     pub fn attach_with_metadata(
-        client: AttachClient<&AttachPlan>,
+        plan: &AttachPlan,
+        input: PtyInput,
         size: GridSize,
         resize_sequence: u64,
         pixel_size: PixelSize,
@@ -289,7 +276,6 @@ impl TerminalWorker {
         default_colors: DefaultColors,
         default_cursor_shape: CursorShape,
     ) -> Result<Self, WorkerError> {
-        let (plan, input) = client.into_parts();
         Self::launch(
             input,
             plan.program(),
@@ -316,7 +302,8 @@ impl TerminalWorker {
         reason = "Remote Herdr Core panes keep their SSH lease slot alive with the worker."
     )]
     pub fn attach_herdr_core_with_metadata(
-        client: AttachClient<&session::HerdrCorePlan>,
+        plan: &session::HerdrCorePlan,
+        input: PtyInput,
         connection: Option<Box<dyn Send>>,
         size: GridSize,
         resize_sequence: u64,
@@ -325,7 +312,6 @@ impl TerminalWorker {
         default_colors: DefaultColors,
         default_cursor_shape: CursorShape,
     ) -> Result<Self, WorkerError> {
-        let (plan, input) = client.into_parts();
         Self::launch(
             input,
             plan.program(),
@@ -346,8 +332,10 @@ impl TerminalWorker {
     ///
     /// Returns an error when the PTY, child process, or relay containment
     /// cannot be established.
+    #[allow(clippy::too_many_arguments)]
     pub fn attach_herdr_with_metadata(
-        client: AttachClient<&HerdrAttachPlan>,
+        plan: &HerdrAttachPlan,
+        input: PtyInput,
         size: GridSize,
         resize_sequence: u64,
         pixel_size: PixelSize,
@@ -355,7 +343,6 @@ impl TerminalWorker {
         default_colors: DefaultColors,
         default_cursor_shape: CursorShape,
     ) -> Result<Self, WorkerError> {
-        let (plan, input) = client.into_parts();
         Self::launch(
             input,
             plan.program(),
@@ -407,8 +394,10 @@ impl TerminalWorker {
     ///
     /// Returns an error when the PTY, child process, or relay containment
     /// cannot be established.
+    #[allow(clippy::too_many_arguments)]
     pub fn attach_zellij_with_metadata(
-        client: AttachClient<&ZellijAttachPlan>,
+        plan: &ZellijAttachPlan,
+        input: PtyInput,
         size: GridSize,
         resize_sequence: u64,
         pixel_size: PixelSize,
@@ -416,7 +405,6 @@ impl TerminalWorker {
         default_colors: DefaultColors,
         default_cursor_shape: CursorShape,
     ) -> Result<Self, WorkerError> {
-        let (plan, input) = client.into_parts();
         Self::launch(
             input,
             plan.program(),
@@ -1709,8 +1697,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn ssh_attachments_preserve_early_ctrl_c_and_translate_enter_to_newline() {
-        use AttachClient::Ssh;
-
         let grid = GridSize::new(80, 24).unwrap();
         let pixels = PixelSize::default();
         let clipboard = ClipboardPolicy::default();
@@ -1726,7 +1712,8 @@ mod tests {
         let core = session::HerdrCorePlan::attach_only("python3", read_early_keys());
         let zellij = ZellijAttachPlan::attach_only("python3", read_early_keys());
         assert_early_keys(TerminalWorker::attach_with_metadata(
-            Ssh(&tmux),
+            &tmux,
+            PtyInput::NoSignals,
             grid,
             0,
             pixels,
@@ -1735,7 +1722,8 @@ mod tests {
             cursor,
         ));
         assert_early_keys(TerminalWorker::attach_herdr_with_metadata(
-            Ssh(&herdr),
+            &herdr,
+            PtyInput::NoSignals,
             grid,
             0,
             pixels,
@@ -1744,7 +1732,8 @@ mod tests {
             cursor,
         ));
         assert_early_keys(TerminalWorker::attach_herdr_core_with_metadata(
-            Ssh(&core),
+            &core,
+            PtyInput::NoSignals,
             None,
             grid,
             0,
@@ -1754,7 +1743,8 @@ mod tests {
             cursor,
         ));
         assert_early_keys(TerminalWorker::attach_zellij_with_metadata(
-            Ssh(&zellij),
+            &zellij,
+            PtyInput::NoSignals,
             grid,
             0,
             pixels,

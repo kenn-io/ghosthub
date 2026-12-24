@@ -5374,7 +5374,8 @@ pub(crate) fn prepare_remote_tmux_attachment<'scene>(
         cancellation,
         || {
             TerminalWorker::attach_with_metadata(
-                terminal::AttachClient::Ssh(&plan),
+                &plan,
+                terminal::PtyInput::NoSignals,
                 geometry.grid,
                 geometry.sequence,
                 geometry.pixels,
@@ -5524,7 +5525,8 @@ pub(crate) fn prepare_remote_herdr_attachment<'scene>(
         cancellation,
         || {
             TerminalWorker::attach_herdr_with_metadata(
-                terminal::AttachClient::Ssh(&plan),
+                &plan,
+                terminal::PtyInput::NoSignals,
                 geometry.grid,
                 geometry.sequence,
                 geometry.pixels,
@@ -5670,7 +5672,8 @@ pub(crate) fn prepare_remote_herdr_core_attachment<'scene>(
         cancellation,
         || {
             TerminalWorker::attach_herdr_core_with_metadata(
-                terminal::AttachClient::Ssh(&plan),
+                &plan,
+                terminal::PtyInput::NoSignals,
                 None,
                 geometry.grid,
                 geometry.sequence,
@@ -5813,7 +5816,8 @@ pub(crate) fn prepare_remote_zellij_attachment<'scene>(
         cancellation,
         || {
             TerminalWorker::attach_zellij_with_metadata(
-                terminal::AttachClient::Ssh(&plan),
+                &plan,
+                terminal::PtyInput::NoSignals,
                 geometry.grid,
                 geometry.sequence,
                 geometry.pixels,
@@ -9017,7 +9021,8 @@ pub(crate) fn launch_fresh_tmux(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let worker = TerminalWorker::attach_with_metadata(
-        terminal::AttachClient::Local(&plan),
+        &plan,
+        terminal::PtyInput::Default,
         geometry.grid,
         geometry.sequence,
         geometry.pixels,
@@ -9136,7 +9141,8 @@ fn launch_fresh_named_tmux(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let worker = TerminalWorker::attach_with_metadata(
-        terminal::AttachClient::Local(&plan),
+        &plan,
+        terminal::PtyInput::Default,
         geometry.grid,
         geometry.sequence,
         geometry.pixels,
@@ -9763,7 +9769,8 @@ pub(crate) fn launch_fresh_herdr(
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let worker = TerminalWorker::attach_herdr_with_metadata(
-                terminal::AttachClient::Local(&plan),
+                &plan,
+                terminal::PtyInput::Default,
                 geometry.grid,
                 geometry.sequence,
                 geometry.pixels,
@@ -9797,7 +9804,8 @@ pub(crate) fn launch_fresh_zellij(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let worker = TerminalWorker::attach_zellij_with_metadata(
-        terminal::AttachClient::Local(&plan),
+        &plan,
+        terminal::PtyInput::Default,
         geometry.grid,
         geometry.sequence,
         geometry.pixels,
@@ -9828,7 +9836,8 @@ pub(crate) fn launch_fresh_herdr_core(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let worker = TerminalWorker::attach_herdr_core_with_metadata(
-        terminal::AttachClient::Local(&plan),
+        &plan,
+        terminal::PtyInput::Default,
         None,
         geometry.grid,
         geometry.sequence,

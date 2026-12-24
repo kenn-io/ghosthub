@@ -18,9 +18,9 @@ mod vt;
 mod windows_job;
 mod worker;
 
-pub use pty::WorkerError;
+pub use pty::{PtyInput, WorkerError};
 pub use relay::{ByteRelayWorker, INPUT_BYTE_CAPACITY, RelayDisconnect, RelayOutput};
-pub use worker::{AttachClient, TerminalEvent, TerminalStartup, TerminalWorker};
+pub use worker::{TerminalEvent, TerminalStartup, TerminalWorker};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ClipboardTarget {
