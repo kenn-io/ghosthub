@@ -244,7 +244,7 @@ fn desktop_routes_keyboard_to_the_focused_rex_pane() {
     wait_ui(&fixture, "left pane did not take focus", || {
         gui_view(&fixture, session)["view"]["windows"][0]["focused_block_id"] == original
     });
-    ui_probe("printf '%s' \"$rex_pane\" > /tmp/rex-gui-left");
+    ui_retry_probe("printf '%s' \"$rex_pane\" > /tmp/rex-gui-left");
     wait_ui(&fixture, "typing after pane focus was lost", || {
         std::fs::read_to_string("/tmp/rex-gui-left").is_ok_and(|s| s == "one")
     });
