@@ -1591,7 +1591,7 @@ impl Workspace {
     /// Succeeds without a request when that program has already ended.
     ///
     /// # Errors
-    /// Rejects confirmations from closed or replaced panes and connections.
+    /// Rejects a hidden or replaced pane whose program is still running, or a changed SSH connection.
     pub fn close_rex_pane(&self, presentation: u64) -> Result<(), WorkspaceError> {
         if crate::herdr_tab::is_open(&self.scene) {
             return Err(crate::herdr_tab::read_only_error());
