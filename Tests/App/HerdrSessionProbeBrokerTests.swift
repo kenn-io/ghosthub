@@ -144,7 +144,7 @@ struct HerdrSessionProbeBrokerTests {
         #expect(await first.value == .failure(.cancelled(host: "localhost")))
 
         let replacement = Task { await broker.sessions(on: .local) }
-        try? await Task.sleep(for: .milliseconds(25))
+        await waitUntilMainActor { broker.sessionConsumerCount(on: .local) == 1 }
         #expect(lifetime.snapshot.starts == 1)
         #expect(lifetime.snapshot.maximumActive == 1)
 
@@ -168,7 +168,7 @@ struct HerdrSessionProbeBrokerTests {
         #expect(await first.value == .failure(.cancelled(host: "localhost")))
 
         let replacement = Task { await broker.sessions(on: .local) }
-        try? await Task.sleep(for: .milliseconds(25))
+        await waitUntilMainActor { broker.sessionConsumerCount(on: .local) == 1 }
         #expect(lifetime.snapshot.starts == 1)
 
         await drain.open()
