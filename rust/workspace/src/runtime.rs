@@ -1125,11 +1125,27 @@ pub(crate) fn refresh_is_in_flight(runtime: &Runtime) -> bool {
         .is_some_and(|cancellation| !cancellation.is_cancelled())
 }
 
+#[cfg(test)]
 pub(crate) fn reserve_refresh(runtime: &Runtime, cancellation: &CancellationToken) -> u64 {
+    let expected = runtime.local_reconfigure_generation.load(Ordering::Acquire);
+    reserve_refresh_if_current(runtime, expected, cancellation)
+        .expect("test refresh generation matches")
+}
+
+pub(crate) fn reserve_refresh_if_current(
+    runtime: &Runtime,
+    expected_reconfigure_generation: u64,
+    cancellation: &CancellationToken,
+) -> Option<u64> {
     let _publication = runtime
         .refresh_publication
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if runtime.local_reconfigure_generation.load(Ordering::Acquire)
+        != expected_reconfigure_generation
+    {
+        return None;
+    }
     let generation = runtime.refresh_generation.fetch_add(1, Ordering::AcqRel) + 1;
     if let Some(previous) = runtime
         .discovery_cancel
@@ -1139,7 +1155,7 @@ pub(crate) fn reserve_refresh(runtime: &Runtime, cancellation: &CancellationToke
     {
         previous.cancel();
     }
-    generation
+    Some(generation)
 }
 
 pub(crate) fn reserve_constructive_inventory(runtime: &Runtime) -> u64 {

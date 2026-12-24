@@ -50,7 +50,7 @@ use crate::{
     refreshed_session_name, register_scene, remember_pending_kwt_creation,
     remote_constructive_is_current, remote_constructive_target_is_present,
     remove_cached_kwt_worktree, require_current_kwt_selection, require_host_session_actions,
-    require_local_host_id, reserve_constructive_inventory, reserve_refresh,
+    require_local_host_id, reserve_constructive_inventory, reserve_refresh_if_current,
     reserve_retained_attachment, resize_terminal_worker, resolve_remote_herdr_attach_target,
     resolve_remote_herdr_core_attach_target, resolve_remote_zellij_attach_target,
     resolve_retained_retry_request, retain_remote_session, set_herdr_core_inventory,
@@ -2285,12 +2285,31 @@ pub(crate) fn capture_herdr_restart_request(
     })
 }
 
+#[cfg(test)]
 pub(crate) fn begin_refresh(
     scene: &Scene,
     cancellation: &CancellationToken,
     presentation: RefreshPresentation,
 ) -> u64 {
-    let generation = reserve_refresh(&scene.runtime, cancellation);
+    let expected = scene
+        .runtime
+        .local_reconfigure_generation
+        .load(Ordering::Acquire);
+    begin_refresh_if_current(scene, expected, cancellation, presentation)
+        .expect("test refresh generation matches")
+}
+
+pub(crate) fn begin_refresh_if_current(
+    scene: &Scene,
+    expected_reconfigure_generation: u64,
+    cancellation: &CancellationToken,
+    presentation: RefreshPresentation,
+) -> Option<u64> {
+    let generation = reserve_refresh_if_current(
+        &scene.runtime,
+        expected_reconfigure_generation,
+        cancellation,
+    )?;
     if presentation == RefreshPresentation::Connecting {
         publish_refresh(&scene.runtime, generation, || {
             if scene.runtime.host_scoped_inventory {
@@ -2309,7 +2328,7 @@ pub(crate) fn begin_refresh(
             }
         });
     }
-    generation
+    Some(generation)
 }
 
 pub(crate) fn reserve_current_constructive_inventory(
@@ -3814,23 +3833,55 @@ pub(crate) fn resolve_pending_kwt_creations_at(
     }
 }
 
+pub(crate) struct KwtRefreshCapture {
+    host: RuntimeHost,
+    endpoint: host::LocalEndpoint,
+    runtime: host::LinuxRuntimeIdentity,
+    reconfigure_generation: u64,
+}
+
+pub(crate) fn capture_kwt_refresh(scene: &Scene) -> Option<KwtRefreshCapture> {
+    let host_guard = scene
+        .runtime
+        .host
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let published = host_guard.as_ref()?;
+    let reconfigure_generation = scene
+        .runtime
+        .local_reconfigure_generation
+        .load(Ordering::Acquire);
+    Some(KwtRefreshCapture {
+        host: published.value.host.clone(),
+        endpoint: published.value.snapshot.endpoint().clone(),
+        runtime: published.value.snapshot.runtime().clone(),
+        reconfigure_generation,
+    })
+}
+
 pub(crate) fn reserve_kwt_refresh(scene: &Arc<Scene>, supersede: bool) -> Option<KwtRefresh> {
     if scene.runtime.kwt_mutation_in_flight.load(Ordering::Acquire) {
         return None;
     }
-    let (host, endpoint, runtime) = scene
-        .runtime
-        .host
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .as_ref()
-        .map(|published| {
-            (
-                published.value.host.clone(),
-                published.value.snapshot.endpoint().clone(),
-                published.value.snapshot.runtime().clone(),
-            )
-        })?;
+    let capture = capture_kwt_refresh(scene)?;
+    reserve_kwt_refresh_from_capture(scene, capture, supersede)
+}
+
+#[allow(clippy::too_many_lines)] // One reservation; splitting it would hide the lock order.
+pub(crate) fn reserve_kwt_refresh_from_capture(
+    scene: &Arc<Scene>,
+    capture: KwtRefreshCapture,
+    supersede: bool,
+) -> Option<KwtRefresh> {
+    if scene.runtime.kwt_mutation_in_flight.load(Ordering::Acquire) {
+        return None;
+    }
+    let KwtRefreshCapture {
+        host,
+        endpoint,
+        runtime,
+        reconfigure_generation,
+    } = capture;
     if scene
         .runtime
         .local_config
@@ -3839,6 +3890,14 @@ pub(crate) fn reserve_kwt_refresh(scene: &Arc<Scene>, supersede: bool) -> Option
         .as_ref()
         .is_none_or(|config| config.kwt_bundle().is_none())
     {
+        if scene
+            .runtime
+            .local_reconfigure_generation
+            .load(Ordering::Acquire)
+            != reconfigure_generation
+        {
+            return None;
+        }
         // A missing discovery tool cannot establish that KWT owns no sessions.
         publish_kwt_error(
             scene,
@@ -3874,7 +3933,13 @@ pub(crate) fn reserve_kwt_refresh(scene: &Arc<Scene>, supersede: bool) -> Option
             .kwt_publication
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if scene.runtime.kwt_mutation_in_flight.load(Ordering::Acquire) {
+        if scene.runtime.kwt_mutation_in_flight.load(Ordering::Acquire)
+            || scene
+                .runtime
+                .local_reconfigure_generation
+                .load(Ordering::Acquire)
+                != reconfigure_generation
+        {
             return None;
         }
         let generation = scene

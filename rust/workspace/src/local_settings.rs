@@ -272,8 +272,9 @@ impl Workspace {
             // Clear cached admission so a changed distro, binary, or socket
             // directory always runs fresh capability admission, and bump
             // `local_reconfigure_generation` under the host lock so in-flight
-            // saved-session listings and restore-open intents from the prior
-            // local configuration are fenced out atomically.
+            // local refreshes, KWT reservations, saved-session listings, and
+            // restore-open intents from the prior configuration are fenced out
+            // atomically.
             let old_host_id = {
                 let mut host_guard = self
                     .scene
@@ -1105,5 +1106,217 @@ mod tests {
                 .is_empty(),
             "stale saved-session listing from prior local reconfiguration must be rejected"
         );
+    }
+
+    #[test]
+    fn stale_local_refresh_capture_cannot_cancel_reconfigured_refresh_or_change_host_state() {
+        let root = tempfile::tempdir().unwrap();
+        let roots = config::Roots {
+            ghosthub_home: root.path().display().to_string(),
+            config: root.path().join("config").display().to_string(),
+            state: root.path().join("state").display().to_string(),
+            helpers: root.path().join("helpers").display().to_string(),
+        };
+        let refresh = Arc::new(ManualRefreshRuntime::default());
+        let discovery = Arc::new(RecordingDiscovery::new("Ubuntu-24.04"));
+        let wsl_exec = host::WslExecutable::from_absolute(std::ffi::OsString::from(
+            r"C:\Windows\System32\wsl.exe",
+        ))
+        .unwrap();
+        let spec = crate::LocalHostSpec::available(LocalConfig::default(), wsl_exec.clone());
+        let workspace = Workspace::application_with_services(
+            config::TerminalAppearance::default(),
+            Some(spec),
+            discovery,
+            refresh.clone(),
+        );
+        *workspace.scene.runtime.settings.lock().unwrap() = Some(crate::SettingsState {
+            roots,
+            config: config::ApplicationConfig::default(),
+        });
+        seed_ready_local_host_with_project(
+            &workspace,
+            "Default distro",
+            host::LocalExecutable::Wsl(wsl_exec),
+        );
+
+        // Capture refresh inputs (reconfigure_generation + old LocalConfig) before
+        // another window saves new WSL settings.
+        let stale_input = workspace
+            .capture_local_refresh_input()
+            .expect("capture pre-reconfigure local refresh input");
+
+        workspace
+            .save_wsl_settings(&WslSettingsDraft {
+                distro: "Ubuntu-24.04".to_owned(),
+                tmux_binary: "/opt/tmux/bin/tmux".to_owned(),
+                socket_directory: "/run/user/1000/tmux".to_owned(),
+            })
+            .unwrap();
+
+        let replacement_token = workspace
+            .scene
+            .runtime
+            .discovery_cancel
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("reconfigure must reserve a replacement discovery token");
+        let replacement_generation = workspace
+            .scene
+            .runtime
+            .refresh_generation
+            .load(Ordering::Acquire);
+        let queued_before = refresh.work.lock().unwrap().len();
+        let host_before = workspace.snapshot().hosts()[0].clone();
+        assert!(!replacement_token.is_cancelled());
+
+        // Attempting to reserve with the stale capture must abort without
+        // cancelling the replacement token, bumping refresh_generation, queuing
+        // work, or modifying host state.
+        assert!(
+            !workspace.start_refresh(stale_input, crate::RefreshPresentation::Connecting),
+            "stale local refresh capture must not reserve after reconfiguration"
+        );
+        assert!(
+            !replacement_token.is_cancelled(),
+            "stale local refresh must not cancel the replacement refresh"
+        );
+        assert_eq!(
+            workspace
+                .scene
+                .runtime
+                .refresh_generation
+                .load(Ordering::Acquire),
+            replacement_generation
+        );
+        assert_eq!(refresh.work.lock().unwrap().len(), queued_before);
+        assert_eq!(workspace.snapshot().hosts()[0], host_before);
+
+        let tasks = refresh.work.lock().unwrap().drain(..).collect::<Vec<_>>();
+        drop(tasks);
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn stale_kwt_refresh_capture_cannot_cancel_reconfigured_kwt_or_set_refreshing() {
+        let root = tempfile::tempdir().unwrap();
+        let roots = config::Roots {
+            ghosthub_home: root.path().display().to_string(),
+            config: root.path().join("config").display().to_string(),
+            state: root.path().join("state").display().to_string(),
+            helpers: root.path().join("helpers").display().to_string(),
+        };
+        let refresh = Arc::new(ManualRefreshRuntime::default());
+        let discovery = Arc::new(RecordingDiscovery::new("Ubuntu-24.04"));
+        let kwt_bundle = host::KwtBundle::new(
+            "0123456789abcdef0123456789abcdef01234567",
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            b"kwt-stub".as_slice(),
+        )
+        .unwrap();
+        let wsl_exec = host::WslExecutable::from_absolute(std::ffi::OsString::from(
+            r"C:\Windows\System32\wsl.exe",
+        ))
+        .unwrap();
+        let spec = crate::LocalHostSpec::available(
+            LocalConfig::default().with_kwt_bundle(kwt_bundle),
+            wsl_exec.clone(),
+        );
+        let workspace = Workspace::application_with_services(
+            config::TerminalAppearance::default(),
+            Some(spec),
+            discovery,
+            refresh.clone(),
+        );
+        *workspace.scene.runtime.settings.lock().unwrap() = Some(crate::SettingsState {
+            roots,
+            config: config::ApplicationConfig::default(),
+        });
+        seed_ready_local_host_with_project(
+            &workspace,
+            "Ubuntu-24.04",
+            host::LocalExecutable::Wsl(wsl_exec),
+        );
+
+        // Capture KWT refresh context before reconfiguring socket directory on
+        // the same distro endpoint name so endpoint matching alone cannot reject it.
+        let stale_capture = crate::scene::capture_kwt_refresh(&workspace.scene)
+            .expect("capture pre-reconfigure kwt refresh");
+        let late_stale_capture = crate::scene::capture_kwt_refresh(&workspace.scene)
+            .expect("capture pre-reconfigure kwt refresh again");
+
+        workspace
+            .save_wsl_settings(&WslSettingsDraft {
+                distro: "Ubuntu-24.04".to_owned(),
+                tmux_binary: "/opt/tmux/bin/tmux".to_owned(),
+                socket_directory: "/run/user/1000/tmux".to_owned(),
+            })
+            .unwrap();
+
+        // While the replacement local host is still Connecting (kwt_state ==
+        // Uninitialized), reserving with the stale capture must be rejected and
+        // leave kwt_state Uninitialized rather than setting Refreshing.
+        let gen_while_connecting = workspace
+            .scene
+            .runtime
+            .kwt_refresh_generation
+            .load(Ordering::Acquire);
+        assert!(
+            crate::scene::reserve_kwt_refresh_from_capture(&workspace.scene, stale_capture, true)
+                .is_none(),
+            "stale KWT capture must not reserve after reconfiguration"
+        );
+        assert_eq!(
+            workspace
+                .scene
+                .runtime
+                .kwt_refresh_generation
+                .load(Ordering::Acquire),
+            gen_while_connecting
+        );
+        assert!(!workspace.snapshot().hosts()[0].kwt_refreshing());
+
+        // Complete the replacement discovery, which reserves its own KWT
+        // refresh, and prove the other stale capture cannot cancel that one.
+        refresh.run_next_work();
+        let replacement_token = workspace
+            .scene
+            .runtime
+            .kwt_discovery_cancel
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("replacement discovery must reserve a KWT refresh token");
+        let replacement_kwt_gen = workspace
+            .scene
+            .runtime
+            .kwt_refresh_generation
+            .load(Ordering::Acquire);
+        assert!(!replacement_token.is_cancelled());
+
+        let host_before = workspace.snapshot().hosts()[0].clone();
+        assert!(
+            crate::scene::reserve_kwt_refresh_from_capture(
+                &workspace.scene,
+                late_stale_capture,
+                true
+            )
+            .is_none(),
+            "stale KWT capture must not cancel the replacement KWT refresh"
+        );
+        assert!(!replacement_token.is_cancelled());
+        assert_eq!(
+            workspace
+                .scene
+                .runtime
+                .kwt_refresh_generation
+                .load(Ordering::Acquire),
+            replacement_kwt_gen
+        );
+        assert_eq!(workspace.snapshot().hosts()[0], host_before);
+
+        let tasks = refresh.work.lock().unwrap().drain(..).collect::<Vec<_>>();
+        drop(tasks);
     }
 }

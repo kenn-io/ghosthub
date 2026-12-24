@@ -111,6 +111,8 @@ pub use update::{AppUpdateState, UpdateOffer};
 pub use config::{BackendLabel, SidebarPreferences, SidebarRowHeight, SidebarSort};
 
 use pump::start_event_pump;
+#[cfg(test)]
+use runtime::reserve_refresh;
 use runtime::{
     Runtime, SceneId, ZellijKillKey, ZellijKillReservation, ZellijKillState, begin_snapshot_write,
     cadence_fallback_scene, cancel_refresh, cancel_scene_remote_attachments,
@@ -133,14 +135,16 @@ use runtime::{
     register_remote_constructive, register_scene, release_zellij_kill,
     remember_pending_kwt_creation, remote_constructive_is_current, remote_host_for_connection,
     remove_killed_zellij_session, require_current_kwt_selection, require_host_session_actions,
-    reserve_constructive_inventory, reserve_refresh, reserve_zellij_kill, scene_by_id,
+    reserve_constructive_inventory, reserve_refresh_if_current, reserve_zellij_kill, scene_by_id,
     set_herdr_core_inventory, set_herdr_inventory, set_remote_herdr_launch_pending,
     set_remote_host_snapshot, set_remote_host_state, set_zellij_inventory,
     settle_remote_constructive_task, unregister_scene, with_current_remote_constructive,
     zellij_kill_is_current,
 };
+#[cfg(test)]
+use scene::begin_refresh;
 use scene::{
-    NavigationFence, Scene, activate_retained_presentation, attach_scene, begin_refresh,
+    NavigationFence, Scene, activate_retained_presentation, attach_scene, begin_refresh_if_current,
     begin_scene_navigation, bump_scene_revision, cancel_owned_kwt_listing, cancel_pending_paste,
     capture_attach_request, capture_create_request, capture_herdr_create_request,
     capture_herdr_lifecycle, capture_herdr_restart_request, capture_kill_request,
@@ -4795,6 +4799,13 @@ fn remote_constructive_target_is_present(
     }
 }
 
+/// Local settings read for one discovery, and the generation they belong to.
+struct LocalRefreshInput {
+    config: LocalConfig,
+    executable: Option<LocalExecutable>,
+    reconfigure_generation: u64,
+}
+
 impl Workspace {
     #[must_use]
     pub fn startup_error(appearance: TerminalAppearance, message: impl Into<String>) -> Self {
@@ -5203,7 +5214,14 @@ impl Workspace {
                 None,
             ),
         };
-        workspace.start_refresh(config, None, RefreshPresentation::Connecting);
+        workspace.start_refresh(
+            LocalRefreshInput {
+                config,
+                executable: None,
+                reconfigure_generation: 0,
+            },
+            RefreshPresentation::Connecting,
+        );
         workspace
     }
 
@@ -5217,25 +5235,10 @@ impl Workspace {
         // Same close fence as refresh: startup discovery is constructive
         // shared work no closed scene may initiate.
         let _navigation = lock_live_navigation(&self.scene)?;
-        let Some(config) = self
-            .scene
-            .runtime
-            .local_config
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
-        else {
-            return Ok(());
-        };
-        let executable = self
-            .scene
-            .runtime
-            .local_executable
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        if executable.is_some() {
-            self.start_refresh(config, executable, RefreshPresentation::Connecting);
+        if let Some(input) = self.capture_local_refresh_input()
+            && input.executable.is_some()
+        {
+            self.start_refresh(input, RefreshPresentation::Connecting);
         }
         Ok(())
     }
@@ -6192,29 +6195,15 @@ impl Workspace {
 
     /// Refresh with the live-navigation fence already held by the caller.
     fn refresh_locked(&self) -> Result<(), WorkspaceError> {
-        let config = self
-            .scene
-            .runtime
-            .local_config
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
-            .ok_or_else(|| {
-                WorkspaceError::new("preview workspace cannot refresh the local host")
-            })?;
-        let executable = self
-            .scene
-            .runtime
-            .local_executable
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
+        let input = self.capture_local_refresh_input().ok_or_else(|| {
+            WorkspaceError::new("preview workspace cannot refresh the local host")
+        })?;
         let presentation = if self.host_is_ready() {
             RefreshPresentation::PreserveReady
         } else {
             RefreshPresentation::Connecting
         };
-        self.start_refresh(config, executable, presentation);
+        self.start_refresh(input, presentation);
         start_kwt_refresh(&self.scene, true);
         Ok(())
     }
@@ -6968,25 +6957,10 @@ impl Workspace {
         if !self.host_is_ready() || refresh_is_in_flight(&self.scene.runtime) {
             return Ok(false);
         }
-        let config = self
-            .scene
-            .runtime
-            .local_config
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
-            .ok_or_else(|| {
-                WorkspaceError::new("preview workspace cannot refresh the local host")
-            })?;
-        let executable = self
-            .scene
-            .runtime
-            .local_executable
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        self.start_refresh(config, executable, RefreshPresentation::PreserveReady);
-        Ok(true)
+        let input = self.capture_local_refresh_input().ok_or_else(|| {
+            WorkspaceError::new("preview workspace cannot refresh the local host")
+        })?;
+        Ok(self.start_refresh(input, RefreshPresentation::PreserveReady))
     }
 
     fn host_is_ready(&self) -> bool {
@@ -10472,15 +10446,45 @@ impl Workspace {
         clippy::too_many_lines,
         reason = "the runtime/scene split lengthens shared-state paths without adding logic"
     )]
-    fn start_refresh(
-        &self,
-        config: LocalConfig,
-        executable: Option<LocalExecutable>,
-        presentation: RefreshPresentation,
-    ) {
+    /// Read what a local refresh needs. The generation is read first, so a
+    /// settings change that lands during or after the read makes the input stale.
+    fn capture_local_refresh_input(&self) -> Option<LocalRefreshInput> {
+        let runtime = &self.scene.runtime;
+        let reconfigure_generation = runtime.local_reconfigure_generation.load(Ordering::Acquire);
+        let config = runtime
+            .local_config
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()?;
+        let executable = runtime
+            .local_executable
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        Some(LocalRefreshInput {
+            config,
+            executable,
+            reconfigure_generation,
+        })
+    }
+
+    /// Start local discovery. Returns `false` without touching the current
+    /// refresh when the local settings changed after `input` was read: that
+    /// change starts its own refresh.
+    #[allow(clippy::too_many_lines)] // One task and the publication it owns.
+    fn start_refresh(&self, input: LocalRefreshInput, presentation: RefreshPresentation) -> bool {
+        let LocalRefreshInput {
+            config,
+            executable,
+            reconfigure_generation,
+        } = input;
         let scene = Arc::clone(&self.scene);
         let cancellation = CancellationToken::new();
-        let generation = begin_refresh(&scene, &cancellation, presentation);
+        let Some(generation) =
+            begin_refresh_if_current(&scene, reconfigure_generation, &cancellation, presentation)
+        else {
+            return false;
+        };
         let deadline_scene = Arc::clone(&scene);
         let deadline_cancellation = cancellation.clone();
         if let Err(error) = scene.runtime.refresh_runtime.spawn_after(
@@ -10498,7 +10502,7 @@ impl Workspace {
                 "schedule local refresh deadline",
                 &error,
             );
-            return;
+            return true;
         }
         let discovery = Arc::clone(&scene.runtime.discovery);
         let existing_host = scene
@@ -10597,6 +10601,7 @@ impl Workspace {
                 &error,
             );
         }
+        true
     }
 
     fn restore_delayed_herdr_presentations(
