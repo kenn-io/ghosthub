@@ -539,7 +539,7 @@ fn remote_windows_keep_backend_layout_and_programs_after_detach() {
         .presentation_id;
     fixture.workspace.close_rex_pane(closing).unwrap();
     fixture.wait(|s| s.rex_window().is_some_and(|w| w.panes.len() == 2));
-    assert!(fixture.workspace.close_rex_pane(closing).is_err());
+    fixture.workspace.close_rex_pane(closing).unwrap();
     fixture.workspace.detach();
     assert!(fixture.workspace.snapshot().rex_window().is_none());
     let output = Command::new(&fixture.kwt)

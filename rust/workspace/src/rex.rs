@@ -99,7 +99,7 @@ pub(crate) struct RemoteRexKillTarget {
 
 enum RequestKind {
     Other,
-    CloseBlock,
+    Close,
     FocusBlock { window_generation: u64 },
     FocusWindow,
 }
@@ -145,6 +145,8 @@ pub(crate) struct Window {
     last_session_view: Option<(View, BTreeMap<String, host::rex::PaneTitle>)>,
     revision: Option<u64>,
     panes: BTreeMap<String, Pane>,
+    // Outlives `panes`, so a late close can look up the block it named.
+    presented: BTreeMap<u64, String>,
     focused: Option<String>,
     requests: BTreeMap<u64, RequestKind>,
     requested_focus: focus::Focus,
@@ -719,6 +721,7 @@ pub(crate) fn open(
                 last_session_view: None,
                 revision: None,
                 panes: BTreeMap::new(),
+                presented: BTreeMap::new(),
                 focused: None,
                 requests: BTreeMap::new(),
                 requested_focus: focus::Focus::default(),
@@ -856,7 +859,7 @@ pub(crate) fn tick(scene: &Arc<Scene>) {
                                 reply_error.is_some(),
                             )?;
                         }
-                        Some(RequestKind::CloseBlock) => {
+                        Some(RequestKind::Close) => {
                             // The program can exit before Rex receives the close.
                             if reply_error.as_ref().is_some_and(|e| e.code == "not_found") {
                                 continue;
@@ -982,6 +985,21 @@ impl Window {
             .find(|(_, pane)| pane.id == presentation)
             .map(|(id, _)| id.clone())
             .ok_or_else(|| error("The Rex pane closed."))
+    }
+
+    /// Whether the newest view no longer holds this pane's block in any window.
+    fn pane_ended(&self, presentation: u64) -> bool {
+        let (Some(block), Some((view, _))) =
+            (self.presented.get(&presentation), &self.last_session_view)
+        else {
+            return false;
+        };
+        !view
+            .windows
+            .iter()
+            .flat_map(|window| &window.layers)
+            .filter_map(|layer| layer.layout.as_ref())
+            .any(|layout| layout.panes().contains(&block.as_str()))
     }
 
     fn focused_input_pane(&self) -> Option<&Pane> {
@@ -1152,9 +1170,11 @@ impl Window {
         }
         self.panes.retain(|id, _| ids.contains(id));
         for id in &ids {
-            self.panes
+            let pane = self
+                .panes
                 .entry(id.clone())
                 .or_insert_with(|| Pane::new(scene));
+            self.presented.insert(pane.id, id.clone());
             if let Some(title) = titles.get(id) {
                 self.panes
                     .get_mut(id)
@@ -1568,6 +1588,7 @@ impl Workspace {
     }
 
     /// Ends the chosen pane's program after UI confirmation of this exact presentation.
+    /// Succeeds without a request when that program has already ended.
     ///
     /// # Errors
     /// Rejects confirmations from closed or replaced panes and connections.
@@ -1576,12 +1597,11 @@ impl Workspace {
             return Err(crate::herdr_tab::read_only_error());
         }
         self.with_rex(|w, _| {
+            if w.pane_ended(presentation) {
+                return Ok(());
+            }
             let id = w.block_for_presentation(presentation)?;
-            w.request(
-                "block.close",
-                &json!({"block_id":id}),
-                RequestKind::CloseBlock,
-            )?;
+            w.request("block.close", &json!({"block_id":id}), RequestKind::Close)?;
             Ok(())
         })
     }
@@ -1709,23 +1729,25 @@ impl Workspace {
     }
 
     /// Close one window in the currently open Rex session after UI confirmation.
+    /// Succeeds without a request when the session no longer lists that window.
     ///
     /// # Errors
-    /// Rejects unknown window IDs or changed SSH connections.
+    /// Rejects malformed window IDs or changed SSH connections.
     pub fn close_rex_window(&self, window_id: &str) -> Result<(), WorkspaceError> {
         if crate::herdr_tab::is_open(&self.scene) {
             return Err(crate::herdr_tab::read_only_error());
         }
         self.with_rex(|w, _| {
-            if !host::rex::valid_id(window_id, "window")
-                || !w.windows.iter().any(|tab| tab.id == window_id)
-            {
+            if !host::rex::valid_id(window_id, "window") {
                 return Err(error("That Rex window is no longer open."));
+            }
+            if !w.windows.iter().any(|tab| tab.id == window_id) {
+                return Ok(());
             }
             w.request(
                 "session.close_window",
                 &json!({"window_id": window_id}),
-                RequestKind::Other,
+                RequestKind::Close,
             )?;
             Ok(())
         })
@@ -2100,6 +2122,7 @@ mod tests {
             last_session_view: None,
             revision: None,
             panes: BTreeMap::new(),
+            presented: BTreeMap::new(),
             focused: None,
             requests: BTreeMap::new(),
             requested_focus: focus::Focus::default(),
@@ -2443,6 +2466,8 @@ IFS= read -r line || exit 1
 printf '{"type":"reply","id":1,"error":{"code":"not_found","message":"block not found: block:a"}}\n'
 printf '{"type":"reply","id":2,"error":{"code":"not_found","message":"zoom failed"}}\n'
 printf '{"type":"reply","id":3,"error":{"code":"permission_denied","message":"close denied"}}\n'
+printf '{"type":"reply","id":4,"error":{"code":"not_found","message":"window window:one not found"}}\n'
+printf '{"type":"reply","id":5,"error":{"code":"permission_denied","message":"window close denied"}}\n'
 cat >/dev/null
 "#;
         attach_fake_rex_control(&workspace, script);
@@ -2457,6 +2482,18 @@ cat >/dev/null
         workspace.close_rex_pane(id).unwrap();
         workspace.zoom_rex_pane(id).unwrap();
         workspace.close_rex_pane(id).unwrap();
+        {
+            let mut state = lock(&workspace.scene);
+            let window = state.as_mut().unwrap();
+            window.windows.push(RexWindowTab {
+                id: "window:one".into(),
+                title: "Work".into(),
+                raw_label: "Work".into(),
+                is_active: true,
+            });
+        }
+        workspace.close_rex_window("window:one").unwrap();
+        workspace.close_rex_window("window:one").unwrap();
 
         crate::tests::settle("Rex replies", || {
             tick(&workspace.scene);
@@ -2471,7 +2508,41 @@ cat >/dev/null
                 _ => None,
             })
             .collect();
-        assert_eq!(errors, ["zoom failed", "close denied"]);
+        assert_eq!(
+            errors,
+            ["zoom failed", "close denied", "window close denied"]
+        );
+        workspace.close();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn confirming_a_close_after_its_target_ended_is_silent() {
+        let (workspace, _) = remote_kill_refresh_fixture();
+        attach_fake_rex_control(
+            &workspace,
+            "printf '\\nGHOSTHUB_REX_CONTROL\\n'\ncat >/dev/null\n",
+        );
+        let show = |view: &View| {
+            lock(&workspace.scene)
+                .as_mut()
+                .unwrap()
+                .apply_session_view(&workspace.scene, view, &BTreeMap::new())
+                .unwrap();
+        };
+        show(&two_window_view(1, "window:one"));
+        let pane = lock(&workspace.scene).as_ref().unwrap().panes["block:a"].id;
+
+        // Another client switched windows, so the program is still running.
+        show(&two_window_view(2, "window:two"));
+        assert!(workspace.close_rex_pane(pane).is_err());
+
+        let mut ended = two_window_view(3, "window:two");
+        ended.windows.remove(0);
+        show(&ended);
+        workspace.close_rex_pane(pane).unwrap();
+        workspace.close_rex_window("window:one").unwrap();
+        assert!(lock(&workspace.scene).as_ref().unwrap().requests.is_empty());
         workspace.close();
     }
 
