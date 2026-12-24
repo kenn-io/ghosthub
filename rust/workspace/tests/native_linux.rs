@@ -43,9 +43,9 @@ impl Fixture {
             fs::write(root.join("gitconfig"), "").unwrap();
             // Optional backend discovery must see fixture configuration even when
             // Herdr is installed on the developer's machine.
-            // Discovery commands replace stdin and start their own process groups.
-            // Keep a separate descriptor open across exec so even an orphaned
-            // tmux client holds cleanup until it finishes using the socket directory.
+            // Keep stdin free for commands that need input. The tmux server and
+            // background commands like tmux list-sessions inherit fd 9, so EOF
+            // waits for them, but not for terminal attach clients or pane shells.
             let (mut parent, child) = UnixStream::pair().unwrap();
             let result = Command::new("/bin/sh")
                 .args(["-c", r#"exec "$@" 9<&0 </dev/null"#, "sh"])
@@ -68,9 +68,9 @@ impl Fixture {
             parent
                 .set_read_timeout(Some(Duration::from_secs(20)))
                 .unwrap();
-            let bytes = parent
-                .read(&mut [0])
-                .expect("wait for native fixture descendants");
+            let bytes = parent.read(&mut [0]).unwrap_or_else(|error| {
+                panic!("native test exited with {result}; waiting for fixture descendants failed: {error}")
+            });
             assert_eq!(bytes, 0);
             fs::remove_dir_all(root).unwrap();
             assert!(result.success());
