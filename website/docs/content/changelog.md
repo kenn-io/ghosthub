@@ -14,6 +14,8 @@ Windows packages ship.
 
 ### Fixed
 
+- If you rename a tmux session while SSH reconnects, the terminal now shows
+  the new name as soon as it reconnects.
 - Large local files open faster when you click a file link in the terminal.
 - When Ghosthub discards an embedded T3 Code page on macOS, such as when its
   server stops being available, its host is removed, or its workspace window

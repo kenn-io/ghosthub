@@ -823,6 +823,7 @@ extension WorkspaceTmuxDiscoveryTests {
         let hostID = environment.remoteHost.id
         let names = LockedValue(["release-work": "$2"])
         let store = SceneTmuxSurfaceStoreStub()
+        let deadline = KillGate()
         let model = try makeModel(
             database: environment.database,
             localHostID: environment.localHostID,
@@ -835,7 +836,9 @@ extension WorkspaceTmuxDiscoveryTests {
                 host == .local ? .success([]) : .success(renameFixture(names))
             },
             tmuxSessionRenameCoordinator: TmuxSessionRenameCoordinator(),
-            tmuxReconnectIntervals: [.milliseconds(1)]
+            tmuxReconnectIntervals: [.milliseconds(1)],
+            // Keep the probe group draining until the client follows the rename.
+            tmuxReconnectProbeSleep: { _ in await deadline.suspend() }
         )
         model.startTmuxSessionDiscovery()
         await waitUntilMainActor {
@@ -861,6 +864,7 @@ extension WorkspaceTmuxDiscoveryTests {
         ) }
         store.surface.closeObservers[handle.id]?(false, 255)
 
+        await deadline.waitUntilStarted()
         let shipping = WorkspaceTmuxSessionSelection(
             hostID: hostID,
             name: "shipping"
@@ -874,6 +878,7 @@ extension WorkspaceTmuxDiscoveryTests {
         #expect(model.activeBorrowedTmuxRecoveryState == nil)
         #expect(model.retainedBorrowedTmuxHandle(for: shipping)?.id == handle.id)
         #expect(model.retainedBorrowedTmuxHandle(for: releaseWork) == nil)
+        await deadline.release()
         await model.shutdown()
     }
 
