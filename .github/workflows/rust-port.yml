@@ -84,7 +84,7 @@ jobs:
         uses: step-security/rust-cache@1b3ee6282a8cf15b5a9f6e7dca8f9c522280ff34 # v2.9.3
         with:
           workspaces: rust
-          cache-directories: .build/zellij-test
+          cache-directories: ${{ runner.os == 'Linux' && '.build/zellij-test' || '' }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
@@ -221,8 +221,6 @@ jobs:
         run: make -C .. rust-test-kwt-pr-live rust-test-ssh-pr-live KWT_BINARY_PATH=.build/kwt/kwt
 
       - name: Test and lint on Windows
-        env:
-          CARGO_INCREMENTAL: 0
         if: runner.os == 'Windows'
         shell: cmd
         run: |
