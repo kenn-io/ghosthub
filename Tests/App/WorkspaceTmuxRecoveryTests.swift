@@ -2564,6 +2564,8 @@ extension WorkspaceTmuxDiscoveryTests {
         let surfaceStore = SceneTmuxSurfaceStoreStub()
         let sessionName = "kwt-ghosthub-main"
         let identityReads = Counter()
+        let firstProbe = BlockingGate()
+        defer { firstProbe.release() }
         let identity = TmuxSessionIdentity(serverPID: "123", sessionID: "$1", createdAt: "456")
         let discoveries = TmuxDiscoveryResultQueue([
             .success([
@@ -2589,6 +2591,7 @@ extension WorkspaceTmuxDiscoveryTests {
             },
             tmuxRoutedSessionIdentityReader: { _, _, _ in
                 if identityReads.increment() == 1 {
+                    firstProbe.wait()
                     throw TmuxSessionKillError.sessionNotRunning(
                         host: "test-host", session: sessionName
                     )
@@ -2607,9 +2610,12 @@ extension WorkspaceTmuxDiscoveryTests {
         )
         model.openBorrowedTmuxSession(selection)
         await launchActiveTmuxSurface(model, store: surfaceStore)
-        await waitUntilMainActor { identityReads.count == 1 }
+        await waitUntilMainActor { firstProbe.didStart }
+        #expect(identityReads.count == 1)
+        #expect(!model.activeBorrowedTmuxSessionIsConnected)
 
         surfaceStore.surface.closeObservers.values.first?(false, 255)
+        firstProbe.release()
         await waitUntilMainActor {
             discoveries.count == 1
                 && surfaceStore.requestCount == 2

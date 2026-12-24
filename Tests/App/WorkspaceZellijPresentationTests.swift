@@ -595,6 +595,7 @@ extension WorkspaceZellijTests {
         close(false, 255)
         await waitUntilMainActor(timeout: .seconds(1)) {
             store.requestedConfigurations.count == 2
+                && model.activeBorrowedZellijConnectionState == .connected
         }
 
         #expect(model.activeBorrowedZellijConnectionState == .connected)
