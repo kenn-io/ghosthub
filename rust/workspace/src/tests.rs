@@ -11962,7 +11962,7 @@ impl CommandRunner for RefusingRunner {
 
 /// Wait until one background lifecycle operation reaches its observable
 /// settled outcome.
-fn settle(waiting_for: &str, mut done: impl FnMut() -> bool) {
+pub(super) fn settle(waiting_for: &str, mut done: impl FnMut() -> bool) {
     for _ in 0..400 {
         if done() {
             return;

@@ -14,8 +14,8 @@ use session::{
 use surface::{CursorShape, GridSize, PixelSize, SurfaceStore};
 
 use crate::pty::{
-    CHILD_EXIT_POLL_INTERVAL, PtyProcess, READ_BUFFER_SIZE, ReaderMessage, SpawnedPty, StartupPty,
-    WorkerError, child_exit_drain_expired, wake_coalesced,
+    CHILD_EXIT_POLL_INTERVAL, PtyInput, PtyProcess, READ_BUFFER_SIZE, ReaderMessage, SpawnedPty,
+    StartupPty, WorkerError, child_exit_drain_expired, wake_coalesced,
 };
 use crate::{ClipboardPolicy, ClipboardReadRequest, ClipboardWrite, DefaultColors, TerminalEngine};
 
@@ -226,6 +226,8 @@ impl TerminalWorker {
         default_cursor_shape: CursorShape,
     ) -> Result<Self, WorkerError> {
         Self::launch(
+            // Ctrl+C can kill ssh before it configures the local PTY.
+            PtyInput::NoSignals,
             plan.program(),
             plan.args(),
             size,
@@ -272,6 +274,7 @@ impl TerminalWorker {
         default_cursor_shape: CursorShape,
     ) -> Result<Self, WorkerError> {
         Self::launch(
+            PtyInput::Default,
             plan.program(),
             plan.args(),
             size,
@@ -306,6 +309,7 @@ impl TerminalWorker {
         default_cursor_shape: CursorShape,
     ) -> Result<Self, WorkerError> {
         Self::launch(
+            PtyInput::Default,
             plan.program(),
             plan.args(),
             size,
@@ -334,6 +338,7 @@ impl TerminalWorker {
         default_cursor_shape: CursorShape,
     ) -> Result<Self, WorkerError> {
         Self::launch(
+            PtyInput::Default,
             plan.program(),
             plan.args(),
             size,
@@ -364,6 +369,7 @@ impl TerminalWorker {
     ) -> Result<Self, WorkerError> {
         let (program, args, _target_name) = plan.into_parts();
         Self::launch(
+            PtyInput::Default,
             &program,
             &args,
             size,
@@ -392,6 +398,7 @@ impl TerminalWorker {
         default_cursor_shape: CursorShape,
     ) -> Result<Self, WorkerError> {
         Self::launch(
+            PtyInput::Default,
             plan.program(),
             plan.args(),
             size,
@@ -420,6 +427,7 @@ impl TerminalWorker {
         default_cursor_shape: CursorShape,
     ) -> Result<Self, WorkerError> {
         Self::launch(
+            PtyInput::Default,
             plan.program(),
             plan.args(),
             size,
@@ -450,6 +458,7 @@ impl TerminalWorker {
     ) -> Result<Self, WorkerError> {
         let (program, args, _target_name) = plan.into_parts();
         Self::launch(
+            PtyInput::Default,
             &program,
             &args,
             size,
@@ -481,6 +490,7 @@ impl TerminalWorker {
     ) -> Result<Self, WorkerError> {
         let (program, args, _target_name) = plan.into_parts();
         Self::launch(
+            PtyInput::Default,
             &program,
             &args,
             size,
@@ -501,6 +511,7 @@ impl TerminalWorker {
     /// cannot be established.
     pub fn admission(plan: &AdmissionPlan, size: GridSize) -> Result<Self, WorkerError> {
         Self::launch(
+            PtyInput::Default,
             plan.program(),
             plan.args(),
             size,
@@ -519,6 +530,7 @@ impl TerminalWorker {
         reason = "PTY setup and ownership transfer stay together for lifecycle auditing"
     )]
     fn launch(
+        input: PtyInput,
         program: &std::ffi::OsStr,
         args: &[std::ffi::OsString],
         size: GridSize,
@@ -533,7 +545,7 @@ impl TerminalWorker {
             process,
             reader: reader_receiver,
             writer,
-        } = PtyProcess::spawn(program, args, size, pixel_size)?;
+        } = PtyProcess::spawn(input, program, args, size, pixel_size)?;
 
         let engine = TerminalEngine::with_geometry_and_defaults(
             size,
@@ -1668,6 +1680,42 @@ mod tests {
     use crate::ClipboardTarget;
 
     struct RecordingWriter(Arc<Mutex<Vec<&'static str>>>);
+
+    #[cfg(unix)]
+    #[test]
+    fn rex_preserves_early_ctrl_c_and_translates_enter_to_newline() {
+        let script = r"
+import os
+print(os.read(0, 3).hex())
+";
+        let plan = session::RexPlan::attach_only("python3", vec!["-c".into(), script.into()]);
+        let worker = TerminalWorker::attach_rex_with_metadata(
+            &plan,
+            Box::new(()),
+            GridSize::new(80, 24).unwrap(),
+            0,
+            PixelSize::default(),
+            ClipboardPolicy::default(),
+            DefaultColors::default(),
+            CursorShape::Block,
+        )
+        .expect("attach Rex client");
+        worker
+            .send_bytes(b"\x03x\r".to_vec())
+            .expect("send early keys");
+
+        loop {
+            if let TerminalEvent::Exited { code, output_tail } = worker
+                .events
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap()
+            {
+                assert_eq!(code, 0, "{output_tail}");
+                assert_eq!(output_tail.lines().last(), Some("03780a"));
+                break;
+            }
+        }
+    }
 
     #[test]
     fn hiding_a_presentation_discards_queued_clipboard_writes_only() {

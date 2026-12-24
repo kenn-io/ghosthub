@@ -99,6 +99,7 @@ pub(crate) struct RemoteRexKillTarget {
 
 enum RequestKind {
     Other,
+    CloseBlock,
     FocusBlock { window_generation: u64 },
     FocusWindow,
 }
@@ -874,6 +875,12 @@ pub(crate) fn tick(scene: &Arc<Scene>) {
                                 reply_error.is_some(),
                             )?;
                         }
+                        Some(RequestKind::CloseBlock) => {
+                            // The program can exit before Rex receives the close.
+                            if reply_error.as_ref().is_some_and(|e| e.code == "not_found") {
+                                continue;
+                            }
+                        }
                         Some(RequestKind::FocusBlock { .. } | RequestKind::Other) | None => {}
                     }
                     if let Some(e) = reply_error {
@@ -1589,7 +1596,11 @@ impl Workspace {
         }
         self.with_rex(|w, _| {
             let id = w.block_for_presentation(presentation)?;
-            w.request("block.close", &json!({"block_id":id}), RequestKind::Other)?;
+            w.request(
+                "block.close",
+                &json!({"block_id":id}),
+                RequestKind::CloseBlock,
+            )?;
             Ok(())
         })
     }
@@ -2437,6 +2448,50 @@ mod tests {
         let selection = w.selection.clone();
         *lock(&workspace.scene) = Some(w);
         selection
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn closing_missing_rex_pane_only_silences_the_close_reply() {
+        let (workspace, _) = remote_kill_refresh_fixture();
+        let script = r#"
+printf '\nGHOSTHUB_REX_CONTROL\n'
+IFS= read -r line || exit 1
+IFS= read -r line || exit 1
+IFS= read -r line || exit 1
+printf '{"type":"reply","id":1,"error":{"code":"not_found","message":"block not found: block:a"}}\n'
+printf '{"type":"reply","id":2,"error":{"code":"not_found","message":"zoom failed"}}\n'
+printf '{"type":"reply","id":3,"error":{"code":"permission_denied","message":"close denied"}}\n'
+cat >/dev/null
+"#;
+        attach_fake_rex_control(&workspace, script);
+        let mut pane = Pane::new(&workspace.scene);
+        pane.queued = false;
+        let id = pane.id;
+        lock(&workspace.scene)
+            .as_mut()
+            .unwrap()
+            .panes
+            .insert("block:a".into(), pane);
+        workspace.close_rex_pane(id).unwrap();
+        workspace.zoom_rex_pane(id).unwrap();
+        workspace.close_rex_pane(id).unwrap();
+
+        crate::tests::settle("Rex replies", || {
+            tick(&workspace.scene);
+            lock(&workspace.scene).as_ref().unwrap().requests.is_empty()
+        });
+        let errors: Vec<_> = workspace
+            .drain_events()
+            .0
+            .into_iter()
+            .filter_map(|event| match event {
+                WorkspaceEvent::Error(message) => Some(message),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(errors, ["zoom failed", "close denied"]);
+        workspace.close();
     }
 
     #[cfg(unix)]

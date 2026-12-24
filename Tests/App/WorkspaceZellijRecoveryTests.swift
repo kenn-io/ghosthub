@@ -888,6 +888,7 @@ extension WorkspaceZellijTests {
         await waitUntilMainActor(timeout: .seconds(1)) {
             resolutions.withLock { $0 } >= 3
                 && store.requestedConfigurations.count == 2
+                && model.activeBorrowedZellijConnectionState == .connected
         }
 
         #expect(model.activeBorrowedZellijConnectionState == .connected)

@@ -12,6 +12,13 @@ Windows packages ship.
 
 ## [Unreleased]
 
+### Fixed
+
+- When Ghosthub discards an embedded T3 Code page on macOS, such as when its
+  server stops being available, its host is removed, or its workspace window
+  closes, it now holds the page's local port until the page unloads, so another
+  program on your Mac can't take the port and receive your sign-in cookie.
+
 ## [0.16.0] - 2026-12-23
 
 ### Added
@@ -914,6 +921,9 @@ from source; not yet packaged as public releases).
 
 ### Fixed
 
+- On Linux, pressing Ctrl+C as a Rex pane opens no longer disconnects it.
+- On Linux, closing a Rex pane as its program exits no longer shows a
+  “block not found” error.
 - On Linux, Ghosthub now shows **Retry** when a T3 Code check finds that
   the SSH connection has closed. Reconnect and select the watched thread
   to reopen it.

@@ -18,8 +18,8 @@ use session::{AttachPlan, HerdrAttachPlan, ZellijAttachPlan};
 use surface::{GridSize, PixelSize};
 
 use crate::pty::{
-    CHILD_EXIT_POLL_INTERVAL, PtyProcess, ReaderMessage, SpawnedPty, StartupPty, WorkerError,
-    child_exit_drain_expired,
+    CHILD_EXIT_POLL_INTERVAL, PtyInput, PtyProcess, ReaderMessage, SpawnedPty, StartupPty,
+    WorkerError, child_exit_drain_expired,
 };
 
 const INPUT_CAPACITY: usize = 256;
@@ -297,7 +297,7 @@ impl ByteRelayWorker {
             process,
             reader,
             writer,
-        } = PtyProcess::spawn(program, args, size, pixel_size)?;
+        } = PtyProcess::spawn(PtyInput::Default, program, args, size, pixel_size)?;
 
         let output = Arc::new(OutputQueue::new(max_queued_output_bytes));
         let relay_output = Arc::clone(&output);

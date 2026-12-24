@@ -1299,8 +1299,9 @@ def stage_launch_test_app(tmp_path: Path) -> tuple[Path, Path, Path]:
     (scratch / ".ghosthub-demo-scratch").touch()
     scratch.chmod(0o700)
     state = scratch / "child-state"
-    source = tmp_path / "app.c"
+    source = tmp_path / "app.m"
     source.write_text(
+        "#import <Cocoa/Cocoa.h>\n"
         "#include <stdio.h>\n"
         "#include <stdlib.h>\n"
         "#include <string.h>\n"
@@ -1314,11 +1315,15 @@ def stage_launch_test_app(tmp_path: Path) -> tuple[Path, Path, Path]:
         "  fprintf(f, \"%d\\n%s\\n%s\\n%s\\n\", getpid(), getenv(\"SHELL\"),\n"
         "          getenv(\"ZDOTDIR\"), ssh_auth_sock ? ssh_auth_sock : \"\");\n"
         "  fclose(f);\n"
-        "  sleep(120);\n"
+        "  @autoreleasepool {\n"
+        "    NSApplication *app = [NSApplication sharedApplication];\n"
+        "    [app performSelector:@selector(terminate:) withObject:nil afterDelay:120];\n"
+        "    [app run];\n"
+        "  }\n"
         "  return 0;\n"
         "}\n"
     )
-    subprocess.run(["cc", "-o", str(executable), str(source)], check=True)
+    subprocess.run(["cc", "-framework", "Cocoa", "-o", str(executable), str(source)], check=True)
     with (executable.parents[1] / "Info.plist").open("wb") as plist:
         plistlib.dump(
             {
@@ -1326,6 +1331,7 @@ def stage_launch_test_app(tmp_path: Path) -> tuple[Path, Path, Path]:
                 "CFBundleIdentifier": "com.ghosthub.demo.cleanup-test",
                 "CFBundleName": "Ghosthub Demo Cleanup Test",
                 "CFBundlePackageType": "APPL",
+                "LSUIElement": True,
             },
             plist,
         )

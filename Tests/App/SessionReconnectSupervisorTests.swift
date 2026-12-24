@@ -222,8 +222,9 @@ struct SessionReconnectSupervisorTests {
         let attempts = ReconnectAttemptCounter()
         let gate = ReconnectAttemptGate()
         let supervisor = SessionReconnectSupervisor(
-            intervals: [.milliseconds(1)],
-            probeDeadline: .seconds(1)
+            intervals: [.seconds(30)],
+            probeDeadline: .seconds(1),
+            sleep: { _ in Issue.record("Unexpected delay after Reconnect Now") }
         )
         supervisor.start {
             let count = attempts.begin()
