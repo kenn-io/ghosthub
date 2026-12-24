@@ -497,6 +497,7 @@ struct NativeTmuxSessionCoordinatorTests {
         controller.findNext()
         await waitUntilMainActor {
             findCommands.load().count == 2
+                && !controller.isWorking
         }
         controller.close()
         await waitUntilMainActor {
