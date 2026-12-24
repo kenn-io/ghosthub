@@ -244,8 +244,6 @@ jobs:
         shell: bash
         run: echo "xcode=$(xcodebuild -version | awk '/Build version/ { print $3 }')" >> "$GITHUB_OUTPUT"
 
-      - wait-all:
-
       - name: Restore libghostty
         id: libghostty-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -254,6 +252,8 @@ jobs:
             .build/libghostty-variants/*
             !.build/libghostty-variants/*/source
           key: libghostty-${{ runner.os }}-${{ runner.arch }}-xcode${{ steps.libghostty.outputs.xcode }}-zig${{ steps.zig.outputs.version }}-${{ env.LIBGHOSTTY_XCFRAMEWORK_TARGET }}-${{ hashFiles('Vendor/ghostty.version.json', 'Vendor/ghostty-patches/**', 'tools/libghostty_bootstrap.py') }}
+
+      - wait-all:
 
       - name: Bootstrap libghostty
         run: make bootstrap-libghostty
