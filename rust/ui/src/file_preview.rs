@@ -76,6 +76,14 @@ impl PdfPageState {
         Some(request)
     }
 
+    fn page_label(&self) -> String {
+        if self.requested_page == self.displayed_page {
+            format!("{} / {}", self.displayed_page + 1, self.page_count)
+        } else {
+            format!("Loading {} / {}…", self.requested_page + 1, self.page_count)
+        }
+    }
+
     fn finish_render(
         &mut self,
         page: usize,
@@ -381,11 +389,7 @@ impl Render for FilePreviewWindowView {
             {
                 let has_prev = pagination.requested_page > 0;
                 let has_next = pagination.requested_page + 1 < pagination.page_count;
-                let page_label = format!(
-                    "{} / {}",
-                    pagination.requested_page + 1,
-                    pagination.page_count
-                );
+                let page_label = pagination.page_label();
                 actions = actions
                     .child(
                         div()
@@ -1017,17 +1021,21 @@ mod tests {
         // Overlapping Next then Next: page 0 -> requested 1 -> requested 2 before
         // page 1 finishes rendering. Page 1's stale result must be discarded and
         // coalesced into a single render for page 2.
+        assert_eq!(pagination.page_label(), "1 / 3");
         assert_eq!(pagination.step(1), Some((1, 1)));
         assert_eq!(pagination.requested_page, 1);
         assert_eq!(pagination.displayed_page, 0);
+        assert_eq!(pagination.page_label(), "Loading 2 / 3…");
 
         assert_eq!(pagination.step(1), None);
         assert_eq!(pagination.requested_page, 2);
         assert_eq!(pagination.displayed_page, 0);
+        assert_eq!(pagination.page_label(), "Loading 3 / 3…");
 
         // Stepping past the last page is a no-op.
         assert_eq!(pagination.step(1), None);
         assert_eq!(pagination.requested_page, 2);
+        assert_eq!(pagination.page_label(), "Loading 3 / 3…");
 
         let page1_rendered = render_pdf_page_from_bytes(&pdf_bytes, 1).expect("render page 1");
         assert_eq!(
@@ -1038,6 +1046,7 @@ mod tests {
             }
         );
         assert_eq!(pagination.displayed_page, 0);
+        assert_eq!(pagination.page_label(), "Loading 3 / 3…");
 
         let page2_rendered = render_pdf_page_from_bytes(&pdf_bytes, 2).expect("render page 2");
         assert_eq!(
@@ -1046,6 +1055,7 @@ mod tests {
         );
         assert_eq!(pagination.displayed_page, 2);
         assert_eq!(pagination.requested_page, 2);
+        assert_eq!(pagination.page_label(), "3 / 3");
         assert_ne!(
             page0_bytes,
             page2_rendered.as_bytes(0).expect("page 2"),
@@ -1062,15 +1072,18 @@ mod tests {
         // and the in-flight page 1 render is discarded when it completes.
         assert_eq!(pagination.step(-1), Some((1, 3)));
         assert_eq!(pagination.requested_page, 1);
+        assert_eq!(pagination.page_label(), "Loading 2 / 3…");
         assert_eq!(pagination.step(1), None);
         assert_eq!(pagination.requested_page, 2);
         assert_eq!(pagination.displayed_page, 2);
+        assert_eq!(pagination.page_label(), "3 / 3");
         assert_eq!(
             pagination.finish_render(1, 3, true),
             PdfRenderCompletion::Discard
         );
         assert_eq!(pagination.displayed_page, 2);
         assert_eq!(pagination.requested_page, 2);
+        assert_eq!(pagination.page_label(), "3 / 3");
 
         // Same check for Next then Prev from page 0 -> 1 -> 0, plus discarding a
         // stale render error when a newer page is already requested.

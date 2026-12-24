@@ -1156,30 +1156,54 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn run_streaming_stdout_aborts_and_terminates_when_sink_rejects() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        let marker = temp.path().join("after-sleep.txt");
-        let script = format!(
-            "printf 'first-chunk\\n'; sleep 30; printf 'late' > '{}'",
-            marker.display()
-        );
+        struct KillOnDrop(Option<String>);
+        impl Drop for KillOnDrop {
+            fn drop(&mut self) {
+                if let Some(pid) = self.0.take() {
+                    let _ignored = Command::new("/bin/sh")
+                        .args(["-c", "kill -KILL \"$1\" 2>/dev/null || true", "_", &pid])
+                        .status();
+                }
+            }
+        }
+
         let mut seen = Vec::new();
         let output = StdCommandRunner
             .run_streaming_stdout(
                 OsStr::new("/bin/sh"),
-                &[OsString::from("-c"), OsString::from(script)],
+                &[
+                    OsString::from("-c"),
+                    OsString::from("printf '%s\\n' \"$$\"; exec sleep 30"),
+                ],
                 &CancellationToken::new(),
                 Duration::from_secs(10),
                 &mut |chunk| {
                     seen.extend_from_slice(chunk);
-                    false
+                    !seen.contains(&b'\n')
                 },
             )
             .expect("streaming abort returns output");
         assert!(output.stdout_aborted);
-        assert!(seen.starts_with(b"first-chunk"));
+
+        let pid_str = String::from_utf8(seen)
+            .expect("utf8 pid")
+            .lines()
+            .next()
+            .expect("pid line")
+            .trim()
+            .to_owned();
+        let pid: u32 = pid_str.parse().expect("numeric pid");
+        assert!(pid > 0, "expected valid child pid");
+        let _cleanup = KillOnDrop(Some(pid_str.clone()));
+
+        let still_alive = Command::new("/bin/sh")
+            .args(["-c", "kill -0 \"$1\" 2>/dev/null", "_", &pid_str])
+            .status()
+            .expect("run kill -0")
+            .success();
         assert!(
-            !marker.exists(),
-            "aborted child must be terminated before completing later commands"
+            !still_alive,
+            "aborted child process {pid} must be terminated before run_streaming_stdout returns"
         );
     }
 

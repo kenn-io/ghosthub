@@ -809,6 +809,12 @@ impl PreviewCache {
 
     /// Deletes leftover folders older than `STALE_PREVIEW_AGE`.
     pub fn sweep(&self, now: SystemTime) {
+        let Ok(root_meta) = fs::symlink_metadata(&self.root) else {
+            return;
+        };
+        if root_meta.file_type().is_symlink() || !root_meta.is_dir() {
+            return;
+        }
         let Ok(entries) = fs::read_dir(&self.root) else {
             return;
         };
@@ -1351,10 +1357,22 @@ esac\n"
 
         let temp = tempfile::tempdir().expect("tempdir");
         let real_dir = temp.path().join("real");
-        fs::create_dir_all(&real_dir).expect("real");
+        let target_stale = real_dir.join("stale-target");
+        fs::create_dir_all(&target_stale).expect("real stale target");
+        let status = std::process::Command::new("touch")
+            .args(["-t", "202001010000", target_stale.to_str().expect("utf8")])
+            .status()
+            .expect("touch");
+        assert!(status.success());
+
         let symlink_root = temp.path().join("link-root");
         symlink(&real_dir, &symlink_root).expect("symlink");
         let bad_cache = PreviewCache::new(&symlink_root);
+        bad_cache.sweep(SystemTime::now());
+        assert!(
+            target_stale.exists(),
+            "sweep must not follow a symlinked preview root and delete target folders"
+        );
         assert!(
             matches!(
                 bad_cache.make_entry(),
