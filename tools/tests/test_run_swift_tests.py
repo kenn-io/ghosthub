@@ -240,6 +240,7 @@ def test_cancellation_still_kills_group_without_run_directory(
 )
 def test_outer_timeout_leaves_inner_wrapper_time_to_cleanup(
     tmp_path: Path,
+    watchdog_timeout: str,
     inherited_grace: str | None,
 ) -> None:
     pid_file = tmp_path / "command-pids"
@@ -250,6 +251,7 @@ def test_outer_timeout_leaves_inner_wrapper_time_to_cleanup(
         "trap '' TERM\n"
         f'echo $$ >> "{pid_file}"\n'
         f'echo "$TMUX_TMPDIR" >> "{tmux_dirs_file}"\n'
+        ': > "$WATCHDOG_READY"\n'
         "sleep 30\n"
     )
     command.chmod(0o755)
@@ -264,18 +266,18 @@ def test_outer_timeout_leaves_inner_wrapper_time_to_cleanup(
         [
             "sh",
             str(TIMEOUT_SCRIPT),
-            "1",
+            watchdog_timeout,
             "sh",
             str(SCRIPT),
             str(command),
         ],
         capture_output=True,
         text=True,
-        timeout=15,
+        timeout=60,
         env=environment,
     )
 
-    assert result.returncode != 0
+    assert result.returncode == 143, result.stderr
     command_pids = [
         int(value) for value in pid_file.read_text().splitlines()
     ]

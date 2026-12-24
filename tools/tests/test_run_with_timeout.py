@@ -105,7 +105,7 @@ def test_failing_command_is_retried_once_then_fails(tmp_path: Path) -> None:
     assert counter.read_text().count("x") == 2, "one retry, then give up"
 
 
-def test_hung_command_is_killed_and_retried(tmp_path: Path) -> None:
+def test_hung_command_is_killed_and_retried(tmp_path: Path, watchdog_timeout: str) -> None:
     counter = tmp_path / "attempts"
     finished_first = tmp_path / "first_finished"
     script = tmp_path / "hang.sh"
@@ -116,13 +116,13 @@ def test_hung_command_is_killed_and_retried(tmp_path: Path) -> None:
         "#!/bin/sh\n"
         f'echo x >> "{counter}"\n'
         f'if [ "$(wc -l < "{counter}")" -le 1 ]; then\n'
-        f"    sh -c 'sleep 30; touch \"$0\"' \"{finished_first}\"\n"
+        f"    sh -c ': > \"$WATCHDOG_READY\"; sleep 30; touch \"$0\"' \"{finished_first}\"\n"
         "fi\n"
         "exit 0\n"
     )
     script.chmod(0o755)
 
-    result = run("2", str(script))
+    result = run(watchdog_timeout, str(script))
 
     assert result.returncode == 0, result.stderr
     assert counter.read_text().count("x") == 2
