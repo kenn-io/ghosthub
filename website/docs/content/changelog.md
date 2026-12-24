@@ -914,6 +914,7 @@ from source; not yet packaged as public releases).
 
 ### Fixed
 
+- On Linux, pressing Ctrl+C as a Rex pane opens no longer disconnects it.
 - On Linux, closing a Rex pane or window that has already ended, such as
   when its program exits while the confirmation is open, no longer shows an
   error.
