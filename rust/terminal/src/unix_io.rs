@@ -40,6 +40,27 @@ impl PtyIo {
         ))
     }
 
+    #[allow(unsafe_code)]
+    pub(crate) fn set_raw_input(&self) -> io::Result<()> {
+        let fd = self.file.as_raw_fd();
+        let mut attrs = std::mem::MaybeUninit::uninit();
+        // SAFETY: the file owns fd and tcgetattr initializes attrs on success.
+        if unsafe { libc::tcgetattr(fd, attrs.as_mut_ptr()) } == -1 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: tcgetattr succeeded above.
+        let mut attrs = unsafe { attrs.assume_init() };
+        attrs.c_iflag &= !(libc::ICRNL | libc::INLCR | libc::IGNCR | libc::IXON | libc::IXOFF);
+        attrs.c_lflag &= !(libc::ISIG | libc::ICANON | libc::IEXTEN | libc::ECHO | libc::ECHONL);
+        attrs.c_cc[libc::VMIN] = 1;
+        attrs.c_cc[libc::VTIME] = 0;
+        // SAFETY: attrs came from this live PTY.
+        if unsafe { libc::tcsetattr(fd, libc::TCSANOW, &raw const attrs) } == -1 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
     fn check_running(&self) -> io::Result<()> {
         if self.stopped.load(Ordering::Acquire) {
             Err(io::Error::new(io::ErrorKind::BrokenPipe, "PTY stopped"))

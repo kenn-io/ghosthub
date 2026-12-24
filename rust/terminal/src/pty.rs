@@ -74,6 +74,12 @@ pub(crate) enum ReaderMessage {
     Error(String),
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum PtyInput {
+    Default,
+    Raw,
+}
+
 /// One contained PTY child with its master handle and lifetime guard.
 pub(crate) struct PtyProcess {
     master: Box<dyn MasterPty + Send>,
@@ -99,6 +105,7 @@ impl PtyProcess {
     /// dedicated reader thread is already running on success; dropping the
     /// returned value kills the contained child through its Job Object.
     pub(crate) fn spawn(
+        input: PtyInput,
         program: &std::ffi::OsStr,
         args: &[std::ffi::OsString],
         size: GridSize,
@@ -116,6 +123,14 @@ impl PtyProcess {
         let (reader, writer) =
             crate::unix_io::PtyIo::pair(pair.master.as_ref(), Arc::clone(&io_stopped))
                 .map_err(|error| WorkerError::new("open interruptible PTY I/O", error))?;
+        #[cfg(unix)]
+        if matches!(input, PtyInput::Raw) {
+            writer
+                .set_raw_input()
+                .map_err(|error| WorkerError::new("set raw PTY input", error))?;
+        }
+        #[cfg(not(unix))]
+        let _ = input;
         #[cfg(unix)]
         let mut reader: Box<dyn Read + Send> = Box::new(reader);
         #[cfg(unix)]
