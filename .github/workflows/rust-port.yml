@@ -162,9 +162,9 @@ jobs:
         run: make -C .. bootstrap-kwt bootstrap-kwt-variants
 
       - name: Build the pinned Windows KWT helpers
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && steps.kwt-cache.outputs.cache-hit != 'true'
         shell: pwsh
-        run: ..\tools\build_rust_kwt.ps1 -Architecture amd64 -UseCache
+        run: ..\tools\build_rust_kwt.ps1 -Architecture amd64
 
       - name: Save pinned KWT helpers
         if: github.ref == 'refs/heads/main' && steps.kwt-cache.outputs.cache-hit != 'true'

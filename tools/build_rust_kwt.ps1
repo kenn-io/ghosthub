@@ -1,5 +1,4 @@
 param(
-    [switch]$UseCache,
     [ValidateSet("amd64", "arm64")]
     [string]$Architecture = $(
         if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "arm64" } else { "amd64" }
@@ -28,20 +27,6 @@ if ($revision -notmatch '^[0-9a-f]{40}$') {
 
 $source = Join-Path $repoRoot ".build\kwt-source"
 $variantsDirectory = Join-Path $repoRoot ".build\kwt\variants"
-$targets = @("darwin-amd64", "darwin-arm64", "linux-amd64", "linux-arm64", "windows-$Architecture")
-
-function Test-KwtVariant([string]$Target) {
-    uv run --frozen python (Join-Path $repoRoot "tools\validate_kwt_variants.py") --variants-dir $variantsDirectory --revision $revision --target $Target
-    return $LASTEXITCODE -eq 0
-}
-
-if ($UseCache -and (Test-Path $variantsDirectory)) {
-    $targets = @($targets | Where-Object { -not (Test-KwtVariant $_) })
-    if ($targets.Count -eq 0) {
-        Write-Output "Using cached KWT helpers for $revision"
-        return
-    }
-}
 
 if (-not (Test-Path (Join-Path $source ".git"))) {
     git clone --filter=blob:none https://github.com/kenn-io/kwt.git $source
@@ -74,6 +59,7 @@ $previousToolchain = $env:GOTOOLCHAIN
 try {
     $env:GOTOOLCHAIN = "go" + (Get-Content -Raw (Join-Path $repoRoot "KWT_GO_VERSION")).Trim()
     $env:CGO_ENABLED = "0"
+    $targets = @("darwin-amd64", "darwin-arm64", "linux-amd64", "linux-arm64", "windows-$Architecture")
     foreach ($target in $targets) {
         $targetOs, $targetArch = $target.Split("-")
         $env:GOARCH = $targetArch
@@ -99,7 +85,11 @@ try {
         if (-not (Test-Path -LiteralPath $output -PathType Leaf)) {
             throw "KWT build did not produce an executable for $target"
         }
-        if (-not (Test-KwtVariant $target)) {
+        uv run --frozen python (Join-Path $repoRoot "tools\validate_kwt_variants.py") `
+            --variants-dir $variantsDirectory `
+            --revision $revision `
+            --target $target
+        if ($LASTEXITCODE -ne 0) {
             Remove-Item -LiteralPath $output -Force -ErrorAction SilentlyContinue
             throw "validate pinned KWT helper for $target failed with exit code $LASTEXITCODE"
         }
