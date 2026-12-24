@@ -904,9 +904,7 @@ fn probe_target_still_active(scene: &Scene, target: &ClientProbeTarget) -> bool 
 mod tests {
     use super::*;
     use crate::SystemLocalDiscovery;
-    use crate::tests::{
-        ManualRefreshRuntime, remote_host_with_runner, remote_kill_refresh_fixture,
-    };
+    use crate::tests::{ManualRefreshRuntime, remote_kill_refresh_fixture};
     use host::{
         CommandOutput, CommandRunner, HostSnapshot, LocalConfig, LocalEndpoint, LocalHost,
         RemoteTmuxSnapshot, WslExecutable,
@@ -1460,6 +1458,24 @@ mod tests {
             stdout: format!("{begin}\n{payload}{status}0\n{end}\n").into_bytes(),
             stderr: format!("{begin}\n{end}\n").into_bytes(),
         }
+    }
+
+    fn remote_host_with_runner(
+        config: &host::RemoteTmuxConfig,
+        runner: crate::SharedCommandRunner,
+    ) -> RuntimeRemoteHost {
+        let controller = host::KwtSshExecutable::from_absolute(
+            std::env::current_exe().expect("test executable path"),
+        )
+        .expect("absolute controller path");
+        let ssh = host::SshExecutable::system().expect("system SSH");
+        host::RemoteTmuxHost::new(
+            config.clone(),
+            &controller,
+            &ssh,
+            &std::env::temp_dir().join("ghosthub-test-ssh-kwt"),
+            runner,
+        )
     }
 
     #[test]

@@ -29,13 +29,6 @@ use terminal::TerminalEngine;
 const TEST_REMOTE_ROUTE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
 pub(super) fn remote_host_fixture(config: &RemoteTmuxConfig) -> RuntimeRemoteHost {
-    remote_host_with_runner(config, Arc::new(StdCommandRunner))
-}
-
-pub(super) fn remote_host_with_runner(
-    config: &RemoteTmuxConfig,
-    runner: SharedCommandRunner,
-) -> RuntimeRemoteHost {
     let controller =
         KwtSshExecutable::from_absolute(std::env::current_exe().expect("test executable path"))
             .expect("absolute controller path");
@@ -45,7 +38,7 @@ pub(super) fn remote_host_with_runner(
         &controller,
         &ssh,
         &std::env::temp_dir().join("ghosthub-test-ssh-kwt"),
-        runner,
+        Arc::new(StdCommandRunner),
     )
 }
 
@@ -11245,35 +11238,26 @@ impl CommandRunner for CountingRefusingRunner {
     }
 }
 
-// Observe contention on the real session lock without timing discovery.
-#[derive(Default)]
-pub(crate) struct SessionOperations {
-    inner: Mutex<()>,
-    waiting: std::sync::OnceLock<mpsc::Sender<()>>,
-}
-
-impl SessionOperations {
-    pub(crate) fn lock(&self) -> std::sync::LockResult<std::sync::MutexGuard<'_, ()>> {
-        if let Some(waiting) = self.waiting.get() {
-            match self.try_lock() {
-                Ok(guard) => return Ok(guard),
-                Err(std::sync::TryLockError::Poisoned(error)) => return Err(error),
-                Err(std::sync::TryLockError::WouldBlock) => {
-                    let _ = waiting.send(());
-                }
-            }
-        }
-        self.inner.lock()
-    }
-
-    pub(crate) fn try_lock(&self) -> std::sync::TryLockResult<std::sync::MutexGuard<'_, ()>> {
-        self.inner.try_lock()
-    }
+fn counted_remote_host<R: CommandRunner + 'static>(
+    config: &RemoteTmuxConfig,
+    runner: Arc<R>,
+) -> RuntimeRemoteHost {
+    let controller =
+        KwtSshExecutable::from_absolute(std::env::current_exe().expect("test executable path"))
+            .expect("absolute controller path");
+    let ssh = SshExecutable::system().expect("system SSH");
+    RemoteTmuxHost::new(
+        config.clone(),
+        &controller,
+        &ssh,
+        &std::env::temp_dir().join("ghosthub-test-ssh-kwt"),
+        runner as SharedCommandRunner,
+    )
 }
 
 #[test]
 fn ended_session_refresh_reads_during_open_but_waits_to_publish() {
-    struct ProbeRunner(Arc<AtomicBool>);
+    struct ProbeRunner(mpsc::Sender<()>);
 
     impl CommandRunner for ProbeRunner {
         fn run(
@@ -11283,7 +11267,7 @@ fn ended_session_refresh_reads_during_open_but_waits_to_publish() {
             _: &CancellationToken,
             _: Duration,
         ) -> std::io::Result<host::CommandOutput> {
-            self.0.store(true, Ordering::Release);
+            self.0.send(()).unwrap();
             // A backend timeout still produces an inventory on the same connection.
             Err(std::io::ErrorKind::TimedOut.into())
         }
@@ -11297,11 +11281,11 @@ fn ended_session_refresh_reads_during_open_but_waits_to_publish() {
         Vec::new(),
     );
     let runtime = &workspace.scene.runtime;
-    let probed = Arc::new(AtomicBool::new(false));
+    let (probe, reads) = mpsc::channel();
     {
         let mut entries = runtime.remote_hosts.lock().unwrap();
         let entry = entries.get_mut("ssh:studio").unwrap();
-        let host = remote_host_with_runner(&entry.config, Arc::new(ProbeRunner(probed.clone())));
+        let host = counted_remote_host(&entry.config, Arc::new(ProbeRunner(probe)));
         entry.native_host = Some(host.clone());
         let context = entry.context.as_mut().unwrap();
         context.host = host;
@@ -11317,28 +11301,23 @@ fn ended_session_refresh_reads_during_open_but_waits_to_publish() {
     let initial = generation();
     let operation = runtime.session_operations.lock().unwrap();
     ended_session::refresh_host(&workspace.scene, "ssh:studio");
-    let (notify, events) = mpsc::channel();
-    runtime
-        .session_operations
-        .waiting
-        .set(notify.clone())
-        .unwrap();
+    let (done, finished) = mpsc::channel();
     let worker = thread::spawn(move || {
         refresh.run_next_work();
-        notify.send(()).unwrap();
+        done.send(()).unwrap();
     });
-    // Either the refresh contends for the open's lock or it finishes without it.
-    events.recv().unwrap();
-    let read = probed.load(Ordering::Acquire);
+    let read = reads.recv_timeout(Duration::from_secs(2));
+    let completed = finished.recv_timeout(Duration::from_millis(100));
     let during_open = generation();
     drop(operation);
     worker.join().unwrap();
 
-    assert!(read, "remote probes must not wait for the open");
+    read.expect("remote probes must not wait for the open");
     assert_eq!(
         during_open, initial,
         "refresh invalidated the in-flight open"
     );
+    assert!(completed.is_err());
     assert_eq!(generation(), initial + 1);
 }
 
@@ -11437,7 +11416,7 @@ fn queued_zellij_construction_consults_recaptured_inventory_before_launching() {
     )
     .expect("valid remote host");
     let runner = Arc::new(CountingRefusingRunner(AtomicUsize::new(0)));
-    let host = remote_host_with_runner(&config, runner.clone());
+    let host = counted_remote_host(&config, Arc::clone(&runner));
     let initial = RemoteTmuxSnapshot::test_fixture(
         "studio.example",
         TEST_REMOTE_ROUTE,
@@ -11606,7 +11585,7 @@ fn queued_herdr_restart_revalidates_the_stopped_record_before_launching() {
     )
     .expect("valid remote host");
     let runner = Arc::new(CountingRefusingRunner(AtomicUsize::new(0)));
-    let host = remote_host_with_runner(&config, runner.clone());
+    let host = counted_remote_host(&config, Arc::clone(&runner));
     let herdr_with = |record: &session::HerdrSessionRecord| HerdrInventory::Available {
         executable: "/usr/bin/herdr".to_owned(),
         sessions: vec![record.clone()],
@@ -11778,7 +11757,7 @@ fn queued_construction_acquires_the_lane_before_recapturing() {
     )
     .expect("valid remote host");
     let runner = Arc::new(CountingRefusingRunner(AtomicUsize::new(0)));
-    let host = remote_host_with_runner(&config, runner.clone());
+    let host = counted_remote_host(&config, Arc::clone(&runner));
     // The context inventory already contains the target, so the recapture
     // rejects without host commands once it runs.
     let initial = RemoteTmuxSnapshot::test_fixture(
