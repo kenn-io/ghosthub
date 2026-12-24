@@ -89,7 +89,10 @@ pub(crate) struct Runtime {
     /// `start_event_pump`).
     pub(crate) pump_scheduling: Mutex<()>,
     pub(crate) herdr_lifecycle: Mutex<HerdrLifecycleState>,
+    #[cfg(not(test))]
     pub(crate) session_operations: Mutex<()>,
+    #[cfg(test)]
+    pub(crate) session_operations: crate::tests::SessionOperations,
     pub(crate) remote_constructive_in_flight: AtomicBool,
     pub(crate) refresh_generation: AtomicU64,
     pub(crate) refresh_finished: AtomicU64,
