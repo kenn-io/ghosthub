@@ -533,17 +533,15 @@ struct AccountCommandRunner: Sendable {
                 interruptedStatus = status
                 break
             }
-            // EOF stays readable. Once both pipes close, only the child can
-            // finish, so keep the bounded wait without polling a hung-up pipe.
-            pipes.removeAll { $0.fd == outputRead ? outputReachedEOF : errorReachedEOF }
-            if pipes.isEmpty {
-                usleep(10_000)
-            } else {
-                let count = nfds_t(pipes.count)
-                if poll(&pipes, count, 10) < 0, errno != EINTR {
-                    usleep(10_000)
-                }
+            // EOF stays readable. poll ignores negative descriptors.
+            if outputReachedEOF {
+                pipes[0].fd = -1
             }
+            if errorReachedEOF {
+                pipes[1].fd = -1
+            }
+            let waitMilliseconds: Int32 = outputReachedEOF && errorReachedEOF ? 1 : 10
+            _ = poll(&pipes, 2, waitMilliseconds)
         }
         if let interruptedStatus {
             // The child is the leader of an isolated process group. Negative
