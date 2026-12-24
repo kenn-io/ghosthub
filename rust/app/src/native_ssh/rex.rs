@@ -236,14 +236,15 @@ fn desktop_routes_keyboard_to_the_focused_rex_pane() {
             .is_object()
     });
     wait_ui(&fixture, "second pane did not accept input", || {
-        ui_retry_probe("rex_pane=two; printf '%s' \"$rex_pane\" > /tmp/rex-gui-second");
+        // Rex can report the split while Ghosthub still sends input to the first shell.
+        ui_retry_probe("printf '%s' \"${rex_pane:=two}\" > /tmp/rex-gui-second");
         std::fs::read_to_string("/tmp/rex-gui-second").is_ok_and(|s| s == "two")
     });
     ui_key("ctrl+alt+Left");
     wait_ui(&fixture, "left pane did not take focus", || {
         gui_view(&fixture, session)["view"]["windows"][0]["focused_block_id"] == original
     });
-    ui_probe("printf '%s' \"$rex_pane\" > /tmp/rex-gui-left");
+    ui_retry_probe("printf '%s' \"$rex_pane\" > /tmp/rex-gui-left");
     wait_ui(&fixture, "typing after pane focus was lost", || {
         std::fs::read_to_string("/tmp/rex-gui-left").is_ok_and(|s| s == "one")
     });
@@ -527,7 +528,7 @@ fn remote_windows_keep_backend_layout_and_programs_after_detach() {
             ["before"]["split"].is_object(),
         "Split Down must target the original pane even after focus moved"
     );
-    let closing = fixture
+    let (closing, closing_block) = fixture
         .workspace
         .snapshot()
         .rex_window()
@@ -535,11 +536,17 @@ fn remote_windows_keep_backend_layout_and_programs_after_detach() {
         .panes
         .iter()
         .find(|p| p.focused)
-        .unwrap()
-        .presentation_id;
-    fixture.workspace.close_rex_pane(closing).unwrap();
+        .map(|p| (p.presentation_id, p.id.clone()))
+        .unwrap();
+    fixture
+        .workspace
+        .close_rex_pane(closing, &closing_block)
+        .unwrap();
     fixture.wait(|s| s.rex_window().is_some_and(|w| w.panes.len() == 2));
-    assert!(fixture.workspace.close_rex_pane(closing).is_err());
+    fixture
+        .workspace
+        .close_rex_pane(closing, &closing_block)
+        .unwrap();
     fixture.workspace.detach();
     assert!(fixture.workspace.snapshot().rex_window().is_none());
     let output = Command::new(&fixture.kwt)
@@ -560,11 +567,11 @@ fn remote_windows_keep_backend_layout_and_programs_after_detach() {
     assert!(
         fixture
             .workspace
-            .close_rex_pane(original_presentation)
+            .close_rex_pane(original_presentation, original_block)
             .is_err(),
         "a reopened pane accepted an old confirmation"
     );
-    let pending_close = fixture
+    let (pending_close, pending_close_block) = fixture
         .workspace
         .snapshot()
         .rex_window()
@@ -572,12 +579,15 @@ fn remote_windows_keep_backend_layout_and_programs_after_detach() {
         .panes
         .iter()
         .find(|p| p.focused)
-        .unwrap()
-        .presentation_id;
+        .map(|p| (p.presentation_id, p.id.clone()))
+        .unwrap();
     {
         let _pump = fixture.workspace.pause_event_pump();
         fixture.connect();
-        let rejected = fixture.workspace.close_rex_pane(pending_close).unwrap_err();
+        let rejected = fixture
+            .workspace
+            .close_rex_pane(pending_close, &pending_close_block)
+            .unwrap_err();
         assert!(
             rejected.to_string().contains("SSH connection changed"),
             "{rejected}"
@@ -591,7 +601,7 @@ fn remote_windows_keep_backend_layout_and_programs_after_detach() {
                 && w.panes.iter().all(|p| !p.connecting && p.error.is_none())
         })
     });
-    let ending = fixture
+    let (ending, ending_block) = fixture
         .workspace
         .snapshot()
         .rex_window()
@@ -599,8 +609,8 @@ fn remote_windows_keep_backend_layout_and_programs_after_detach() {
         .panes
         .iter()
         .find(|p| p.focused)
-        .unwrap()
-        .presentation_id;
+        .map(|p| (p.presentation_id, p.id.clone()))
+        .unwrap();
     fixture
         .workspace
         .send_key(KeyInput::text("exit", Modifiers::default()))
@@ -629,7 +639,10 @@ fn remote_windows_keep_backend_layout_and_programs_after_detach() {
             .iter()
             .any(|p| p.presentation_id == ending)
         {
-            fixture.workspace.close_rex_pane(ending).unwrap();
+            fixture
+                .workspace
+                .close_rex_pane(ending, &ending_block)
+                .unwrap();
         }
     }
     fixture.wait(|s| {

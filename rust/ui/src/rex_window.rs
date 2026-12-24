@@ -66,6 +66,7 @@ impl WindowAction {
 pub(super) enum ClosePrompt {
     Pane {
         presentation: u64,
+        block_id: String,
         name: String,
         confirm: bool,
     },
@@ -77,9 +78,10 @@ pub(super) enum ClosePrompt {
 }
 
 impl ClosePrompt {
-    pub(super) const fn for_pane(presentation: u64, name: String) -> Self {
+    pub(super) const fn for_pane(presentation: u64, block_id: String, name: String) -> Self {
         Self::Pane {
             presentation,
+            block_id,
             name,
             confirm: false,
         }
@@ -321,7 +323,11 @@ impl RootView {
                     .rex_window()
                     .and_then(|w| w.panes.iter().find(|p| p.presentation_id == presentation))
                 {
-                    self.rex_close = Some(ClosePrompt::for_pane(presentation, pane.title.clone()));
+                    self.rex_close = Some(ClosePrompt::for_pane(
+                        presentation,
+                        pane.id.clone(),
+                        pane.title.clone(),
+                    ));
                     window.focus(&self.kill_focus);
                 }
                 Ok(())
@@ -1245,9 +1251,13 @@ impl RootView {
                                                 && prompt.is_confirmed()
                                             {
                                                 let result = match prompt {
-                                                    ClosePrompt::Pane { presentation, .. } => {
-                                                        this.workspace.close_rex_pane(presentation)
-                                                    }
+                                                    ClosePrompt::Pane {
+                                                        presentation,
+                                                        block_id,
+                                                        ..
+                                                    } => this
+                                                        .workspace
+                                                        .close_rex_pane(presentation, &block_id),
                                                     ClosePrompt::Window { window_id, .. } => {
                                                         this.workspace.close_rex_window(&window_id)
                                                     }
@@ -1311,10 +1321,13 @@ impl RootView {
                                                 if let Some(prompt) = this.rex_close.take() {
                                                     let result = match prompt {
                                                         ClosePrompt::Pane {
-                                                            presentation, ..
-                                                        } => this
-                                                            .workspace
-                                                            .close_rex_pane(presentation),
+                                                            presentation,
+                                                            block_id,
+                                                            ..
+                                                        } => this.workspace.close_rex_pane(
+                                                            presentation,
+                                                            &block_id,
+                                                        ),
                                                         ClosePrompt::Window {
                                                             window_id, ..
                                                         } => this
@@ -1429,7 +1442,7 @@ mod tests {
         window_prompt.toggle_confirm();
         assert!(!window_prompt.is_confirmed());
 
-        let mut pane_prompt = ClosePrompt::for_pane(7, "Editor".to_owned());
+        let mut pane_prompt = ClosePrompt::for_pane(7, "block:a".to_owned(), "Editor".to_owned());
         assert!(!pane_prompt.is_confirmed());
         pane_prompt.toggle_confirm();
         assert!(pane_prompt.is_confirmed());

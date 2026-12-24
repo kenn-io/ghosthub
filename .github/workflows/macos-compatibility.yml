@@ -168,6 +168,59 @@ jobs:
           path: .build/kwt
           key: ${{ steps.kwt-cache.outputs.cache-primary-key }}
 
+      # Build from scratch on main so a bad archive can't carry over to
+      # the next UTC day. PRs reuse the latest compatible build.
+      - name: Read Swift build cache key
+        id: swift-build
+        shell: bash
+        env:
+          TERMINAL_KEY: ${{ steps.libghostty-cache.outputs.cache-primary-key }}
+          PACKAGE_KEY: ${{ hashFiles('Package.swift', 'Package.resolved', 'Makefile') }}
+        run: |
+          key=$({
+            echo "$ImageOS-$ImageVersion-$TERMINAL_KEY-$PACKAGE_KEY"
+            xcrun --sdk macosx --show-sdk-build-version
+          } | shasum -a 256 | cut -d' ' -f1)
+          echo "prefix=sequoia-build-v1-$key-" >> "$GITHUB_OUTPUT"
+          echo "date=$(date -u +%F)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore Swift build for pull requests
+        if: github.ref != 'refs/heads/main'
+        id: swift-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: &swift-paths |
+            .build/arm64-apple-macosx
+            .build/build.db
+            .build/debug.yaml
+            .build/release.yaml
+            .build/workspace-state.json
+            .build/checkouts
+            .build/repositories
+            .build/artifacts
+            Sources
+            Tests
+          key: &swift-key ${{ steps.swift-build.outputs.prefix }}${{ steps.swift-build.outputs.date }}
+          restore-keys: ${{ steps.swift-build.outputs.prefix }}
+
+      # A failed extraction can leave a partial build on disk.
+      - name: Discard incomplete Swift build
+        if: steps.swift-cache.outcome != 'skipped' && steps.swift-cache.outputs.cache-matched-key == ''
+        env:
+          SWIFT_PATHS: *swift-paths
+        run: |
+          while IFS= read -r path; do
+            if [[ -n "$path" ]]; then rm -r -f -- "$path"; fi
+          done <<< "$SWIFT_PATHS"
+
+      # Keep cached timestamps only for files that match the checkout.
+      - name: Restore checked-out sources and tests
+        if: steps.swift-cache.outcome != 'skipped'
+        run: |
+          git update-index -q --refresh
+          git restore Sources Tests
+          git clean -fdxq Sources Tests
+
       - name: Build release bundle on Sequoia
         run: make release-app
 
@@ -213,3 +266,23 @@ jobs:
 
       - name: Run libghostty runtime smoke tests on Sequoia
         run: make smoke-test LIBGHOSTTY_OPTIMIZE=ReleaseFast
+
+      - name: Check for today's Swift build
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        id: swift-lookup
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          lookup-only: true
+          path: *swift-paths
+          key: *swift-key
+
+      - name: Remove SwiftPM's copy of libghostty before caching
+        if: steps.swift-lookup.outcome == 'success' && steps.swift-lookup.outputs.cache-hit != 'true'
+        run: rm .build/arm64-apple-macosx/{debug,release}/libghostty-internal.a
+
+      - name: Save Swift build
+        if: steps.swift-lookup.outcome == 'success' && steps.swift-lookup.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: *swift-paths
+          key: *swift-key

@@ -813,6 +813,13 @@ from source; not yet packaged as public releases).
   SSH lease, local Linux, or the pinned WSL distro namespace) into a private
   `0700` folder deleted on close, and open in a native GPUI preview window for
   images (with **Copy Image** / `Ctrl+C`), multi-page PDFs, and UTF-8 text.
+- Reopening Ghosthub in the Rust app now restores Herdr TUI, Zellij, Rex, and
+  protected pull-request worktree sessions alongside default-server tmux
+  sessions without creating missing sessions (protected PR worktrees probe
+  their exact socket first). While waiting for a host or after a restore
+  expires (three failed refreshes or ten minutes), the window shows a pending
+  or expired indicator with explicit **Connect** / **Retry** and **Cancel** /
+  **Dismiss** controls instead of stealing focus later.
 - Worktree rows in the Rust sidebar now display pull request numbers (`#N` or
   `#N·draft`) with the PR title in the row tooltip, and Command Palette worktree
   entries include the PR number in their subtitle. Annotations populate from
@@ -921,9 +928,13 @@ from source; not yet packaged as public releases).
 
 ### Fixed
 
-- On Linux, pressing Ctrl+C as a Rex pane opens no longer disconnects it.
-- On Linux, closing a Rex pane as its program exits no longer shows a
-  “block not found” error.
+- Reopening a remote worktree right after killing its tmux session no longer
+  reports that the SSH connection changed when it stayed connected.
+- On Linux, pressing Ctrl+C while connecting over SSH no longer disconnects
+  tmux, Herdr, Herdr Core, Zellij, or Rex panes.
+- On Linux, closing a Rex pane or window that has already ended, such as
+  when its program exits while the confirmation is open, no longer shows an
+  error.
 - On Linux, Ghosthub now shows **Retry** when a T3 Code check finds that
   the SSH connection has closed. Reconnect and select the watched thread
   to reopen it.

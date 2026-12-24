@@ -916,6 +916,41 @@ impl<R: CommandRunner> LocalHost<R> {
         &self.runner
     }
 
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    #[allow(clippy::missing_panics_doc)]
+    pub fn seed_verified_tmux_for_test(
+        &self,
+        endpoint: LocalEndpoint,
+        runtime: LinuxRuntimeIdentity,
+    ) {
+        let observations = [
+            observation("atomic-create-or-attach", true),
+            observation("new-session-environment", true),
+            observation("attach-preserve-environment", true),
+            observation("exact-targets", true),
+            observation("stable-session-identity", true),
+            observation("server-instance-identity", true),
+            observation("isolated-namespace", true),
+        ];
+        let binary = resolve_tmux_binary(
+            ExecutablePlatform::Posix,
+            &self.config.tmux_binary,
+            "tmux 3.4",
+            &observations,
+        )
+        .expect("valid test tmux binary");
+        *self
+            .verified_tmux
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(VerifiedAdmission {
+            endpoint,
+            runtime,
+            creation_term: AttachTerm::Xterm256Color,
+            _binary: binary,
+        });
+    }
+
     #[must_use]
     pub fn socket_directory(&self) -> Option<&str> {
         self.config.socket_directory()
@@ -3621,6 +3656,31 @@ impl<R: CommandRunner> LocalHost<R> {
         Ok(running)
     }
 
+    /// Find one exact running session on a protected named tmux socket.
+    ///
+    /// Returns `Ok(None)` when the socket server or session is not running.
+    ///
+    /// # Errors
+    ///
+    /// Returns a classified discovery or runtime error.
+    pub fn find_live_session_on_socket(
+        &self,
+        endpoint: &LocalEndpoint,
+        expected_runtime: &LinuxRuntimeIdentity,
+        socket_name: &str,
+        name: &str,
+        cancellation: &CancellationToken,
+    ) -> Result<Option<DiscoveredSession>, HostError> {
+        require_kwt_socket_name(socket_name)?;
+        self.require_runtime(endpoint, expected_runtime, cancellation)?;
+        let session = self
+            .discover_sessions_on_socket(endpoint, socket_name, cancellation)?
+            .into_iter()
+            .find(|session| session.name() == name);
+        self.require_runtime(endpoint, expected_runtime, cancellation)?;
+        Ok(session)
+    }
+
     /// Check one exact session on a protected named tmux socket.
     ///
     /// # Errors
@@ -3634,14 +3694,14 @@ impl<R: CommandRunner> LocalHost<R> {
         name: &str,
         cancellation: &CancellationToken,
     ) -> Result<bool, HostError> {
-        require_kwt_socket_name(socket_name)?;
-        self.require_runtime(endpoint, expected_runtime, cancellation)?;
-        let running = self
-            .discover_sessions_on_socket(endpoint, socket_name, cancellation)?
-            .iter()
-            .any(|session| session.name() == name);
-        self.require_runtime(endpoint, expected_runtime, cancellation)?;
-        Ok(running)
+        self.find_live_session_on_socket(
+            endpoint,
+            expected_runtime,
+            socket_name,
+            name,
+            cancellation,
+        )
+        .map(|session| session.is_some())
     }
 
     /// Kill the exact session identity captured immediately before user

@@ -18,7 +18,6 @@ LIBGHOSTTY_SHARE_DIR ?= $(abspath .build/libghostty/share)
 DIST_ROOT ?= dist
 DEBUG_ROOT ?= $(DIST_ROOT)/debug
 RELEASE_ROOT ?= $(DIST_ROOT)/release
-NIGHTLY_RELEASE_ROOT ?= $(DIST_ROOT)/nightly
 DEBUG_APP_PATH ?= $(DEBUG_ROOT)/$(GHOSTHUB_APP).app
 RELEASE_APP_PATH ?= $(RELEASE_ROOT)/$(GHOSTHUB_APP).app
 RELEASE_BUNDLE_ID ?= com.ghosthub
@@ -86,7 +85,7 @@ SWIFT_TEST_FILTER ?=
 # instead of recompiling under different compiler flags.
 SWIFT_SKIP_BUILD ?=
 
-.PHONY: help ensure-go ensure-node ensure-tmux bootstrap-kwt bootstrap-kwt-variants ensure-kwt ensure-kwt-variants bootstrap-libghostty bootstrap-libghostty-release check-libghostty check-libghostty-release test-libghostty-bootstrap test-stage-release-app-bundles test-assemble-app-bundle test-kwt-contract test-essential-workflows test-ssh-authentication-live test-ssh-authentication-docker build swift-warning-check build-release debug-app release-app release-dmg release-appcast nightly-app nightly-dmg nightly-appcast run-release-app run-app swift-test test-tmux-attach purge-test-tmux python-test test rust-format-check rust-test rust-test-wsl-live rust-test-ssh-controller-live rust-lint rust-deny rust-check smoke-test docs-build docs-serve site-docs-serve reset-app-state install-hooks format format-check
+.PHONY: help ensure-go ensure-node ensure-tmux bootstrap-kwt bootstrap-kwt-variants ensure-kwt ensure-kwt-variants bootstrap-libghostty bootstrap-libghostty-release check-libghostty check-libghostty-release test-libghostty-bootstrap test-stage-release-app-bundles test-assemble-app-bundle test-kwt-contract test-essential-workflows test-ssh-authentication-live test-ssh-authentication-docker build swift-warning-check build-release debug-app release-app run-release-app run-app swift-test test-tmux-attach purge-test-tmux python-test test rust-format-check rust-test rust-test-wsl-live rust-test-ssh-controller-live rust-lint rust-deny rust-check smoke-test docs-build docs-serve site-docs-serve reset-app-state install-hooks format format-check
 
 help:
 	@printf '%s\n' \
@@ -123,14 +122,6 @@ help:
 		'      Package a debug Ghosthub.app bundle under $(DEBUG_ROOT).' \
 		'  make release-app' \
 		'      Package a release Ghosthub.app bundle under $(RELEASE_ROOT).' \
-		'  make release-dmg' \
-		'      Build a release DMG. If Apple signing/notary env vars are set, it signs and notarizes it.' \
-		'  make nightly-app' \
-		'      Package the release-optimized app with the nightly display name, feed, and key.' \
-		'  make nightly-dmg' \
-		'      Build a nightly DMG through the release signing and notarization path.' \
-		'  make nightly-appcast' \
-		'      Generate the nightly appcast for the current workflow run and attempt.' \
 		'  make run-release-app' \
 		'      Build and open the packaged release Ghosthub.app bundle.' \
 		'  make run-app' \
@@ -564,29 +555,6 @@ release-app: ensure-kwt ensure-kwt-variants build-release
 
 run-release-app: release-app
 	@open "$(RELEASE_APP_PATH)"
-
-release-dmg: LIBGHOSTTY_OPTIMIZE = ReleaseFast
-release-dmg:
-	@RELEASE_APP_VERSION="$(RELEASE_APP_VERSION)" \
-		./tools/build_release_dmg.sh
-
-release-appcast:
-	@RELEASE_APP_VERSION="$(RELEASE_APP_VERSION)" \
-		./tools/generate_update_appcast.sh
-
-nightly-app:
-	@$(MAKE) release-app \
-		RELEASE_CHANNEL=nightly \
-		RELEASE_ROOT="$(NIGHTLY_RELEASE_ROOT)"
-
-nightly-dmg:
-	@RELEASE_CHANNEL=nightly \
-		RELEASE_ROOT="$(NIGHTLY_RELEASE_ROOT)" \
-		./tools/build_release_dmg.sh
-
-nightly-appcast:
-	@RELEASE_ROOT="$(NIGHTLY_RELEASE_ROOT)" \
-		./tools/generate_nightly_update_appcast.sh
 
 run-app: debug-app
 	@set -euo pipefail; \

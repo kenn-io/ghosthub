@@ -416,6 +416,10 @@ pub(crate) fn set_remote_host_snapshot(
     apply_herdr_core_inventory(host, snapshot.herdr_core());
     apply_zellij_inventory(host, snapshot.zellij());
     host.inventory_reads += 1;
+    if runtime.remote_kwt_bundles.is_empty() {
+        host.kwt_inventory_reads += 1;
+        host.rex_inventory_reads += 1;
+    }
     drop(hosts);
     crate::agent_attention::record_discovered(runtime, host_id, None, snapshot.sessions());
     crate::agent_attention::record_discovered(
@@ -485,6 +489,8 @@ pub(crate) fn set_remote_host_state(
     }
     if connection == HostConnectionState::Unavailable {
         host.inventory_reads += 1;
+        host.kwt_inventory_reads += 1;
+        host.rex_inventory_reads += 1;
     }
     host.diagnostic = diagnostic;
     runtime.revision.fetch_add(1, Ordering::Release);
