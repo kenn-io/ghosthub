@@ -236,7 +236,8 @@ fn desktop_routes_keyboard_to_the_focused_rex_pane() {
             .is_object()
     });
     wait_ui(&fixture, "second pane did not accept input", || {
-        ui_retry_probe("rex_pane=two; printf '%s' \"$rex_pane\" > /tmp/rex-gui-second");
+        // Rex can report the split while Ghosthub still sends input to the first shell.
+        ui_retry_probe("printf '%s' \"${rex_pane:=two}\" > /tmp/rex-gui-second");
         std::fs::read_to_string("/tmp/rex-gui-second").is_ok_and(|s| s == "two")
     });
     ui_key("ctrl+alt+Left");
