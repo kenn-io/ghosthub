@@ -155,7 +155,14 @@ fn publication_can_drop_the_last_handle_to_another_scene() {
     let other_scene = Arc::downgrade(&other.scene);
     let task = {
         let publication = workspace.scene.runtime.remote_publication.lock().unwrap();
-        reserve(&workspace.scene, &publication, "ssh:studio", None).unwrap()
+        reserve(
+            &workspace.scene,
+            &publication,
+            "ssh:studio",
+            Kind::Removal,
+            None,
+        )
+        .unwrap()
     };
 
     // The owner is first in registration order. Pause its invalidation after

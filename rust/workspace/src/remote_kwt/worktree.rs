@@ -1,6 +1,6 @@
 use super::{
-    Arc, DiagnosticKind, KwtState, Ordering, Scene, Task, WorkspaceError, WorkspaceEvent,
-    current_remote_context, fail, finish, publish, reserve, scene, schedule, update_host,
+    Arc, DiagnosticKind, Kind, KwtState, Ordering, Scene, Task, WorkspaceError, WorkspaceEvent,
+    current_remote_context, fail, finish, publish, reserve, scene, schedule, start, update_host,
 };
 use crate::{KwtBranchItem, KwtWorktreeOperation, KwtWorktreeTarget};
 
@@ -121,23 +121,13 @@ pub(crate) fn start_worktree(
                     WorkspaceError::new("Refresh KWT inventory before changing worktrees")
                 })?
         };
-        let mut task = reserve(scene, &publication, host_id, None)?;
-        let mut entries = scene
-            .runtime
-            .remote_hosts
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let reservation = entries
-            .get_mut(host_id)
-            .unwrap()
-            .kwt
-            .operation
-            .as_mut()
-            .unwrap();
-        reservation.mutation = mutation;
-        reservation.listing = !mutation;
+        let kind = if mutation {
+            Kind::Mutation
+        } else {
+            Kind::Listing
+        };
+        let mut task = reserve(scene, &publication, host_id, kind, None)?;
         task.worktree = Some(Request { project, operation });
-        update_host(scene, host_id, |host| host.kwt_state = KwtState::Mutating);
         task
     };
     let operation = task.worktree.as_ref().unwrap().operation_id(task.id);
@@ -146,6 +136,18 @@ pub(crate) fn start_worktree(
 }
 
 pub(crate) fn cancel_listing(scene: &Arc<Scene>, id: u64) -> bool {
+    let Some((host_id, refresh_owed)) = take_listing(scene, id) else {
+        return false;
+    };
+    // A cancelled listing never reaches `finish`, so settle the debt here.
+    if refresh_owed {
+        start(scene, &host_id);
+    }
+    true
+}
+
+/// Releases a cancelled listing, returning its host and whether it owes a refresh.
+fn take_listing(scene: &Scene, id: u64) -> Option<(String, bool)> {
     let _publication = scene
         .runtime
         .remote_publication
@@ -161,14 +163,14 @@ pub(crate) fn cancel_listing(scene: &Arc<Scene>, id: u64) -> bool {
             .kwt
             .operation
             .as_ref()
-            .is_some_and(|op| op.id == id && op.scene_id == scene.id && op.listing)
+            .is_some_and(|op| op.id == id && op.scene_id == scene.id && op.kind == Kind::Listing)
         {
             entry.kwt.operation.take().unwrap().cancellation.cancel();
             update_host(scene, host_id, |host| host.kwt_state = KwtState::Ready);
-            return true;
+            return Some((host_id.clone(), entry.kwt.refresh_owed));
         }
     }
-    false
+    None
 }
 
 pub(super) fn run(scene: &Arc<Scene>, task: &Task, request: &Request) {
@@ -385,7 +387,7 @@ fn create_worktree(
     if !publish(scene, task, |state, host| {
         scene::apply_kwt_inventory(host, &inventory);
         host.kwt_state = KwtState::Mutating;
-        state.inventory = Some(inventory);
+        state.publish_inventory(inventory);
     }) {
         return Err(WorkspaceError::new(
             "SSH connection changed after worktree creation; refresh the host",
@@ -488,7 +490,7 @@ fn import_pull_request(
             );
         }
         host.kwt_state = KwtState::Mutating;
-        state.inventory = Some(inventory);
+        state.publish_inventory(inventory);
     }) {
         return Err(WorkspaceError::new(
             "SSH connection changed during import; refresh the host",
