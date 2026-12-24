@@ -453,7 +453,7 @@ endif
 # while building the GhosttyKit module, so leaving it fatal made the gate pass
 # or fail on whether the module cache happened to be warm.
 swift-warning-check: bootstrap-libghostty
-	@$(SWIFT) build --build-tests -Xswiftc -warnings-as-errors \
+	@$(SWIFT) build --build-tests $(SWIFT_WARNING_FLAGS) -Xswiftc -warnings-as-errors \
 		-Xcc -Wno-incomplete-umbrella
 
 bootstrap-libghostty-release: LIBGHOSTTY_OPTIMIZE = ReleaseFast
