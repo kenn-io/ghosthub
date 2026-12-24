@@ -303,7 +303,7 @@ struct KwtRemoteInstallerTests {
         let revision = String(repeating: "6", count: 40)
         let passiveProbe = BlockingGate()
         let targetProbeCalls = Mutex(0)
-        let forcedStarts = Mutex(0)
+        let forcedStarts = LockedValue(0)
         let installer = KwtRemoteInstaller(
             revision: revision,
             remoteRunner: { _, _, command in
@@ -350,12 +350,11 @@ struct KwtRemoteInstallerTests {
         ) async -> Int32? {
             // The coordinator can't promote the probe until this last caller
             // registers its waiter and suspends in install.
-            let started = forcedStarts.withLock { count in
+            forcedStarts.withLock { count in
                 count += 1
-                return count
-            }
-            if started == forcedCount {
-                passiveProbe.open()
+                if count == forcedCount {
+                    passiveProbe.open()
+                }
             }
             do {
                 try await coordinator.install(on: host)
