@@ -667,9 +667,8 @@ func makeModel(
     ],
     tmuxReconnectProbeDeadline: Duration =
         SessionReconnectSupervisor.defaultProbeDeadline,
-    tmuxReconnectProbeSleep: @escaping SessionReconnectSupervisor.Sleep = {
-        try await Task.sleep(for: $0)
-    },
+    tmuxReconnectProbeSleep: @escaping SessionReconnectSupervisor.Sleep =
+        SessionReconnectSupervisor.defaultSleep,
     startServices: Bool = false
 ) throws -> WorkspaceSceneModel {
     let resolvedWorkspaceInventoryStore = workspaceInventoryStore
