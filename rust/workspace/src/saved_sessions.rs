@@ -552,7 +552,7 @@ fn publish_saved_sessions(
 pub(crate) fn publish_local_saved_sessions(
     scene: &Scene,
     host_id: &str,
-    host_generation: u64,
+    reconfigure_generation: u64,
     endpoint: &host::LocalEndpoint,
     runtime: &host::LinuxRuntimeIdentity,
     socket_directory: Option<&str>,
@@ -564,12 +564,16 @@ pub(crate) fn publish_local_saved_sessions(
         .host
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let still_current = host_guard.as_ref().is_some_and(|published| {
-        published.generation == host_generation
-            && published.value.snapshot.endpoint() == endpoint
-            && published.value.snapshot.runtime() == runtime
-            && published.value.host.socket_directory() == socket_directory
-    });
+    let still_current = scene
+        .runtime
+        .local_reconfigure_generation
+        .load(Ordering::Acquire)
+        == reconfigure_generation
+        && host_guard.as_ref().is_some_and(|published| {
+            published.value.snapshot.endpoint() == endpoint
+                && published.value.snapshot.runtime() == runtime
+                && published.value.host.socket_directory() == socket_directory
+        });
     if !still_current {
         return;
     }
@@ -595,7 +599,7 @@ pub(crate) fn refresh_local(scene: &Arc<Scene>) {
     if scene.closed.load(Ordering::Acquire) {
         return;
     }
-    let Some((host_id, host_generation, host, endpoint, runtime)) = ({
+    let Some((host_id, reconfigure_generation, host, endpoint, runtime)) = ({
         let host_lock = scene
             .runtime
             .host
@@ -618,9 +622,13 @@ pub(crate) fn refresh_local(scene: &Arc<Scene>) {
                 .iter()
                 .find(|item| is_local_host_id(item.id()))
                 .map(|item| item.id().to_owned())?;
+            let reconfigure_generation = scene
+                .runtime
+                .local_reconfigure_generation
+                .load(Ordering::Acquire);
             Some((
                 host_id,
-                published.generation,
+                reconfigure_generation,
                 context.host.clone(),
                 context.snapshot.endpoint().clone(),
                 context.snapshot.runtime().clone(),
@@ -655,7 +663,7 @@ pub(crate) fn refresh_local(scene: &Arc<Scene>) {
                 publish_local_saved_sessions(
                     &scene,
                     &task_host_id,
-                    host_generation,
+                    reconfigure_generation,
                     &endpoint,
                     &runtime,
                     socket_directory.as_deref(),
@@ -940,7 +948,7 @@ fn finish_restore_report(
 }
 
 /// Record where the person is as they ask to restore one session.
-fn begin_restore_intent(scene: &Scene) -> crate::SavedRestoreIntent {
+pub(crate) fn begin_restore_intent(scene: &Scene, host_id: &str) -> crate::SavedRestoreIntent {
     crate::SavedRestoreIntent {
         id: scene.saved_restore_intent.fetch_add(1, Ordering::AcqRel) + 1,
         navigation_generation: scene.navigation_generation.load(Ordering::Acquire),
@@ -949,6 +957,12 @@ fn begin_restore_intent(scene: &Scene) -> crate::SavedRestoreIntent {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone(),
+        local_reconfigure_generation: is_local_host_id(host_id).then(|| {
+            scene
+                .runtime
+                .local_reconfigure_generation
+                .load(Ordering::Acquire)
+        }),
     }
 }
 
@@ -1060,6 +1074,7 @@ impl Workspace {
     /// # Errors
     /// Returns an error if the scene is closed, the host is disconnected, or
     /// the background task cannot be scheduled.
+    #[allow(clippy::too_many_lines)]
     pub fn restore_saved_tmux_sessions(
         &self,
         host_id: &str,
@@ -1100,8 +1115,12 @@ impl Workspace {
         let ids: Vec<String> = valid_entries.iter().map(|entry| entry.id.clone()).collect();
         // Asking for one session supersedes an earlier request still
         // running, so only the latest one opens.
-        let opening = (valid_entries.len() == 1)
-            .then(|| (valid_entries[0].clone(), begin_restore_intent(&self.scene)));
+        let opening = (valid_entries.len() == 1).then(|| {
+            (
+                valid_entries[0].clone(),
+                begin_restore_intent(&self.scene, &host_id),
+            )
+        });
         let workspace = self.clone();
 
         self.scene
@@ -1514,24 +1533,24 @@ mod tests {
             "Ubuntu",
             Vec::new(),
         ));
-        let first = begin_restore_intent(&workspace.scene);
+        let first = begin_restore_intent(&workspace.scene, "wsl");
         assert!(workspace.saved_restore_intent_is_current(&first));
 
-        let second = begin_restore_intent(&workspace.scene);
+        let second = begin_restore_intent(&workspace.scene, "wsl");
         assert!(!workspace.saved_restore_intent_is_current(&first));
         assert!(workspace.saved_restore_intent_is_current(&second));
 
         *workspace.scene.selected_host.write().unwrap() = Some("ssh:studio".to_owned());
         assert!(!workspace.saved_restore_intent_is_current(&second));
 
-        let third = begin_restore_intent(&workspace.scene);
+        let third = begin_restore_intent(&workspace.scene, "ssh:studio");
         workspace
             .scene
             .navigation_generation
             .fetch_add(1, Ordering::AcqRel);
         assert!(!workspace.saved_restore_intent_is_current(&third));
 
-        let fourth = begin_restore_intent(&workspace.scene);
+        let fourth = begin_restore_intent(&workspace.scene, "ssh:studio");
         let nav_before = workspace
             .scene
             .navigation_generation

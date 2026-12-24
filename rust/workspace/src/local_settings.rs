@@ -270,15 +270,25 @@ impl Workspace {
                 *guard = Some(updated);
             }
             // Clear cached admission so a changed distro, binary, or socket
-            // directory always runs fresh capability admission.
-            let old_host_id = self
-                .scene
-                .runtime
-                .host
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .take()
-                .map(|published| published.value.snapshot.endpoint().host_id().to_owned());
+            // directory always runs fresh capability admission, and bump
+            // `local_reconfigure_generation` under the host lock so in-flight
+            // saved-session listings and restore-open intents from the prior
+            // local configuration are fenced out atomically.
+            let old_host_id = {
+                let mut host_guard = self
+                    .scene
+                    .runtime
+                    .host
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                self.scene
+                    .runtime
+                    .local_reconfigure_generation
+                    .fetch_add(1, Ordering::AcqRel);
+                host_guard
+                    .take()
+                    .map(|published| published.value.snapshot.endpoint().host_id().to_owned())
+            };
             let mut local_host_id = old_host_id;
             if let Some(local_host) = self
                 .scene
@@ -788,7 +798,12 @@ mod tests {
             },
         ));
 
-        // Window 2 (`other`): retained local restart + local kill confirmation.
+        // Window 2 (`other`): Shell view with retained local restart, local kill
+        // confirmation, and a pending local saved-session opening intent.
+        *other.scene.selected_host.write().unwrap() = Some(local_id.clone());
+        let local_restore_intent =
+            crate::saved_sessions::begin_restore_intent(&other.scene, &local_id);
+        assert!(other.saved_restore_intent_is_current(&local_restore_intent));
         other
             .scene
             .retained_presentations
@@ -816,7 +831,12 @@ mod tests {
             },
         ));
 
-        // Window 3 (`remote_window`): unrelated SSH session view + SSH kill confirmation must survive.
+        // Window 3 (`remote_window`): unrelated SSH session view, SSH kill
+        // confirmation, and SSH saved-session opening intent must survive.
+        *remote_window.scene.selected_host.write().unwrap() = Some("ssh:studio".to_owned());
+        let remote_restore_intent =
+            crate::saved_sessions::begin_restore_intent(&remote_window.scene, "ssh:studio");
+        assert!(remote_window.saved_restore_intent_is_current(&remote_restore_intent));
         *remote_window.scene.state.write().unwrap() = WorkspaceContent::Terminal {
             host_id: "ssh:studio".to_owned(),
             endpoint: "studio.example".to_owned(),
@@ -843,7 +863,8 @@ mod tests {
             .unwrap();
 
         // Local active terminal is detached, pending attachment cleared, retained
-        // presentations cleared across all windows, and local kill confirmations
+        // presentations cleared across all windows, local saved-session opening
+        // intent invalidated even on Shell views, and local kill confirmations
         // dropped.
         assert!(matches!(
             workspace.snapshot().content(),
@@ -861,6 +882,10 @@ mod tests {
         assert!(workspace.session_kill_confirmation().is_none());
         assert!(other.session_kill_confirmation().is_none());
         assert!(
+            !other.saved_restore_intent_is_current(&local_restore_intent),
+            "pending local saved-session opening intent must invalidate on reconfiguration"
+        );
+        assert!(
             !other
                 .scene
                 .retained_presentations
@@ -869,18 +894,21 @@ mod tests {
                 .has_workers()
         );
 
-        // Unrelated SSH terminal view and SSH kill confirmation remain intact.
+        // Unrelated SSH terminal view, SSH kill confirmation, and SSH restore
+        // intent remain intact.
         assert!(matches!(
             remote_window.snapshot().content(),
             WorkspaceContent::Terminal { host_id, .. } if host_id == "ssh:studio"
         ));
         assert!(remote_window.session_kill_confirmation().is_some());
+        assert!(remote_window.saved_restore_intent_is_current(&remote_restore_intent));
 
         let tasks = refresh.work.lock().unwrap().drain(..).collect::<Vec<_>>();
         drop(tasks);
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn reconfigure_local_runtime_cancels_and_rejects_stale_saved_session_listings() {
         let root = tempfile::tempdir().unwrap();
         let roots = config::Roots {
@@ -890,14 +918,21 @@ mod tests {
             helpers: root.path().join("helpers").display().to_string(),
         };
         let refresh = Arc::new(ManualRefreshRuntime::default());
-        let discovery = Arc::new(RecordingDiscovery::new("Local"));
+        let discovery = Arc::new(RecordingDiscovery::new("Ubuntu"));
         let kwt_bundle = host::KwtBundle::new(
             "0123456789abcdef0123456789abcdef01234567",
             "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
             b"kwt-stub".as_slice(),
         )
         .unwrap();
-        let spec = crate::LocalHostSpec::native(LocalConfig::default().with_kwt_bundle(kwt_bundle));
+        let wsl_exec = host::WslExecutable::from_absolute(std::ffi::OsString::from(
+            r"C:\Windows\System32\wsl.exe",
+        ))
+        .unwrap();
+        let spec = crate::LocalHostSpec::available(
+            LocalConfig::default().with_kwt_bundle(kwt_bundle),
+            wsl_exec.clone(),
+        );
         let workspace = Workspace::application_with_services(
             config::TerminalAppearance::default(),
             Some(spec),
@@ -908,7 +943,11 @@ mod tests {
             roots,
             config: config::ApplicationConfig::default(),
         });
-        seed_ready_local_host_with_project(&workspace, "Local", host::LocalExecutable::Native);
+        seed_ready_local_host_with_project(
+            &workspace,
+            "Ubuntu",
+            host::LocalExecutable::Wsl(wsl_exec.clone()),
+        );
 
         let local_snapshot = workspace
             .scene
@@ -922,12 +961,17 @@ mod tests {
             .snapshot
             .clone();
         let local_id = local_snapshot.endpoint().host_id().to_owned();
-        let stale_saved = host::SavedTmuxSession {
-            id: "saved-old".to_owned(),
-            session: "legacy".to_owned(),
+        assert_eq!(
+            workspace.snapshot().hosts()[0].id(),
+            local_id,
+            "test must target the actual registered local host row"
+        );
+        let make_saved = |id: &str, session: &str, socket_path: &str| host::SavedTmuxSession {
+            id: id.to_owned(),
+            session: session.to_owned(),
             socket: host::SavedTmuxSocket {
                 name: Some("default".to_owned()),
-                path: "/tmp/old-tmux/tmux-1000/default".to_owned(),
+                path: socket_path.to_owned(),
             },
             windows: 1,
             panes: 1,
@@ -939,43 +983,126 @@ mod tests {
             is_restoring: false,
         };
 
-        // Queue an in-flight saved-session refresh for the old local host.
+        // 1. Prove a current listing populates the registered host row.
+        let initial_reconfigure_gen = workspace
+            .scene
+            .runtime
+            .local_reconfigure_generation
+            .load(Ordering::Acquire);
+        crate::saved_sessions::publish_local_saved_sessions(
+            &workspace.scene,
+            &local_id,
+            initial_reconfigure_gen,
+            local_snapshot.endpoint(),
+            local_snapshot.runtime(),
+            None,
+            vec![make_saved("saved-1", "current", "/tmp/tmux-1000/default")],
+        );
+        assert_eq!(
+            workspace.snapshot().hosts()[0]
+                .saved_tmux_sessions()
+                .iter()
+                .map(|entry| entry.session.as_str())
+                .collect::<Vec<_>>(),
+            vec!["current"]
+        );
+
+        // 2. Prove a routine same-host refresh (which advances `published.generation`
+        // without changing local configuration) still allows an overlapping
+        // saved-session listing to publish.
+        let runner: Arc<dyn host::CommandRunner> = Arc::new(host::StdCommandRunner);
+        let refreshed_host = host::LocalHost::with_executable(
+            LocalConfig::default(),
+            runner,
+            host::LocalExecutable::Wsl(wsl_exec),
+        );
+        let _ = crate::publish_discovered_host(
+            &workspace.scene,
+            crate::HostContext {
+                host: refreshed_host,
+                snapshot: local_snapshot.clone(),
+            },
+            42,
+        );
+        crate::saved_sessions::publish_local_saved_sessions(
+            &workspace.scene,
+            &local_id,
+            initial_reconfigure_gen,
+            local_snapshot.endpoint(),
+            local_snapshot.runtime(),
+            None,
+            vec![make_saved(
+                "saved-2",
+                "after-refresh",
+                "/tmp/tmux-1000/default",
+            )],
+        );
+        assert_eq!(
+            workspace.snapshot().hosts()[0]
+                .saved_tmux_sessions()
+                .iter()
+                .map(|entry| entry.session.as_str())
+                .collect::<Vec<_>>(),
+            vec!["after-refresh"],
+            "listings overlapping a routine same-host refresh must still publish"
+        );
+
+        // 3. Queue an in-flight saved-session refresh, then reconfigure local
+        // settings (bumping `local_reconfigure_generation` and clearing saved
+        // sessions).
         crate::saved_sessions::refresh_local(&workspace.scene);
         assert_eq!(refresh.work.lock().unwrap().len(), 1);
-
-        // Reconfigure local socket directory: cancels the in-flight listing and
-        // clears cached host generation.
         workspace
-            .save_local_settings(&LocalSettingsDraft {
+            .save_wsl_settings(&WslSettingsDraft {
+                distro: "Ubuntu".to_owned(),
                 tmux_binary: "/usr/local/bin/tmux".to_owned(),
                 socket_directory: "/tmp/new-tmux".to_owned(),
             })
             .unwrap();
-        // Run the new local discovery so the host is Ready again on generation > 1.
         let mut queued = refresh.work.lock().unwrap().drain(..).collect::<Vec<_>>();
         assert!(queued.len() >= 2);
-        // Run the stale saved-session task first, then the new discovery task.
         queued.remove(0)();
         for task in queued {
             task();
         }
+        assert!(
+            workspace.snapshot().hosts()[0]
+                .saved_tmux_sessions()
+                .is_empty()
+        );
 
-        // Also directly test that publishing saved sessions captured against
-        // the old generation (1) is rejected even once the new host is Ready.
+        // 4. Prove a stale listing carrying the old `local_reconfigure_generation`
+        // is rejected even when its endpoint, runtime, and socket directory match
+        // the newly published ready host.
+        let new_snapshot = workspace
+            .scene
+            .runtime
+            .host
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .value
+            .snapshot
+            .clone();
         crate::saved_sessions::publish_local_saved_sessions(
             &workspace.scene,
             &local_id,
-            1,
-            local_snapshot.endpoint(),
-            local_snapshot.runtime(),
-            None,
-            vec![stale_saved],
+            initial_reconfigure_gen,
+            new_snapshot.endpoint(),
+            new_snapshot.runtime(),
+            Some("/tmp/new-tmux"),
+            vec![make_saved(
+                "saved-old",
+                "stale-entry",
+                "/tmp/new-tmux/tmux-1000/default",
+            )],
         );
         assert!(
             workspace.snapshot().hosts()[0]
                 .saved_tmux_sessions()
                 .is_empty(),
-            "stale saved-session listing from prior local config must be rejected"
+            "stale saved-session listing from prior local reconfiguration must be rejected"
         );
     }
 }

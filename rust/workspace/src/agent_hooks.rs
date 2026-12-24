@@ -36,11 +36,17 @@ struct CachedHookEntry {
     mutation_gen: u64,
 }
 
+#[cfg(test)]
+type HookRunnerFn =
+    dyn Fn(&str, AgentHookAction) -> Result<Vec<AgentHookStatus>, String> + Send + Sync;
+
 #[derive(Default)]
 pub(crate) struct State {
     operations: HashMap<u64, Operation>,
     cache: HashMap<String, CachedHookEntry>,
     maintained: HashSet<(String, HostHookEpoch)>,
+    #[cfg(test)]
+    test_runner: Option<Arc<HookRunnerFn>>,
 }
 
 struct Operation {
@@ -96,9 +102,24 @@ impl Target {
 
     fn run(
         &self,
+        runtime: &Runtime,
+        host_id: &str,
         action: AgentHookAction,
         cancellation: &CancellationToken,
     ) -> Result<Vec<AgentHookStatus>, String> {
+        #[cfg(test)]
+        {
+            let custom = runtime
+                .agent_hooks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .test_runner
+                .clone();
+            if let Some(runner) = custom {
+                return runner(host_id, action);
+            }
+        }
+        let _ = (runtime, host_id);
         match self {
             Self::Local(host, snapshot) => host
                 .agent_hooks(
@@ -183,7 +204,17 @@ fn record_phase(
         current_gen
     };
     let phase = match result {
-        Ok(statuses) => AgentHookOverviewPhase::Ready(statuses.clone()),
+        Ok(statuses) => {
+            if needs_install(statuses) {
+                // A newly installed agent or outdated script invalidates any
+                // previous auto-maintenance marker for this host epoch so the
+                // next maintenance pass installs missing non-foreign hooks.
+                state
+                    .maintained
+                    .remove(&(host_id.to_owned(), epoch.clone()));
+            }
+            AgentHookOverviewPhase::Ready(statuses.clone())
+        }
         Err(error) => AgentHookOverviewPhase::Failed(error.clone()),
     };
     state.cache.insert(
@@ -386,7 +417,7 @@ impl Workspace {
                     if cancellation.is_cancelled() || !target.current(&runtime, &pending_host) {
                         Err("Agent hook request cancelled; reload the host's settings".to_owned())
                     } else {
-                        target.run(action, &cancellation)
+                        target.run(&runtime, &pending_host, action, &cancellation)
                     };
                 let (result, current) = {
                     let _publication = runtime
@@ -454,8 +485,16 @@ pub(crate) fn maybe_maintain_host(runtime: &Arc<Runtime>, host_id: &str) {
 }
 
 /// Trigger auto-maintenance for every currently connected host (used when
-/// `auto-install-agent-hooks` is toggled on).
+/// `auto-install-agent-hooks` is toggled on). Clears cached maintenance
+/// markers so re-enabling automatic installation always re-checks connected
+/// hosts for newly installed agents or outdated scripts.
 pub(crate) fn maybe_maintain_ready_hosts(runtime: &Arc<Runtime>) {
+    runtime
+        .agent_hooks
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .maintained
+        .clear();
     let host_ids: Vec<String> = runtime
         .hosts
         .read()
@@ -512,9 +551,6 @@ fn spawn_host_check(
         {
             return SpawnOutcome::Skipped;
         }
-        if auto_maintain {
-            state.maintained.insert((host_id.to_owned(), epoch.clone()));
-        }
         let read_token = state
             .cache
             .get(host_id)
@@ -544,18 +580,24 @@ fn spawn_host_check(
 
     let bg_runtime = Arc::clone(runtime);
     let pending_host = host_id.to_owned();
-    let spawn_epoch = epoch.clone();
+    let spawn_epoch = epoch;
     if runtime
         .refresh_runtime
         .spawn(
             "ghosthub-agent-hooks-overview",
             Box::new(move || {
                 let mut did_install = false;
+                let mut install_skipped = false;
                 let mut result =
                     if cancellation.is_cancelled() || !target.current(&bg_runtime, &pending_host) {
                         Err("Agent hook check cancelled".to_owned())
                     } else {
-                        target.run(AgentHookAction::Status, &cancellation)
+                        target.run(
+                            &bg_runtime,
+                            &pending_host,
+                            AgentHookAction::Status,
+                            &cancellation,
+                        )
                     };
 
                 if installing
@@ -597,7 +639,14 @@ fn spawn_host_check(
                         }
                         bg_runtime.revision.fetch_add(1, Ordering::Release);
                         did_install = true;
-                        result = target.run(AgentHookAction::Install, &cancellation);
+                        result = target.run(
+                            &bg_runtime,
+                            &pending_host,
+                            AgentHookAction::Install,
+                            &cancellation,
+                        );
+                    } else {
+                        install_skipped = true;
                     }
                 }
 
@@ -622,28 +671,28 @@ fn spawn_host_check(
                         read_token,
                         &result,
                     );
-                }
-                if auto_maintain && (!current || result.is_err()) {
-                    bg_runtime
-                        .agent_hooks
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .maintained
-                        .remove(&(pending_host.clone(), spawn_epoch));
+                    // Mark the epoch maintained only after verifying no
+                    // installable non-foreign hooks remain and automatic
+                    // installation was not turned off mid-flight.
+                    if auto_maintain
+                        && !install_skipped
+                        && result
+                            .as_ref()
+                            .is_ok_and(|statuses| !needs_install(statuses))
+                    {
+                        bg_runtime
+                            .agent_hooks
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .maintained
+                            .insert((pending_host, spawn_epoch));
+                    }
                 }
                 finish(&bg_runtime, id, !current);
             }),
         )
         .is_err()
     {
-        if auto_maintain {
-            runtime
-                .agent_hooks
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .maintained
-                .remove(&(host_id.to_owned(), epoch));
-        }
         finish(runtime, id, true);
         return SpawnOutcome::Failed;
     }
@@ -1152,5 +1201,224 @@ mod tests {
         workspace.refresh().unwrap();
         let tasks = refresh.work.lock().unwrap().drain(..).collect::<Vec<_>>();
         drop(tasks);
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn maintained_marker_clears_when_re_enabled_or_outdated_hooks_appear_and_ignores_foreign() {
+        let root = tempfile::tempdir().unwrap();
+        let roots = config::Roots {
+            ghosthub_home: root.path().display().to_string(),
+            config: root.path().join("config").display().to_string(),
+            state: root.path().join("state").display().to_string(),
+            helpers: root.path().join("helpers").display().to_string(),
+        };
+        let (workspace, refresh) = fixture();
+        *workspace.scene.runtime.settings.lock().unwrap() = Some(crate::SettingsState {
+            roots,
+            config: config::ApplicationConfig::default(),
+        });
+        let target = capture(&workspace.scene.runtime, "ssh:studio").unwrap();
+        let epoch = target.epoch();
+
+        // Simulate a previously maintained host epoch.
+        workspace
+            .scene
+            .runtime
+            .agent_hooks
+            .lock()
+            .unwrap()
+            .maintained
+            .insert(("ssh:studio".to_owned(), epoch.clone()));
+
+        // Foreign hooks owned by another tool must not be treated as needing install
+        // and must leave the maintained marker intact.
+        let foreign_only = vec![AgentHookStatus {
+            agent: "claude".to_owned(),
+            display_name: "Claude Code".to_owned(),
+            available: true,
+            installed: false,
+            current: false,
+            foreign: vec![host::ForeignAgentHook {
+                event: "Stop".to_owned(),
+                matcher: None,
+                command: "/opt/other/kwt agent-hook run".to_owned(),
+                managed_by: Some("other-tool".to_owned()),
+            }],
+        }];
+        record_phase(
+            &workspace.scene.runtime,
+            "ssh:studio",
+            &epoch,
+            AgentHookAction::Status,
+            0,
+            &Ok(foreign_only),
+        );
+        assert!(
+            workspace
+                .scene
+                .runtime
+                .agent_hooks
+                .lock()
+                .unwrap()
+                .maintained
+                .contains(&("ssh:studio".to_owned(), epoch.clone()))
+        );
+
+        // Discovering a newly installed or outdated non-foreign agent clears
+        // the maintained marker so the next auto-maintenance pass runs.
+        let outdated = vec![AgentHookStatus {
+            agent: "codex".to_owned(),
+            display_name: "Codex".to_owned(),
+            available: true,
+            installed: false,
+            current: false,
+            foreign: Vec::new(),
+        }];
+        record_phase(
+            &workspace.scene.runtime,
+            "ssh:studio",
+            &epoch,
+            AgentHookAction::Status,
+            0,
+            &Ok(outdated),
+        );
+        assert!(
+            !workspace
+                .scene
+                .runtime
+                .agent_hooks
+                .lock()
+                .unwrap()
+                .maintained
+                .contains(&("ssh:studio".to_owned(), epoch.clone()))
+        );
+
+        // Re-mark maintained, then toggle automatic hook installation on:
+        // `maybe_maintain_ready_hosts` must clear `maintained` and queue a check
+        // without pre-marking the epoch maintained before it settles.
+        workspace
+            .scene
+            .runtime
+            .agent_hooks
+            .lock()
+            .unwrap()
+            .maintained
+            .insert(("ssh:studio".to_owned(), epoch.clone()));
+        workspace
+            .update_agents(|agents| agents.auto_install_agent_hooks = true)
+            .unwrap();
+        assert_eq!(refresh.work.lock().unwrap().len(), 1);
+        assert!(
+            !workspace
+                .scene
+                .runtime
+                .agent_hooks
+                .lock()
+                .unwrap()
+                .maintained
+                .contains(&("ssh:studio".to_owned(), epoch))
+        );
+        // Overlapping maintenance while an install op is in flight is skipped.
+        maybe_maintain_host(&workspace.scene.runtime, "ssh:studio");
+        assert_eq!(refresh.work.lock().unwrap().len(), 1);
+        let tasks = refresh.work.lock().unwrap().drain(..).collect::<Vec<_>>();
+        drop(tasks);
+    }
+
+    #[test]
+    fn skipped_auto_install_does_not_mark_maintained_and_re_enabling_installs_then_caches() {
+        let root = tempfile::tempdir().unwrap();
+        let roots = config::Roots {
+            ghosthub_home: root.path().display().to_string(),
+            config: root.path().join("config").display().to_string(),
+            state: root.path().join("state").display().to_string(),
+            helpers: root.path().join("helpers").display().to_string(),
+        };
+        let (workspace, refresh) = fixture();
+        *workspace.scene.runtime.settings.lock().unwrap() = Some(crate::SettingsState {
+            roots,
+            config: config::ApplicationConfig::default(),
+        });
+
+        let calls = Arc::new(std::sync::Mutex::new(Vec::<AgentHookAction>::new()));
+        let installed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let calls_cb = Arc::clone(&calls);
+        let installed_cb = Arc::clone(&installed);
+        workspace
+            .scene
+            .runtime
+            .agent_hooks
+            .lock()
+            .unwrap()
+            .test_runner = Some(Arc::new(move |_host_id, action| {
+            calls_cb.lock().unwrap().push(action);
+            if action == AgentHookAction::Install {
+                installed_cb.store(true, Ordering::Release);
+            }
+            let current = installed_cb.load(Ordering::Acquire);
+            Ok(vec![AgentHookStatus {
+                agent: "codex".to_owned(),
+                display_name: "Codex".to_owned(),
+                available: true,
+                installed: current,
+                current,
+                foreign: Vec::new(),
+            }])
+        }));
+
+        // Enable auto-install (queues maintenance), then disable it before the
+        // worker runs so Status sees missing hooks and skips Install.
+        workspace
+            .update_agents(|agents| agents.auto_install_agent_hooks = true)
+            .unwrap();
+        workspace
+            .update_agents(|agents| agents.auto_install_agent_hooks = false)
+            .unwrap();
+        refresh.run_next_work();
+        assert_eq!(*calls.lock().unwrap(), vec![AgentHookAction::Status]);
+        assert!(!installed.load(Ordering::Acquire));
+        assert!(
+            workspace
+                .scene
+                .runtime
+                .agent_hooks
+                .lock()
+                .unwrap()
+                .maintained
+                .is_empty(),
+            "skipped installation must not mark the epoch maintained"
+        );
+
+        // Re-enabling auto-install runs Status + Install and then caches the
+        // maintained marker so another cadence pass skips redundant work.
+        workspace
+            .update_agents(|agents| agents.auto_install_agent_hooks = true)
+            .unwrap();
+        refresh.run_next_work();
+        assert_eq!(
+            *calls.lock().unwrap(),
+            vec![
+                AgentHookAction::Status,
+                AgentHookAction::Status,
+                AgentHookAction::Install,
+            ]
+        );
+        assert!(installed.load(Ordering::Acquire));
+        assert_eq!(
+            workspace
+                .scene
+                .runtime
+                .agent_hooks
+                .lock()
+                .unwrap()
+                .maintained
+                .len(),
+            1
+        );
+
+        // A subsequent cadence pass on the same up-to-date epoch is cached.
+        maybe_maintain_host(&workspace.scene.runtime, "ssh:studio");
+        assert!(refresh.work.lock().unwrap().is_empty());
     }
 }

@@ -1891,6 +1891,7 @@ pub struct SavedRestoreIntent {
     id: u64,
     navigation_generation: u64,
     selected_host: Option<String>,
+    local_reconfigure_generation: Option<u64>,
 }
 
 pub enum WorkspaceEvent {
@@ -4816,6 +4817,7 @@ impl Workspace {
                     session_operations: Mutex::new(()),
                     remote_constructive_in_flight: AtomicBool::new(false),
                     refresh_generation: AtomicU64::new(0),
+                    local_reconfigure_generation: AtomicU64::new(0),
                     refresh_finished: AtomicU64::new(0),
                     refresh_publication: Mutex::new(()),
                     inventory_cadence_started: AtomicBool::new(false),
@@ -5019,6 +5021,7 @@ impl Workspace {
                 session_operations: Mutex::new(()),
                 remote_constructive_in_flight: AtomicBool::new(false),
                 refresh_generation: AtomicU64::new(0),
+                local_reconfigure_generation: AtomicU64::new(0),
                 refresh_finished: AtomicU64::new(0),
                 refresh_publication: Mutex::new(()),
                 inventory_cadence_started: AtomicBool::new(false),
@@ -5093,6 +5096,7 @@ impl Workspace {
                     session_operations: Mutex::new(()),
                     remote_constructive_in_flight: AtomicBool::new(false),
                     refresh_generation: AtomicU64::new(0),
+                    local_reconfigure_generation: AtomicU64::new(0),
                     refresh_finished: AtomicU64::new(0),
                     refresh_publication: Mutex::new(()),
                     inventory_cadence_started: AtomicBool::new(false),
@@ -8494,6 +8498,15 @@ impl Workspace {
                 .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 == intent.selected_host
+            && intent
+                .local_reconfigure_generation
+                .is_none_or(|generation| {
+                    self.scene
+                        .runtime
+                        .local_reconfigure_generation
+                        .load(Ordering::Acquire)
+                        == generation
+                })
     }
 
     #[must_use]

@@ -92,6 +92,7 @@ pub(crate) struct Runtime {
     pub(crate) session_operations: Mutex<()>,
     pub(crate) remote_constructive_in_flight: AtomicBool,
     pub(crate) refresh_generation: AtomicU64,
+    pub(crate) local_reconfigure_generation: AtomicU64,
     pub(crate) refresh_finished: AtomicU64,
     pub(crate) refresh_publication: Mutex<()>,
     pub(crate) inventory_cadence_started: AtomicBool,
