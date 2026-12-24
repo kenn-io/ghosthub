@@ -806,7 +806,15 @@ fn workspace_session_lifecycle(fixture: &Fixture, kwt_socket: bool) {
     );
     remote_kwt(&["workspace", "add", directory.to_str().unwrap()]);
     fixture.connect();
-    wait_kwt_ready(fixture);
+    wait_kwt_inventory(fixture, |host| {
+        !host.directory_workspaces().is_empty()
+            && host.projects().first().is_some_and(|project| {
+                project
+                    .worktrees()
+                    .iter()
+                    .any(|item| item.branch() == "feature")
+            })
+    });
     let selections = |snapshot: &WorkspaceSnapshot| {
         let host = snapshot
             .hosts()
