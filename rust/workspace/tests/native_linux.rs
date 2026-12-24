@@ -1,7 +1,10 @@
 #![cfg(target_os = "linux")]
 
 use std::fs;
+use std::io::Read;
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::process::{Command, Output};
 use std::thread;
@@ -40,7 +43,14 @@ impl Fixture {
             fs::write(root.join("gitconfig"), "").unwrap();
             // Optional backend discovery must see fixture configuration even when
             // Herdr is installed on the developer's machine.
-            let result = Command::new(std::env::current_exe().unwrap())
+            // Discovery commands replace stdin and start their own process groups.
+            // Keep a separate descriptor open across exec so even an orphaned
+            // tmux client holds cleanup until it finishes using the socket directory.
+            let (mut parent, child) = UnixStream::pair().unwrap();
+            let result = Command::new("/bin/sh")
+                .args(["-c", r#"exec "$@" 9<&0 </dev/null"#, "sh"])
+                .arg(std::env::current_exe().unwrap())
+                .stdin(OwnedFd::from(child))
                 .args(["--exact", test_name, "--nocapture"])
                 .env_clear()
                 .env("GHOSTHUB_NATIVE_FIXTURE", &root)
@@ -55,6 +65,13 @@ impl Fixture {
                 .env("LC_ALL", locale)
                 .status()
                 .unwrap();
+            parent
+                .set_read_timeout(Some(Duration::from_secs(20)))
+                .unwrap();
+            let bytes = parent
+                .read(&mut [0])
+                .expect("wait for native fixture descendants");
+            assert_eq!(bytes, 0);
             fs::remove_dir_all(root).unwrap();
             assert!(result.success());
             return None;
