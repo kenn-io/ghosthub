@@ -217,39 +217,14 @@ struct SessionReconnectSupervisorTests {
         #expect(!supervisor.isRunning)
     }
 
-    @Test("Reconnect Now during a failed probe skips the next delay")
-    func reconnectNowDuringProbeSkipsDelay() async {
-        let attempts = ReconnectAttemptCounter()
-        let gate = ReconnectAttemptGate()
-        let supervisor = SessionReconnectSupervisor(
-            intervals: [.seconds(30)],
-            sleep: { _ in Issue.record("Unexpected delay after Reconnect Now") }
-        )
-        supervisor.start {
-            let count = attempts.begin()
-            defer { attempts.end() }
-            if count == 1 {
-                await gate.wait()
-                return .retry
-            }
-            return .stop
-        }
-        await waitUntil { await gate.isBlocked() }
-        supervisor.reconnectNow()
-        await gate.open()
-
-        await waitUntilMainActor { !supervisor.isRunning }
-        #expect(attempts.count == 2)
-        #expect(attempts.maximumActive == 1)
-    }
-
     @Test("Reconnect Now never overlaps an in-flight attempt")
     func reconnectNowDoesNotOverlapProbe() async {
         let attempts = ReconnectAttemptCounter()
         let gate = ReconnectAttemptGate()
         let supervisor = SessionReconnectSupervisor(
-            intervals: [.milliseconds(1)],
-            probeDeadline: .seconds(1)
+            intervals: [.seconds(30)],
+            probeDeadline: .seconds(1),
+            sleep: { _ in Issue.record("Unexpected delay after Reconnect Now") }
         )
         supervisor.start {
             let count = attempts.begin()
