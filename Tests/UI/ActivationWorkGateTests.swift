@@ -160,6 +160,7 @@ struct ActivationWorkGateTests {
         defer { gate.close() }
         RenderWorkCounters.beginRecording()
         try gate.scrollSidebar(steps: 40, by: 30)
+        await gate.settle()
         let counts = RenderWorkCounters.endRecording()
         #expect(counts.sidebarSectionComputations == 0)
         #expect(counts.sidebarDragItems == 0)
@@ -715,11 +716,7 @@ private final class GateEnvironment {
             hostingView.layoutSubtreeIfNeeded()
         }
         // A nested run loop cannot drain the main queue while this test holds it.
-        await withCheckedContinuation { continuation in
-            DispatchQueue.main.asyncAfter(deadline: .now() + duration) {
-                continuation.resume()
-            }
-        }
+        try? await Task.sleep(for: .seconds(duration))
         for hostingView in hostingViews {
             hostingView.layoutSubtreeIfNeeded()
         }
