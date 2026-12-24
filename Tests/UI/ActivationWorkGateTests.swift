@@ -25,12 +25,12 @@ struct ActivationWorkGateTests {
         "flag changes update only their row and preserve previews",
         arguments: [100, 500], [SessionPreviewMode.off, .alwaysLive]
     )
-    func worktreeFlagPublication(worktreeCount: Int, previewMode: SessionPreviewMode) throws {
+    func worktreeFlagPublication(worktreeCount: Int, previewMode: SessionPreviewMode) async throws {
         let app = NSApplication.shared
         let wasEnhanced = app.value(forKey: "accessibilityEnhancedUserInterface")
         app.setValue(true, forKey: "accessibilityEnhancedUserInterface")
         defer { app.setValue(wasEnhanced, forKey: "accessibilityEnhancedUserInterface") }
-        let gate = GateEnvironment(worktreeCount: worktreeCount, previewMode: previewMode)
+        let gate = await GateEnvironment(worktreeCount: worktreeCount, previewMode: previewMode)
         defer { gate.close() }
         for view in gate.hostingViews {
             let projects = try #require(accessibilityElement(
@@ -38,13 +38,13 @@ struct ActivationWorkGateTests {
                 in: view
             ))
             _ = projects.perform(NSSelectorFromString("accessibilityPerformPress"))
-            gate.settle()
+            await gate.settle()
             let project = try #require(accessibilityElement(
                 "Expand \(gate.snapshot.projects[0].sidebarTitle)",
                 attribute: "accessibilityLabel", in: view
             ))
             _ = project.perform(NSSelectorFromString("accessibilityPerformPress"))
-            gate.settle()
+            await gate.settle()
         }
         let worktree = gate.snapshot.worktrees[0]
         let key = try #require(WorktreeFlagKey.resolve(worktreeID: worktree.id, in: gate.snapshot))
@@ -54,7 +54,7 @@ struct ActivationWorkGateTests {
         let expandedPreviews = gate.windowModels.map(\.expandedPreviewIDs)
         RenderWorkCounters.beginRecording()
         try gate.flagStore.setFlagged(true, for: key)
-        gate.settle()
+        await gate.settle()
         let counts = RenderWorkCounters.endRecording()
         #expect(counts.rootBodyEvaluations == 0)
         #expect(counts.sidebarSectionComputations == 0)
@@ -76,15 +76,15 @@ struct ActivationWorkGateTests {
     }
 
     @Test("activation preference refresh does not redraw unchanged windows", arguments: [100, 500])
-    func activationPreferenceRefreshDoesNotRedrawWindows(sessionCount: Int) {
-        let gate = GateEnvironment(sessionCount: sessionCount)
+    func activationPreferenceRefreshDoesNotRedrawWindows(sessionCount: Int) async {
+        let gate = await GateEnvironment(sessionCount: sessionCount)
         defer { gate.close() }
 
         RenderWorkCounters.beginRecording()
         for _ in 0 ..< Budget.switches {
             // Telemetry reloads this shared preference on application activation.
             gate.settingsStore.refreshShareAnonymousUsageData()
-            gate.settle()
+            await gate.settle()
         }
         let counts = RenderWorkCounters.endRecording()
         #expect(counts.rootBodyEvaluations == 0)
@@ -92,12 +92,12 @@ struct ActivationWorkGateTests {
     }
 
     @Test("expanding a sidebar group affects only its window")
-    func sidebarDisclosureIsWindowLocal() throws {
+    func sidebarDisclosureIsWindowLocal() async throws {
         let app = NSApplication.shared
         let wasEnhanced = app.value(forKey: "accessibilityEnhancedUserInterface")
         app.setValue(true, forKey: "accessibilityEnhancedUserInterface")
         defer { app.setValue(wasEnhanced, forKey: "accessibilityEnhancedUserInterface") }
-        let gate = GateEnvironment()
+        let gate = await GateEnvironment()
         defer { gate.close() }
         let identifier = "sidebar-section-disclosure-projects:\(gate.snapshot.hosts[0].id.uuidString)"
         let first = try #require(accessibilityElement(identifier, in: gate.hostingViews[0]))
@@ -106,21 +106,21 @@ struct ActivationWorkGateTests {
         #expect(second.value(forKey: "accessibilityValue") as? String == "Collapsed")
 
         _ = first.perform(NSSelectorFromString("accessibilityPerformPress"))
-        gate.activateWindow(1)
+        await gate.activateWindow(1)
 
         #expect(first.value(forKey: "accessibilityValue") as? String == "Expanded")
         #expect(second.value(forKey: "accessibilityValue") as? String == "Collapsed")
     }
 
     @Test("session selection builds only rows near the viewport", arguments: [100, 500])
-    func sidebarSelectionWork(sessionCount: Int) throws {
-        let gate = GateEnvironment(sessionCount: sessionCount)
+    func sidebarSelectionWork(sessionCount: Int) async throws {
+        let gate = await GateEnvironment(sessionCount: sessionCount)
         defer { gate.close() }
         var samples: [Double] = []
         RenderWorkCounters.beginRecording()
         for index in 0 ..< 10 {
             let start = ProcessInfo.processInfo.systemUptime
-            gate.selectSession(index + 2)
+            await gate.selectSession(index + 2)
             samples.append((ProcessInfo.processInfo.systemUptime - start) * 1000)
         }
         let counts = RenderWorkCounters.endRecording()
@@ -139,27 +139,28 @@ struct ActivationWorkGateTests {
         let wasEnhanced = app.value(forKey: "accessibilityEnhancedUserInterface")
         app.setValue(true, forKey: "accessibilityEnhancedUserInterface")
         defer { app.setValue(wasEnhanced, forKey: "accessibilityEnhancedUserInterface") }
-        try gate.scrollSidebar(toBottom: true)
-        try gate.pressSidebarRow(named: "session-\(sessionCount - 1)")
+        try await gate.scrollSidebar(toBottom: true)
+        try await gate.pressSidebarRow(named: "session-\(sessionCount - 1)")
     }
 
     @Test("Always Live keeps offscreen previews mounted while scrolling")
-    func alwaysLivePreviewsRemainMounted() throws {
-        let gate = GateEnvironment(sessionCount: 100, previewMode: .alwaysLive)
+    func alwaysLivePreviewsRemainMounted() async throws {
+        let gate = await GateEnvironment(sessionCount: 100, previewMode: .alwaysLive)
         defer { gate.close() }
         #expect(gate.windowModels[0].expandedPreviewIDs.count == 100)
-        try gate.scrollSidebar(toBottom: true)
+        try await gate.scrollSidebar(toBottom: true)
         #expect(gate.windowModels[0].expandedPreviewIDs.count == 100)
-        try gate.scrollSidebar(toBottom: false)
+        try await gate.scrollSidebar(toBottom: false)
         #expect(gate.windowModels[0].expandedPreviewIDs.count == 100)
     }
 
     @Test("scrolling builds only newly visible rows")
-    func scrollingBuildsOnlyNewRows() throws {
-        let gate = GateEnvironment(sessionCount: 200, worktreeCount: 40)
+    func scrollingBuildsOnlyNewRows() async throws {
+        let gate = await GateEnvironment(sessionCount: 200, worktreeCount: 40)
         defer { gate.close() }
         RenderWorkCounters.beginRecording()
         try gate.scrollSidebar(steps: 40, by: 30)
+        await gate.settle()
         let counts = RenderWorkCounters.endRecording()
         #expect(counts.sidebarSectionComputations == 0)
         #expect(counts.sidebarDragItems == 0)
@@ -167,32 +168,32 @@ struct ActivationWorkGateTests {
     }
 
     @Test("moving the pointer across rows rebuilds no rows")
-    func pointerMovementBuildsNoRows() {
-        let gate = GateEnvironment(sessionCount: 200, worktreeCount: 40)
+    func pointerMovementBuildsNoRows() async {
+        let gate = await GateEnvironment(sessionCount: 200, worktreeCount: 40)
         defer { gate.close() }
-        gate.movePointer(toWindowY: 400)
+        await gate.movePointer(toWindowY: 400)
         RenderWorkCounters.beginRecording()
         for row in 1 ... 10 {
-            gate.movePointer(toWindowY: 400 - CGFloat(row) * 28)
+            await gate.movePointer(toWindowY: 400 - CGFloat(row) * 28)
         }
-        gate.settle(for: 0.3)
+        await gate.settle(for: 0.3)
         let counts = RenderWorkCounters.endRecording()
         #expect(counts.sidebarDragItems == 0)
         #expect(counts.sidebarRowEvaluations == 0)
     }
 
     @Test("expanded projects construct only worktree rows near the viewport", arguments: [100, 500])
-    func expandedWorktreeInteractions(worktreeCount: Int) throws {
+    func expandedWorktreeInteractions(worktreeCount: Int) async throws {
         let app = NSApplication.shared
         let wasEnhanced = app.value(forKey: "accessibilityEnhancedUserInterface")
         app.setValue(true, forKey: "accessibilityEnhancedUserInterface")
         defer { app.setValue(wasEnhanced, forKey: "accessibilityEnhancedUserInterface") }
-        let gate = GateEnvironment(worktreeCount: worktreeCount)
+        let gate = await GateEnvironment(worktreeCount: worktreeCount)
         defer { gate.close() }
         let projectsID = "sidebar-section-disclosure-projects:\(gate.snapshot.hosts[0].id.uuidString)"
         let projects = try #require(accessibilityElement(projectsID, in: gate.hostingViews[0]))
         _ = projects.perform(NSSelectorFromString("accessibilityPerformPress"))
-        gate.settle()
+        await gate.settle()
         #expect(projects.value(forKey: "accessibilityValue") as? String == "Expanded")
         let projectLabel = "Expand \(gate.snapshot.projects[0].sidebarTitle)"
         let project = try #require(accessibilityElement(
@@ -203,7 +204,7 @@ struct ActivationWorkGateTests {
         RenderWorkCounters.beginRecording()
         let start = ProcessInfo.processInfo.systemUptime
         _ = project.perform(NSSelectorFromString("accessibilityPerformPress"))
-        gate.settle(for: 0.001)
+        await gate.settle(for: 0.001)
         let disclosureMS = (ProcessInfo.processInfo.systemUptime - start) * 1000
         let disclosureCounts = RenderWorkCounters.endRecording()
         #expect(project.value(forKey: "accessibilityValue") as? String == "Expanded")
@@ -220,7 +221,7 @@ struct ActivationWorkGateTests {
         RenderWorkCounters.beginRecording()
         for index in 1 ... 10 {
             let start = ProcessInfo.processInfo.systemUptime
-            gate.selectWorktree(index)
+            await gate.selectWorktree(index)
             samples.append((ProcessInfo.processInfo.systemUptime - start) * 1000)
         }
         let counts = RenderWorkCounters.endRecording()
@@ -237,15 +238,15 @@ struct ActivationWorkGateTests {
         let changesID = "worktree-changes-disclosure-\(firstWorktree.id.uuidString)"
         let changes = try #require(accessibilityElement(changesID, in: gate.hostingViews[0]))
         _ = changes.perform(NSSelectorFromString("accessibilityPerformPress"))
-        gate.settle()
+        await gate.settle()
         #expect(accessibilityElement(changesID, in: gate.hostingViews[0])?
             .value(forKey: "accessibilityValue") as? String == "Expanded")
 
-        try gate.scrollSidebar(toBottom: true)
+        try await gate.scrollSidebar(toBottom: true)
         let lastWorktree = try #require(gate.snapshot.worktrees.last)
-        try gate.pressSidebarRow(named: lastWorktree.name)
+        try await gate.pressSidebarRow(named: lastWorktree.name)
 
-        try gate.scrollSidebar(toBottom: false)
+        try await gate.scrollSidebar(toBottom: false)
         let restoredChanges = try #require(accessibilityElement(
             changesID,
             in: gate.hostingViews[0]
@@ -434,13 +435,13 @@ struct ActivationWorkGateTests {
     }
 
     @Test("key-window switching stays within the render work budget", arguments: [100, 500])
-    func keyWindowSwitchingStaysWithinRenderWorkBudget(sessionCount: Int) {
-        let gate = GateEnvironment(sessionCount: sessionCount)
+    func keyWindowSwitchingStaysWithinRenderWorkBudget(sessionCount: Int) async {
+        let gate = await GateEnvironment(sessionCount: sessionCount)
         defer { gate.close() }
 
         RenderWorkCounters.beginRecording()
         for index in 0 ..< Budget.switches {
-            gate.activateWindow(index.isMultiple(of: 2) ? 1 : 0)
+            await gate.activateWindow(index.isMultiple(of: 2) ? 1 : 0)
         }
         let counts = RenderWorkCounters.endRecording()
 
@@ -454,16 +455,19 @@ struct ActivationWorkGateTests {
     }
 
     @Test("gate counters register render work")
-    func gateCountersRegisterRenderWork() {
-        let gate = GateEnvironment()
+    func gateCountersRegisterRenderWork() async {
+        let gate = await GateEnvironment()
         defer { gate.close() }
 
         RenderWorkCounters.beginRecording()
-        gate.activateWindow(1)
+        await gate.activateWindow(1)
         #expect(RenderWorkCounters.endRecording().rootBodyEvaluations > 0)
 
         RenderWorkCounters.beginRecording()
-        _ = WorkspaceSidebarModel.sections(in: gate.snapshot)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.01) {
+            _ = WorkspaceSidebarModel.sections(in: gate.snapshot)
+        }
+        await gate.settle()
         #expect(
             RenderWorkCounters.endRecording().sidebarSectionComputations == 1
         )
@@ -508,7 +512,11 @@ private final class GateEnvironment {
     private let defaultsSuiteName: String
     private let sidebarToggleTarget = NSObject()
 
-    init(sessionCount: Int = 4, worktreeCount: Int = 3, previewMode: SessionPreviewMode = .off) {
+    init(
+        sessionCount: Int = 4,
+        worktreeCount: Int = 3,
+        previewMode: SessionPreviewMode = .off
+    ) async {
         let worktreeNames = (0 ..< worktreeCount).map { "worktree-\($0)" }
         let sessionNames = (0 ..< sessionCount).map { "session-\($0)" }
         var environment = makeWorkspaceEnvironment(
@@ -598,17 +606,17 @@ private final class GateEnvironment {
         windowModels = models
         self.hostingViews = hostingViews
         self.windows = windows
-        settle()
+        await settle()
     }
 
-    func activateWindow(_ index: Int) {
+    func activateWindow(_ index: Int) async {
         for (modelIndex, model) in windowModels.enumerated() {
             model.isActive = modelIndex == index
         }
-        settle()
+        await settle()
     }
 
-    func selectSession(_ index: Int) {
+    func selectSession(_ index: Int) async {
         let model = windowModels[0]
         let session = WorkspaceTmuxSessionSelection(
             hostID: snapshot.hosts[0].id,
@@ -619,15 +627,15 @@ private final class GateEnvironment {
             in: snapshot
         )
         model.activeSession = session
-        settle(for: 0.001)
+        await settle(for: 0.001)
     }
 
-    func selectWorktree(_ index: Int) {
+    func selectWorktree(_ index: Int) async {
         let model = windowModels[0]
         let worktree = snapshot.worktrees[index]
         model.selection.select(.worktree(worktree.id), in: snapshot)
         model.activeSession = WorkspaceSidebarModel.tmuxSessionSelection(for: worktree)
-        settle(for: 0.001)
+        await settle(for: 0.001)
     }
 
     /// Scrolls one small step at a time, laying out after each, the way a
@@ -644,7 +652,7 @@ private final class GateEnvironment {
 
     /// Delivers pointer movement straight to the sidebar window's hosting
     /// view; tracking areas do not fire for a test process's windows.
-    func movePointer(toWindowY y: CGFloat) {
+    func movePointer(toWindowY y: CGFloat) async {
         let view = hostingViews[0]
         guard let event = NSEvent.mouseEvent(
             with: .mouseMoved,
@@ -658,7 +666,7 @@ private final class GateEnvironment {
             pressure: 0
         ) else { return }
         view.mouseMoved(with: event)
-        settle(for: 0.01)
+        await settle(for: 0.01)
     }
 
     private func sidebarScrollView() throws -> NSScrollView {
@@ -667,7 +675,7 @@ private final class GateEnvironment {
             .first { ($0.documentView?.bounds.height ?? 0) > $0.contentView.bounds.height })
     }
 
-    func scrollSidebar(toBottom: Bool) throws {
+    func scrollSidebar(toBottom: Bool) async throws {
         let scrollView = try sidebarScrollView()
         let document = try #require(scrollView.documentView)
         scrollView.contentView.scroll(to: NSPoint(
@@ -675,17 +683,17 @@ private final class GateEnvironment {
             y: toBottom ? document.bounds.height - scrollView.contentView.bounds.height : 0
         ))
         scrollView.reflectScrolledClipView(scrollView.contentView)
-        settle()
+        await settle()
     }
 
-    func pressSidebarRow(named name: String) throws {
+    func pressSidebarRow(named name: String) async throws {
         let row = try #require(accessibilityElement(
             name,
             attribute: "accessibilityLabel",
             in: hostingViews[0]
         ))
         _ = row.perform(NSSelectorFromString("accessibilityPerformPress"))
-        settle()
+        await settle()
         let selectedRow = try #require(accessibilityElement(
             name,
             attribute: "accessibilityLabel",
@@ -703,11 +711,12 @@ private final class GateEnvironment {
         try? FileManager.default.removeItem(at: tempRoot)
     }
 
-    func settle(for duration: TimeInterval = 0.05) {
+    func settle(for duration: TimeInterval = 0.05) async {
         for hostingView in hostingViews {
             hostingView.layoutSubtreeIfNeeded()
         }
-        RunLoop.main.run(until: Date().addingTimeInterval(duration))
+        // A nested run loop cannot drain the main queue while this test holds it.
+        try? await Task.sleep(for: .seconds(duration))
         for hostingView in hostingViews {
             hostingView.layoutSubtreeIfNeeded()
         }
