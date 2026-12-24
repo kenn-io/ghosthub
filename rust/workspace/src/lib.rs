@@ -9414,8 +9414,7 @@ impl Workspace {
             {
                 return Ok(());
             }
-            // Background creation reconciliation can publish outside the operation
-            // lane. Losing that race requires another read, not a stale row or payload.
+            // Retry only if the same connection still owns the inventory.
         }
         Ok(())
     }

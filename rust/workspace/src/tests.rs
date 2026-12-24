@@ -8879,53 +8879,48 @@ fn remote_creation_reconciliation_reads_during_open_but_waits_to_publish() {
 }
 
 #[test]
-fn remote_kill_refresh_retries_after_constructive_reconciliation_publishes() {
+fn remote_kill_refresh_rejects_late_pre_kill_inventory() {
     let (workspace, request) = remote_kill_refresh_fixture();
     let other_scene = workspace.open_scene();
     let target = pending_tmux_creation(&workspace);
     let build =
         session::DiscoveredSession::new("build", session::SessionIdentity::new(42, "$2", 101), 0);
-    let mut reads = 0;
-    workspace
-        .refresh_after_remote_tmux_kill(&request, |_, _, _| {
-            reads += 1;
-            assert!(reads <= 2, "one lost publication needs one fresh retry");
-            if reads == 1 {
-                // Reconciliation read before the kill, but its response arrives
-                // during the kill's newer discovery. Exercise its real publisher.
-                reconcile_remote_constructive_with_backoff(
-                    &other_scene.scene,
-                    "ssh:studio",
-                    7,
-                    request.snapshot.clone(),
-                    &target,
-                    &[Duration::ZERO],
-                    |_, _| {
-                        Ok::<_, ()>(RemoteSessionInventory::test_fixture(
-                            Some("/usr/bin/tmux".to_owned()),
-                            vec![request.session.clone(), build.clone()],
-                            HerdrInventory::Unavailable,
-                            ZellijInventory::Unavailable,
-                        ))
-                    },
-                );
-            }
-            let mut sessions = vec![build.clone()];
-            if reads > 1 {
-                sessions.push(session::DiscoveredSession::new(
-                    "newcomer",
-                    session::SessionIdentity::new(42, "$3", 102),
-                    0,
-                ));
-            }
-            Ok(RemoteSessionInventory::test_fixture(
-                Some("/usr/bin/tmux".to_owned()),
-                sessions,
-                HerdrInventory::Unavailable,
-                ZellijInventory::Unavailable,
-            ))
-        })
-        .expect("kill refresh settles");
+    let (probe, read) = mpsc::channel();
+    thread::scope(|scope| {
+        let operation = workspace.scene.runtime.session_operations.lock().unwrap();
+        scope.spawn(|| {
+            reconcile_remote_constructive_with_backoff(
+                &other_scene.scene,
+                "ssh:studio",
+                request.connection_generation,
+                request.snapshot.clone(),
+                &target,
+                &[Duration::ZERO],
+                |_, _| {
+                    probe.send(()).unwrap();
+                    Ok::<_, ()>(RemoteSessionInventory::test_fixture(
+                        Some("/usr/bin/tmux".to_owned()),
+                        vec![request.session.clone(), build.clone()],
+                        HerdrInventory::Unavailable,
+                        ZellijInventory::Unavailable,
+                    ))
+                },
+            );
+        });
+        read.recv_timeout(Duration::from_secs(2))
+            .expect("pre-kill probe");
+        workspace
+            .refresh_after_remote_tmux_kill(&request, |_, _, _| {
+                Ok(RemoteSessionInventory::test_fixture(
+                    Some("/usr/bin/tmux".to_owned()),
+                    vec![build.clone()],
+                    HerdrInventory::Unavailable,
+                    ZellijInventory::Unavailable,
+                ))
+            })
+            .expect("kill refresh settles");
+        drop(operation);
+    });
     for scene in [&workspace, &other_scene] {
         assert_eq!(
             scene.snapshot().hosts()[0]
@@ -8933,7 +8928,7 @@ fn remote_kill_refresh_retries_after_constructive_reconciliation_publishes() {
                 .iter()
                 .map(|s| s.name().to_owned())
                 .collect::<Vec<_>>(),
-            ["build", "newcomer"]
+            ["build"]
         );
     }
     assert!(
