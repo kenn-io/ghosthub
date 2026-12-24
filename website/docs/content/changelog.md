@@ -921,6 +921,8 @@ from source; not yet packaged as public releases).
 
 ### Fixed
 
+- You can now remove a worktree or start another project action while Ghosthub
+  refreshes the project list over SSH.
 - If creating a remote session fails partway or SSH drops during it, opening a
   worktree on that host while Ghosthub checks whether the session exists no
   longer fails with an error that the SSH connection changed.

@@ -132,12 +132,24 @@ fn fixture(
 ) {
     let (source, original) = remote_kill_refresh_fixture();
     let refresh = Arc::new(crate::tests::ManualRefreshRuntime::default());
-    let workspace = crate::Workspace::application_with_services(
+    let (mut runtime, selected) = crate::Workspace::application_runtime(
         crate::TerminalAppearance::default(),
         None,
         Arc::new(crate::SystemLocalDiscovery::new()),
         refresh.clone(),
     );
+    runtime.remote_kwt_bundles = vec![(
+        host::RemoteKwtTarget::LinuxAmd64,
+        host::KwtBundle::new("a".repeat(40), "b".repeat(64), vec![1_u8]).unwrap(),
+    )];
+    let workspace = crate::Workspace {
+        scene: scene::attach_scene(
+            Arc::new(runtime),
+            crate::WorkspaceContent::Shell,
+            selected,
+            None,
+        ),
+    };
     *workspace.scene.runtime.hosts.write().unwrap() = source.snapshot().hosts().to_vec();
     let runner = Arc::new(Runner {
         replies: Mutex::new(replies.into()),
@@ -151,10 +163,7 @@ fn fixture(
         None,
     )
     .unwrap()
-    .with_kwt_bundles(vec![(
-        host::RemoteKwtTarget::LinuxAmd64,
-        host::KwtBundle::new("a".repeat(40), "b".repeat(64), vec![1_u8]).unwrap(),
-    )]);
+    .with_kwt_bundles(workspace.scene.runtime.remote_kwt_bundles.clone());
     let host = host::RemoteTmuxHost::new(
         config,
         &host::KwtSshExecutable::from_absolute("/fixture/controller").unwrap(),
@@ -188,6 +197,88 @@ fn fixture(
         scene::apply_kwt_inventory(host, &inventory);
     });
     (workspace, refresh, runner)
+}
+
+#[test]
+fn removal_check_interrupts_only_background_refresh() {
+    let (workspace, scheduler, _) = fixture(vec![
+        ("projects", output(0, PROJECTS)),
+        ("--global", output(0, "[]")),
+        ("workspace", output(0, "[]")),
+    ]);
+    let scene = &workspace.scene;
+    let generation = "0123456789abcdef0123456789abcdef";
+    let worktrees = WORKTREES.replace("checkout-17", generation);
+    let inventory =
+        host::KwtInventory::parse(PROJECTS.as_bytes(), worktrees.as_bytes(), b"[]").unwrap();
+    let publication = scene.runtime.remote_publication.lock().unwrap();
+    let read = reserve(scene, &publication, "ssh:studio", Kind::Refresh, None).unwrap();
+    drop(publication);
+    assert!(publish(scene, &read, |state, host| {
+        scene::apply_kwt_inventory(host, &inventory);
+        state.inventory = Some(inventory);
+    }));
+    workspace
+        .request_kwt_worktree_removal(
+            "ssh:studio",
+            "studio.example",
+            "github.com/acme/widget",
+            "/code/widget",
+            "registration",
+            "/work/widget/pr-17",
+            generation,
+            "widget-pr-17",
+            Some("kwt-pr-17"),
+            host::KwtTmuxAttachMode::Protected,
+        )
+        .unwrap();
+    assert!(read.cancellation.is_cancelled());
+    finish(scene, &read);
+    assert!(
+        workspace
+            .add_kwt_project("ssh:studio", "studio.example", "/projects/orbit")
+            .is_err()
+    );
+    workspace.cancel_kwt_worktree_removal();
+    scheduler.run_next_work();
+    assert!(workspace.snapshot().hosts()[0].kwt_refreshing());
+    scheduler.run_next_work();
+    assert!(
+        workspace.snapshot().hosts()[0].projects()[0]
+            .worktrees()
+            .is_empty()
+    );
+}
+
+#[test]
+fn cancelling_dialog_listing_resumes_interrupted_refresh() {
+    let (workspace, scheduler, _) = fixture(vec![
+        ("projects", output(0, "[]")),
+        ("--global", output(0, "[]")),
+        ("workspace", output(0, "[]")),
+    ]);
+    super::super::start(&workspace.scene, "ssh:studio");
+    let id = start_worktree(
+        &workspace.scene,
+        "ssh:studio",
+        "studio.example",
+        "github.com/acme/widget",
+        "/code/widget",
+        "registration",
+        KwtWorktreeOperation::Branches,
+    )
+    .unwrap();
+    assert!(
+        workspace
+            .add_kwt_project("ssh:studio", "studio.example", "/projects/orbit")
+            .is_err()
+    );
+    assert!(workspace.cancel_kwt_worktree_listing(id));
+    scheduler.run_next_work(); // Interrupted refresh.
+    scheduler.run_next_work(); // Cancelled listing.
+    assert!(workspace.snapshot().hosts()[0].kwt_refreshing());
+    scheduler.run_next_work();
+    assert!(workspace.snapshot().hosts()[0].projects().is_empty());
 }
 
 fn start(workspace: &crate::Workspace, operation: KwtWorktreeOperation) {

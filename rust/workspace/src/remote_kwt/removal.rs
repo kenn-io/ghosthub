@@ -1,6 +1,6 @@
 use super::{
-    Arc, KwtState, Ordering, Scene, Task, WorkspaceError, WorkspaceEvent, current_remote_context,
-    finish, publish, reserve, scene, update_host,
+    Arc, Kind, KwtState, Ordering, Scene, Task, WorkspaceError, WorkspaceEvent,
+    current_remote_context, finish, publish, reserve, scene,
 };
 use crate::{KwtWorktreeTarget, RemoteTmuxAttachRequest, SessionSelection, Workspace, runtime};
 
@@ -95,7 +95,13 @@ pub(crate) fn request(
             })?;
             find_target(inventory, &target)?;
         }
-        let task = reserve(scene, &publication, &target.host_id, None)?;
+        let task = reserve(
+            scene,
+            &publication,
+            &target.host_id,
+            Kind::RemovalCheck,
+            None,
+        )?;
         let pending = Pending {
             task,
             target,
@@ -344,26 +350,7 @@ fn run(scene: &Arc<Scene>, pending: &Pending) {
                 pending.task.generation,
                 &pending.task.snapshot,
             )?;
-            let task = reserve(scene, &publication, host_id, None)?;
-            let mut entries = scene
-                .runtime
-                .remote_hosts
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let operation = entries
-                .get_mut(host_id)
-                .unwrap()
-                .kwt
-                .operation
-                .as_mut()
-                .unwrap();
-            operation.mutation = true;
-            // Destructive authority belongs to the reviewed connection, including
-            // provisioning between its final identity check and the helper command.
-            operation.removal = true;
-            drop(entries);
-            update_host(scene, host_id, |host| host.kwt_state = KwtState::Mutating);
-            task
+            reserve(scene, &publication, host_id, Kind::Removal, None)?
         };
         let result = remove(scene, &task, pending);
         // Settle KWT before releasing queued workspace opens on every outcome.

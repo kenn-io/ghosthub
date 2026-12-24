@@ -1,5 +1,5 @@
 use super::{
-    Arc, DiagnosticKind, KwtState, Ordering, Scene, Task, WorkspaceError, WorkspaceEvent,
+    Arc, DiagnosticKind, Kind, KwtState, Ordering, Scene, Task, WorkspaceError, WorkspaceEvent,
     current_remote_context, fail, finish, publish, reserve, scene, schedule, update_host,
 };
 use crate::{KwtBranchItem, KwtWorktreeOperation, KwtWorktreeTarget};
@@ -121,23 +121,13 @@ pub(crate) fn start_worktree(
                     WorkspaceError::new("Refresh KWT inventory before changing worktrees")
                 })?
         };
-        let mut task = reserve(scene, &publication, host_id, None)?;
-        let mut entries = scene
-            .runtime
-            .remote_hosts
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let reservation = entries
-            .get_mut(host_id)
-            .unwrap()
-            .kwt
-            .operation
-            .as_mut()
-            .unwrap();
-        reservation.mutation = mutation;
-        reservation.listing = !mutation;
+        let kind = if mutation {
+            Kind::Mutation
+        } else {
+            Kind::Listing
+        };
+        let mut task = reserve(scene, &publication, host_id, kind, None)?;
         task.worktree = Some(Request { project, operation });
-        update_host(scene, host_id, |host| host.kwt_state = KwtState::Mutating);
         task
     };
     let operation = task.worktree.as_ref().unwrap().operation_id(task.id);
@@ -146,7 +136,7 @@ pub(crate) fn start_worktree(
 }
 
 pub(crate) fn cancel_listing(scene: &Arc<Scene>, id: u64) -> bool {
-    let _publication = scene
+    let publication = scene
         .runtime
         .remote_publication
         .lock()
@@ -161,10 +151,16 @@ pub(crate) fn cancel_listing(scene: &Arc<Scene>, id: u64) -> bool {
             .kwt
             .operation
             .as_ref()
-            .is_some_and(|op| op.id == id && op.scene_id == scene.id && op.listing)
+            .is_some_and(|op| op.id == id && op.scene_id == scene.id && op.kind == Kind::Listing)
         {
             entry.kwt.operation.take().unwrap().cancellation.cancel();
             update_host(scene, host_id, |host| host.kwt_state = KwtState::Ready);
+            if entry.kwt.refresh_pending {
+                let host_id = host_id.clone();
+                drop(entries);
+                drop(publication);
+                super::start(scene, &host_id);
+            }
             return true;
         }
     }
