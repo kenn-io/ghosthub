@@ -914,6 +914,8 @@ from source; not yet packaged as public releases).
 
 ### Fixed
 
+- On Linux, closing a Rex pane as its program exits no longer shows a
+  “block not found” error.
 - On Linux, Ghosthub now shows **Retry** when a T3 Code check finds that
   the SSH connection has closed. Reconnect and select the watched thread
   to reopen it.

@@ -616,16 +616,19 @@ fn remote_windows_keep_backend_layout_and_programs_after_detach() {
                     .is_none_or(|p| p.error.is_some())
         })
     });
-    if fixture
-        .workspace
-        .snapshot()
-        .rex_window()
-        .unwrap()
-        .panes
-        .iter()
-        .any(|p| p.presentation_id == ending)
     {
-        fixture.workspace.close_rex_pane(ending).unwrap();
+        let _pump = fixture.workspace.pause_event_pump();
+        if fixture
+            .workspace
+            .snapshot()
+            .rex_window()
+            .unwrap()
+            .panes
+            .iter()
+            .any(|p| p.presentation_id == ending)
+        {
+            fixture.workspace.close_rex_pane(ending).unwrap();
+        }
     }
     fixture.wait(|s| {
         s.rex_window()
