@@ -1225,10 +1225,59 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[test]
-    fn fetch_script_resolves_split_tmux_pane_at_clicked_cell() {
+    fn write_fake_split_tmux(path: &Path, pane0: &Path, pane1: &Path) {
         use std::os::unix::fs::PermissionsExt;
 
+        let quoted_pane0 = shell_quoted_argument(pane0.to_str().expect("utf8"));
+        let quoted_pane1 = shell_quoted_argument(pane1.to_str().expect("utf8"));
+        fs::write(
+            path,
+            format!(
+                "#!/bin/sh\n\
+case \"$1\" in\n\
+  list-clients)\n\
+    printf '/dev/pts/7|4242|$7|@1|2|0|80|24|80|23|on|top|%s\\n' {quoted_pane0}\n\
+    ;;\n\
+  list-panes)\n\
+    shift\n\
+    target=\n\
+    while [ \"$#\" -gt 0 ]; do\n\
+      case \"$1\" in\n\
+        -t)\n\
+          [ \"$#\" -ge 2 ] || exit 2\n\
+          target=$2\n\
+          shift 2\n\
+          ;;\n\
+        -t*)\n\
+          target=${{1#-t}}\n\
+          shift\n\
+          ;;\n\
+        -F)\n\
+          [ \"$#\" -ge 2 ] || exit 2\n\
+          shift 2\n\
+          ;;\n\
+        *)\n\
+          shift\n\
+          ;;\n\
+      esac\n\
+    done\n\
+    [ \"$target\" = '@1' ] || exit 1\n\
+    printf '0|0|79|10|%s\\n' {quoted_pane0}\n\
+    printf '0|12|79|22|%s\\n' {quoted_pane1}\n\
+    ;;\n\
+  *)\n\
+    exit 1\n\
+    ;;\n\
+esac\n"
+            ),
+        )
+        .expect("write split tmux");
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fetch_script_resolves_split_tmux_pane_at_clicked_cell() {
         let temp = tempfile::tempdir().expect("tempdir");
         let home = temp.path().join("home");
         let pane0 = temp.path().join("pane0");
@@ -1239,26 +1288,7 @@ mod tests {
         fs::write(pane0.join("plot.txt"), b"from-pane-0").expect("pane0 file");
         fs::write(pane1.join("plot.txt"), b"from-pane-1").expect("pane1 file");
         let split_tmux = temp.path().join("split-tmux");
-        fs::write(
-            &split_tmux,
-            format!(
-                "#!/bin/sh\n\
-case \"$1\" in\n\
-  list-clients)\n\
-    printf '/dev/pts/7|4242|$7|@1|2|0|80|24|80|23|on|top|%s\\n' {}\n\
-    ;;\n\
-  list-panes)\n\
-    printf '0|0|79|10|%s\\n' {}\n\
-    printf '0|12|79|22|%s\\n' {}\n\
-    ;;\n\
-esac\n",
-                shell_quoted_argument(pane0.to_str().expect("utf8")),
-                shell_quoted_argument(pane0.to_str().expect("utf8")),
-                shell_quoted_argument(pane1.to_str().expect("utf8")),
-            ),
-        )
-        .expect("write split tmux");
-        fs::set_permissions(&split_tmux, fs::Permissions::from_mode(0o755)).expect("chmod");
+        write_fake_split_tmux(&split_tmux, &pane0, &pane1);
         let split_client = TmuxPreviewClient {
             tmux_path: split_tmux.to_str().expect("utf8").to_owned(),
             socket_name: None,
