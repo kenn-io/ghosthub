@@ -268,6 +268,10 @@ def test_outer_timeout_leaves_inner_wrapper_time_to_cleanup(
             str(TIMEOUT_SCRIPT),
             watchdog_timeout,
             "sh",
+            "-c",
+            # Check before the retry sweeps abandoned directories.
+            '[ ! -f "$0" ] || [ ! -d "$(cat "$0")" ] || : > "$0.leaked"; exec sh "$@"',
+            str(tmux_dirs_file),
             str(SCRIPT),
             str(command),
         ],
@@ -300,6 +304,7 @@ def test_outer_timeout_leaves_inner_wrapper_time_to_cleanup(
             pass
 
     assert not alive, "nested timeout left a test command running"
+    assert not Path(f"{tmux_dirs_file}.leaked").exists(), "first attempt kept its folder"
     assert not any(directory.exists() for directory in tmux_dirs)
 
 

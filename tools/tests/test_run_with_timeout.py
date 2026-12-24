@@ -50,9 +50,11 @@ def test_fast_command_passes_through() -> None:
     assert result.returncode == 0
 
 
-def test_fast_command_does_not_leave_watchdog_timer() -> None:
+def test_fast_command_does_not_leave_watchdog_timer(tmp_path: Path) -> None:
+    gate = tmp_path / "gate"
+    os.mkfifo(gate)
     wrapper = subprocess.Popen(
-        ["sh", str(SCRIPT), "60421", "sleep", "1"],
+        ["sh", str(SCRIPT), "60421", "cat", str(gate)],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
@@ -65,6 +67,8 @@ def test_fast_command_does_not_leave_watchdog_timer() -> None:
             break
         time.sleep(0.01)
 
+    # Release cat only after observation, even when ps takes a while.
+    subprocess.run(["sh", "-c", ': > "$0"', str(gate)], check=True, timeout=10)
     _, stderr = wrapper.communicate(timeout=10)
     leaked = {
         pid
