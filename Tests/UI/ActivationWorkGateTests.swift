@@ -545,6 +545,99 @@ struct ActivationWorkGateTests {
         try await layOut { polls.completed > 1 }
     }
 
+    /// "Show more" has no upper limit, so the visible part of a panel can be a
+    /// tiny fraction of its height.
+    @Test("a Changes panel over 100 times taller than the viewport keeps polling while visible")
+    func tallChangesPanelKeepsPolling() async throws {
+        @MainActor
+        final class Polls {
+            var completed = 0
+        }
+        let polls = Polls()
+        let (refreshes, trigger) = AsyncStream<Void>.makeStream()
+        defer { trigger.finish() }
+        let fixture = makeWorkspaceEnvironment(
+            projectConfig: { $0.scopedKey = "example.com/team/project" },
+            worktrees: [{ worktree in
+                worktree.path = "/tmp/sidebar-fixture/worktree"
+                worktree.generation = String(repeating: "a", count: 32)
+            }]
+        )
+        let worktree = fixture.worktrees[0]
+        let identity = try #require(WorktreeChangesIdentity.resolve(
+            worktreeID: worktree.id, in: fixture.snapshot
+        ))
+        let store = WorktreeChangesStore()
+        store.setExpanded(true, worktreeID: worktree.id)
+        let viewportHeight: CGFloat = 20
+        let panel = WorktreeChangesPanel(
+            identity: identity,
+            worktree: worktree,
+            store: store,
+            isEligible: true,
+            currentSnapshot: { fixture.snapshot },
+            load: { worktree in
+                WorktreeFileChanges(
+                    repository: fixture.project.scopedKey,
+                    path: worktree.path,
+                    generation: worktree.generation!,
+                    state: .modified,
+                    summary: WorktreeChangeSummary(modified: 200),
+                    files: (0 ..< 200).map { index in
+                        WorktreeFileChange(
+                            path: "file-\(index).swift", originalPath: nil, index: nil,
+                            worktree: .modified
+                        )
+                    },
+                    observedAt: "now"
+                )
+            },
+            sleep: { _ in
+                await MainActor.run { polls.completed += 1 }
+                var iterator = refreshes.makeAsyncIterator()
+                guard await iterator.next() != nil else { throw CancellationError() }
+            },
+            refreshInventory: {}
+        )
+        let hostingView = NSHostingView(rootView: ScrollView { panel }
+            .frame(height: viewportHeight))
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 200),
+            styleMask: [.titled], backing: .buffered, defer: false
+        )
+        window.contentView = hostingView
+        window.orderFront(nil)
+        defer {
+            window.contentView = nil
+            window.orderOut(nil)
+        }
+        func layOut(until condition: () -> Bool) async throws {
+            for _ in 0 ..< 2000 {
+                hostingView.layoutSubtreeIfNeeded()
+                if condition() {
+                    return
+                }
+                try await Task.sleep(for: .milliseconds(1))
+            }
+            Issue.record("The panel did not poll")
+        }
+        try await layOut { polls.completed == 1 }
+        let scrollView = try #require(viewDescendants(of: hostingView)
+            .compactMap { $0 as? NSScrollView }.first)
+        let document = try #require(scrollView.documentView)
+        try await layOut { document.frame.height > 100 * viewportHeight }
+
+        // Read from the middle, where the panel fills the whole viewport.
+        scrollView.contentView.scroll(to: NSPoint(x: 0, y: document.frame.height / 2))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        for _ in 0 ..< 20 {
+            hostingView.layoutSubtreeIfNeeded()
+            await Task.yield()
+        }
+        trigger.yield(())
+        try await layOut { polls.completed == 2 }
+    }
+
     /// Budgets are a ratchet at the measured baseline plus 30%: 10 switches
     /// cost exactly 20 root body evaluations (one per window per switch)
     /// and no sidebar section recomputation. The headroom absorbs a stray

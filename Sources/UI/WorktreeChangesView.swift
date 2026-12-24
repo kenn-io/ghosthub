@@ -152,7 +152,12 @@ struct WorktreeChangesPanel: View {
                 )
             }
         )
-        .onScrollVisibilityChange(threshold: 0.01) { isOnscreen = $0 }
+        // `onScrollVisibilityChange` needs a fraction of the panel's height, which
+        // a panel listing thousands of files can miss while filling the viewport.
+        .onGeometryChange(for: Bool.self) { proxy in
+            proxy.bounds(of: .scrollView)?
+                .intersects(CGRect(origin: .zero, size: proxy.size)) ?? true
+        } action: { isOnscreen = $0 }
         .task(id: taskID) {
             await WorktreeChangesPollLoop.run(
                 identity: identity,
