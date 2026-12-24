@@ -226,8 +226,8 @@ impl TerminalWorker {
         default_cursor_shape: CursorShape,
     ) -> Result<Self, WorkerError> {
         Self::launch(
-            // Otherwise Ctrl+C can kill ssh before it switches the local PTY to raw mode.
-            PtyInput::Raw,
+            // Ctrl+C can kill ssh before it configures the local PTY.
+            PtyInput::NoSignals,
             plan.program(),
             plan.args(),
             size,
@@ -1683,14 +1683,10 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn rex_preserves_ctrl_c_before_the_client_enters_raw_mode() {
-        // Wait for queued input before switching modes, independent of scheduling.
+    fn rex_preserves_early_ctrl_c_and_translates_enter_to_newline() {
         let script = r"
-import select, sys, termios, tty
-if not select.select([0], [], [], 3)[0]:
-    raise SystemExit('no input')
-tty.setraw(0, termios.TCSANOW)
-print(sys.stdin.buffer.read(5).hex())
+import os
+print(os.read(0, 3).hex())
 ";
         let plan = session::RexPlan::attach_only("python3", vec!["-c".into(), script.into()]);
         let worker = TerminalWorker::attach_rex_with_metadata(
@@ -1705,7 +1701,7 @@ print(sys.stdin.buffer.read(5).hex())
         )
         .expect("attach Rex client");
         worker
-            .send_bytes(b"\x03\r\x13\x11x".to_vec())
+            .send_bytes(b"\x03x\r".to_vec())
             .expect("send early keys");
 
         loop {
@@ -1715,7 +1711,7 @@ print(sys.stdin.buffer.read(5).hex())
                 .unwrap()
             {
                 assert_eq!(code, 0, "{output_tail}");
-                assert_eq!(output_tail.trim(), "030d131178");
+                assert_eq!(output_tail.lines().last(), Some("03780a"));
                 break;
             }
         }

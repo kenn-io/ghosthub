@@ -77,7 +77,7 @@ pub(crate) enum ReaderMessage {
 #[derive(Clone, Copy)]
 pub(crate) enum PtyInput {
     Default,
-    Raw,
+    NoSignals,
 }
 
 /// One contained PTY child with its master handle and lifetime guard.
@@ -124,10 +124,10 @@ impl PtyProcess {
             crate::unix_io::PtyIo::pair(pair.master.as_ref(), Arc::clone(&io_stopped))
                 .map_err(|error| WorkerError::new("open interruptible PTY I/O", error))?;
         #[cfg(unix)]
-        if matches!(input, PtyInput::Raw) {
+        if matches!(input, PtyInput::NoSignals) {
             writer
-                .set_raw_input()
-                .map_err(|error| WorkerError::new("set raw PTY input", error))?;
+                .disable_input_signals()
+                .map_err(|error| WorkerError::new("disable PTY input signals", error))?;
         }
         #[cfg(not(unix))]
         let _ = input;

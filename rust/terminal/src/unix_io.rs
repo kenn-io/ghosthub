@@ -41,7 +41,7 @@ impl PtyIo {
     }
 
     #[allow(unsafe_code)]
-    pub(crate) fn set_raw_input(&self) -> io::Result<()> {
+    pub(crate) fn disable_input_signals(&self) -> io::Result<()> {
         let fd = self.file.as_raw_fd();
         let mut attrs = std::mem::MaybeUninit::uninit();
         // SAFETY: the file owns fd and tcgetattr initializes attrs on success.
@@ -50,10 +50,8 @@ impl PtyIo {
         }
         // SAFETY: tcgetattr succeeded above.
         let mut attrs = unsafe { attrs.assume_init() };
-        attrs.c_iflag &= !(libc::ICRNL | libc::INLCR | libc::IGNCR | libc::IXON | libc::IXOFF);
-        attrs.c_lflag &= !(libc::ISIG | libc::ICANON | libc::IEXTEN | libc::ECHO | libc::ECHONL);
-        attrs.c_cc[libc::VMIN] = 1;
-        attrs.c_cc[libc::VTIME] = 0;
+        // ssh -tt forwards these modes to remote prompts, including Enter handling.
+        attrs.c_lflag &= !libc::ISIG;
         // SAFETY: attrs came from this live PTY.
         if unsafe { libc::tcsetattr(fd, libc::TCSANOW, &raw const attrs) } == -1 {
             return Err(io::Error::last_os_error());
