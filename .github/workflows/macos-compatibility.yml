@@ -185,7 +185,7 @@ jobs:
           echo "date=$(date -u +%F)" >> "$GITHUB_OUTPUT"
 
       - name: Restore Swift build for pull requests
-        if: github.event_name != 'push' || github.ref != 'refs/heads/main'
+        if: github.ref != 'refs/heads/main'
         id: swift-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
