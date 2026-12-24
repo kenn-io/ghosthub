@@ -334,7 +334,7 @@ jobs:
         # Keep the Swift wrapper tests on one worker so their stale tmux sweeps can't race.
         run: make python-test PYTEST_ADDOPTS="-n 6 --dist loadfile"
 
-      # Both suites use the finished build. Wait for both before the GUI lane.
+      # Neither suite should wait for the other’s SwiftPM lock.
       - name: Run activation work gate
         background: true
         run: >-
@@ -343,16 +343,13 @@ jobs:
           --filter ActivationWorkGateTests
 
       - name: Run terminal smoke tests
-        # Most AppKit/PTY tests are isolated by fixture, so parallel workers
-        # shorten the runner exposure window without saturating hosted Macs.
-        # Keep tests that mutate NSPasteboard.general or require the key
-        # application window in the serialized GUI lane below.
+        # Exclude clipboard and key-window tests from parallel workers.
         shell: bash
         run: |
           gui_test_log="$RUNNER_TEMP/gui-tests.log"
           : > "$gui_test_log"
           sh tools/run_swift_tests.sh \
-            swift test --skip-build --disable-swift-testing \
+            swift test --ignore-lock --skip-build --disable-swift-testing \
             --filter GhosthubTerminalSmokeTests \
             --skip "$GHOSTHUB_GUI_TEST_FILTER" \
             --skip TerminalSurfaceViewInputTests/testInputLatencyBenchmark \
