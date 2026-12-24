@@ -2439,8 +2439,10 @@ mod tests {
 printf '\nGHOSTHUB_REX_CONTROL\n'
 IFS= read -r line || exit 1
 IFS= read -r line || exit 1
+IFS= read -r line || exit 1
 printf '{"type":"reply","id":1,"error":{"code":"not_found","message":"block not found: block:a"}}\n'
 printf '{"type":"reply","id":2,"error":{"code":"not_found","message":"zoom failed"}}\n'
+printf '{"type":"reply","id":3,"error":{"code":"permission_denied","message":"close denied"}}\n'
 cat >/dev/null
 "#;
         attach_fake_rex_control(&workspace, script);
@@ -2454,13 +2456,12 @@ cat >/dev/null
             .insert("block:a".into(), pane);
         workspace.close_rex_pane(id).unwrap();
         workspace.zoom_rex_pane(id).unwrap();
+        workspace.close_rex_pane(id).unwrap();
 
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !lock(&workspace.scene).as_ref().unwrap().requests.is_empty() {
-            assert!(Instant::now() < deadline, "missing Rex replies");
+        crate::tests::settle("Rex replies", || {
             tick(&workspace.scene);
-            std::thread::sleep(Duration::from_millis(10));
-        }
+            lock(&workspace.scene).as_ref().unwrap().requests.is_empty()
+        });
         let errors: Vec<_> = workspace
             .drain_events()
             .0
@@ -2470,7 +2471,7 @@ cat >/dev/null
                 _ => None,
             })
             .collect();
-        assert_eq!(errors, ["zoom failed"]);
+        assert_eq!(errors, ["zoom failed", "close denied"]);
         workspace.close();
     }
 
