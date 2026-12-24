@@ -316,6 +316,10 @@ jobs:
           path: *swift-paths
           key: *swift-key
 
+      - name: Remove SwiftPM's copy of libghostty before caching
+        if: steps.swift-lookup.outcome == 'success' && steps.swift-lookup.outputs.cache-hit != 'true'
+        run: rm .build/arm64-apple-macosx/debug/libghostty-internal.a
+
       - name: Save Swift build
         if: steps.swift-lookup.outcome == 'success' && steps.swift-lookup.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
