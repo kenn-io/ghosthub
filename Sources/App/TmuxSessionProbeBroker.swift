@@ -57,6 +57,13 @@ final class TmuxSessionProbeBroker {
         self.exactProbe = exactProbe
     }
 
+    #if DEBUG
+    func discoveryConsumerCount(on host: CommandHost) -> Int {
+        guard let entry = discoveryEntries[host] else { return 0 }
+        return entry.consumers.count + entry.consumersWaitingForCancellation.count
+    }
+    #endif
+
     func sessions(
         on host: CommandHost
     ) async -> Result<[DiscoveredTmuxSession], TmuxBinaryError> {
