@@ -1209,6 +1209,32 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn run_streaming_stdout_delivers_more_than_the_capture_limit() {
+        let size = MAX_CAPTURE_BYTES + OUTPUT_CHUNK_BYTES + 1;
+        let mut received = 0_usize;
+        let output = StdCommandRunner
+            .run_streaming_stdout(
+                OsStr::new("/bin/sh"),
+                &[
+                    OsString::from("-c"),
+                    OsString::from(format!("echo note >&2; head -c {size} /dev/zero")),
+                ],
+                &CancellationToken::new(),
+                Duration::from_secs(30),
+                &mut |chunk| {
+                    received += chunk.len();
+                    true
+                },
+            )
+            .expect("streamed output is not subject to the capture limit");
+        assert_eq!(output.status, 0);
+        assert!(!output.stdout_aborted);
+        assert_eq!(received, size);
+        assert_eq!(output.stderr, b"note\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn run_streaming_stdout_returns_promptly_when_stderr_exceeds_capture_limit() {
         let error = StdCommandRunner
             .run_streaming_stdout(
