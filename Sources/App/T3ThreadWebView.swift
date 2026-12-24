@@ -1050,10 +1050,9 @@ final class T3ThreadWebViewModel: ObservableObject {
 
         // Keep app-owned loopback listener leases held until the retiring
         // WKWebView finishes navigating off the T3 origin to `about:blank`
-        // (unloading its JS timers and subresources), terminates its
-        // WebContent process, or deallocates. That prevents another local
-        // account from claiming the port while SwiftUI or AppKit still retains
-        // the old view.
+        // (unloading its JS timers and subresources) or its WebContent
+        // process terminates. Dropping the last view reference alone can
+        // free the port while WebKit is still sending authenticated requests.
         RetiringWebViewDelegate(leases: leasesToRelease).retire(retiringWebView)
     }
 
@@ -1844,6 +1843,7 @@ final class T3ThreadWebViewModel: ObservableObject {
         private static var associationKey: UInt8 = 0
         private let leaseBatch: LeaseBatch
         private var blankNavigation: WKNavigation?
+        private var unloadingView: WKWebView?
 
         init(leases: [T3CodeLocalForwardListener.ViewLease]) {
             leaseBatch = LeaseBatch(leases)
@@ -1858,9 +1858,13 @@ final class T3ThreadWebViewModel: ObservableObject {
             )
             webView.navigationDelegate = self
             blankNavigation = webView.loadHTMLString("", baseURL: nil)
+            if blankNavigation != nil {
+                unloadingView = webView
+            }
         }
 
         private func finishRetirement(for webView: WKWebView) {
+            unloadingView = nil
             blankNavigation = nil
             leaseBatch.releaseAll()
             if webView.navigationDelegate === self {
@@ -1889,12 +1893,36 @@ final class T3ThreadWebViewModel: ObservableObject {
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            guard navigation === blankNavigation,
-                  webView.url == nil || webView.url?.scheme?.lowercased() == "about"
-            else {
+            guard navigation === blankNavigation else {
+                return
+            }
+            guard webView.url == nil || webView.url?.scheme?.lowercased() == "about" else {
+                unloadingView = nil
                 return
             }
             finishRetirement(for: webView)
+        }
+
+        // If the unload fails, break the retain cycle but leave the leases
+        // attached to the view while another owner can still use it.
+        func webView(
+            _ webView: WKWebView,
+            didFail navigation: WKNavigation!,
+            withError error: Error
+        ) {
+            if navigation === blankNavigation {
+                unloadingView = nil
+            }
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            didFailProvisionalNavigation navigation: WKNavigation!,
+            withError error: Error
+        ) {
+            if navigation === blankNavigation {
+                unloadingView = nil
+            }
         }
 
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {

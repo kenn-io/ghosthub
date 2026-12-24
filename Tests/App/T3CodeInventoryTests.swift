@@ -3454,6 +3454,8 @@ struct T3CodeInventoryTests {
         //    bound to `guardedPort` receives ZERO cookies.
         model2.markServerUnavailable()
         #expect(model2.webView == nil)
+        // Neither window retains its view. WebKit still needs to unload both pages.
+        #expect(listener1.isListenerBound)
         let releaseDeadline = Date().addingTimeInterval(5.0)
         while Date() < releaseDeadline,
               listener1.isListenerBound || !Self.canBindLoopbackPort(UInt16(guardedPort)) {
