@@ -914,6 +914,7 @@ from source; not yet packaged as public releases).
 
 ### Fixed
 
+- On Linux, pressing Ctrl+C as a Rex pane opens no longer disconnects it.
 - On Linux, closing a Rex pane as its program exits no longer shows a
   “block not found” error.
 - On Linux, Ghosthub now shows **Retry** when a T3 Code check finds that

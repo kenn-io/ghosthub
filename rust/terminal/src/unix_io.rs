@@ -40,6 +40,25 @@ impl PtyIo {
         ))
     }
 
+    #[allow(unsafe_code)]
+    pub(crate) fn disable_input_signals(&self) -> io::Result<()> {
+        let fd = self.file.as_raw_fd();
+        let mut attrs = std::mem::MaybeUninit::uninit();
+        // SAFETY: the file owns fd and tcgetattr initializes attrs on success.
+        if unsafe { libc::tcgetattr(fd, attrs.as_mut_ptr()) } == -1 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: tcgetattr succeeded above.
+        let mut attrs = unsafe { attrs.assume_init() };
+        // ssh -tt forwards these modes to remote prompts, including Enter handling.
+        attrs.c_lflag &= !libc::ISIG;
+        // SAFETY: attrs came from this live PTY.
+        if unsafe { libc::tcsetattr(fd, libc::TCSANOW, &raw const attrs) } == -1 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
     fn check_running(&self) -> io::Result<()> {
         if self.stopped.load(Ordering::Acquire) {
             Err(io::Error::new(io::ErrorKind::BrokenPipe, "PTY stopped"))
