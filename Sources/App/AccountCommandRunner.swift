@@ -451,6 +451,10 @@ struct AccountCommandRunner: Sendable {
         var outputReachedEOF = false
         var errorReachedEOF = false
         let maximumReadsPerDrain = 16
+        var pipes = [
+            pollfd(fd: outputRead, events: Int16(POLLIN), revents: 0),
+            pollfd(fd: errorRead, events: Int16(POLLIN), revents: 0),
+        ]
 
         func currentInterruptionStatus() -> Int32? {
             if withUnsafeCurrentTask(body: { $0?.isCancelled == true }) {
@@ -529,7 +533,15 @@ struct AccountCommandRunner: Sendable {
                 interruptedStatus = status
                 break
             }
-            usleep(10_000)
+            // EOF stays readable. poll ignores negative descriptors.
+            if outputReachedEOF {
+                pipes[0].fd = -1
+            }
+            if errorReachedEOF {
+                pipes[1].fd = -1
+            }
+            let waitMilliseconds: Int32 = outputReachedEOF && errorReachedEOF ? 1 : 10
+            _ = poll(&pipes, 2, waitMilliseconds)
         }
         if let interruptedStatus {
             // The child is the leader of an isolated process group. Negative

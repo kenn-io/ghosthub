@@ -318,6 +318,38 @@ struct AccountCommandRunnerTests {
         #expect(Array(bytes.prefix(3)) == [0x61, 0x00, 0x62])
     }
 
+    @Test("continuous output still respects cancellation and deadlines", arguments: [true, false])
+    func interruptContinuousOutput(cancel: Bool) async {
+        let result = await Task.detached {
+            AccountCommandRunner.runProcess(
+                executable: "/usr/bin/yes",
+                arguments: [],
+                timeout: cancel ? 5 : 0.2,
+                standardOutputSink: { _ in
+                    if cancel {
+                        withUnsafeCurrentTask { $0?.cancel() }
+                    }
+                    return true
+                }
+            )
+        }.value
+
+        #expect(result
+            .status ==
+            (cancel ? AccountCommandRunner.cancelledStatus : AccountCommandRunner.timedOutStatus))
+    }
+
+    @Test("closing both pipes does not finish a running command")
+    func deadlineAfterEOF() {
+        let result = AccountCommandRunner.runProcess(
+            executable: "/bin/sh",
+            arguments: ["-c", "exec 1>&- 2>&-; exec sleep 5"],
+            timeout: 0.2
+        )
+
+        #expect(result.status == AccountCommandRunner.timedOutStatus)
+    }
+
     @Test("a sink that refuses output stops the process")
     func standardOutputSinkStopsProcess() {
         let started = Date()
