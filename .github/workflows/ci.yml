@@ -374,12 +374,11 @@ jobs:
           group="WorkspaceTmux|WorkspaceZellij|WorkspaceBackend|WorkspaceHerdr|DirectoryBrowser|T3CodeInventory"
           # Both processes read the finished build. Keep each wrapper’s isolated tmux state and serial executor.
           tests=(sh tools/run_swift_tests.sh swift test --ignore-lock --skip-build --disable-xctest --no-parallel)
-          "${tests[@]}" --filter "$group" --skip ActivationWorkGateTests > "$RUNNER_TEMP/workspaces.log" 2>&1 &
+          "${tests[@]}" --filter "$group" &
           workspaces=$!
           status=0
           "${tests[@]}" --skip "$group|ActivationWorkGateTests" || status=$?
           wait "$workspaces" || status=$?
-          cat "$RUNNER_TEMP/workspaces.log"
           exit "$status"
 
       - name: Run pinned kwt contract tests
