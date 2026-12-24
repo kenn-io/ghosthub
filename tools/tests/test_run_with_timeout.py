@@ -50,21 +50,26 @@ def test_fast_command_passes_through() -> None:
     assert result.returncode == 0
 
 
-def test_fast_command_does_not_leave_watchdog_timer() -> None:
+def test_fast_command_does_not_leave_watchdog_timer(tmp_path: Path) -> None:
+    gate = tmp_path / "gate"
+    os.mkfifo(gate)
     wrapper = subprocess.Popen(
-        ["sh", str(SCRIPT), "60421", "sleep", "1"],
+        ["sh", str(SCRIPT), "60421", "cat", str(gate)],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
     )
     observed_descendants: set[int] = set()
     deadline = time.monotonic() + 5
-    while time.monotonic() < deadline:
-        observed_descendants.update(descendant_pids(wrapper.pid))
-        if len(observed_descendants) >= 2:
-            break
-        time.sleep(0.01)
-
+    try:
+        while time.monotonic() < deadline:
+            observed_descendants.update(descendant_pids(wrapper.pid))
+            if len(observed_descendants) >= 2:
+                break
+            time.sleep(0.01)
+    finally:
+        # Release cat even if ps fails.
+        subprocess.run(["sh", "-c", ': > "$0"', str(gate)], check=True, timeout=10)
     _, stderr = wrapper.communicate(timeout=10)
     leaked = {
         pid
@@ -105,7 +110,7 @@ def test_failing_command_is_retried_once_then_fails(tmp_path: Path) -> None:
     assert counter.read_text().count("x") == 2, "one retry, then give up"
 
 
-def test_hung_command_is_killed_and_retried(tmp_path: Path) -> None:
+def test_hung_command_is_killed_and_retried(tmp_path: Path, watchdog_timeout: str) -> None:
     counter = tmp_path / "attempts"
     finished_first = tmp_path / "first_finished"
     script = tmp_path / "hang.sh"
@@ -116,13 +121,13 @@ def test_hung_command_is_killed_and_retried(tmp_path: Path) -> None:
         "#!/bin/sh\n"
         f'echo x >> "{counter}"\n'
         f'if [ "$(wc -l < "{counter}")" -le 1 ]; then\n'
-        f"    sh -c 'sleep 30; touch \"$0\"' \"{finished_first}\"\n"
+        f"    sh -c ': > \"$WATCHDOG_READY\"; sleep 30; touch \"$0\"' \"{finished_first}\"\n"
         "fi\n"
         "exit 0\n"
     )
     script.chmod(0o755)
 
-    result = run("2", str(script))
+    result = run(watchdog_timeout, str(script))
 
     assert result.returncode == 0, result.stderr
     assert counter.read_text().count("x") == 2
