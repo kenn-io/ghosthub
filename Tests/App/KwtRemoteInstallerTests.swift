@@ -344,8 +344,19 @@ struct KwtRemoteInstallerTests {
             try await coordinator.ensureInstalled(on: host)
         }
         await passiveProbe.waitUntilBlocked()
-        let forcedInstall: @Sendable () async -> Int32? = {
-            forcedStarts.withLock { $0 += 1 }
+        let forcedCount = 64
+        @Sendable func forcedInstall(
+            on coordinator: isolated KwtRemoteProvisioningCoordinator
+        ) async -> Int32? {
+            // The coordinator can't promote the probe until this last caller
+            // registers its waiter and suspends in install.
+            let started = forcedStarts.withLock { count in
+                count += 1
+                return count
+            }
+            if started == forcedCount {
+                passiveProbe.open()
+            }
             do {
                 try await coordinator.install(on: host)
                 return nil
@@ -356,19 +367,11 @@ struct KwtRemoteInstallerTests {
                 return status
             }
         }
-        let forcedCount = 64
         let forcedInstalls = (0 ..< forcedCount).map { index in
             Task(priority: index == 0 ? .high : .background) {
-                await forcedInstall()
+                await forcedInstall(on: coordinator)
             }
         }
-        await waitUntil {
-            forcedStarts.withLock { $0 } == forcedCount
-        }
-        for _ in 0 ..< 1_000 {
-            await Task.yield()
-        }
-        passiveProbe.open()
 
         await #expect {
             try await passive.value
