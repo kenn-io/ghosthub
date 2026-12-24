@@ -145,8 +145,6 @@ pub(crate) struct Window {
     last_session_view: Option<(View, BTreeMap<String, host::rex::PaneTitle>)>,
     revision: Option<u64>,
     panes: BTreeMap<String, Pane>,
-    // Outlives `panes`, so a late close can look up the block it named.
-    presented: BTreeMap<u64, String>,
     focused: Option<String>,
     requests: BTreeMap<u64, RequestKind>,
     requested_focus: focus::Focus,
@@ -721,7 +719,6 @@ pub(crate) fn open(
                 last_session_view: None,
                 revision: None,
                 panes: BTreeMap::new(),
-                presented: BTreeMap::new(),
                 focused: None,
                 requests: BTreeMap::new(),
                 requested_focus: focus::Focus::default(),
@@ -987,11 +984,9 @@ impl Window {
             .ok_or_else(|| error("The Rex pane closed."))
     }
 
-    /// Whether the newest view no longer holds this pane's block in any window.
-    fn pane_ended(&self, presentation: u64) -> bool {
-        let (Some(block), Some((view, _))) =
-            (self.presented.get(&presentation), &self.last_session_view)
-        else {
+    /// Whether the newest view no longer holds this block in any window.
+    fn pane_ended(&self, block_id: &str) -> bool {
+        let Some((view, _)) = &self.last_session_view else {
             return false;
         };
         !view
@@ -999,7 +994,7 @@ impl Window {
             .iter()
             .flat_map(|window| &window.layers)
             .filter_map(|layer| layer.layout.as_ref())
-            .any(|layout| layout.panes().contains(&block.as_str()))
+            .any(|layout| layout.panes().contains(&block_id))
     }
 
     fn focused_input_pane(&self) -> Option<&Pane> {
@@ -1170,11 +1165,9 @@ impl Window {
         }
         self.panes.retain(|id, _| ids.contains(id));
         for id in &ids {
-            let pane = self
-                .panes
+            self.panes
                 .entry(id.clone())
                 .or_insert_with(|| Pane::new(scene));
-            self.presented.insert(pane.id, id.clone());
             if let Some(title) = titles.get(id) {
                 self.panes
                     .get_mut(id)
@@ -1588,16 +1581,16 @@ impl Workspace {
     }
 
     /// Ends the chosen pane's program after UI confirmation of this exact presentation.
-    /// Succeeds without a request when that program has already ended.
+    /// Succeeds without a request when the open session no longer holds `block_id`.
     ///
     /// # Errors
     /// Rejects a hidden or replaced pane whose program is still running, or a changed SSH connection.
-    pub fn close_rex_pane(&self, presentation: u64) -> Result<(), WorkspaceError> {
+    pub fn close_rex_pane(&self, presentation: u64, block_id: &str) -> Result<(), WorkspaceError> {
         if crate::herdr_tab::is_open(&self.scene) {
             return Err(crate::herdr_tab::read_only_error());
         }
         self.with_rex(|w, _| {
-            if w.pane_ended(presentation) {
+            if w.pane_ended(block_id) {
                 return Ok(());
             }
             let id = w.block_for_presentation(presentation)?;
@@ -2119,7 +2112,6 @@ mod tests {
             last_session_view: None,
             revision: None,
             panes: BTreeMap::new(),
-            presented: BTreeMap::new(),
             focused: None,
             requests: BTreeMap::new(),
             requested_focus: focus::Focus::default(),
@@ -2476,9 +2468,9 @@ cat >/dev/null
             .unwrap()
             .panes
             .insert("block:a".into(), pane);
-        workspace.close_rex_pane(id).unwrap();
+        workspace.close_rex_pane(id, "block:a").unwrap();
         workspace.zoom_rex_pane(id).unwrap();
-        workspace.close_rex_pane(id).unwrap();
+        workspace.close_rex_pane(id, "block:a").unwrap();
         {
             let mut state = lock(&workspace.scene);
             let window = state.as_mut().unwrap();
@@ -2528,28 +2520,24 @@ cat >/dev/null
                 .unwrap();
         };
         show(&two_window_view(1, "window:one"));
-        // Attaching renumbers the pane, and the confirmation names the new number.
+        // The confirmation holds a number that attaching has since replaced.
         let pane = {
             let mut state = lock(&workspace.scene);
-            let window = state.as_mut().unwrap();
-            let slot = Arc::clone(&window.control.as_ref().unwrap().connection.slot);
-            window
-                .panes
-                .get_mut("block:a")
-                .unwrap()
-                .finish_launch(spawn_isolated_worker(), slot);
-            window.poll_pane_launch(&workspace.scene).unwrap();
-            window.panes["block:a"].id
+            let shown = state.as_mut().unwrap().panes.get_mut("block:a").unwrap();
+            std::mem::replace(
+                &mut shown.id,
+                next_presentation_id(&workspace.scene.runtime),
+            )
         };
 
         // Another client switched windows, so the program is still running.
         show(&two_window_view(2, "window:two"));
-        assert!(workspace.close_rex_pane(pane).is_err());
+        assert!(workspace.close_rex_pane(pane, "block:a").is_err());
 
         let mut ended = two_window_view(3, "window:two");
         ended.windows.remove(0);
         show(&ended);
-        workspace.close_rex_pane(pane).unwrap();
+        workspace.close_rex_pane(pane, "block:a").unwrap();
         workspace.close_rex_window("window:one").unwrap();
         assert!(lock(&workspace.scene).as_ref().unwrap().requests.is_empty());
         workspace.close();

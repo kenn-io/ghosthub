@@ -76,19 +76,6 @@ impl Pane {
         }
         self.worker.take();
     }
-
-    /// Leaves a finished launch for the next poll, as the launch thread would.
-    #[cfg(all(test, unix))]
-    pub(super) fn finish_launch(&mut self, worker: TerminalWorker, slot: Arc<ssh::Slot>) {
-        let (sender, result) = sync_channel(1);
-        assert!(sender.send(Ok(Attachment { worker, slot })).is_ok());
-        self.queued = false;
-        self.pending = Some(Pending {
-            id: 0,
-            cancellation: CancellationToken::new(),
-            result,
-        });
-    }
 }
 
 impl Window {
@@ -107,7 +94,6 @@ impl Window {
             match result {
                 Ok(Attachment { worker, slot }) => {
                     pane.id = next_presentation_id(&scene.runtime);
-                    self.presented.insert(pane.id, id.clone());
                     pane.surface = worker.surface_handle();
                     pane.slot = Some(slot);
                     pane.accepted_size = None;
