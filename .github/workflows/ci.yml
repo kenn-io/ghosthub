@@ -258,7 +258,7 @@ jobs:
       - name: Bootstrap libghostty
         run: make bootstrap-libghostty
 
-      # Saved before the tests so a failing test does not discard the build.
+      # Saved before the Swift tests so a failing one does not discard the build.
       - name: Save libghostty
         if: steps.libghostty-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
