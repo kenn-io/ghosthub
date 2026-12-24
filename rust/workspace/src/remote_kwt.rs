@@ -541,6 +541,7 @@ fn fail(scene: &Scene, task: &Task, error: &dyn std::fmt::Display) {
             DiagnosticKind::Transport,
             error.to_string(),
         ));
+        host.kwt_inventory_reads += 1;
     });
 }
 

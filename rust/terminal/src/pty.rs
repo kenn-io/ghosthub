@@ -75,8 +75,9 @@ pub(crate) enum ReaderMessage {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum PtyInput {
+pub enum PtyInput {
     Default,
+    /// Prevent Ctrl+C from killing SSH before it configures the local PTY.
     NoSignals,
 }
 

@@ -64,6 +64,6 @@ jobs:
           retention-days: 14
           if-no-files-found: ignore
       - name: Check that pages paint with their stylesheets and fonts
-        uses: kenn-io/actions/first-paint@f70bc24bd53aa3ca1668fad55c10a65742d07b5a # main
+        uses: kenn-io/actions/first-paint@07df0497945658aa66e515c5063ce64d73e48129 # main
         with:
           dist: website/dist

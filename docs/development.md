@@ -2,7 +2,7 @@
 type: Guide
 title: Development
 description: Build, test, format, and package Ghosthub locally.
-generated: { by: antigravity/gemini-4-neon, at: "2026-12-03T22:22:27Z" }
+generated: { by: claude-code/claude-opus-5-6, at: "2026-12-23T14:48:26Z" }
 ---
 
 # Development
@@ -242,12 +242,6 @@ anonymous usage pings report in place of the release version.
 `make release-app` bundles kwt CLI helpers (no daemon), building the pinned
 local helper plus the Darwin/Linux amd64/arm64 remote matrix automatically
 unless `KWT_BINARY_PATH` overrides the local binary.
-
-Build a DMG (and sign/notarize it if Apple credentials are in the environment):
-
-```bash
-make release-dmg
-```
 
 See [Release](release.md) for release inputs, packaging, and verification.
 

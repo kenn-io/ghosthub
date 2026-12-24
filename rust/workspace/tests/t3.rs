@@ -8,9 +8,9 @@ use std::time::{Duration, SystemTime};
 
 use config::{ApplicationConfig, Roots, SidebarT3ThreadVisibility, TerminalAppearance};
 use host::t3::{
-    T3EndpointConfig, T3HostEndpoint, T3HostEndpointManager, T3LocalProcessIdentity,
-    T3LocalProcessVerifier, T3LoopbackAddressFamily, T3RuntimeParseOutcome, T3RuntimeState,
-    T3SessionCookieStore, T3VerifiedLocalEndpoint, T3WatchlistStore,
+    T3DiscoveryResult, T3EndpointConfig, T3HostEndpoint, T3HostEndpointManager,
+    T3LocalProcessIdentity, T3LocalProcessVerifier, T3LoopbackAddressFamily, T3RuntimeParseOutcome,
+    T3RuntimeState, T3SessionCookieStore, T3VerifiedLocalEndpoint, T3WatchlistStore,
 };
 use host::{CommandOutput, LocalConfig};
 use serde_json::{Value, json};
@@ -314,14 +314,22 @@ fn workspace_with_host(
     (temp, roots, workspace)
 }
 
+fn connect_local_t3(workspace: &Workspace) {
+    let discovery = workspace
+        .refresh_t3_host("local", true)
+        .expect("refresh local T3");
+    assert!(
+        matches!(discovery, T3DiscoveryResult::Available { .. }),
+        "local T3 did not connect: {discovery:?}"
+    );
+}
+
 #[test]
 fn workspace_t3_discovery_visibility_and_finder_search() {
     let server = LoopbackT3Server::start();
     let (_temp, roots, workspace) = build_test_workspace(&server);
 
-    workspace
-        .refresh_t3_host("local", true)
-        .expect("refresh local T3");
+    connect_local_t3(&workspace);
 
     let snap = workspace.snapshot();
     assert_eq!(snap.unwatched_t3_attention_count(), 1);
@@ -376,9 +384,7 @@ fn workspace_t3_discovery_visibility_and_finder_search() {
 fn workspace_t3_create_unwatch_and_settle_lifecycle() {
     let server = LoopbackT3Server::start();
     let (_temp, _roots, workspace) = build_test_workspace(&server);
-    workspace
-        .refresh_t3_host("local", true)
-        .expect("refresh local T3");
+    connect_local_t3(&workspace);
 
     // Create thread immediately adds it to catalog and watchlist.
     let created = workspace
@@ -605,9 +611,7 @@ fn workspace_t3_refresh_discards_stale_result_when_host_retired_mid_flight() {
 fn closed_workspace_window_cannot_mutate_shared_t3_state_or_start_operations() {
     let server = LoopbackT3Server::start();
     let (_temp, _roots, window_a) = build_test_workspace(&server);
-    window_a
-        .refresh_t3_host("local", true)
-        .expect("refresh local T3");
+    connect_local_t3(&window_a);
     let _ = window_a.watch_t3_thread(WatchedT3Thread::new(
         "local",
         "env-ws",

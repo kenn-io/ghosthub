@@ -1575,6 +1575,7 @@ pub(crate) fn capture_attach_request(
             attached_tmux_client: None,
             target,
             exact_worktree_attach,
+            attach_only: false,
             name,
             inventory_generation,
         })
@@ -4596,6 +4597,7 @@ fn cancel_dropped_event(scene: &Scene, event: WorkspaceEvent) {
         | WorkspaceEvent::KwtPullRequestsLoaded { .. }
         | WorkspaceEvent::KwtWorktreeCreated { .. }
         | WorkspaceEvent::SavedTmuxSessionRestored { .. }
+        | WorkspaceEvent::ProtectedRestoreAbsent { .. }
         | WorkspaceEvent::PaneFindFinished { .. }
         | WorkspaceEvent::RemoteSessionInterrupted(_)
         | WorkspaceEvent::Error(_) => {}
@@ -4981,6 +4983,7 @@ pub(crate) fn apply_kwt_inventory(host: &mut HostItem, inventory: &KwtInventory)
     }
     host.kwt_state = KwtState::Ready;
     host.kwt_diagnostic = None;
+    host.kwt_inventory_reads += 1;
 }
 
 pub(crate) fn publish_kwt_error(
@@ -4997,6 +5000,7 @@ pub(crate) fn publish_kwt_error(
             KwtState::Unavailable
         };
         host.kwt_diagnostic = Some(diagnostic);
+        host.kwt_inventory_reads += 1;
     });
 }
 
@@ -5011,6 +5015,7 @@ pub(crate) fn publish_kwt_unavailable(
         host.directory_workspaces.clear();
         host.kwt_state = KwtState::Unavailable;
         host.kwt_diagnostic = None;
+        host.kwt_inventory_reads += 1;
     });
 }
 
@@ -5164,6 +5169,7 @@ pub(crate) fn run_create(
         target: AttachTarget::Tmux(session.identity().clone()),
         attached_tmux_client: Some(attached_client),
         exact_worktree_attach: false,
+        attach_only: false,
         name: session.name().to_owned(),
         inventory_generation,
     };
@@ -5399,6 +5405,7 @@ pub(crate) fn prepare_remote_tmux_attachment<'scene>(
         || {
             TerminalWorker::attach_with_metadata(
                 &plan,
+                terminal::PtyInput::NoSignals,
                 geometry.grid,
                 geometry.sequence,
                 geometry.pixels,
@@ -5549,6 +5556,7 @@ pub(crate) fn prepare_remote_herdr_attachment<'scene>(
         || {
             TerminalWorker::attach_herdr_with_metadata(
                 &plan,
+                terminal::PtyInput::NoSignals,
                 geometry.grid,
                 geometry.sequence,
                 geometry.pixels,
@@ -5695,6 +5703,7 @@ pub(crate) fn prepare_remote_herdr_core_attachment<'scene>(
         || {
             TerminalWorker::attach_herdr_core_with_metadata(
                 &plan,
+                terminal::PtyInput::NoSignals,
                 None,
                 geometry.grid,
                 geometry.sequence,
@@ -5838,6 +5847,7 @@ pub(crate) fn prepare_remote_zellij_attachment<'scene>(
         || {
             TerminalWorker::attach_zellij_with_metadata(
                 &plan,
+                terminal::PtyInput::NoSignals,
                 geometry.grid,
                 geometry.sequence,
                 geometry.pixels,
@@ -6694,6 +6704,7 @@ pub(crate) fn run_herdr_create(
         },
         attached_tmux_client: None,
         exact_worktree_attach: false,
+        attach_only: false,
         name: session.name().to_owned(),
         inventory_generation,
     };
@@ -6775,6 +6786,7 @@ pub(crate) fn run_zellij_create(
         },
         attached_tmux_client: None,
         exact_worktree_attach: false,
+        attach_only: false,
         name: session.name().to_owned(),
         inventory_generation,
     };
@@ -7401,6 +7413,15 @@ pub(crate) fn run_attach(
                 }
                 // The fenced launch refused a closed scene before spawning.
                 AttachFreshError::SceneClosed => {}
+                AttachFreshError::ProtectedRestoreAbsent => {
+                    restore_scene_inventory_state(scene);
+                    push_operation_event(
+                        scene,
+                        WorkspaceEvent::ProtectedRestoreAbsent {
+                            selection: current_request.selection(),
+                        },
+                    );
+                }
             }
             restore_attach_fallback(scene, fallback);
         }
@@ -7744,6 +7765,17 @@ pub(crate) fn run_attach_over_remote(
                 AttachFreshError::Host(error) | AttachFreshError::SessionChanged { error, .. } => {
                     error.to_string()
                 }
+                AttachFreshError::ProtectedRestoreAbsent => {
+                    restore_scene_inventory_state(scene);
+                    push_operation_event(
+                        scene,
+                        WorkspaceEvent::ProtectedRestoreAbsent {
+                            selection: request.selection(),
+                        },
+                    );
+                    drop(snapshot_write);
+                    return;
+                }
                 AttachFreshError::SceneClosed => unreachable!("handled above"),
             };
             publish_cross_host_attachment_failure(scene, message);
@@ -7922,6 +7954,13 @@ pub(crate) fn run_retained_retry(scene: &Scene, retry: &RetainedRetry) {
             }
         }
         Err(AttachFreshError::SceneClosed) => {}
+        Err(AttachFreshError::ProtectedRestoreAbsent) => {
+            let Ok(_navigation) = lock_live_navigation(scene) else {
+                return;
+            };
+            let _snapshot_write = begin_snapshot_write(&scene.runtime);
+            fail_retained_retry(scene, &retry.key, None);
+        }
         // Failure publication re-fences: a closure that won the race during
         // the unfenced discovery is observed here, and the failure is
         // neither pushed into the dead scene as a notice nor allowed to
@@ -8481,6 +8520,9 @@ pub(crate) fn reopen_closed_retained_presentation(
         AttachFreshError::Host(error) | AttachFreshError::SessionChanged { error, .. } => error,
         // The fenced launch refused a closed scene before spawning.
         AttachFreshError::SceneClosed => WorkspaceError::new("the scene closed"),
+        AttachFreshError::ProtectedRestoreAbsent => {
+            WorkspaceError::new("protected worktree session is not running")
+        }
     })?;
     let latest_geometry = *scene
         .terminal_geometry
@@ -9042,6 +9084,7 @@ pub(crate) fn launch_fresh_tmux(
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let worker = TerminalWorker::attach_with_metadata(
         &plan,
+        terminal::PtyInput::Default,
         geometry.grid,
         geometry.sequence,
         geometry.pixels,
@@ -9161,6 +9204,7 @@ fn launch_fresh_named_tmux(
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let worker = TerminalWorker::attach_with_metadata(
         &plan,
+        terminal::PtyInput::Default,
         geometry.grid,
         geometry.sequence,
         geometry.pixels,
@@ -9291,6 +9335,7 @@ pub(crate) fn capture_kwt_worktree_request(
             attached_tmux_client: None,
             exact_worktree_attach: worktree.tmux_attach_mode == host::KwtTmuxAttachMode::Direct
                 && worktree.tmux_socket_name.is_some(),
+            attach_only: false,
             name: worktree.session_name.clone(),
             inventory_generation,
         })
@@ -9437,6 +9482,30 @@ pub(crate) fn launch_fresh_protected_worktree(
     }
 }
 
+fn probe_protected_restore_session(
+    request: &AttachRequest,
+    fresh: &HostSnapshot,
+    open: &host::KwtProtectedWorktreeOpen,
+    cancellation: &CancellationToken,
+) -> Result<Option<session::DiscoveredSession>, WorktreeLaunchError> {
+    if !request.attach_only {
+        return Ok(None);
+    }
+    let live = request
+        .host
+        .find_live_session_on_socket(
+            fresh.endpoint(),
+            fresh.runtime(),
+            open.tmux_socket_name(),
+            open.session_name(),
+            cancellation,
+        )
+        .map_err(|error| WorktreeLaunchError::Attach(kwt_attachment_failure(fresh, error)))?;
+    live.map(Some).ok_or(WorktreeLaunchError::Attach(
+        AttachFreshError::ProtectedRestoreAbsent,
+    ))
+}
+
 #[allow(clippy::type_complexity)]
 pub(crate) fn launch_fresh_protected_worktree_once(
     scene: &Scene,
@@ -9457,6 +9526,7 @@ pub(crate) fn launch_fresh_protected_worktree_once(
 > {
     validate_protected_worktree_inventory(request, cancellation)
         .map_err(|error| WorktreeLaunchError::Attach(kwt_attachment_failure(fresh, error)))?;
+    let prior_protected = probe_protected_restore_session(request, fresh, open, cancellation)?;
     let plan = request
         .host
         .kwt_protected_attach_plan(fresh.endpoint(), fresh.runtime(), open, term, cancellation)
@@ -9509,6 +9579,16 @@ pub(crate) fn launch_fresh_protected_worktree_once(
     );
     match client_identity {
         Ok(identity) => {
+            if let Some(prior) = &prior_protected
+                && identity.session() != prior.identity()
+            {
+                drop(worker);
+                return Err(WorktreeLaunchError::Attach(AttachFreshError::Host(
+                    WorkspaceError::new(
+                        "The protected session changed while restoring; open it explicitly to restart",
+                    ),
+                )));
+            }
             validate_protected_worktree_inventory(request, cancellation).map_err(|error| {
                 WorktreeLaunchError::Attach(kwt_attachment_failure(fresh, error))
             })?;
@@ -9788,6 +9868,7 @@ pub(crate) fn launch_fresh_herdr(
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let worker = TerminalWorker::attach_herdr_with_metadata(
                 &plan,
+                terminal::PtyInput::Default,
                 geometry.grid,
                 geometry.sequence,
                 geometry.pixels,
@@ -9822,6 +9903,7 @@ pub(crate) fn launch_fresh_zellij(
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let worker = TerminalWorker::attach_zellij_with_metadata(
         &plan,
+        terminal::PtyInput::Default,
         geometry.grid,
         geometry.sequence,
         geometry.pixels,
@@ -9853,6 +9935,7 @@ pub(crate) fn launch_fresh_herdr_core(
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let worker = TerminalWorker::attach_herdr_core_with_metadata(
         &plan,
+        terminal::PtyInput::Default,
         None,
         geometry.grid,
         geometry.sequence,
@@ -9924,6 +10007,12 @@ pub(crate) fn set_scene_state(scene: &Scene, state: WorkspaceContent) {
 /// Publish one inventory transition to the runtime host list and project it
 /// into every registered scene that is not presenting a terminal.
 pub(crate) fn set_inventory_state(runtime: &Runtime, state: &WorkspaceContent) {
+    let local_missing_kwt = runtime
+        .local_config
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        .is_none_or(|config| config.kwt_bundle().is_none());
     let host_updated = {
         let mut hosts = runtime
             .hosts
@@ -9950,10 +10039,14 @@ pub(crate) fn set_inventory_state(runtime: &Runtime, state: &WorkspaceContent) {
                     reconcile_kwt_session_availability(host);
                     host.diagnostic = None;
                     host.inventory_reads += 1;
+                    if local_missing_kwt {
+                        host.kwt_inventory_reads += 1;
+                    }
                 }
                 WorkspaceContent::Error { message } => {
                     host.connection = HostConnectionState::Unavailable;
                     host.inventory_reads += 1;
+                    host.kwt_inventory_reads += 1;
                     host.diagnostic = Some(HostDiagnostic::new(
                         DiagnosticKind::Transport,
                         message.clone(),
@@ -10029,6 +10122,7 @@ pub(crate) fn set_local_host_unavailable(runtime: &Runtime, kind: DiagnosticKind
         host.connection = HostConnectionState::Unavailable;
         host.diagnostic = Some(HostDiagnostic::new(kind, message.clone()));
         host.inventory_reads += 1;
+        host.kwt_inventory_reads += 1;
         if runtime.host_scoped_inventory {
             runtime.revision.fetch_add(1, Ordering::Release);
             return;

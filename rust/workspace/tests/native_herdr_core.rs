@@ -296,7 +296,7 @@ fn run_e2e_in_child(state_dir: &Path, tmux_dir: &Path) {
     );
     assert!(
         workspace
-            .close_rex_pane(first_pane.presentation_id)
+            .close_rex_pane(first_pane.presentation_id, &first_pane.id)
             .is_err()
     );
     assert!(workspace.new_rex_window().is_err());

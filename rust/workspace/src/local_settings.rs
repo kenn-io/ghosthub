@@ -754,6 +754,7 @@ mod tests {
             target: crate::AttachTarget::Tmux(session::SessionIdentity::new(42, "$1", 100)),
             attached_tmux_client: None,
             exact_worktree_attach: false,
+            attach_only: false,
             name: "work".to_owned(),
             inventory_generation: 1,
         };

@@ -988,6 +988,12 @@ pub(crate) fn refresh_remote_inventory(
         let Ok(inventory) = host.refresh(snapshot.lease(), &cancellation) else {
             return;
         };
+        // Publishing a new inventory generation would invalidate an in-flight open.
+        let _operation = scene
+            .runtime
+            .session_operations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if scene::publish_remote_inventory(
             scene,
             host_id,

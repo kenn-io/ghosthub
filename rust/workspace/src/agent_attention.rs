@@ -1271,6 +1271,7 @@ mod tests {
                 client,
             )),
             exact_worktree_attach: false,
+            attach_only: false,
             inventory_generation: 1,
         };
         workspace
@@ -1540,6 +1541,7 @@ mod tests {
             target: AttachTarget::Tmux(session.identity().clone()),
             attached_tmux_client: Some(pre_guard),
             exact_worktree_attach: false,
+            attach_only: false,
             inventory_generation: 1,
         };
         workspace
