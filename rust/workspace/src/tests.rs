@@ -11238,9 +11238,9 @@ impl CommandRunner for CountingRefusingRunner {
     }
 }
 
-fn counted_remote_host(
+fn counted_remote_host<R: CommandRunner + 'static>(
     config: &RemoteTmuxConfig,
-    runner: Arc<CountingRefusingRunner>,
+    runner: Arc<R>,
 ) -> RuntimeRemoteHost {
     let controller =
         KwtSshExecutable::from_absolute(std::env::current_exe().expect("test executable path"))
@@ -11253,6 +11253,72 @@ fn counted_remote_host(
         &std::env::temp_dir().join("ghosthub-test-ssh-kwt"),
         runner as SharedCommandRunner,
     )
+}
+
+#[test]
+fn ended_session_refresh_reads_during_open_but_waits_to_publish() {
+    struct ProbeRunner(mpsc::Sender<()>);
+
+    impl CommandRunner for ProbeRunner {
+        fn run(
+            &self,
+            _: &std::ffi::OsStr,
+            _: &[std::ffi::OsString],
+            _: &CancellationToken,
+            _: Duration,
+        ) -> std::io::Result<host::CommandOutput> {
+            self.0.send(()).unwrap();
+            // A backend timeout still produces an inventory on the same connection.
+            Err(std::io::ErrorKind::TimedOut.into())
+        }
+    }
+
+    let refresh = Arc::new(ManualRefreshRuntime::default());
+    let workspace = remote_cadence_workspace(
+        None,
+        Arc::new(SystemLocalDiscovery::new()),
+        refresh.clone(),
+        Vec::new(),
+    );
+    let runtime = &workspace.scene.runtime;
+    let (probe, reads) = mpsc::channel();
+    {
+        let mut entries = runtime.remote_hosts.lock().unwrap();
+        let entry = entries.get_mut("ssh:studio").unwrap();
+        let host = counted_remote_host(&entry.config, Arc::new(ProbeRunner(probe)));
+        entry.native_host = Some(host.clone());
+        let context = entry.context.as_mut().unwrap();
+        context.host = host;
+        context.snapshot = context.snapshot.clone().with_live_lease();
+    }
+    let generation = || {
+        let entries = runtime.remote_hosts.lock().unwrap();
+        current_remote_context(&entries["ssh:studio"])
+            .unwrap()
+            .snapshot
+            .inventory_generation()
+    };
+    let initial = generation();
+    let operation = runtime.session_operations.lock().unwrap();
+    ended_session::refresh_host(&workspace.scene, "ssh:studio");
+    let (done, finished) = mpsc::channel();
+    let worker = thread::spawn(move || {
+        refresh.run_next_work();
+        done.send(()).unwrap();
+    });
+    let read = reads.recv_timeout(Duration::from_secs(2));
+    let completed = finished.recv_timeout(Duration::from_millis(100));
+    let during_open = generation();
+    drop(operation);
+    worker.join().unwrap();
+
+    read.expect("remote probes must not wait for the open");
+    assert_eq!(
+        during_open, initial,
+        "refresh invalidated the in-flight open"
+    );
+    assert!(completed.is_err());
+    assert_eq!(generation(), initial + 1);
 }
 
 #[test]
