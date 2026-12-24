@@ -12,6 +12,12 @@ Windows packages ship.
 
 ## [Unreleased]
 
+### Fixed
+
+- Closing an embedded T3 Code thread on macOS no longer risks exposing its
+  sign-in cookie to another program on your Mac while the page is still
+  unloading.
+
 ## [0.16.0] - 2026-12-23
 
 ### Added
