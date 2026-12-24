@@ -6,3 +6,7 @@ test-wsl-host-live = "test -p ghosthub-host --test wsl_live -- --ignored --nocap
 test-wsl-kwt-live = "test --locked -p ghosthub-host --test kwt_wsl_live -- --ignored --nocapture --test-threads=1"
 test-wsl-terminal-live = "test --locked -p ghosthub-terminal --test wsl_live -- --ignored --nocapture --test-threads=1"
 test-wsl-workspace-live = "test --locked -p ghosthub-workspace --test wsl_live -- --ignored --nocapture --test-threads=1"
+
+# Live SSH tests repeatedly verify the bundled kwt executable.
+[profile.dev.package.sha2]
+opt-level = 3
