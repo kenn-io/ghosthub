@@ -166,6 +166,8 @@ fn desktop_routes_keyboard_to_the_focused_rex_pane() {
     let _xvfb = Process {
         child: Command::new("Xvfb")
             .args([":93", "-screen", "0", "1100x720x24", "-nolisten", "tcp"])
+            // Each xdotool exit would otherwise reset the server while the app connects.
+            .arg("-noreset")
             .stdout(xvfb_log.try_clone().unwrap())
             .stderr(xvfb_log)
             .spawn()
