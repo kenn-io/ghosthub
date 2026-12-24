@@ -334,12 +334,12 @@ jobs:
         # Keep the Swift wrapper tests on one worker so their stale tmux sweeps can't race.
         run: make python-test PYTEST_ADDOPTS="-n 6 --dist loadfile"
 
-      # Runs before the long test lanes so a window-switch render
-      # regression fails the build in seconds with a legible step name.
+      # Both suites use the finished build. Wait for both before the GUI lane.
       - name: Run activation work gate
+        background: true
         run: >-
           sh tools/run_swift_tests.sh
-          swift test --skip-build --disable-xctest
+          swift test --ignore-lock --skip-build --disable-xctest
           --filter ActivationWorkGateTests
 
       - name: Run terminal smoke tests
@@ -358,6 +358,8 @@ jobs:
             --skip TerminalSurfaceViewInputTests/testInputLatencyBenchmark \
             --skip TerminalSurfaceViewInputTests/testRex \
             --parallel --num-workers 2 2>&1 | tee -a "$gui_test_log"
+
+      - wait-all:
 
       - name: Run serialized GUI terminal smoke tests
         shell: bash
