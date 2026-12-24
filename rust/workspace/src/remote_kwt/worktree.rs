@@ -136,7 +136,7 @@ pub(crate) fn start_worktree(
 }
 
 pub(crate) fn cancel_listing(scene: &Arc<Scene>, id: u64) -> bool {
-    let publication = scene
+    let _publication = scene
         .runtime
         .remote_publication
         .lock()
@@ -155,12 +155,6 @@ pub(crate) fn cancel_listing(scene: &Arc<Scene>, id: u64) -> bool {
         {
             entry.kwt.operation.take().unwrap().cancellation.cancel();
             update_host(scene, host_id, |host| host.kwt_state = KwtState::Ready);
-            if entry.kwt.refresh_pending {
-                let host_id = host_id.clone();
-                drop(entries);
-                drop(publication);
-                super::start(scene, &host_id);
-            }
             return true;
         }
     }

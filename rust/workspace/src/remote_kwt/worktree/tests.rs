@@ -1,5 +1,4 @@
 use super::*;
-use crate::tests::remote_kill_refresh_fixture;
 use host::{CommandOutput, CommandRunner};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
@@ -130,27 +129,16 @@ fn fixture(
     Arc<crate::tests::ManualRefreshRuntime>,
     Arc<Runner>,
 ) {
-    let (source, original) = remote_kill_refresh_fixture();
     let refresh = Arc::new(crate::tests::ManualRefreshRuntime::default());
-    let (mut runtime, selected) = crate::Workspace::application_runtime(
-        crate::TerminalAppearance::default(),
+    let workspace = crate::tests::remote_cadence_workspace(
         None,
         Arc::new(crate::SystemLocalDiscovery::new()),
         refresh.clone(),
+        vec![(
+            host::RemoteKwtTarget::LinuxAmd64,
+            host::KwtBundle::new("a".repeat(40), "b".repeat(64), vec![1_u8]).unwrap(),
+        )],
     );
-    runtime.remote_kwt_bundles = vec![(
-        host::RemoteKwtTarget::LinuxAmd64,
-        host::KwtBundle::new("a".repeat(40), "b".repeat(64), vec![1_u8]).unwrap(),
-    )];
-    let workspace = crate::Workspace {
-        scene: scene::attach_scene(
-            Arc::new(runtime),
-            crate::WorkspaceContent::Shell,
-            selected,
-            None,
-        ),
-    };
-    *workspace.scene.runtime.hosts.write().unwrap() = source.snapshot().hosts().to_vec();
     let runner = Arc::new(Runner {
         replies: Mutex::new(replies.into()),
         before_mutation_returns: Mutex::new(None),
@@ -171,28 +159,15 @@ fn fixture(
         std::path::Path::new("/fixture/controller-home"),
         Arc::clone(&runner) as crate::SharedCommandRunner,
     );
-    let snapshot = original.snapshot.with_test_lease(lease());
     let inventory = host::KwtInventory::parse(PROJECTS.as_bytes(), b"[]", b"[]").unwrap();
-    let mut entry = source
-        .scene
-        .runtime
-        .remote_hosts
-        .lock()
-        .unwrap()
-        .remove("ssh:studio")
-        .unwrap();
+    let mut entries = workspace.scene.runtime.remote_hosts.lock().unwrap();
+    let entry = entries.get_mut("ssh:studio").unwrap();
     entry.native_host = Some(host.clone());
     let context = entry.context.as_mut().unwrap();
     context.host = host;
-    context.snapshot = snapshot;
+    context.snapshot = context.snapshot.clone().with_test_lease(lease());
     entry.kwt.inventory = Some(inventory.clone());
-    workspace
-        .scene
-        .runtime
-        .remote_hosts
-        .lock()
-        .unwrap()
-        .insert("ssh:studio".to_owned(), entry);
+    drop(entries);
     update_host(&workspace.scene, "ssh:studio", |host| {
         scene::apply_kwt_inventory(host, &inventory);
     });
@@ -201,11 +176,7 @@ fn fixture(
 
 #[test]
 fn removal_check_interrupts_only_background_refresh() {
-    let (workspace, scheduler, _) = fixture(vec![
-        ("projects", output(0, PROJECTS)),
-        ("--global", output(0, "[]")),
-        ("workspace", output(0, "[]")),
-    ]);
+    let (workspace, scheduler, _) = fixture(vec![]);
     let scene = &workspace.scene;
     let generation = "0123456789abcdef0123456789abcdef";
     let worktrees = WORKTREES.replace("checkout-17", generation);
@@ -241,22 +212,11 @@ fn removal_check_interrupts_only_background_refresh() {
     );
     workspace.cancel_kwt_worktree_removal();
     scheduler.run_next_work();
-    assert!(workspace.snapshot().hosts()[0].kwt_refreshing());
-    scheduler.run_next_work();
-    assert!(
-        workspace.snapshot().hosts()[0].projects()[0]
-            .worktrees()
-            .is_empty()
-    );
 }
 
 #[test]
-fn cancelling_dialog_listing_resumes_interrupted_refresh() {
-    let (workspace, scheduler, _) = fixture(vec![
-        ("projects", output(0, "[]")),
-        ("--global", output(0, "[]")),
-        ("workspace", output(0, "[]")),
-    ]);
+fn dialog_listing_interrupts_background_refresh() {
+    let (workspace, scheduler, _) = fixture(vec![]);
     super::super::start(&workspace.scene, "ssh:studio");
     let id = start_worktree(
         &workspace.scene,
@@ -276,9 +236,6 @@ fn cancelling_dialog_listing_resumes_interrupted_refresh() {
     assert!(workspace.cancel_kwt_worktree_listing(id));
     scheduler.run_next_work(); // Interrupted refresh.
     scheduler.run_next_work(); // Cancelled listing.
-    assert!(workspace.snapshot().hosts()[0].kwt_refreshing());
-    scheduler.run_next_work();
-    assert!(workspace.snapshot().hosts()[0].projects().is_empty());
 }
 
 fn start(workspace: &crate::Workspace, operation: KwtWorktreeOperation) {

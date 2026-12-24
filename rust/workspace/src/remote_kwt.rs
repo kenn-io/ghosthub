@@ -12,7 +12,6 @@ pub(crate) use worktree::{cancel_listing, start_worktree};
 pub(crate) struct State {
     inventory: Option<host::KwtInventory>,
     operation: Option<Operation>,
-    refresh_pending: bool,
 }
 
 impl State {
@@ -115,6 +114,14 @@ pub(crate) fn reserve_workspace<'a>(
             .get_mut(fence.host_id)
             .ok_or_else(|| WorkspaceError::new("SSH host is no longer configured"))?;
         crate::validate_remote_publication_fence(entry, fence)?;
+        // An older read must not restore the socket captured before this open.
+        if let Some(read) = entry
+            .kwt
+            .operation
+            .take_if(|op| matches!(op.kind, Kind::Listing | Kind::RemovalCheck))
+        {
+            read.cancellation.cancel();
+        }
     }
     let mut task = reserve(scene, &publication, fence.host_id, Kind::Mutation, None)?;
     task.cancellation = fence.cancellation.clone();
@@ -376,9 +383,6 @@ fn reserve(
     };
     if let Some(refresh) = &entry.kwt.operation {
         refresh.cancellation.cancel();
-        entry.kwt.refresh_pending = true;
-    } else if kind == Kind::Refresh {
-        entry.kwt.refresh_pending = false;
     }
     entry.kwt.operation = Some(Operation {
         id: task.id,
@@ -549,7 +553,7 @@ fn fail(scene: &Scene, task: &Task, error: &dyn std::fmt::Display) {
 }
 
 fn finish(scene: &Arc<Scene>, task: &Task) {
-    let needs_refresh = {
+    let changed = {
         let _publication = scene
             .runtime
             .remote_publication
@@ -579,19 +583,10 @@ fn finish(scene: &Arc<Scene>, task: &Task) {
                 KwtState::Unavailable
             };
         });
-        entry.kwt.refresh_pending || entry.generation != task.generation
+        entry.generation != task.generation
     };
-    if needs_refresh {
-        if scene.closed.load(Ordering::Acquire) {
-            if let Some(other) = crate::runtime::live_scenes(&scene.runtime)
-                .into_iter()
-                .find(|other| !other.closed.load(Ordering::Acquire))
-            {
-                start(&other, &task.host_id);
-            }
-        } else {
-            start(scene, &task.host_id);
-        }
+    if changed {
+        start(scene, &task.host_id);
     }
 }
 
@@ -658,10 +653,16 @@ mod tests {
 
     #[test]
     fn worktree_open_supersedes_reads_and_excludes_project_mutations() {
+        for kind in [Kind::Refresh, Kind::Listing, Kind::RemovalCheck] {
+            assert_open_supersedes(kind);
+        }
+    }
+
+    fn assert_open_supersedes(kind: Kind) {
         let (workspace, _) = crate::tests::remote_kill_refresh_fixture();
         let scene = &workspace.scene;
         let publication = scene.runtime.remote_publication.lock().unwrap();
-        let read = reserve(scene, &publication, "ssh:studio", Kind::Refresh, None).unwrap();
+        let read = reserve(scene, &publication, "ssh:studio", kind, None).unwrap();
         drop(publication);
         let cancellation = CancellationToken::new();
         let operation = reserve_workspace(
