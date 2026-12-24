@@ -914,7 +914,8 @@ from source; not yet packaged as public releases).
 
 ### Fixed
 
-- On Linux, pressing Ctrl+C as a Rex pane opens no longer disconnects it.
+- On Linux, pressing Ctrl+C while connecting over SSH no longer disconnects
+  tmux, Herdr, Herdr Core, Zellij, or Rex panes.
 - On Linux, closing a Rex pane or window that has already ended, such as
   when its program exits while the confirmation is open, no longer shows an
   error.

@@ -1250,7 +1250,7 @@ impl TabWindow {
                             return Err(error("Herdr pane connection cancelled."));
                         }
                         let worker = TerminalWorker::attach_herdr_core_with_metadata(
-                            &plan,
+                            terminal::AttachClient::Local(&plan),
                             None,
                             initial_grid(),
                             0,
@@ -1288,7 +1288,7 @@ impl TabWindow {
                         }
                         let slot = Arc::clone(&connection.slot);
                         let worker = TerminalWorker::attach_herdr_core_with_metadata(
-                            &plan,
+                            terminal::AttachClient::Ssh(&plan),
                             Some(Box::new(connection)),
                             initial_grid(),
                             0,
@@ -1584,7 +1584,7 @@ mod tests {
             ],
         );
         let dead_worker = TerminalWorker::attach_herdr_core_with_metadata(
-            &exiting_plan,
+            terminal::AttachClient::Local(&exiting_plan),
             None,
             initial_grid(),
             0,
@@ -1626,7 +1626,7 @@ mod tests {
             ],
         );
         let live_worker = TerminalWorker::attach_herdr_core_with_metadata(
-            &live_plan,
+            terminal::AttachClient::Local(&live_plan),
             None,
             initial_grid(),
             0,

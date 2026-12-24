@@ -20,7 +20,7 @@ mod worker;
 
 pub use pty::WorkerError;
 pub use relay::{ByteRelayWorker, INPUT_BYTE_CAPACITY, RelayDisconnect, RelayOutput};
-pub use worker::{TerminalEvent, TerminalStartup, TerminalWorker};
+pub use worker::{AttachClient, TerminalEvent, TerminalStartup, TerminalWorker};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ClipboardTarget {

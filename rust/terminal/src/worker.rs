@@ -206,6 +206,22 @@ pub struct TerminalWorker {
     thread: Option<thread::JoinHandle<()>>,
 }
 
+/// The same attach plan can start a local client or an SSH connection.
+pub enum AttachClient<T> {
+    Local(T),
+    Ssh(T),
+}
+
+impl<T> AttachClient<T> {
+    fn into_parts(self) -> (T, PtyInput) {
+        match self {
+            Self::Local(plan) => (plan, PtyInput::Default),
+            // Ctrl+C can kill ssh before it configures the local PTY.
+            Self::Ssh(plan) => (plan, PtyInput::NoSignals),
+        }
+    }
+}
+
 impl TerminalWorker {
     /// Attach to one existing Rex terminal without creating a session.
     ///
@@ -248,7 +264,7 @@ impl TerminalWorker {
     /// before returning.
     pub fn attach(plan: &AttachPlan, size: GridSize) -> Result<Self, WorkerError> {
         Self::attach_with_metadata(
-            plan,
+            AttachClient::Local(plan),
             size,
             0,
             PixelSize::default(),
@@ -265,7 +281,7 @@ impl TerminalWorker {
     /// Returns an error when the PTY, child process, or relay containment
     /// cannot be established.
     pub fn attach_with_metadata(
-        plan: &AttachPlan,
+        client: AttachClient<&AttachPlan>,
         size: GridSize,
         resize_sequence: u64,
         pixel_size: PixelSize,
@@ -273,8 +289,9 @@ impl TerminalWorker {
         default_colors: DefaultColors,
         default_cursor_shape: CursorShape,
     ) -> Result<Self, WorkerError> {
+        let (plan, input) = client.into_parts();
         Self::launch(
-            PtyInput::Default,
+            input,
             plan.program(),
             plan.args(),
             size,
@@ -299,7 +316,7 @@ impl TerminalWorker {
         reason = "Remote Herdr Core panes keep their SSH lease slot alive with the worker."
     )]
     pub fn attach_herdr_core_with_metadata(
-        plan: &session::HerdrCorePlan,
+        client: AttachClient<&session::HerdrCorePlan>,
         connection: Option<Box<dyn Send>>,
         size: GridSize,
         resize_sequence: u64,
@@ -308,8 +325,9 @@ impl TerminalWorker {
         default_colors: DefaultColors,
         default_cursor_shape: CursorShape,
     ) -> Result<Self, WorkerError> {
+        let (plan, input) = client.into_parts();
         Self::launch(
-            PtyInput::Default,
+            input,
             plan.program(),
             plan.args(),
             size,
@@ -329,7 +347,7 @@ impl TerminalWorker {
     /// Returns an error when the PTY, child process, or relay containment
     /// cannot be established.
     pub fn attach_herdr_with_metadata(
-        plan: &HerdrAttachPlan,
+        client: AttachClient<&HerdrAttachPlan>,
         size: GridSize,
         resize_sequence: u64,
         pixel_size: PixelSize,
@@ -337,8 +355,9 @@ impl TerminalWorker {
         default_colors: DefaultColors,
         default_cursor_shape: CursorShape,
     ) -> Result<Self, WorkerError> {
+        let (plan, input) = client.into_parts();
         Self::launch(
-            PtyInput::Default,
+            input,
             plan.program(),
             plan.args(),
             size,
@@ -389,7 +408,7 @@ impl TerminalWorker {
     /// Returns an error when the PTY, child process, or relay containment
     /// cannot be established.
     pub fn attach_zellij_with_metadata(
-        plan: &ZellijAttachPlan,
+        client: AttachClient<&ZellijAttachPlan>,
         size: GridSize,
         resize_sequence: u64,
         pixel_size: PixelSize,
@@ -397,8 +416,9 @@ impl TerminalWorker {
         default_colors: DefaultColors,
         default_cursor_shape: CursorShape,
     ) -> Result<Self, WorkerError> {
+        let (plan, input) = client.into_parts();
         Self::launch(
-            PtyInput::Default,
+            input,
             plan.program(),
             plan.args(),
             size,
@@ -1682,13 +1702,72 @@ mod tests {
     struct RecordingWriter(Arc<Mutex<Vec<&'static str>>>);
 
     #[cfg(unix)]
+    fn read_early_keys() -> Vec<std::ffi::OsString> {
+        vec!["-c".into(), "import os; print(os.read(0, 3).hex())".into()]
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ssh_attachments_preserve_early_ctrl_c_and_translate_enter_to_newline() {
+        use AttachClient::Ssh;
+
+        let grid = GridSize::new(80, 24).unwrap();
+        let pixels = PixelSize::default();
+        let clipboard = ClipboardPolicy::default();
+        let colors = DefaultColors::default();
+        let cursor = CursorShape::Block;
+        let tmux = AttachPlan::attach_only(
+            "python3",
+            read_early_keys(),
+            "demo",
+            session::SessionIdentity::new(1, "$1", 1),
+        );
+        let herdr = HerdrAttachPlan::attach_only("python3", read_early_keys());
+        let core = session::HerdrCorePlan::attach_only("python3", read_early_keys());
+        let zellij = ZellijAttachPlan::attach_only("python3", read_early_keys());
+        assert_early_keys(TerminalWorker::attach_with_metadata(
+            Ssh(&tmux),
+            grid,
+            0,
+            pixels,
+            clipboard,
+            colors,
+            cursor,
+        ));
+        assert_early_keys(TerminalWorker::attach_herdr_with_metadata(
+            Ssh(&herdr),
+            grid,
+            0,
+            pixels,
+            clipboard,
+            colors,
+            cursor,
+        ));
+        assert_early_keys(TerminalWorker::attach_herdr_core_with_metadata(
+            Ssh(&core),
+            None,
+            grid,
+            0,
+            pixels,
+            clipboard,
+            colors,
+            cursor,
+        ));
+        assert_early_keys(TerminalWorker::attach_zellij_with_metadata(
+            Ssh(&zellij),
+            grid,
+            0,
+            pixels,
+            clipboard,
+            colors,
+            cursor,
+        ));
+    }
+
+    #[cfg(unix)]
     #[test]
     fn rex_preserves_early_ctrl_c_and_translates_enter_to_newline() {
-        let script = r"
-import os
-print(os.read(0, 3).hex())
-";
-        let plan = session::RexPlan::attach_only("python3", vec!["-c".into(), script.into()]);
+        let plan = session::RexPlan::attach_only("python3", read_early_keys());
         let worker = TerminalWorker::attach_rex_with_metadata(
             &plan,
             Box::new(()),
@@ -1698,12 +1777,35 @@ print(os.read(0, 3).hex())
             ClipboardPolicy::default(),
             DefaultColors::default(),
             CursorShape::Block,
-        )
-        .expect("attach Rex client");
+        );
+        assert_early_keys(worker);
+    }
+
+    #[cfg(unix)]
+    fn assert_early_keys(worker: Result<TerminalWorker, WorkerError>) {
+        let worker = worker.expect("attach client");
         worker
             .send_bytes(b"\x03x\r".to_vec())
             .expect("send early keys");
+        assert_last_line(&worker, "03780a");
+    }
 
+    #[cfg(unix)]
+    #[test]
+    fn local_attachment_keeps_ctrl_c_signals_enabled() {
+        let script = "import termios as t; print(bool(t.tcgetattr(0)[3] & t.ISIG))";
+        let plan = AttachPlan::attach_only(
+            "python3",
+            vec!["-c".into(), script.into()],
+            "demo",
+            session::SessionIdentity::new(1, "$1", 1),
+        );
+        let worker = TerminalWorker::attach(&plan, GridSize::new(80, 24).unwrap()).unwrap();
+        assert_last_line(&worker, "True");
+    }
+
+    #[cfg(unix)]
+    fn assert_last_line(worker: &TerminalWorker, expected: &str) {
         loop {
             if let TerminalEvent::Exited { code, output_tail } = worker
                 .events
@@ -1711,7 +1813,7 @@ print(os.read(0, 3).hex())
                 .unwrap()
             {
                 assert_eq!(code, 0, "{output_tail}");
-                assert_eq!(output_tail.lines().last(), Some("03780a"));
+                assert_eq!(output_tail.lines().last(), Some(expected));
                 break;
             }
         }
