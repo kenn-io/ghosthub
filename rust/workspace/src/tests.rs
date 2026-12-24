@@ -8814,26 +8814,75 @@ pub(super) fn remote_kill_refresh_fixture() -> (Workspace, RemoteTmuxAttachReque
     (workspace, request)
 }
 
-#[test]
-fn remote_kill_refresh_retries_after_constructive_reconciliation_publishes() {
-    let (workspace, request) = remote_kill_refresh_fixture();
-    let other_scene = workspace.open_scene();
+fn pending_tmux_creation(workspace: &Workspace) -> RemoteConstructiveTarget {
     let target = RemoteConstructiveTarget::Tmux {
         route_identity: TEST_REMOTE_ROUTE.to_owned(),
         executable: "/usr/bin/tmux".to_owned(),
         name: "build".to_owned(),
     };
-    workspace
-        .scene
-        .runtime
-        .remote_hosts
-        .lock()
-        .expect("remote hosts")
-        .get_mut("ssh:studio")
-        .unwrap()
-        .constructive_cancellation = Some(RemoteConstructiveState::PendingReconciliation(
+    let mut entries = workspace.scene.runtime.remote_hosts.lock().unwrap();
+    let entry = entries.get_mut("ssh:studio").unwrap();
+    entry.constructive_cancellation = Some(RemoteConstructiveState::PendingReconciliation(
         target.clone(),
     ));
+    target
+}
+
+#[test]
+fn remote_creation_reconciliation_reads_during_open_but_waits_to_publish() {
+    let (workspace, request) = remote_kill_refresh_fixture();
+    let scene = &workspace.scene;
+    let runtime = &scene.runtime;
+    let target = pending_tmux_creation(&workspace);
+    let sessions = || workspace.snapshot().hosts()[0].sessions().len();
+    let (probe, reads) = mpsc::channel();
+    let (done, finished) = mpsc::channel();
+    thread::scope(|scope| {
+        let operation = runtime.session_operations.lock().unwrap();
+        scope.spawn(move || {
+            reconcile_remote_constructive_with_backoff(
+                scene,
+                "ssh:studio",
+                request.connection_generation,
+                request.snapshot,
+                &target,
+                &[Duration::ZERO],
+                |_, _| {
+                    probe.send(()).unwrap();
+                    Ok::<_, ()>(RemoteSessionInventory::test_fixture(
+                        Some("/usr/bin/tmux".to_owned()),
+                        vec![
+                            request.session.clone(),
+                            session::DiscoveredSession::new(
+                                "build",
+                                session::SessionIdentity::new(42, "$2", 101),
+                                0,
+                            ),
+                        ],
+                        HerdrInventory::Unavailable,
+                        ZellijInventory::Unavailable,
+                    ))
+                },
+            );
+            done.send(()).unwrap();
+        });
+        let read = reads.recv_timeout(Duration::from_secs(2));
+        let completed = finished.recv_timeout(Duration::from_millis(100));
+        let during_open = sessions();
+        drop(operation);
+
+        read.expect("remote probes must not wait for the open");
+        assert_eq!(during_open, 1, "reconciliation invalidated the open");
+        assert!(completed.is_err());
+    });
+    assert_eq!(sessions(), 2);
+}
+
+#[test]
+fn remote_kill_refresh_retries_after_constructive_reconciliation_publishes() {
+    let (workspace, request) = remote_kill_refresh_fixture();
+    let other_scene = workspace.open_scene();
+    let target = pending_tmux_creation(&workspace);
     let build =
         session::DiscoveredSession::new("build", session::SessionIdentity::new(42, "$2", 101), 0);
     let mut reads = 0;
