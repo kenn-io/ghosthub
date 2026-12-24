@@ -491,15 +491,16 @@ struct NativeTmuxSessionCoordinatorTests {
 
         controller.open()
         controller.updateQuery("needle")
-        await waitUntilMainActor(timeout: .seconds(5)) {
-            findCommands.load().count == 1
+        await waitUntilMainActor {
+            controller.canNavigate
         }
         controller.findNext()
-        await waitUntilMainActor(timeout: .seconds(5)) {
+        await waitUntilMainActor {
             findCommands.load().count == 2
+                && !controller.isWorking
         }
         controller.close()
-        await waitUntilMainActor(timeout: .seconds(5)) {
+        await waitUntilMainActor {
             findCommands.load().count == 3
         }
 
