@@ -141,7 +141,9 @@ final class SessionReconnectSupervisor {
 
             let interval = intervals[min(intervalIndex, intervals.count - 1)]
             intervalIndex += 1
-            if phase == .retryRequested { continue }
+            if phase == .retryRequested {
+                continue
+            }
             let delay = Self.remainingDelay(
                 interval: interval,
                 elapsed: started.duration(to: clock.now)
