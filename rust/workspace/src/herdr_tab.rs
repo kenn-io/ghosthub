@@ -1251,6 +1251,7 @@ impl TabWindow {
                         }
                         let worker = TerminalWorker::attach_herdr_core_with_metadata(
                             &plan,
+                            terminal::PtyInput::Default,
                             None,
                             initial_grid(),
                             0,
@@ -1289,6 +1290,7 @@ impl TabWindow {
                         let slot = Arc::clone(&connection.slot);
                         let worker = TerminalWorker::attach_herdr_core_with_metadata(
                             &plan,
+                            terminal::PtyInput::NoSignals,
                             Some(Box::new(connection)),
                             initial_grid(),
                             0,
@@ -1585,6 +1587,7 @@ mod tests {
         );
         let dead_worker = TerminalWorker::attach_herdr_core_with_metadata(
             &exiting_plan,
+            terminal::PtyInput::Default,
             None,
             initial_grid(),
             0,
@@ -1627,6 +1630,7 @@ mod tests {
         );
         let live_worker = TerminalWorker::attach_herdr_core_with_metadata(
             &live_plan,
+            terminal::PtyInput::Default,
             None,
             initial_grid(),
             0,
