@@ -1836,8 +1836,7 @@ final class T3ThreadWebViewModel: ObservableObject {
 
     /// Holds loopback listener leases on a retiring `WKWebView` via an
     /// associated object until `about:blank` finishes unloading the old
-    /// authenticated document, the WebContent process terminates, or the
-    /// `WKWebView` itself deallocates.
+    /// authenticated document or the WebContent process terminates.
     @MainActor
     private final class RetiringWebViewDelegate: NSObject, WKNavigationDelegate {
         private static var associationKey: UInt8 = 0
@@ -1857,10 +1856,8 @@ final class T3ThreadWebViewModel: ObservableObject {
                 .OBJC_ASSOCIATION_RETAIN_NONATOMIC
             )
             webView.navigationDelegate = self
+            unloadingView = webView
             blankNavigation = webView.loadHTMLString("", baseURL: nil)
-            if blankNavigation != nil {
-                unloadingView = webView
-            }
         }
 
         private func finishRetirement(for webView: WKWebView) {
@@ -1893,36 +1890,12 @@ final class T3ThreadWebViewModel: ObservableObject {
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            guard navigation === blankNavigation else {
-                return
-            }
-            guard webView.url == nil || webView.url?.scheme?.lowercased() == "about" else {
-                unloadingView = nil
+            guard navigation === blankNavigation,
+                  webView.url == nil || webView.url?.scheme?.lowercased() == "about"
+            else {
                 return
             }
             finishRetirement(for: webView)
-        }
-
-        // If the unload fails, break the retain cycle but leave the leases
-        // attached to the view while another owner can still use it.
-        func webView(
-            _ webView: WKWebView,
-            didFail navigation: WKNavigation!,
-            withError error: Error
-        ) {
-            if navigation === blankNavigation {
-                unloadingView = nil
-            }
-        }
-
-        func webView(
-            _ webView: WKWebView,
-            didFailProvisionalNavigation navigation: WKNavigation!,
-            withError error: Error
-        ) {
-            if navigation === blankNavigation {
-                unloadingView = nil
-            }
         }
 
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {

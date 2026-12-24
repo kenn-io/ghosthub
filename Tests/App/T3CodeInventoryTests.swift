@@ -3426,6 +3426,7 @@ struct T3CodeInventoryTests {
               .contains(where: { $0.contains("secret-cookie-rec") }) {
             try await Task.sleep(for: .milliseconds(25))
         }
+        try #require(server1.receivedPollCookies.contains(where: { $0.contains("secret-cookie-rec") }))
         #expect(model1.loadState == .ready)
         #expect(model2.loadState == .ready)
         let guardedPort = try #require(model1.loadedOrigin?.port)
@@ -3444,7 +3445,8 @@ struct T3CodeInventoryTests {
 
         // 3. Tearing down Window 1 on .unavailable still leaves `guardedPort` bound while
         //    Window 2 holds its view lease.
-        model1.markServerUnavailable()
+        // Drain temporary WebKit references before checking each window's lease.
+        autoreleasepool { model1.markServerUnavailable() }
         #expect(model1.webView == nil)
         #expect(listener1.isListenerBound)
         #expect(!Self.canBindLoopbackPort(UInt16(guardedPort)))
@@ -3452,7 +3454,7 @@ struct T3CodeInventoryTests {
         // 4. Once the last retained view tears down and finishes unloading,
         //    `guardedPort` is freed cleanly. A replacement/attacker listener
         //    bound to `guardedPort` receives ZERO cookies.
-        model2.markServerUnavailable()
+        autoreleasepool { model2.markServerUnavailable() }
         #expect(model2.webView == nil)
         // Neither window retains its view. WebKit still needs to unload both pages.
         #expect(listener1.isListenerBound)
@@ -3504,6 +3506,7 @@ struct T3CodeInventoryTests {
               .contains(where: { $0.contains("secret-cookie-rec") }) {
             try await Task.sleep(for: .milliseconds(25))
         }
+        try #require(server2.receivedPollCookies.contains(where: { $0.contains("secret-cookie-rec") }))
         #expect(model1.loadState == .ready)
         #expect(model1.loadedOrigin == listener2.localOrigin)
         #expect(pairCount.get() == 1)
