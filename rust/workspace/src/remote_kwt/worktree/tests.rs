@@ -215,6 +215,62 @@ fn removal_check_interrupts_only_background_refresh() {
 }
 
 #[test]
+fn cancelling_removal_restores_interrupted_refresh() {
+    let generation = "0123456789abcdef0123456789abcdef";
+    let selected = WORKTREES.replace("checkout-17", generation);
+    let sibling = WORKTREES.replace("17", "18");
+    let both = format!(
+        "{},{}",
+        selected.trim_end_matches(']'),
+        sibling.trim_start_matches('[')
+    );
+    let (workspace, scheduler, _) = fixture(vec![
+        ("projects", output(0, PROJECTS)),
+        ("--global", output(0, &both)),
+        ("workspace", output(0, "[]")),
+        ("projects", output(0, PROJECTS)),
+        ("--global", output(0, &selected)),
+        ("workspace", output(0, "[]")),
+    ]);
+    super::super::start(&workspace.scene, "ssh:studio");
+    scheduler.run_next_work();
+    assert_eq!(
+        workspace.snapshot().hosts()[0].projects()[0]
+            .worktrees()
+            .len(),
+        2
+    );
+
+    super::super::start(&workspace.scene, "ssh:studio");
+    workspace
+        .request_kwt_worktree_removal(
+            "ssh:studio",
+            "studio.example",
+            "github.com/acme/widget",
+            "/code/widget",
+            "registration",
+            "/work/widget/pr-17",
+            generation,
+            "widget-pr-17",
+            Some("kwt-pr-17"),
+            host::KwtTmuxAttachMode::Protected,
+        )
+        .unwrap();
+    workspace.cancel_kwt_worktree_removal();
+    scheduler.run_next_work(); // Interrupted refresh.
+    scheduler.run_next_work(); // Cancelled removal check.
+    if !scheduler.work.lock().unwrap().is_empty() {
+        scheduler.run_next_work();
+    }
+    assert_eq!(
+        workspace.snapshot().hosts()[0].projects()[0]
+            .worktrees()
+            .len(),
+        1
+    );
+}
+
+#[test]
 fn dialog_listing_interrupts_background_refresh() {
     let (workspace, scheduler, _) = fixture(vec![]);
     super::super::start(&workspace.scene, "ssh:studio");
