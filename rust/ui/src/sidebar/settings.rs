@@ -169,9 +169,13 @@ impl RootView {
                 .p(px(3.0))
                 .gap(px(3.0))
                 .rounded_md()
-                .bg(rgb(0x10_141b))
+                .bg(theme::FIELD)
                 .border_1()
-                .border_color(rgb(if focused { 0x4a_8fcf } else { 0x2c_3441 }));
+                .border_color(if focused {
+                    theme::ACCENT
+                } else {
+                    theme::OUTLINE
+                });
             for (index, title) in choices(field).iter().enumerate() {
                 options = options.child(
                     div()
@@ -185,17 +189,17 @@ impl RootView {
                         .rounded(px(4.0))
                         .cursor_pointer()
                         .text_size(px(12.0))
-                        .bg(rgb(if index == current {
-                            0x2c_3a4e
+                        .bg(if index == current {
+                            theme::SELECTED
                         } else {
-                            0x10_141b
-                        }))
-                        .text_color(rgb(if index == current {
-                            0xe4_ebf5
+                            theme::FIELD
+                        })
+                        .text_color(if index == current {
+                            theme::TEXT
                         } else {
-                            0x97_a3b5
-                        }))
-                        .hover(|style| style.bg(rgb(0x28_3344)))
+                            theme::TEXT_SECONDARY
+                        })
+                        .hover(|style| style.bg(theme::HOVER))
                         .child(*title)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.choose_sidebar_setting(field, index, cx);
@@ -213,7 +217,7 @@ impl RootView {
                         div()
                             .min_w_0()
                             .text_size(px(13.0))
-                            .text_color(rgb(0xcd_d5e2))
+                            .text_color(theme::TEXT)
                             .child(title),
                     )
                     .child(options),
@@ -224,7 +228,7 @@ impl RootView {
             .as_ref()
             .and_then(|dialog| dialog.error.clone())
         {
-            controls = controls.child(div().text_sm().text_color(rgb(0xe7_969b)).child(error));
+            controls = controls.child(div().text_sm().text_color(theme::DANGER).child(error));
         }
         div()
             .id("sidebar-settings-scroll")
@@ -254,8 +258,8 @@ impl RootView {
             .p_2()
             .rounded_lg()
             .border_1()
-            .border_color(rgb(0x30_3846))
-            .bg(rgb(APP_CHROME_BACKGROUND))
+            .border_color(theme::LINE)
+            .bg(theme::CHROME)
             .child(
                 div()
                     .px_2()
@@ -264,7 +268,7 @@ impl RootView {
                     .items_center()
                     .justify_between()
                     .text_size(px(11.0))
-                    .text_color(rgb(0x8a_96a8))
+                    .text_color(theme::TEXT_MUTED)
                     .child("Workspaces")
                     .child(options_icon(preferences.session_sort)),
             )
@@ -277,9 +281,13 @@ impl RootView {
                     .gap_2()
                     .text_size(px(13.0))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(div().size(px(6.0)).rounded_full().bg(rgb(0x62_c07a)))
+                    .child(div().size(px(6.0)).rounded_full().bg(theme::SUCCESS))
                     .child(div().flex_1().child("Studio"))
-                    .child(div().w(px(28.0)).text_center().child("+")),
+                    .child(div().w(px(28.0)).flex().justify_center().child(icon(
+                        Icon::Plus,
+                        14.0,
+                        theme::TEXT_MUTED,
+                    ))),
             );
         for row in sessions(&host, None, &[], preferences) {
             preview = preview.child(
@@ -298,7 +306,7 @@ impl RootView {
                     .pt_3()
                     .pb_1()
                     .text_size(px(11.0))
-                    .text_color(rgb(0x7d_899b))
+                    .text_color(theme::TEXT_MUTED)
                     .child("Projects"),
             )
             .child(
@@ -307,8 +315,10 @@ impl RootView {
                     .h(px(row_height(preferences)))
                     .flex()
                     .items_center()
+                    .gap_1()
                     .text_size(px(13.0))
-                    .child("▾  Atlas"),
+                    .child(icon(Icon::ChevronDown, 14.0, theme::TEXT_MUTED))
+                    .child("Atlas"),
             );
         for worktree in host.projects()[0]
             .worktrees()
@@ -329,7 +339,7 @@ impl RootView {
                         .flex_1()
                         .truncate()
                         .text_size(px(13.0))
-                        .text_color(rgb(0xb7_c3d4))
+                        .text_color(theme::TEXT_SOFT)
                         .child(worktree.branch().to_owned()),
                 );
             if let Some(cluster) = super::worktree_status_cluster(&status) {
@@ -346,17 +356,12 @@ impl RootView {
             .child(preview.with_animation(
                 ("sidebar-preview", self.sidebar_preview_revision),
                 gpui::Animation::new(Duration::from_millis(650)),
-                |el, delta| {
-                    el.border_color(rgb(0x58_91ca).blend(gpui::Rgba {
-                        a: delta,
-                        ..rgb(0x30_38_46)
-                    }))
-                },
+                |el, delta| el.border_color(theme::mix(theme::ACCENT, theme::LINE, delta)),
             ))
             .child(
                 div()
                     .text_size(px(12.0))
-                    .text_color(rgb(0x93_a0b3))
+                    .text_color(theme::TEXT_SECONDARY)
                     .child("Settings save immediately in every window."),
             )
             .into_any_element()

@@ -15,6 +15,7 @@ mod about_settings;
 mod agent_hooks_settings;
 mod agents_settings;
 mod command_palette;
+mod icons;
 mod image_paste;
 mod integrations_settings;
 mod keyboard_settings;
@@ -26,6 +27,7 @@ mod sidebar;
 mod t3_settings;
 mod t3_ui;
 mod terminal_links;
+mod theme;
 mod window_frame;
 mod worktrees_settings;
 mod wsl_settings;
@@ -40,8 +42,9 @@ use gpui::{
     IntoElement, KeyDownEvent, KeyUpEvent, MouseButton as GpuiMouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, PathPromptOptions, Render, ScrollWheelEvent, TitlebarOptions,
     Window, WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowDecorations,
-    WindowOptions, actions, div, font, prelude::*, px, rgb, rgba, size,
+    WindowOptions, actions, div, font, prelude::*, px, size,
 };
+use icons::{Icon, icon};
 use model::PortStatus;
 use surface::{CellStyle, CursorShape, Damage, GridSize, Rgb, SurfaceFrame, SurfaceStore};
 use workspace::{
@@ -55,8 +58,6 @@ use workspace::{
 pub const WINDOW_TITLE: &str = "Ghosthub";
 const APP_NAVIGATION_WIDTH: f32 = 264.0;
 const APP_TITLEBAR_HEIGHT: f32 = 32.0;
-const APP_CHROME_BACKGROUND: u32 = 0x0f_1116;
-const APP_CHROME_FOREGROUND: u32 = 0xd8_de_e9;
 const UI_MONOSPACE_FONT: &str = if cfg!(target_os = "linux") {
     "JetBrains Mono"
 } else {
@@ -65,7 +66,6 @@ const UI_MONOSPACE_FONT: &str = if cfg!(target_os = "linux") {
 const NAVIGATION_HEADER_HEIGHT: f32 = 32.0;
 const HOST_ROW_HEIGHT: f32 = 28.0;
 const SESSION_GROUP_ROW_HEIGHT: f32 = 24.0;
-const SESSION_GROUP_TEXT: u32 = 0x86_8e9b;
 const SESSION_GROUP_INSET: f32 = 12.0;
 const SESSION_ROW_INSET: f32 = 18.0;
 const NESTED_SESSION_ROW_INSET: f32 = 28.0;
@@ -876,6 +876,20 @@ impl SettingsPane {
         }
     }
 
+    const fn icon(self) -> Icon {
+        match self {
+            Self::Appearance => Icon::Palette,
+            Self::Sidebar => Icon::PanelLeft,
+            Self::Terminal => Icon::Terminal,
+            Self::T3Code => Icon::MessagesSquare,
+            Self::Keyboard => Icon::Keyboard,
+            Self::Worktrees => Icon::GitBranch,
+            Self::Agents => Icon::Bot,
+            Self::Hosts => Icon::Server,
+            Self::About => Icon::Info,
+        }
+    }
+
     const fn subtitle(self) -> &'static str {
         match self {
             Self::Appearance => "Choose a terminal theme and installed monospace font.",
@@ -1438,10 +1452,6 @@ fn appearance_preview_colors(draft: &AppearanceSettingsDraft) -> (u32, u32) {
             appearance_preview_color(&draft.foreground, 0xd8_de_e9),
         )
     })
-}
-
-fn chrome_palette_for_terminal_theme(_theme: TerminalTheme) -> (u32, u32) {
-    (APP_CHROME_BACKGROUND, APP_CHROME_FOREGROUND)
 }
 
 fn is_monospace_advance_set(mut probe: impl FnMut(char) -> Option<f32>) -> bool {
@@ -5667,7 +5677,7 @@ impl RootView {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .bg(rgb(appearance.background()))
+            .bg(theme::content(appearance.background()))
             .child(terminal)
     }
 
@@ -5694,8 +5704,8 @@ impl RootView {
             .flex_col()
             .flex_1()
             .overflow_hidden()
-            .bg(rgb(appearance.background()))
-            .text_color(rgb(appearance.foreground()))
+            .bg(theme::content(appearance.background()))
+            .text_color(theme::content(appearance.foreground()))
             .font_family(appearance.font_family().to_owned())
             .text_size(px(f32::from(appearance.font_size())))
             .line_height(px(self.terminal_metrics.line_height))
@@ -5784,7 +5794,7 @@ impl RootView {
                 .gap_3()
                 .items_center()
                 .justify_center()
-                .text_color(rgb(0xb7_bc_c6))
+                .text_color(theme::TEXT_SOFT)
                 .child(message.clone())
                 .child(
                     div()
@@ -5793,7 +5803,7 @@ impl RootView {
                         .py_1()
                         .rounded_md()
                         .cursor_pointer()
-                        .bg(rgb(0x2a_2f_3a))
+                        .bg(theme::CONTROL)
                         .child("Retry")
                         .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
                 )
@@ -5929,9 +5939,9 @@ impl RootView {
             .flex_none()
             .flex()
             .items_center()
-            .bg(rgb(APP_CHROME_BACKGROUND))
+            .bg(theme::CHROME)
             .border_b_1()
-            .border_color(rgb(0x20_242c))
+            .border_color(theme::LINE)
             .child(
                 div()
                     .id("toggle-sidebar")
@@ -5942,10 +5952,8 @@ impl RootView {
                     .items_center()
                     .justify_center()
                     .cursor_pointer()
-                    .text_size(px(16.0))
-                    .text_color(rgb(0xa5_acb8))
-                    .hover(|style| style.bg(rgb(0x24_2933)).text_color(rgb(0xe5_e9f0)))
-                    .child("☰")
+                    .hover(|style| style.bg(theme::HOVER))
+                    .child(icon(Icon::PanelLeft, 16.0, theme::TEXT_SECONDARY))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.toggle_sidebar(window, cx);
                     })),
@@ -5964,7 +5972,7 @@ impl RootView {
                         window.start_window_move();
                     })
                     .text_sm()
-                    .text_color(rgb(0xc4_c9d2))
+                    .text_color(theme::TEXT_SOFT)
                     .overflow_hidden()
                     .child(div().truncate().child(title)),
             )
@@ -5979,11 +5987,11 @@ impl RootView {
                             .py(px(3.0))
                             .mx_1()
                             .rounded_sm()
-                            .bg(rgb(0x1d_5f9a))
+                            .bg(theme::ACCENT_FILL)
                             .text_xs()
-                            .text_color(rgb(0xf0_f4fa))
+                            .text_color(theme::ON_FILL)
                             .cursor_pointer()
-                            .hover(|style| style.bg(rgb(0x25_6fb0)))
+                            .hover(|style| style.bg(theme::ACCENT_FILL_HOVER))
                             .child("Update")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_settings(window, cx);
@@ -6005,9 +6013,9 @@ impl RootView {
                     .flex()
                     .items_center()
                     .text_xs()
-                    .text_color(rgb(0xa5_acb8))
+                    .text_color(theme::TEXT_SECONDARY)
                     .cursor_pointer()
-                    .hover(|style| style.bg(rgb(0x24_2933)).text_color(rgb(0xe5_e9f0)))
+                    .hover(|style| style.bg(theme::HOVER).text_color(theme::TEXT))
                     .child("Commands")
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.open_command_palette(window, cx);
@@ -6023,27 +6031,25 @@ impl RootView {
                     .items_center()
                     .justify_center()
                     .cursor_pointer()
-                    .text_size(px(15.0))
-                    .text_color(rgb(0xa5_acb8))
-                    .hover(|style| style.bg(rgb(0x24_2933)).text_color(rgb(0xe5_e9f0)))
-                    .child("⚙")
+                    .hover(|style| style.bg(theme::HOVER))
+                    .child(icon(Icon::Settings, 16.0, theme::TEXT_SECONDARY))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.open_settings(window, cx);
                     })),
             )
             .child(window_control(
                 "window-minimize",
-                "−",
+                Icon::Minus,
                 WindowControlArea::Min,
             ))
             .child(window_control(
                 "window-maximize",
-                "□",
+                Icon::Square,
                 WindowControlArea::Max,
             ))
             .child(window_control(
                 "window-close",
-                "×",
+                Icon::X,
                 WindowControlArea::Close,
             ))
             .on_mouse_down(GpuiMouseButton::Right, |event, window, _| {
@@ -6079,7 +6085,7 @@ impl RootView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(rgba(0x00_00_00_80))
+                .bg(theme::SCRIM)
                 .child(
                     div()
                         .id("new-session-dialog")
@@ -6089,8 +6095,8 @@ impl RootView {
                         .flex_col()
                         .rounded_lg()
                         .border_1()
-                        .border_color(rgb(0x36_3c48))
-                        .bg(rgb(0x18_1b22))
+                        .border_color(theme::OUTLINE)
+                        .bg(theme::RAISED)
                         .shadow_lg()
                         .on_key_down(cx.listener(|this, event, window, cx| {
                             this.on_new_session_key_down(event, window, cx);
@@ -6100,10 +6106,10 @@ impl RootView {
                                 .px_4()
                                 .py_3()
                                 .border_b_1()
-                                .border_color(rgb(0x2a_2f39))
+                                .border_color(theme::LINE)
                                 .text_sm()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(0xe0_e4eb))
+                                .text_color(theme::TEXT)
                                 .child(match draft.kind {
                                     NewSessionKind::Tmux => "New tmux session",
                                     NewSessionKind::Herdr => "New Herdr session",
@@ -6116,7 +6122,7 @@ impl RootView {
                                 .px_4()
                                 .pb_3()
                                 .text_xs()
-                                .text_color(rgb(0xd0_7070))
+                                .text_color(theme::DANGER)
                                 .child(message)
                         }))
                         .child(Self::new_session_actions(can_create, cx)),
@@ -6177,9 +6183,9 @@ impl RootView {
                     .gap_1()
                     .p(px(2.0))
                     .rounded_md()
-                    .bg(rgb(0x0f_1218))
+                    .bg(theme::FIELD)
                     .border_1()
-                    .border_color(rgb(0x2a_2f39))
+                    .border_color(theme::LINE)
                     .child(
                         div()
                             .id("add-kind-project")
@@ -6191,8 +6197,16 @@ impl RootView {
                             .rounded_sm()
                             .text_xs()
                             .font_weight(FontWeight::MEDIUM)
-                            .bg(rgb(if is_directory { 0x0f_1218 } else { 0x25_364c }))
-                            .text_color(rgb(if is_directory { 0x8f_96_a3 } else { 0xe5_ed_f7 }))
+                            .bg(if is_directory {
+                                theme::FIELD
+                            } else {
+                                theme::SELECTED
+                            })
+                            .text_color(if is_directory {
+                                theme::TEXT_MUTED
+                            } else {
+                                theme::TEXT
+                            })
                             .child("Git Project")
                             .when(!*submitting, |element| {
                                 element
@@ -6219,8 +6233,16 @@ impl RootView {
                             .rounded_sm()
                             .text_xs()
                             .font_weight(FontWeight::MEDIUM)
-                            .bg(rgb(if is_directory { 0x25_364c } else { 0x0f_1218 }))
-                            .text_color(rgb(if is_directory { 0xe5_ed_f7 } else { 0x8f_96_a3 }))
+                            .bg(if is_directory {
+                                theme::SELECTED
+                            } else {
+                                theme::FIELD
+                            })
+                            .text_color(if is_directory {
+                                theme::TEXT
+                            } else {
+                                theme::TEXT_MUTED
+                            })
                             .child("Directory")
                             .when(!*submitting, |element| {
                                 element
@@ -6250,15 +6272,19 @@ impl RootView {
                     .items_center()
                     .rounded_md()
                     .border_1()
-                    .border_color(rgb(if focused { 0x4a_8f_cf } else { 0x3a_404c }))
-                    .bg(rgb(0x0f_1218))
+                    .border_color(if focused {
+                        theme::ACCENT
+                    } else {
+                        theme::OUTLINE
+                    })
+                    .bg(theme::FIELD)
                     .cursor_text()
                     .text_sm()
-                    .text_color(rgb(if path.is_empty() && !focused {
-                        0x72_7986
+                    .text_color(if path.is_empty() && !focused {
+                        theme::TEXT_MUTED
                     } else {
-                        0xe1_e5ec
-                    }))
+                        theme::TEXT
+                    })
                     .child(text)
                     .on_click(cx.listener(|this, _, window, cx| {
                         window.focus(&this.project_focus);
@@ -6281,18 +6307,18 @@ impl RootView {
                                     .items_center()
                                     .rounded_md()
                                     .border_1()
-                                    .border_color(rgb(0x3a_404c))
+                                    .border_color(theme::OUTLINE)
                                     .text_sm()
-                                    .text_color(rgb(if *submitting {
-                                        0x72_7986
+                                    .text_color(if *submitting {
+                                        theme::TEXT_MUTED
                                     } else {
-                                        0xc7_ccd5
-                                    }))
+                                        theme::TEXT_SOFT
+                                    })
                                     .child("Browse…")
                                     .when(!*submitting, |element| {
                                         element
                                             .cursor_pointer()
-                                            .hover(|style| style.bg(rgb(0x29_2e38)))
+                                            .hover(|style| style.bg(theme::HOVER))
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.browse_for_project(cx);
                                             }))
@@ -6309,7 +6335,7 @@ impl RootView {
                     .child(
                         div()
                             .text_xs()
-                            .text_color(rgb(0x8f_96_a3))
+                            .text_color(theme::TEXT_MUTED)
                             .child(helper_text),
                     )
                     .into_any_element();
@@ -6353,18 +6379,18 @@ impl RootView {
                     .flex_col()
                     .gap_2()
                     .text_sm()
-                    .text_color(rgb(0xb6_bcc7))
+                    .text_color(theme::TEXT_SOFT)
                     .child(format!("Remove “{name}” from {endpoint}?"))
                     .child(
                         div()
                             .text_xs()
-                            .text_color(rgb(0x8f_96_a3))
+                            .text_color(theme::TEXT_MUTED)
                             .child(path.clone()),
                     )
                     .child(
                         div()
                             .text_xs()
-                            .text_color(rgb(0x8f_96_a3))
+                            .text_color(theme::TEXT_MUTED)
                             .child("The repository, worktrees, and tmux sessions are not deleted."),
                     )
                     .into_any_element();
@@ -6392,20 +6418,20 @@ impl RootView {
                     .flex_col()
                     .gap_2()
                     .text_sm()
-                    .text_color(rgb(0xb6_bcc7))
+                    .text_color(theme::TEXT_SOFT)
                     .child(format!(
                         "Remove “{name}” on {host_name} from registered directories?"
                     ))
                     .child(
                         div()
                             .text_xs()
-                            .text_color(rgb(0x8f_96_a3))
+                            .text_color(theme::TEXT_MUTED)
                             .child(path.clone()),
                     )
                     .child(
                         div()
                             .text_xs()
-                            .text_color(rgb(0x8f_96_a3))
+                            .text_color(theme::TEXT_MUTED)
                             .child(
                                 "Files, nested project and directory registrations, and running sessions are preserved.",
                             ),
@@ -6462,11 +6488,11 @@ impl RootView {
                             .py_1()
                             .rounded_sm()
                             .cursor_pointer()
-                            .bg(rgb(if *mode == NewWorktreeMode::Branch {
-                                0x25_3549
+                            .bg(if *mode == NewWorktreeMode::Branch {
+                                theme::SELECTED
                             } else {
-                                0x13_161c
-                            }))
+                                theme::PANEL
+                            })
                             .text_xs()
                             .child("Branch")
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -6480,11 +6506,11 @@ impl RootView {
                             .py_1()
                             .rounded_sm()
                             .cursor_pointer()
-                            .bg(rgb(if *mode == NewWorktreeMode::PullRequest {
-                                0x25_3549
+                            .bg(if *mode == NewWorktreeMode::PullRequest {
+                                theme::SELECTED
                             } else {
-                                0x13_161c
-                            }))
+                                theme::PANEL
+                            })
                             .text_xs()
                             .child("Pull Request")
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -6500,15 +6526,19 @@ impl RootView {
                         .items_center()
                         .rounded_md()
                         .border_1()
-                        .border_color(rgb(if focused { 0x4a_8f_cf } else { 0x3a_404c }))
-                        .bg(rgb(0x0f_1218))
+                        .border_color(if focused {
+                            theme::ACCENT
+                        } else {
+                            theme::OUTLINE
+                        })
+                        .bg(theme::FIELD)
                         .cursor_text()
                         .text_sm()
-                        .text_color(rgb(if branch.is_empty() && !focused {
-                            0x72_7986
+                        .text_color(if branch.is_empty() && !focused {
+                            theme::TEXT_MUTED
                         } else {
-                            0xe1_e5ec
-                        }))
+                            theme::TEXT
+                        })
                         .child(text)
                         .on_click(cx.listener(|this, _, window, cx| {
                             window.focus(&this.project_focus);
@@ -6516,7 +6546,7 @@ impl RootView {
                         })),
                 );
                 if *loading {
-                    body = body.child(div().text_xs().text_color(rgb(0x8f_96_a3)).child(
+                    body = body.child(div().text_xs().text_color(theme::TEXT_MUTED).child(
                         match mode {
                             NewWorktreeMode::Branch => "Loading branches…",
                             NewWorktreeMode::PullRequest => "Loading pull requests…",
@@ -6551,10 +6581,14 @@ impl RootView {
                                 .items_center()
                                 .rounded_sm()
                                 .cursor_pointer()
-                                .bg(rgb(if selected { 0x1d_3f63 } else { 0x13_161c }))
+                                .bg(if selected {
+                                    theme::SELECTED
+                                } else {
+                                    theme::PANEL
+                                })
                                 .text_xs()
-                                .text_color(rgb(0xc4_c9_d2))
-                                .hover(|style| style.bg(rgb(0x25_2a34)))
+                                .text_color(theme::TEXT_SOFT)
+                                .hover(|style| style.bg(theme::HOVER))
                                 .child(detail)
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     if let Some(ProjectDialog::NewWorktree {
@@ -6610,12 +6644,16 @@ impl RootView {
                                 .flex_col()
                                 .rounded_sm()
                                 .cursor_pointer()
-                                .bg(rgb(if selected { 0x1d_3f63 } else { 0x13_161c }))
+                                .bg(if selected {
+                                    theme::SELECTED
+                                } else {
+                                    theme::PANEL
+                                })
                                 .text_xs()
-                                .text_color(rgb(0xc4_c9_d2))
-                                .hover(|style| style.bg(rgb(0x25_2a34)))
+                                .text_color(theme::TEXT_SOFT)
+                                .hover(|style| style.bg(theme::HOVER))
                                 .child(title)
-                                .child(div().text_color(rgb(0x78_808e)).child(if imported {
+                                .child(div().text_color(theme::TEXT_MUTED).child(if imported {
                                     format!("{detail}  ·  imported")
                                 } else {
                                     detail
@@ -6689,7 +6727,7 @@ impl RootView {
                     .flex_col()
                     .gap_2()
                     .text_sm()
-                    .text_color(rgb(0xb6_bcc7))
+                    .text_color(theme::TEXT_SOFT)
                     .child(format!(
                         "Remove “{}” from {} on {}?{}",
                         target.branch, target.project_name, target.open.endpoint, session_copy
@@ -6697,20 +6735,20 @@ impl RootView {
                     .child(
                         div()
                             .text_xs()
-                            .text_color(rgb(0x8f_96_a3))
+                            .text_color(theme::TEXT_MUTED)
                             .child(target.open.worktree_path.clone()),
                     )
                     .when(target.force_required, |body| {
                         body.child(
                             div()
-                                .text_color(rgb(0xd0_7070))
+                                .text_color(theme::DANGER)
                                 .child("Force removal permanently discards all staged, unstaged, and untracked changes in this worktree."),
                         )
                     })
                     .child(
                         div()
                             .text_xs()
-                            .text_color(rgb(0x8f_96_a3))
+                            .text_color(theme::TEXT_MUTED)
                             .child("The Git branch will be kept."),
                     )
                     .into_any_element();
@@ -6743,7 +6781,7 @@ impl RootView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(rgba(0x00_00_00_80))
+                .bg(theme::SCRIM)
                 .child(
                     div()
                         .id("kwt-project-dialog")
@@ -6753,8 +6791,8 @@ impl RootView {
                         .flex_col()
                         .rounded_lg()
                         .border_1()
-                        .border_color(rgb(0x36_3c48))
-                        .bg(rgb(0x18_1b22))
+                        .border_color(theme::OUTLINE)
+                        .bg(theme::RAISED)
                         .shadow_lg()
                         .on_key_down(cx.listener(|this, event, window, cx| {
                             this.on_project_dialog_key_down(event, window, cx);
@@ -6764,10 +6802,10 @@ impl RootView {
                                 .px_4()
                                 .py_3()
                                 .border_b_1()
-                                .border_color(rgb(0x2a_2f39))
+                                .border_color(theme::LINE)
                                 .text_sm()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(0xe0_e4eb))
+                                .text_color(theme::TEXT)
                                 .child(title),
                         )
                         .child(body)
@@ -6776,7 +6814,7 @@ impl RootView {
                                 .px_4()
                                 .pb_3()
                                 .text_xs()
-                                .text_color(rgb(0xd0_7070))
+                                .text_color(theme::DANGER)
                                 .child(message.to_owned())
                         }))
                         .child(
@@ -6784,7 +6822,7 @@ impl RootView {
                                 .px_4()
                                 .py_3()
                                 .border_t_1()
-                                .border_color(rgb(0x2a_2f39))
+                                .border_color(theme::LINE)
                                 .flex()
                                 .items_center()
                                 .justify_end()
@@ -6796,16 +6834,16 @@ impl RootView {
                                         .py_1()
                                         .rounded_sm()
                                         .text_sm()
-                                        .text_color(rgb(if submitting {
-                                            0x72_7986
+                                        .text_color(if submitting {
+                                            theme::TEXT_MUTED
                                         } else {
-                                            0xb6_bcc7
-                                        }))
+                                            theme::TEXT_SOFT
+                                        })
                                         .child("Cancel")
                                         .when(!submitting, |element| {
                                             element
                                                 .cursor_pointer()
-                                                .hover(|style| style.bg(rgb(0x29_2e38)))
+                                                .hover(|style| style.bg(theme::HOVER))
                                                 .on_click(cx.listener(|this, _, window, cx| {
                                                     this.cancel_project_dialog(window, cx);
                                                 }))
@@ -6817,13 +6855,17 @@ impl RootView {
                                         .px_3()
                                         .py_1()
                                         .rounded_sm()
-                                        .bg(rgb(if can_submit { 0x1d_5f9a } else { 0x2b_3039 }))
-                                        .text_sm()
-                                        .text_color(rgb(if can_submit {
-                                            0xf1_f5fa
+                                        .bg(if can_submit {
+                                            theme::ACCENT_FILL
                                         } else {
-                                            0x72_7986
-                                        }))
+                                            theme::CONTROL
+                                        })
+                                        .text_sm()
+                                        .text_color(if can_submit {
+                                            theme::ON_FILL
+                                        } else {
+                                            theme::TEXT_MUTED
+                                        })
                                         .child(action_label)
                                         .when(can_submit, |element| {
                                             element.cursor_pointer().on_click(cx.listener(
@@ -6872,7 +6914,7 @@ impl RootView {
             .flex()
             .flex_col()
             .gap_1()
-            .child(div().text_xs().text_color(rgb(0x8f_96_a3)).child(label))
+            .child(div().text_xs().text_color(theme::TEXT_MUTED).child(label))
             .child(
                 div()
                     .id(("ssh-setting-field", field as usize))
@@ -6882,15 +6924,19 @@ impl RootView {
                     .items_center()
                     .rounded_md()
                     .border_1()
-                    .border_color(rgb(if selected { 0x4a_8f_cf } else { 0x3a_404c }))
-                    .bg(rgb(0x0f_1218))
+                    .border_color(if selected {
+                        theme::ACCENT
+                    } else {
+                        theme::OUTLINE
+                    })
+                    .bg(theme::FIELD)
                     .cursor_text()
                     .text_sm()
-                    .text_color(rgb(if value.is_empty() && !selected {
-                        0x72_7986
+                    .text_color(if value.is_empty() && !selected {
+                        theme::TEXT_MUTED
                     } else {
-                        0xe1_e5ec
-                    }))
+                        theme::TEXT
+                    })
                     .child(display)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if let Some(dialog) = &mut this.settings_dialog {
@@ -6929,12 +6975,12 @@ impl RootView {
             .p_1()
             .rounded_md()
             .border_1()
-            .border_color(rgb(if keyboard_focused {
-                0x4a_8f_cf
+            .border_color(if keyboard_focused {
+                theme::ACCENT
             } else {
-                0x34_3a46
-            }))
-            .bg(rgb(0x0f_1218));
+                theme::OUTLINE
+            })
+            .bg(theme::FIELD);
         for (index, (label, choice)) in options.into_iter().enumerate() {
             let active = draft.forward_agent == choice;
             picker = picker.child(
@@ -6945,9 +6991,23 @@ impl RootView {
                     .rounded_sm()
                     .cursor_pointer()
                     .text_xs()
-                    .bg(rgb(if active { 0x1d_5f9a } else { 0x0f_1218 }))
-                    .text_color(rgb(if active { 0xf4_f7fb } else { 0xa9_b0bd }))
-                    .hover(|style| style.bg(rgb(if active { 0x24_6db0 } else { 0x1d_222c })))
+                    .bg(if active {
+                        theme::ACCENT_FILL
+                    } else {
+                        theme::FIELD
+                    })
+                    .text_color(if active {
+                        theme::ON_FILL
+                    } else {
+                        theme::TEXT_SOFT
+                    })
+                    .hover(|style| {
+                        style.bg(if active {
+                            theme::ACCENT_FILL_HOVER
+                        } else {
+                            theme::HOVER
+                        })
+                    })
                     .child(label)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if let Some(dialog) = &mut this.settings_dialog {
@@ -6972,12 +7032,12 @@ impl RootView {
             .gap_4()
             .rounded_md()
             .border_1()
-            .border_color(rgb(if keyboard_focused {
-                0x4a_8f_cf
+            .border_color(if keyboard_focused {
+                theme::ACCENT
             } else {
-                0x34_3a46
-            }))
-            .bg(rgb(0x11_141a))
+                theme::OUTLINE
+            })
+            .bg(theme::FIELD)
             .child(
                 div()
                     .flex()
@@ -6987,7 +7047,7 @@ impl RootView {
                     .child(
                         div()
                             .text_xs()
-                            .text_color(rgb(0x8f_96_a3))
+                            .text_color(theme::TEXT_MUTED)
                             .child("Allow remote sessions to use your local SSH agent."),
                     ),
             )
@@ -7018,12 +7078,12 @@ impl RootView {
             .gap_4()
             .rounded_md()
             .border_1()
-            .border_color(rgb(if keyboard_focused {
-                0x4a_8f_cf
+            .border_color(if keyboard_focused {
+                theme::ACCENT
             } else {
-                0x34_3a46
-            }))
-            .bg(rgb(0x11_141a))
+                theme::OUTLINE
+            })
+            .bg(theme::FIELD)
             .cursor_pointer()
             .child(
                 div()
@@ -7034,7 +7094,7 @@ impl RootView {
                     .child(
                         div()
                             .text_xs()
-                            .text_color(rgb(0x8f_96_a3))
+                            .text_color(theme::TEXT_MUTED)
                             .child("Reduce network traffic on slow or congested links."),
                     ),
             )
@@ -7047,8 +7107,12 @@ impl RootView {
                     .justify_end()
                     .when(!enabled, gpui::Styled::justify_start)
                     .rounded_full()
-                    .bg(rgb(if enabled { 0x2b_72aa } else { 0x3a_404c }))
-                    .child(div().size(px(16.0)).rounded_full().bg(rgb(0xf1_f4f8))),
+                    .bg(if enabled {
+                        theme::ACCENT_FILL
+                    } else {
+                        theme::CONTROL
+                    })
+                    .child(div().size(px(16.0)).rounded_full().bg(theme::ON_FILL)),
             )
             .on_click(cx.listener(|this, _, window, cx| {
                 if let Some(dialog) = &mut this.settings_dialog {
@@ -7084,8 +7148,16 @@ impl RootView {
             .gap_2()
             .rounded_md()
             .border_1()
-            .border_color(rgb(if selected { 0x4a_8f_cf } else { 0x34_3a46 }))
-            .bg(rgb(if selected { 0x20_2b3a } else { 0x11_141a }))
+            .border_color(if selected {
+                theme::ACCENT
+            } else {
+                theme::OUTLINE
+            })
+            .bg(if selected {
+                theme::ACCENT_SOFT
+            } else {
+                theme::FIELD
+            })
             .cursor_pointer()
             .child(
                 div()
@@ -7095,12 +7167,12 @@ impl RootView {
                     .items_center()
                     .gap_2()
                     .rounded_sm()
-                    .bg(rgb(background))
+                    .bg(theme::content(background))
                     .child(
                         div()
                             .font_family(draft.font_family.clone())
                             .text_sm()
-                            .text_color(rgb(foreground))
+                            .text_color(theme::content(foreground))
                             .child("$ _"),
                     ),
             )
@@ -7110,10 +7182,14 @@ impl RootView {
                     .items_center()
                     .justify_between()
                     .text_sm()
-                    .text_color(rgb(if selected { 0xe8_ec_f3 } else { 0xb8_be_c9 }))
+                    .text_color(if selected {
+                        theme::TEXT
+                    } else {
+                        theme::TEXT_SOFT
+                    })
                     .child(theme.title())
                     .when(selected, |element| {
-                        element.child(div().text_color(rgb(0x79_b8_f3)).child("✓"))
+                        element.child(icon(Icon::Check, 14.0, theme::ACCENT))
                     }),
             )
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -7152,7 +7228,7 @@ impl RootView {
             .flex()
             .flex_col()
             .gap_1()
-            .child(div().text_xs().text_color(rgb(0x8f_96_a3)).child(label))
+            .child(div().text_xs().text_color(theme::TEXT_MUTED).child(label))
             .child(
                 div()
                     .id(("appearance-select", field as usize))
@@ -7163,13 +7239,25 @@ impl RootView {
                     .justify_between()
                     .rounded_md()
                     .border_1()
-                    .border_color(rgb(if selected { 0x4a_8f_cf } else { 0x3a_404c }))
-                    .bg(rgb(0x0f_1218))
+                    .border_color(if selected {
+                        theme::ACCENT
+                    } else {
+                        theme::OUTLINE
+                    })
+                    .bg(theme::FIELD)
                     .cursor_pointer()
                     .text_sm()
-                    .text_color(rgb(0xe1_e5ec))
+                    .text_color(theme::TEXT)
                     .child(value)
-                    .child(if open { "▴" } else { "▾" })
+                    .child(icon(
+                        if open {
+                            Icon::ChevronUp
+                        } else {
+                            Icon::ChevronDown
+                        },
+                        14.0,
+                        theme::TEXT_MUTED,
+                    ))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         let opening_font_picker =
                             this.settings_dialog.as_ref().is_some_and(|dialog| {
@@ -7204,8 +7292,8 @@ impl RootView {
             .overflow_y_scroll()
             .rounded_md()
             .border_1()
-            .border_color(rgb(0x3a_404c))
-            .bg(rgb(0x0f_1218));
+            .border_color(theme::OUTLINE)
+            .bg(theme::FIELD);
         for (index, family) in editor.font_families.iter().enumerate() {
             let selected = family == &editor.draft.font_family;
             let selected_family = family.clone();
@@ -7218,12 +7306,18 @@ impl RootView {
                     .items_center()
                     .justify_between()
                     .cursor_pointer()
-                    .bg(rgb(if selected { 0x25_3448 } else { 0x0f_1218 }))
+                    .bg(if selected {
+                        theme::SELECTED
+                    } else {
+                        theme::FIELD
+                    })
                     .font_family(family.clone())
                     .text_sm()
-                    .text_color(rgb(0xd8_dd_e6))
+                    .text_color(theme::TEXT)
                     .child(family.clone())
-                    .when(selected, |element| element.child("✓"))
+                    .when(selected, |element| {
+                        element.child(icon(Icon::Check, 14.0, theme::ACCENT))
+                    })
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if let Some(dialog) = &mut this.settings_dialog {
                             dialog
@@ -7258,8 +7352,8 @@ impl RootView {
             .p_2()
             .rounded_md()
             .border_1()
-            .border_color(rgb(0x3a_404c))
-            .bg(rgb(0x0f_1218));
+            .border_color(theme::OUTLINE)
+            .bg(theme::FIELD);
         for size in TERMINAL_FONT_SIZES {
             let selected = editor.draft.font_size == size.to_string();
             options = options.child(
@@ -7272,7 +7366,11 @@ impl RootView {
                     .justify_center()
                     .rounded_sm()
                     .cursor_pointer()
-                    .bg(rgb(if selected { 0x2b_6495 } else { 0x19_1d25 }))
+                    .bg(if selected {
+                        theme::ACCENT_SOFT
+                    } else {
+                        theme::PANEL
+                    })
                     .text_sm()
                     .child(format!("{size} pt"))
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -7313,7 +7411,7 @@ impl RootView {
             .flex()
             .flex_col()
             .gap_1()
-            .child(div().text_xs().text_color(rgb(0x8f_96_a3)).child(label))
+            .child(div().text_xs().text_color(theme::TEXT_MUTED).child(label))
             .child(
                 div()
                     .id(("appearance-color-field", field as usize))
@@ -7323,8 +7421,12 @@ impl RootView {
                     .items_center()
                     .rounded_md()
                     .border_1()
-                    .border_color(rgb(if selected { 0x4a_8f_cf } else { 0x3a_404c }))
-                    .bg(rgb(0x0f_1218))
+                    .border_color(if selected {
+                        theme::ACCENT
+                    } else {
+                        theme::OUTLINE
+                    })
+                    .bg(theme::FIELD)
                     .cursor_text()
                     .text_sm()
                     .child(display)
@@ -7364,7 +7466,7 @@ impl RootView {
             .child(
                 div()
                     .text_xs()
-                    .text_color(rgb(0x8f_96_a3))
+                    .text_color(theme::TEXT_MUTED)
                     .child(draft.theme.summary()),
             )
             .into_any_element()
@@ -7477,7 +7579,7 @@ impl RootView {
             form = form.child(
                 div()
                     .text_xs()
-                    .text_color(rgb(0xd0_7070))
+                    .text_color(theme::DANGER)
                     .child(error.clone()),
             );
         }
@@ -7531,8 +7633,8 @@ impl RootView {
                     .h(px(230.0))
                     .rounded_md()
                     .border_1()
-                    .border_color(rgb(0x3a_404c))
-                    .bg(rgb(background))
+                    .border_color(theme::OUTLINE)
+                    .bg(theme::content(background))
                     .overflow_hidden()
                     .child(
                         div()
@@ -7542,9 +7644,9 @@ impl RootView {
                             .items_center()
                             .justify_between()
                             .border_b_1()
-                            .border_color(rgba(0xff_ff_ff_18))
+                            .border_color(theme::LINE)
                             .text_xs()
-                            .text_color(rgb(foreground))
+                            .text_color(theme::content(foreground))
                             .child("ghosthub — workspace")
                             .child(draft.theme.title()),
                     )
@@ -7557,18 +7659,22 @@ impl RootView {
                             .gap_2()
                             .font_family(font_family)
                             .text_size(px(font_size))
-                            .text_color(rgb(foreground))
+                            .text_color(theme::content(foreground))
                             .child(
                                 div()
                                     .flex()
                                     .gap_2()
-                                    .child(div().text_color(rgb(accent)).child("~/ghosthub"))
+                                    .child(
+                                        div()
+                                            .text_color(theme::content(accent))
+                                            .child("~/ghosthub"),
+                                    )
                                     .child("on rust-port"),
                             )
                             .child("❯ cargo test --workspace")
                             .child(
                                 div()
-                                    .text_color(rgb(accent))
+                                    .text_color(theme::content(accent))
                                     .child("   Compiling ghosthub-ui v0.0.0"),
                             )
                             .child("   Finished test profile in 2.14s")
@@ -7577,7 +7683,7 @@ impl RootView {
                                 div()
                                     .flex()
                                     .gap_1()
-                                    .child(div().text_color(rgb(accent)).child("❯"))
+                                    .child(div().text_color(theme::content(accent)).child("❯"))
                                     .child("▏"),
                             ),
                     ),
@@ -7593,9 +7699,9 @@ impl RootView {
     ) -> gpui::AnyElement {
         let selected = draft.cursor_style == style;
         let cursor = match style {
-            CursorStyle::Block => div().w(px(12.0)).h(px(20.0)).bg(rgb(0x8d_c8ff)),
-            CursorStyle::Bar => div().w(px(2.0)).h(px(20.0)).bg(rgb(0x8d_c8ff)),
-            CursorStyle::Underline => div().w(px(12.0)).h(px(2.0)).bg(rgb(0x8d_c8ff)),
+            CursorStyle::Block => div().w(px(12.0)).h(px(20.0)).bg(theme::ACCENT),
+            CursorStyle::Bar => div().w(px(2.0)).h(px(20.0)).bg(theme::ACCENT),
+            CursorStyle::Underline => div().w(px(12.0)).h(px(2.0)).bg(theme::ACCENT),
         };
         div()
             .id(("terminal-cursor-style", style as usize))
@@ -7607,12 +7713,16 @@ impl RootView {
             .gap_3()
             .rounded_md()
             .border_1()
-            .border_color(rgb(if keyboard_focused || selected {
-                0x4a_8f_cf
+            .border_color(if keyboard_focused || selected {
+                theme::ACCENT
             } else {
-                0x34_3a46
-            }))
-            .bg(rgb(if selected { 0x20_2b3a } else { 0x11_141a }))
+                theme::OUTLINE
+            })
+            .bg(if selected {
+                theme::ACCENT_SOFT
+            } else {
+                theme::FIELD
+            })
             .cursor_pointer()
             .child(
                 div()
@@ -7622,7 +7732,7 @@ impl RootView {
                     .items_center()
                     .justify_center()
                     .rounded_sm()
-                    .bg(rgb(0x08_0a0f))
+                    .bg(theme::FIELD)
                     .child(cursor),
             )
             .child(
@@ -7632,12 +7742,7 @@ impl RootView {
                     .gap_1()
                     .child(style.title())
                     .when(selected, |element| {
-                        element.child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(0x79_b8_f3))
-                                .child("Selected"),
-                        )
+                        element.child(div().text_xs().text_color(theme::ACCENT).child("Selected"))
                     }),
             )
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -7681,12 +7786,12 @@ impl RootView {
             .gap_4()
             .rounded_md()
             .border_1()
-            .border_color(rgb(if keyboard_focused {
-                0x4a_8f_cf
+            .border_color(if keyboard_focused {
+                theme::ACCENT
             } else {
-                0x34_3a46
-            }))
-            .bg(rgb(0x11_141a))
+                theme::OUTLINE
+            })
+            .bg(theme::FIELD)
             .cursor_pointer()
             .child(
                 div()
@@ -7697,7 +7802,7 @@ impl RootView {
                     .child(
                         div()
                             .text_xs()
-                            .text_color(rgb(0x8f_96_a3))
+                            .text_color(theme::TEXT_MUTED)
                             .child(description),
                     ),
             )
@@ -7710,8 +7815,12 @@ impl RootView {
                     .justify_end()
                     .when(!enabled, gpui::Styled::justify_start)
                     .rounded_full()
-                    .bg(rgb(if enabled { 0x2b_72aa } else { 0x3a_404c }))
-                    .child(div().size(px(16.0)).rounded_full().bg(rgb(0xf1_f4f8))),
+                    .bg(if enabled {
+                        theme::ACCENT_FILL
+                    } else {
+                        theme::CONTROL
+                    })
+                    .child(div().size(px(16.0)).rounded_full().bg(theme::ON_FILL)),
             )
             .on_click(cx.listener(move |this, _, window, cx| {
                 if let Some(dialog) = &mut this.settings_dialog {
@@ -7850,7 +7959,7 @@ impl RootView {
             form = form.child(
                 div()
                     .text_xs()
-                    .text_color(rgb(0xd0_7070))
+                    .text_color(theme::DANGER)
                     .child(error.clone()),
             );
         }
@@ -7888,12 +7997,28 @@ impl RootView {
                     .gap_2()
                     .rounded_md()
                     .cursor_pointer()
-                    .bg(rgb(if pane == active { 0x25_2d3a } else { 0x13_161c }))
-                    .text_color(rgb(if pane == active { 0xe1_e5ec } else { 0xa0_a7b3 }))
-                    .when(keyboard_focused, |element| {
-                        element.border_1().border_color(rgb(0x4a_8f_cf))
+                    .bg(if pane == active {
+                        theme::SELECTED
+                    } else {
+                        theme::PANEL
                     })
-                    .child("▣")
+                    .text_color(if pane == active {
+                        theme::TEXT
+                    } else {
+                        theme::TEXT_SECONDARY
+                    })
+                    .when(keyboard_focused, |element| {
+                        element.border_1().border_color(theme::ACCENT)
+                    })
+                    .child(icon(
+                        pane.icon(),
+                        16.0,
+                        if pane == active {
+                            theme::TEXT
+                        } else {
+                            theme::TEXT_SECONDARY
+                        },
+                    ))
                     .child(pane.title())
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if let Some(dialog) = &mut this.settings_dialog {
@@ -7914,8 +8039,8 @@ impl RootView {
             .px_3()
             .py_4()
             .border_r_1()
-            .border_color(rgb(0x2a_2f39))
-            .bg(rgb(0x11_141a))
+            .border_color(theme::LINE)
+            .bg(theme::PANEL)
             .flex()
             .flex_col()
             .gap_3()
@@ -7924,7 +8049,7 @@ impl RootView {
                     .px_2()
                     .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(0x78_808e))
+                    .text_color(theme::TEXT_MUTED)
                     .child("SETTINGS"),
             )
             .child(panes)
@@ -7958,12 +8083,12 @@ impl RootView {
                     .px_3()
                     .py_3()
                     .cursor_pointer()
-                    .bg(rgb(if selected == Some(host.id()) {
-                        0x24_3040
+                    .bg(if selected == Some(host.id()) {
+                        theme::SELECTED
                     } else {
-                        0x14_171d
-                    }))
-                    .hover(|style| style.bg(rgb(0x20_2630)))
+                        theme::PANEL
+                    })
+                    .hover(|style| style.bg(theme::HOVER))
                     .child(host.name().to_owned())
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if let Some(dialog) = &mut this.settings_dialog {
@@ -7982,7 +8107,7 @@ impl RootView {
                     .px_3()
                     .py_4()
                     .text_sm()
-                    .text_color(rgb(0x78_808e))
+                    .text_color(theme::TEXT_MUTED)
                     .child("No SSH hosts configured."),
             );
         }
@@ -7998,19 +8123,23 @@ impl RootView {
                     .flex_col()
                     .gap_1()
                     .cursor_pointer()
-                    .bg(rgb(if is_selected { 0x24_3040 } else { 0x14_171d }))
-                    .hover(|style| style.bg(rgb(0x20_2630)))
+                    .bg(if is_selected {
+                        theme::SELECTED
+                    } else {
+                        theme::PANEL
+                    })
+                    .hover(|style| style.bg(theme::HOVER))
                     .child(
                         div()
                             .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(0xd7_dbe3))
+                            .text_color(theme::TEXT)
                             .child(host.draft().name.clone()),
                     )
                     .child(
                         div()
                             .text_xs()
-                            .text_color(rgb(0x7f_8794))
+                            .text_color(theme::TEXT_MUTED)
                             .child(ssh_host_subtitle(host.draft())),
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -8033,7 +8162,7 @@ impl RootView {
             .items_center()
             .justify_between()
             .border_t_1()
-            .border_color(rgb(0x2a_2f39));
+            .border_color(theme::LINE);
         if let Some(host) = selected_host {
             footer = footer.child(
                 div()
@@ -8043,8 +8172,8 @@ impl RootView {
                     .rounded_sm()
                     .cursor_pointer()
                     .text_xs()
-                    .text_color(rgb(0xd0_7070))
-                    .hover(|style| style.bg(rgb(0x35_2228)))
+                    .text_color(theme::DANGER)
+                    .hover(|style| style.bg(theme::DANGER_SOFT))
                     .child("Remove")
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if let Some(dialog) = &mut this.settings_dialog {
@@ -8064,7 +8193,7 @@ impl RootView {
                 .rounded_sm()
                 .cursor_pointer()
                 .text_xs()
-                .bg(rgb(0x1d_5f9a))
+                .bg(theme::ACCENT_FILL)
                 .child("Add Host")
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.add_ssh_host(window, cx);
@@ -8078,8 +8207,8 @@ impl RootView {
             .flex()
             .flex_col()
             .border_r_1()
-            .border_color(rgb(0x2a_2f39))
-            .bg(rgb(0x14_171d))
+            .border_color(theme::LINE)
+            .bg(theme::PANEL)
             .child(rows)
             .child(footer)
             .into_any_element()
@@ -8099,7 +8228,7 @@ impl RootView {
                 .items_center()
                 .justify_center()
                 .text_sm()
-                .text_color(rgb(0x78_808e))
+                .text_color(theme::TEXT_MUTED)
                 .child("Select a host or add a new one.")
                 .into_any_element();
         };
@@ -8124,7 +8253,7 @@ impl RootView {
             .child(
                 div()
                     .text_sm()
-                    .text_color(rgb(0x8f_96_a3))
+                    .text_color(theme::TEXT_MUTED)
                     .child("Ghosthub connects through the system OpenSSH client and KWT."),
             )
             .child(self.ssh_field_row("Name", SshField::Name, &editor.draft, cx))
@@ -8159,7 +8288,7 @@ impl RootView {
             form = form.child(
                 div()
                     .text_xs()
-                    .text_color(rgb(0xd0_7070))
+                    .text_color(theme::DANGER)
                     .child(error.clone()),
             );
         }
@@ -8171,7 +8300,7 @@ impl RootView {
                     .py_2()
                     .rounded_md()
                     .cursor_pointer()
-                    .bg(rgb(0x1d_5f9a))
+                    .bg(theme::ACCENT_FILL)
                     .child("Save Host")
                     .on_click(cx.listener(|this, _, _, cx| this.save_ssh_host(cx))),
             ),
@@ -8208,14 +8337,14 @@ impl RootView {
             .child(
                 div()
                     .text_xs()
-                    .text_color(rgb(0x8f_96_a3))
+                    .text_color(theme::TEXT_MUTED)
                     .child("Any open terminal client for this host will detach."),
             );
         if let Some(error) = &dialog.error {
             body = body.child(
                 div()
                     .text_xs()
-                    .text_color(rgb(0xd0_7070))
+                    .text_color(theme::DANGER)
                     .child(error.clone()),
             );
         }
@@ -8226,22 +8355,22 @@ impl RootView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(rgba(0x00_00_00_a0))
+                .bg(theme::SCRIM)
                 .child(
                     div()
                         .id("remove-ssh-host-confirmation")
                         .w(px(440.0))
                         .rounded_lg()
                         .border_1()
-                        .border_color(rgb(0x36_3c48))
-                        .bg(rgb(0x18_1b22))
+                        .border_color(theme::OUTLINE)
+                        .bg(theme::RAISED)
                         .shadow_lg()
                         .child(
                             div()
                                 .px_4()
                                 .py_3()
                                 .border_b_1()
-                                .border_color(rgb(0x2a_2f39))
+                                .border_color(theme::LINE)
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child("Remove SSH Host"),
                         )
@@ -8251,7 +8380,7 @@ impl RootView {
                                 .px_4()
                                 .py_3()
                                 .border_t_1()
-                                .border_color(rgb(0x2a_2f39))
+                                .border_color(theme::LINE)
                                 .flex()
                                 .justify_end()
                                 .gap_2()
@@ -8277,7 +8406,7 @@ impl RootView {
                                         .py_1()
                                         .rounded_sm()
                                         .cursor_pointer()
-                                        .bg(rgb(0x7a_3038))
+                                        .bg(theme::DANGER_FILL)
                                         .child("Remove")
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.remove_ssh_host(cx);
@@ -8330,7 +8459,7 @@ impl RootView {
             .items_center()
             .justify_between()
             .border_b_1()
-            .border_color(rgb(0x2a_2f39))
+            .border_color(theme::LINE)
             .child(
                 div()
                     .child(
@@ -8344,7 +8473,7 @@ impl RootView {
                             div()
                                 .pt_1()
                                 .text_sm()
-                                .text_color(rgb(0x8f_96_a3))
+                                .text_color(theme::TEXT_MUTED)
                                 .child(pane.subtitle()),
                         )
                     }),
@@ -8356,7 +8485,7 @@ impl RootView {
                 .occlude()
                 .absolute()
                 .inset_0()
-                .bg(rgba(0x00_00_00_80))
+                .bg(theme::SCRIM)
                 .child(
                     div()
                         .id("settings-shell")
@@ -8371,8 +8500,8 @@ impl RootView {
                         .overflow_hidden()
                         .rounded_lg()
                         .border_1()
-                        .border_color(rgb(0x36_3c48))
-                        .bg(rgb(0x18_1b22))
+                        .border_color(theme::OUTLINE)
+                        .bg(theme::RAISED)
                         .shadow_lg()
                         .on_key_down(cx.listener(|this, event, window, cx| {
                             this.on_settings_key_down(event, window, cx);
@@ -8386,7 +8515,7 @@ impl RootView {
                                 .items_center()
                                 .justify_between()
                                 .border_b_1()
-                                .border_color(rgb(0x2a_2f39))
+                                .border_color(theme::LINE)
                                 .child(
                                     div()
                                         .text_lg()
@@ -8400,7 +8529,7 @@ impl RootView {
                                         .py_1()
                                         .rounded_sm()
                                         .cursor_pointer()
-                                        .hover(|style| style.bg(rgb(0x25_2a34)))
+                                        .hover(|style| style.bg(theme::HOVER))
                                         .child("Done")
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.close_settings(window, cx);
@@ -8456,7 +8585,7 @@ impl RootView {
             .child(
                 div()
                     .text_xs()
-                    .text_color(rgb(0x8f_96_a3))
+                    .text_color(theme::TEXT_MUTED)
                     .child(prompt.request.display_target().to_owned()),
             );
         if let Some(host_key) = prompt.request.host_key() {
@@ -8468,13 +8597,13 @@ impl RootView {
                     .gap_1()
                     .rounded_md()
                     .border_1()
-                    .border_color(rgb(0x3a_404c))
-                    .bg(rgb(0x0f_1218))
+                    .border_color(theme::OUTLINE)
+                    .bg(theme::FIELD)
                     .child(host_key.host().to_owned())
                     .child(
                         div()
                             .text_xs()
-                            .text_color(rgb(0x8f_96_a3))
+                            .text_color(theme::TEXT_MUTED)
                             .child(host_key.algorithm().to_owned()),
                     )
                     .child(
@@ -8495,14 +8624,18 @@ impl RootView {
                     .items_center()
                     .rounded_md()
                     .border_1()
-                    .border_color(rgb(if focused { 0x4a_8f_cf } else { 0x3a_404c }))
-                    .bg(rgb(0x0f_1218))
-                    .cursor_text()
-                    .text_color(rgb(if prompt.value.is_empty() && !focused {
-                        0x72_7986
+                    .border_color(if focused {
+                        theme::ACCENT
                     } else {
-                        0xe1_e5ec
-                    }))
+                        theme::OUTLINE
+                    })
+                    .bg(theme::FIELD)
+                    .cursor_text()
+                    .text_color(if prompt.value.is_empty() && !focused {
+                        theme::TEXT_MUTED
+                    } else {
+                        theme::TEXT
+                    })
                     .child(displayed)
                     .on_click(cx.listener(|this, _, window, cx| {
                         window.focus(&this.ssh_prompt_focus);
@@ -8517,7 +8650,7 @@ impl RootView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(rgba(0x00_00_00_a0))
+                .bg(theme::SCRIM)
                 .child(
                     div()
                         .id("ssh-prompt-dialog")
@@ -8527,8 +8660,8 @@ impl RootView {
                         .flex_col()
                         .rounded_lg()
                         .border_1()
-                        .border_color(rgb(0x36_3c48))
-                        .bg(rgb(0x18_1b22))
+                        .border_color(theme::OUTLINE)
+                        .bg(theme::RAISED)
                         .shadow_lg()
                         .on_key_down(cx.listener(|this, event, window, cx| {
                             this.on_ssh_prompt_key_down(event, window, cx);
@@ -8538,7 +8671,7 @@ impl RootView {
                                 .px_4()
                                 .py_3()
                                 .border_b_1()
-                                .border_color(rgb(0x2a_2f39))
+                                .border_color(theme::LINE)
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(if sensitive {
                                     "Authenticate SSH Connection"
@@ -8552,7 +8685,7 @@ impl RootView {
                                 .px_4()
                                 .py_3()
                                 .border_t_1()
-                                .border_color(rgb(0x2a_2f39))
+                                .border_color(theme::LINE)
                                 .flex()
                                 .justify_end()
                                 .gap_2()
@@ -8574,7 +8707,7 @@ impl RootView {
                                         .py_1()
                                         .rounded_sm()
                                         .cursor_pointer()
-                                        .bg(rgb(0x1d_5f9a))
+                                        .bg(theme::ACCENT_FILL)
                                         .child(if sensitive { "Continue" } else { "Trust Host" })
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.submit_ssh_prompt(window, cx);
@@ -8608,7 +8741,7 @@ impl RootView {
             .flex()
             .items_center()
             .justify_center()
-            .bg(rgba(0x00_00_00_80))
+            .bg(theme::SCRIM)
             .child(
                 div()
                     .id("kill-session-dialog")
@@ -8618,8 +8751,8 @@ impl RootView {
                     .flex_col()
                     .rounded_lg()
                     .border_1()
-                    .border_color(rgb(0x36_3c48))
-                    .bg(rgb(0x18_1b22))
+                    .border_color(theme::OUTLINE)
+                    .bg(theme::RAISED)
                     .shadow_lg()
                     .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                         if event.keystroke.key.eq_ignore_ascii_case("escape") && !event.is_held {
@@ -8632,10 +8765,10 @@ impl RootView {
                             .px_4()
                             .py_3()
                             .border_b_1()
-                            .border_color(rgb(0x2a_2f39))
+                            .border_color(theme::LINE)
                             .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(0xe0_e4eb))
+                            .text_color(theme::TEXT)
                             .child(title),
                     )
                     .child(
@@ -8643,7 +8776,7 @@ impl RootView {
                             .px_4()
                             .py_4()
                             .text_sm()
-                            .text_color(rgb(0xb6_bcc7))
+                            .text_color(theme::TEXT_SOFT)
                             .child(description),
                     )
                     .child(
@@ -8651,7 +8784,7 @@ impl RootView {
                             .px_4()
                             .py_3()
                             .border_t_1()
-                            .border_color(rgb(0x2a_2f39))
+                            .border_color(theme::LINE)
                             .flex()
                             .items_center()
                             .justify_end()
@@ -8664,8 +8797,8 @@ impl RootView {
                                     .rounded_sm()
                                     .cursor_pointer()
                                     .text_sm()
-                                    .text_color(rgb(0xb6_bcc7))
-                                    .hover(|style| style.bg(rgb(0x29_2e38)))
+                                    .text_color(theme::TEXT_SOFT)
+                                    .hover(|style| style.bg(theme::HOVER))
                                     .child("Cancel")
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.cancel_session_kill(window, cx);
@@ -8678,10 +8811,10 @@ impl RootView {
                                     .py_1()
                                     .rounded_sm()
                                     .cursor_pointer()
-                                    .bg(rgb(0xa9_3038))
-                                    .hover(|style| style.bg(rgb(0xc1_3b43)))
+                                    .bg(theme::DANGER_FILL)
+                                    .hover(|style| style.bg(theme::DANGER_FILL_HOVER))
                                     .text_sm()
-                                    .text_color(rgb(0xff_f6f6))
+                                    .text_color(theme::ON_FILL)
                                     .child("Kill Session")
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.confirm_session_kill(window, cx);
@@ -8791,7 +8924,7 @@ impl RootView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(rgba(0x0000_00a8))
+                .bg(theme::SCRIM)
                 .on_mouse_down(GpuiMouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(
                     div()
@@ -8800,9 +8933,9 @@ impl RootView {
                         .w(px(420.0))
                         .p_5()
                         .rounded_lg()
-                        .bg(rgb(0x1b_202a))
+                        .bg(theme::RAISED)
                         .border_1()
-                        .border_color(rgb(0x35_3f50))
+                        .border_color(theme::OUTLINE)
                         .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                             if !event.is_held {
                                 match event.keystroke.key.as_str() {
@@ -8834,7 +8967,7 @@ impl RootView {
                             cx.stop_propagation();
                         }))
                         .child(div().text_lg().mb_3().child(title))
-                        .child(div().text_sm().text_color(rgb(0xad_b6c6)).child(body))
+                        .child(div().text_sm().text_color(theme::TEXT_SOFT).child(body))
                         .child(
                             div()
                                 .flex()
@@ -8845,15 +8978,15 @@ impl RootView {
                                     div()
                                         .id("saved-tmux-dismiss-cancel")
                                         .border_1()
-                                        .border_color(rgb(if confirm {
-                                            0x2a_3240
+                                        .border_color(if confirm {
+                                            theme::OUTLINE
                                         } else {
-                                            0x78_a7e2
-                                        }))
+                                            theme::ACCENT
+                                        })
                                         .px_3()
                                         .py_1()
                                         .rounded_md()
-                                        .bg(rgb(0x2a_3240))
+                                        .bg(theme::CONTROL)
                                         .cursor_pointer()
                                         .child("Cancel")
                                         .on_click(cx.listener(|this, _, window, cx| {
@@ -8866,15 +8999,15 @@ impl RootView {
                                     div()
                                         .id("saved-tmux-dismiss-confirm")
                                         .border_1()
-                                        .border_color(rgb(if confirm {
-                                            0xf0_a1ad
+                                        .border_color(if confirm {
+                                            theme::DANGER
                                         } else {
-                                            0x8f_3544
-                                        }))
+                                            theme::DANGER_FILL
+                                        })
                                         .px_3()
                                         .py_1()
                                         .rounded_md()
-                                        .bg(rgb(0x8f_3544))
+                                        .bg(theme::DANGER_FILL)
                                         .cursor_pointer()
                                         .child("Dismiss Session")
                                         .on_click(cx.listener(|this, _, window, cx| {
@@ -8900,7 +9033,7 @@ impl RootView {
             .flex()
             .items_center()
             .justify_center()
-            .bg(rgba(0x00_00_00_80))
+            .bg(theme::SCRIM)
             .child(
                 div()
                     .id("herdr-lifecycle-dialog")
@@ -8910,8 +9043,8 @@ impl RootView {
                     .flex_col()
                     .rounded_lg()
                     .border_1()
-                    .border_color(rgb(0x36_3c48))
-                    .bg(rgb(0x18_1b22))
+                    .border_color(theme::OUTLINE)
+                    .bg(theme::RAISED)
                     .shadow_lg()
                     .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                         if event.keystroke.key.eq_ignore_ascii_case("escape") && !event.is_held {
@@ -8924,10 +9057,10 @@ impl RootView {
                             .px_4()
                             .py_3()
                             .border_b_1()
-                            .border_color(rgb(0x2a_2f39))
+                            .border_color(theme::LINE)
                             .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(0xe0_e4eb))
+                            .text_color(theme::TEXT)
                             .child(title),
                     )
                     .child(
@@ -8935,7 +9068,7 @@ impl RootView {
                             .px_4()
                             .py_4()
                             .text_sm()
-                            .text_color(rgb(0xb6_bcc7))
+                            .text_color(theme::TEXT_SOFT)
                             .child(description),
                     )
                     .child(
@@ -8943,7 +9076,7 @@ impl RootView {
                             .px_4()
                             .py_3()
                             .border_t_1()
-                            .border_color(rgb(0x2a_2f39))
+                            .border_color(theme::LINE)
                             .flex()
                             .items_center()
                             .justify_end()
@@ -8956,8 +9089,8 @@ impl RootView {
                                     .rounded_sm()
                                     .cursor_pointer()
                                     .text_sm()
-                                    .text_color(rgb(0xb6_bcc7))
-                                    .hover(|style| style.bg(rgb(0x29_2e38)))
+                                    .text_color(theme::TEXT_SOFT)
+                                    .hover(|style| style.bg(theme::HOVER))
                                     .child("Cancel")
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.cancel_herdr_lifecycle(window, cx);
@@ -8970,10 +9103,10 @@ impl RootView {
                                     .py_1()
                                     .rounded_sm()
                                     .cursor_pointer()
-                                    .bg(rgb(0xa9_3038))
-                                    .hover(|style| style.bg(rgb(0xc1_3b43)))
+                                    .bg(theme::DANGER_FILL)
+                                    .hover(|style| style.bg(theme::DANGER_FILL_HOVER))
                                     .text_sm()
-                                    .text_color(rgb(0xff_f6f6))
+                                    .text_color(theme::ON_FILL)
                                     .child(verb)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.confirm_herdr_lifecycle(window, cx);
@@ -9040,8 +9173,8 @@ impl RootView {
             .py_1()
             .rounded_md()
             .border_1()
-            .border_color(rgb(0x36_3c48))
-            .bg(rgb(0x1b_1f27))
+            .border_color(theme::OUTLINE)
+            .bg(theme::RAISED)
             .shadow_lg()
             .on_mouse_down(GpuiMouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
@@ -9083,34 +9216,38 @@ impl RootView {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let (id, label, color) = match &action {
-            SessionRowAction::Detach => ("session-action-detach", "Detach", 0x87_b9e8),
-            SessionRowAction::Rename => ("session-action-rename", "Rename Session…", 0x87_b9e8),
-            SessionRowAction::KillSession => ("session-action-kill", "Kill Session…", 0xd6_747a),
+            SessionRowAction::Detach => ("session-action-detach", "Detach", theme::TEXT),
+            SessionRowAction::Rename => ("session-action-rename", "Rename Session…", theme::TEXT),
+            SessionRowAction::KillSession => {
+                ("session-action-kill", "Kill Session…", theme::DANGER)
+            }
             SessionRowAction::RemoveWorktree(_) => {
-                ("worktree-action-remove", "Remove Worktree", 0xd6_747a)
+                ("worktree-action-remove", "Remove Worktree", theme::DANGER)
             }
             SessionRowAction::Herdr(HerdrRowAction::Stop) => {
-                ("herdr-action-stop", "Stop Session…", 0xd6_747a)
+                ("herdr-action-stop", "Stop Session…", theme::DANGER)
             }
             SessionRowAction::Herdr(HerdrRowAction::Restart) => {
-                ("herdr-action-restart", "Restart", 0x87_b9e8)
+                ("herdr-action-restart", "Restart", theme::TEXT)
             }
             SessionRowAction::Herdr(HerdrRowAction::Delete) => {
-                ("herdr-action-delete", "Delete Session…", 0xd6_747a)
+                ("herdr-action-delete", "Delete Session…", theme::DANGER)
             }
             SessionRowAction::RestoreSavedTmux {
                 continuing: false, ..
-            } => ("saved-tmux-restore", "Restore Session", 0x87_b9e8),
+            } => ("saved-tmux-restore", "Restore Session", theme::TEXT),
             SessionRowAction::RestoreSavedTmux {
                 continuing: true, ..
             } => (
                 "saved-tmux-restore-continue",
                 "Restore and Continue",
-                0x87_b9e8,
+                theme::TEXT,
             ),
-            SessionRowAction::DismissSavedTmux { .. } => {
-                ("saved-tmux-dismiss", "Dismiss Saved Session…", 0xd6_747a)
-            }
+            SessionRowAction::DismissSavedTmux { .. } => (
+                "saved-tmux-dismiss",
+                "Dismiss Saved Session…",
+                theme::DANGER,
+            ),
         };
         div()
             .id(id)
@@ -9122,8 +9259,8 @@ impl RootView {
             .rounded_sm()
             .cursor_pointer()
             .text_sm()
-            .text_color(rgb(color))
-            .hover(|style| style.bg(rgb(0x2a_2f39)))
+            .text_color(color)
+            .hover(|style| style.bg(theme::HOVER))
             .child(label)
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.session_action_menu = None;
@@ -9222,21 +9359,25 @@ impl RootView {
             .items_center()
             .rounded_md()
             .border_1()
-            .border_color(rgb(if focused { 0x4a_8f_cf } else { 0x3a_404c }))
-            .bg(rgb(0x0f_1218))
+            .border_color(if focused {
+                theme::ACCENT
+            } else {
+                theme::OUTLINE
+            })
+            .bg(theme::FIELD)
             .cursor_text()
             .text_sm()
-            .text_color(rgb(if draft.name.is_empty() && !focused {
-                0x72_7986
+            .text_color(if draft.name.is_empty() && !focused {
+                theme::TEXT_MUTED
             } else {
-                0xe1_e5ec
-            }))
+                theme::TEXT
+            })
             .child(
                 div()
                     .mr_2()
                     .flex_none()
                     .text_xs()
-                    .text_color(rgb(0x72_7986))
+                    .text_color(theme::TEXT_MUTED)
                     .child(">_"),
             )
             .child(input_text)
@@ -9252,7 +9393,7 @@ impl RootView {
             .px_4()
             .py_3()
             .border_t_1()
-            .border_color(rgb(0x2a_2f39))
+            .border_color(theme::LINE)
             .flex()
             .items_center()
             .justify_end()
@@ -9265,8 +9406,8 @@ impl RootView {
                     .rounded_sm()
                     .cursor_pointer()
                     .text_sm()
-                    .text_color(rgb(0xb6_bcc7))
-                    .hover(|style| style.bg(rgb(0x29_2e38)))
+                    .text_color(theme::TEXT_SOFT)
+                    .hover(|style| style.bg(theme::HOVER))
                     .child("Cancel")
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.cancel_new_session(window, cx);
@@ -9278,9 +9419,17 @@ impl RootView {
                     .px_3()
                     .py_1()
                     .rounded_sm()
-                    .bg(rgb(if can_create { 0x1d_5f9a } else { 0x2b_3039 }))
+                    .bg(if can_create {
+                        theme::ACCENT_FILL
+                    } else {
+                        theme::CONTROL
+                    })
                     .text_sm()
-                    .text_color(rgb(if can_create { 0xf1_f5fa } else { 0x72_7986 }))
+                    .text_color(if can_create {
+                        theme::ON_FILL
+                    } else {
+                        theme::TEXT_MUTED
+                    })
                     .child("Create")
                     .when(can_create, |element| {
                         element
@@ -9319,9 +9468,9 @@ impl RootView {
             .flex_none()
             .flex()
             .flex_col()
-            .bg(rgb(APP_CHROME_BACKGROUND))
+            .bg(theme::CHROME)
             .border_r_1()
-            .border_color(rgb(0x25_2932))
+            .border_color(theme::LINE)
             .child(
                 div()
                     .h(px(NAVIGATION_HEADER_HEIGHT))
@@ -9330,10 +9479,10 @@ impl RootView {
                     .items_center()
                     .px_2()
                     .border_b_1()
-                    .border_color(rgb(0x1d_2028))
+                    .border_color(theme::LINE)
                     .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(0xa5_ac_b8))
+                    .text_color(theme::TEXT_SECONDARY)
                     .child(div().flex_1().child("Workspaces"))
                     .children(self.sidebar_t3_button(snapshot, cx))
                     .child(self.sidebar_options_button(cx)),
@@ -9387,7 +9536,7 @@ impl RootView {
                     .px_4()
                     .py_1()
                     .text_xs()
-                    .text_color(rgb(0x73_7a87))
+                    .text_color(theme::TEXT_MUTED)
                     .child(if t3_only {
                         "No watched threads"
                     } else {
@@ -9433,11 +9582,11 @@ impl RootView {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let status_color = match host.connection() {
-            _ if t3_only && !host.t3_available() => 0x8f_96_a3,
-            HostConnectionState::Ready => 0x62_c0_7a,
-            HostConnectionState::Connecting => 0xd3_a4_4a,
-            HostConnectionState::Disconnected => 0x8f_96_a3,
-            HostConnectionState::Unavailable => 0xd0_65_65,
+            _ if t3_only && !host.t3_available() => theme::TEXT_MUTED,
+            HostConnectionState::Ready => theme::SUCCESS,
+            HostConnectionState::Connecting => theme::WARNING,
+            HostConnectionState::Disconnected => theme::TEXT_MUTED,
+            HostConnectionState::Unavailable => theme::DANGER,
         };
         let collapse_id = host.id().to_owned();
         let collapsed = self.collapsed_hosts.contains(host.id());
@@ -9450,14 +9599,18 @@ impl RootView {
             .gap_1()
             .px_2()
             .border_b_1()
-            .border_color(rgb(0x20_242c))
-            .bg(rgb(if is_selected { 0x18_1b22 } else { 0x14_171d }))
+            .border_color(theme::LINE)
+            .bg(if is_selected {
+                theme::RAISED
+            } else {
+                theme::PANEL
+            })
             .child(
                 div()
                     .size(px(7.0))
                     .flex_none()
                     .rounded_full()
-                    .bg(rgb(status_color)),
+                    .bg(status_color),
             )
             .child(
                 div()
@@ -9466,7 +9619,7 @@ impl RootView {
                     .truncate()
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(0xd2_d7_df))
+                    .text_color(theme::TEXT)
                     .child(host.name().to_owned()),
             );
         let menu_host_id = host.id().to_owned();
@@ -9510,8 +9663,8 @@ impl RootView {
                     .rounded_sm()
                     .cursor_pointer()
                     .text_xs()
-                    .text_color(rgb(0x8f_96_a3))
-                    .hover(|style| style.bg(rgb(0x25_2a34)).text_color(rgb(0xd2_d7_df)))
+                    .text_color(theme::TEXT_MUTED)
+                    .hover(|style| style.bg(theme::HOVER).text_color(theme::TEXT))
                     .child(action.label())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
@@ -9534,12 +9687,20 @@ impl RootView {
                     .justify_center()
                     .flex_none()
                     .cursor_pointer()
-                    .text_color(rgb(0x6f_7682))
+                    .text_color(theme::TEXT_MUTED)
                     .when(!collapsed, |el| {
                         el.opacity(0.0)
                             .group_hover(format!("host-{}", host.id()), |style| style.opacity(1.0))
                     })
-                    .child(if collapsed { "▸" } else { "▾" }),
+                    .child(icon(
+                        if collapsed {
+                            Icon::ChevronRight
+                        } else {
+                            Icon::ChevronDown
+                        },
+                        14.0,
+                        theme::TEXT_MUTED,
+                    )),
             )
             .when(!t3_only || host.t3_available(), |el| {
                 el.child(Self::host_create_button(host, t3_only, cx))
@@ -9568,16 +9729,18 @@ impl RootView {
                 .pr_1()
                 .text_xs()
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(SESSION_GROUP_TEXT))
+                .text_color(theme::TEXT_MUTED)
                 .child(div().flex_1().child("Projects"));
             if host.kwt_refreshing() {
-                header = header.child(
-                    div()
-                        .px_1()
-                        .text_xs()
-                        .text_color(rgb(0x6f_7682))
-                        .child(if host.kwt_mutating() { "…" } else { "↻" }),
-                );
+                header = header.child(div().px_1().child(icon(
+                    if host.kwt_mutating() {
+                        Icon::Loader
+                    } else {
+                        Icon::RefreshCw
+                    },
+                    12.0,
+                    theme::TEXT_MUTED,
+                )));
             }
             if can_add {
                 let host_id = host.id().to_owned();
@@ -9591,10 +9754,8 @@ impl RootView {
                         .justify_center()
                         .rounded_sm()
                         .cursor_pointer()
-                        .text_sm()
-                        .text_color(rgb(0x8f_96_a3))
-                        .hover(|style| style.bg(rgb(0x25_2a34)).text_color(rgb(0xd2_d7_df)))
-                        .child("+")
+                        .hover(|style| style.bg(theme::HOVER))
+                        .child(icon(Icon::Plus, 14.0, theme::TEXT_MUTED))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.open_add_project(&host_id, &endpoint, window, cx);
                         })),
@@ -9624,15 +9785,12 @@ impl RootView {
                 .pl(px(SESSION_ROW_INSET))
                 .pr_2()
                 .text_sm()
-                .text_color(rgb(0xb9_bfca))
-                .child(
-                    div()
-                        .w(px(18.0))
-                        .flex_none()
-                        .text_xs()
-                        .text_color(rgb(0x7f_8794))
-                        .child("▾"),
-                )
+                .text_color(theme::TEXT_SOFT)
+                .child(div().w(px(18.0)).flex_none().child(icon(
+                    Icon::ChevronDown,
+                    14.0,
+                    theme::TEXT_MUTED,
+                )))
                 .child(
                     div()
                         .min_w_0()
@@ -9669,10 +9827,8 @@ impl RootView {
                         .justify_center()
                         .rounded_sm()
                         .cursor_pointer()
-                        .text_sm()
-                        .text_color(rgb(0x7f_8794))
-                        .hover(|style| style.bg(rgb(0x25_2a34)).text_color(rgb(0xd2_d7_df)))
-                        .child("+")
+                        .hover(|style| style.bg(theme::HOVER))
+                        .child(icon(Icon::Plus, 14.0, theme::TEXT_MUTED))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.open_new_worktree(
                                 &create_host_id,
@@ -9695,10 +9851,8 @@ impl RootView {
                         .justify_center()
                         .rounded_sm()
                         .cursor_pointer()
-                        .text_sm()
-                        .text_color(rgb(0x7f_8794))
-                        .hover(|style| style.bg(rgb(0x35_2329)).text_color(rgb(0xd0_7070)))
-                        .child("×")
+                        .hover(|style| style.bg(theme::DANGER_SOFT))
+                        .child(icon(Icon::X, 14.0, theme::TEXT_MUTED))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.open_remove_project(
                                 &host_id,
@@ -9840,38 +9994,43 @@ impl RootView {
             .pl(px(NESTED_SESSION_ROW_INSET))
             .pr_2()
             .rounded_md()
-            .bg(rgb(if is_active {
-                0x20_3349
+            .bg(if is_active {
+                theme::SELECTED
             } else {
-                APP_CHROME_BACKGROUND
-            }))
+                theme::CHROME
+            })
             .when(can_open, |element| {
-                element
-                    .cursor_pointer()
-                    .hover(|style| style.bg(rgb(if is_active { 0x26_3e58 } else { 0x1b_1f27 })))
+                element.cursor_pointer().hover(|style| {
+                    style.bg(if is_active {
+                        theme::SELECTED_HOVER
+                    } else {
+                        theme::HOVER
+                    })
+                })
             })
             .when(!can_open, |element| element.opacity(0.55))
-            .child(
-                div()
-                    .w(px(18.0))
-                    .flex_none()
-                    .text_xs()
-                    .text_color(rgb(if is_active {
-                        0x9d_c7ed
-                    } else if is_live {
-                        0x79_c9_a3
-                    } else {
-                        0x7f_8794
-                    }))
-                    .child(if is_live { "●" } else { "◇" }),
-            )
+            .child(div().w(px(18.0)).flex_none().child(icon(
+                Icon::GitBranch,
+                14.0,
+                if is_active {
+                    theme::ACCENT
+                } else if is_live {
+                    theme::SUCCESS
+                } else {
+                    theme::TEXT_MUTED
+                },
+            )))
             .child(
                 div()
                     .min_w_0()
                     .flex_1()
                     .truncate()
                     .text_size(px(13.0))
-                    .text_color(rgb(if is_active { 0xe5_ed_f7 } else { 0xc4_c9_d2 }))
+                    .text_color(if is_active {
+                        theme::TEXT
+                    } else {
+                        theme::TEXT_SOFT
+                    })
                     .child(label),
             );
         if let Some(cluster) = sidebar::worktree_status_cluster(status) {
@@ -9923,7 +10082,7 @@ impl RootView {
             .px_2()
             .py_1()
             .rounded_sm()
-            .bg(rgb(0x16_1920))
+            .bg(theme::PANEL)
             .flex()
             .items_start()
             .gap_2()
@@ -9932,7 +10091,7 @@ impl RootView {
                     .min_w_0()
                     .flex_1()
                     .text_xs()
-                    .text_color(rgb(0x9b_a2ae))
+                    .text_color(theme::TEXT_SECONDARY)
                     .child(message),
             )
             .child(
@@ -9941,7 +10100,7 @@ impl RootView {
                     .flex_none()
                     .cursor_pointer()
                     .text_xs()
-                    .text_color(rgb(0x79_aee3))
+                    .text_color(theme::ACCENT)
                     .child("Retry")
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.connect_host(&host_id, cx);
@@ -9972,10 +10131,8 @@ impl RootView {
             .opacity(0.0)
             .group_hover(row_group, |style| style.opacity(1.0))
             .cursor_pointer()
-            .text_xs()
-            .text_color(rgb(0x9b_a2ae))
-            .hover(|style| style.bg(rgb(0x25_2a34)).text_color(rgb(0xe1_e5ec)))
-            .child("⋯")
+            .hover(|style| style.bg(theme::HOVER))
+            .child(icon(Icon::Ellipsis, 14.0, theme::TEXT_SECONDARY))
             .tooltip(|_, cx| sidebar::tooltip("Session actions".to_owned(), cx))
             .on_click(
                 cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
@@ -10013,7 +10170,7 @@ impl RootView {
             .gap_3()
             .items_center()
             .justify_center()
-            .text_color(rgb(0xb7_bc_c6))
+            .text_color(theme::TEXT_SOFT)
             .child(format!("“{session}” ended"));
         if let Some(copy) = copy {
             let button = div()
@@ -10021,14 +10178,14 @@ impl RootView {
                 .px_3()
                 .py_1()
                 .rounded_md()
-                .bg(rgb(0x2a_2f_3a));
+                .bg(theme::CONTROL);
             element = element.child(if copy.is_restoring {
                 button.child("Restoring…")
             } else {
                 let host_id = host_id.to_owned();
                 button
                     .cursor_pointer()
-                    .text_color(rgb(0xee_f0_f4))
+                    .text_color(theme::TEXT)
                     .child("Restore saved copy")
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.restore_saved_tmux_sessions(
@@ -10059,10 +10216,10 @@ impl RootView {
                     .py_1()
                     .rounded_md()
                     .cursor_pointer()
-                    .bg(rgb(0x2a_2f_3a))
-                    .hover(|style| style.bg(rgb(0x35_3b_48)))
+                    .bg(theme::CONTROL)
+                    .hover(|style| style.bg(theme::CONTROL_HOVER))
                     .text_sm()
-                    .text_color(rgb(0xee_f0_f4))
+                    .text_color(theme::TEXT)
                     .child(primary)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.retry_session_restore(cx);
@@ -10077,10 +10234,10 @@ impl RootView {
                 .rounded_md()
                 .cursor_pointer()
                 .border_1()
-                .border_color(rgb(0x2e_33_3f))
-                .hover(|style| style.bg(rgb(0x20_24_2c)).text_color(rgb(0xee_f0_f4)))
+                .border_color(theme::LINE)
+                .hover(|style| style.bg(theme::HOVER).text_color(theme::TEXT))
                 .text_sm()
-                .text_color(rgb(0xa5_ac_b8))
+                .text_color(theme::TEXT_SECONDARY)
                 .child(copy.dismiss_label)
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.dismiss_session_restore(cx);
@@ -10097,7 +10254,7 @@ impl RootView {
             .child(
                 div()
                     .text_base()
-                    .text_color(rgb(0xee_f0_f4))
+                    .text_color(theme::TEXT)
                     .child(copy.headline),
             );
         if let Some(detail) = copy.detail {
@@ -10105,7 +10262,7 @@ impl RootView {
                 div()
                     .max_w(px(460.0))
                     .text_sm()
-                    .text_color(rgb(0x8f_96_a3))
+                    .text_color(theme::TEXT_MUTED)
                     .child(detail),
             );
         }
@@ -10147,7 +10304,7 @@ impl RootView {
                     .child(
                         div()
                             .text_xl()
-                            .text_color(rgb(0xee_f0_f4))
+                            .text_color(theme::TEXT)
                             .child(format!("Tmux sessions in {endpoint}")),
                     )
                     .child(
@@ -10157,7 +10314,7 @@ impl RootView {
                             .py_1()
                             .rounded_md()
                             .cursor_pointer()
-                            .bg(rgb(0x2a_2f_3a))
+                            .bg(theme::CONTROL)
                             .child("Refresh")
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if let Some(host_id) = &refresh_host_id {
@@ -10168,12 +10325,12 @@ impl RootView {
                             })),
                     ),
             )
-            .child(div().text_sm().text_color(rgb(0x8f_96_a3)).mb_4().child(
+            .child(div().text_sm().text_color(theme::TEXT_MUTED).mb_4().child(
                 "Select an existing session. Ghosthub attaches as an ordinary tmux client.",
             ));
         if sessions.is_empty() {
             let empty = host.map_or_else(|| "No tmux sessions.".to_owned(), empty_inventory_text);
-            list = list.child(div().p_4().rounded_md().bg(rgb(0x1a_1d24)).child(empty));
+            list = list.child(div().p_4().rounded_md().bg(theme::RAISED).child(empty));
         }
         for (index, session) in sessions.iter().enumerate() {
             let name = session.name().to_owned();
@@ -10193,10 +10350,10 @@ impl RootView {
                     .p_4()
                     .rounded_md()
                     .cursor_pointer()
-                    .bg(rgb(0x1a_1d24))
-                    .hover(|style| style.bg(rgb(0x25_2a34)))
+                    .bg(theme::RAISED)
+                    .hover(|style| style.bg(theme::HOVER))
                     .child(name.clone())
-                    .child(div().text_sm().text_color(rgb(0x8f_96_a3)).child(detail))
+                    .child(div().text_sm().text_color(theme::TEXT_MUTED).child(detail))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.attach(&selection, window, cx);
                     })),
@@ -10290,12 +10447,22 @@ impl HostHeaderAction {
         }
     }
 
-    const fn label(self) -> &'static str {
+    const fn title(self) -> &'static str {
         match self {
             Self::Connect => "Connect",
-            Self::Cancel => "×",
-            Self::Refresh => "↻",
+            Self::Cancel => "Cancel Connection",
+            Self::Refresh => "Refresh",
             Self::Retry => "Retry",
+        }
+    }
+
+    /// The host row's button: an icon for actions a connected host shows all
+    /// the time, and the title for actions that ask for attention.
+    fn label(self) -> gpui::AnyElement {
+        match self {
+            Self::Cancel => icon(Icon::X, 14.0, theme::TEXT_MUTED).into_any_element(),
+            Self::Refresh => icon(Icon::RefreshCw, 13.0, theme::TEXT_MUTED).into_any_element(),
+            Self::Connect | Self::Retry => self.title().into_any_element(),
         }
     }
 }
@@ -10939,8 +11106,6 @@ impl Render for RootView {
         let kill_overlay = self.pending_session_kill_overlay(window, cx);
         let saved_tmux_dismiss_overlay = self.pending_saved_tmux_dismiss_overlay(window, cx);
         let herdr_lifecycle_overlay = self.pending_herdr_lifecycle_overlay(window, cx);
-        let (chrome_background, chrome_foreground) =
-            chrome_palette_for_terminal_theme(snapshot.appearance().theme());
         let mut root = div()
             .id("application-shell")
             .when(
@@ -10950,8 +11115,8 @@ impl Render for RootView {
             .flex()
             .flex_col()
             .size_full()
-            .bg(rgb(chrome_background))
-            .text_color(rgb(chrome_foreground))
+            .bg(theme::CHROME)
+            .text_color(theme::TEXT)
             .when(cfg!(target_os = "linux"), |root| root.font_family("Inter"))
             .on_key_down(cx.listener(Self::on_application_key_down))
             .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| {
@@ -10992,8 +11157,8 @@ impl Render for RootView {
                     .px_3()
                     .py_2()
                     .rounded_md()
-                    .bg(rgb(0x5a_49_20))
-                    .text_color(rgb(0xf0_d7_8a))
+                    .bg(theme::WARNING_SOFT)
+                    .text_color(theme::WARNING)
                     .child(notice.to_owned()),
             );
         }
@@ -11006,7 +11171,7 @@ impl Render for RootView {
                     .px_3()
                     .py_2()
                     .rounded_md()
-                    .bg(rgb(0x6e_2a32))
+                    .bg(theme::DANGER_SOFT)
                     .child(diagnostic.clone()),
             );
         }
@@ -11024,7 +11189,7 @@ impl Render for RootView {
                     .justify_between()
                     .p_4()
                     .rounded_md()
-                    .bg(rgb(0x45_3520))
+                    .bg(theme::WARNING_SOFT)
                     .child("Paste potentially unsafe text? It may execute commands immediately.")
                     .child(
                         div()
@@ -11048,7 +11213,7 @@ impl Render for RootView {
                                     .py_1()
                                     .rounded_md()
                                     .cursor_pointer()
-                                    .bg(rgb(0x8a_62_2a))
+                                    .bg(theme::WARNING_FILL)
                                     .child("Paste")
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.resolve_paste(presentation_id, paste_id, true, cx);
@@ -11111,7 +11276,7 @@ fn centered(text: impl Into<String>) -> gpui::AnyElement {
         .items_center()
         .justify_center()
         .px_8()
-        .text_color(rgb(0xb7_bc_c6))
+        .text_color(theme::TEXT_SOFT)
         .child(
             div()
                 .w_full()
@@ -11197,13 +11362,10 @@ fn new_session_validation(
     }
 }
 
-fn window_control(
-    id: &'static str,
-    label: &'static str,
-    area: WindowControlArea,
-) -> gpui::AnyElement {
-    let control = div()
+fn window_control(id: &'static str, control: Icon, area: WindowControlArea) -> gpui::AnyElement {
+    let button = div()
         .id(id)
+        .group(id)
         .w(px(46.0))
         .h_full()
         .flex_none()
@@ -11211,9 +11373,14 @@ fn window_control(
         .items_center()
         .justify_center()
         .window_control_area(area)
-        .text_size(px(16.0))
-        .text_color(rgb(0xb7_bcc6))
-        .child(label)
+        .child(
+            icon(
+                control,
+                if control == Icon::Square { 12.0 } else { 15.0 },
+                theme::TEXT_SECONDARY,
+            )
+            .group_hover(id, |style| style.text_color(theme::ON_FILL)),
+        )
         .on_click(move |_, window, _| match area {
             WindowControlArea::Min => window.minimize_window(),
             WindowControlArea::Max => window.zoom_window(),
@@ -11221,12 +11388,12 @@ fn window_control(
             WindowControlArea::Drag => {}
         });
     if area == WindowControlArea::Close {
-        control
-            .hover(|style| style.bg(rgb(0xc4_2b1c)).text_color(rgb(0xff_ffff)))
+        button
+            .hover(|style| style.bg(theme::WINDOW_CLOSE))
             .into_any_element()
     } else {
-        control
-            .hover(|style| style.bg(rgb(0x24_2933)).text_color(rgb(0xe5_e9f0)))
+        button
+            .hover(|style| style.bg(theme::HOVER))
             .into_any_element()
     }
 }
@@ -11238,8 +11405,8 @@ fn paint_run_element(run: PaintRun, cell_width: f32) -> gpui::AnyElement {
         .flex_none()
         .w(px(width))
         .overflow_hidden()
-        .bg(rgb(run.background))
-        .text_color(rgb(run.foreground))
+        .bg(theme::content(run.background))
+        .text_color(theme::content(run.foreground))
         .child(run.text);
     if run.style.contains(CellStyle::BOLD) {
         element = element.font_weight(FontWeight::BOLD);
@@ -11254,8 +11421,12 @@ fn paint_run_element(run: PaintRun, cell_width: f32) -> gpui::AnyElement {
         element = element.line_through();
     }
     element = match run.cursor {
-        Some(CursorShape::Bar) => element.border_l_2().border_color(rgb(run.foreground)),
-        Some(CursorShape::Underline) => element.border_b_2().border_color(rgb(run.foreground)),
+        Some(CursorShape::Bar) => element
+            .border_l_2()
+            .border_color(theme::content(run.foreground)),
+        Some(CursorShape::Underline) => element
+            .border_b_2()
+            .border_color(theme::content(run.foreground)),
         Some(CursorShape::Block | CursorShape::Hidden) | None => element,
     };
     element.into_any_element()
@@ -11682,24 +11853,26 @@ pub const fn terminal_wheel_action(completed_steps: i32) -> Option<MouseAction> 
 ///
 /// Panics if GPUI cannot create the application window.
 pub fn run(status: PortStatus, workspace: Workspace) {
-    Application::new().run(move |cx: &mut App| {
-        #[cfg(target_os = "linux")]
-        load_linux_fonts(cx.text_system());
-        let displays: Vec<_> = cx
-            .displays()
-            .iter()
-            .map(|display| display.bounds())
-            .collect();
-        for workspace in workspace.launch_windows() {
-            let bounds = window_frame::initial_bounds(
-                workspace.saved_window_frame(),
-                &displays,
-                Bounds::centered(None, size(px(1100.0), px(720.0)), cx),
-            );
-            open_workspace_window(status.clone(), workspace, bounds, cx);
-        }
-        cx.activate(true);
-    });
+    Application::new()
+        .with_assets(icons::Assets)
+        .run(move |cx: &mut App| {
+            #[cfg(target_os = "linux")]
+            load_linux_fonts(cx.text_system());
+            let displays: Vec<_> = cx
+                .displays()
+                .iter()
+                .map(|display| display.bounds())
+                .collect();
+            for workspace in workspace.launch_windows() {
+                let bounds = window_frame::initial_bounds(
+                    workspace.saved_window_frame(),
+                    &displays,
+                    Bounds::centered(None, size(px(1100.0), px(720.0)), cx),
+                );
+                open_workspace_window(status.clone(), workspace, bounds, cx);
+            }
+            cx.activate(true);
+        });
 }
 
 /// Open one window over its own scene of the shared workspace.
@@ -11770,6 +11943,7 @@ fn load_linux_fonts(text: &gpui::TextSystem) {
     // Register before any measurement so both layout and painting use the bundled faces.
     text.add_fonts(vec![
         Cow::Borrowed(include_bytes!("../fonts/Inter-Regular.ttf")),
+        Cow::Borrowed(include_bytes!("../fonts/Inter-Medium.ttf")),
         Cow::Borrowed(include_bytes!("../fonts/Inter-SemiBold.ttf")),
         Cow::Borrowed(include_bytes!("../fonts/Inter-Bold.ttf")),
         Cow::Borrowed(include_bytes!("../fonts/JetBrainsMono-Regular.ttf")),
@@ -11825,19 +11999,19 @@ impl RootView {
                 .justify_center()
                 .gap_3()
                 .px_8()
-                .bg(rgb(0x11_151d))
+                .bg(theme::FIELD)
                 .child(
                     div()
                         .text_sm()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(0xe1_e5ec))
+                        .text_color(theme::TEXT)
                         .child("T3 Code unavailable"),
                 )
                 .child(
                     div()
                         .max_w(px(460.0))
                         .text_xs()
-                        .text_color(rgb(0x9b_a4b3))
+                        .text_color(theme::TEXT_SECONDARY)
                         .child(message),
                 )
                 .when(recoverable, |el| {
@@ -11847,10 +12021,10 @@ impl RootView {
                             .px_3()
                             .py_1()
                             .rounded_md()
-                            .bg(rgb(0x24_527c))
-                            .hover(|style| style.bg(rgb(0x2d_6598)))
+                            .bg(theme::ACCENT_FILL)
+                            .hover(|style| style.bg(theme::ACCENT_FILL_HOVER))
                             .text_xs()
-                            .text_color(rgb(0xff_ffff))
+                            .text_color(theme::ON_FILL)
                             .cursor_pointer()
                             .child("Retry")
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -11876,11 +12050,11 @@ impl RootView {
             .flex()
             .items_center()
             .justify_center()
-            .bg(rgb(0x11_151d))
+            .bg(theme::FIELD)
             .child(
                 div()
                     .text_xs()
-                    .text_color(rgb(0x9b_a4b3))
+                    .text_color(theme::TEXT_SECONDARY)
                     .child("Loading T3 Code thread…"),
             )
             .into_any_element()
@@ -12126,11 +12300,10 @@ mod tests {
         appearance_draft_is_persistable, appearance_preview_color, application_navigation_width,
         apply_new_worktree_failure, apply_worktree_removal_failure, available_herdr_row_actions,
         can_create_worktree, can_kill_directory_workspace, can_kill_worktree,
-        can_open_directory_workspace, canonical_terminal_key_with,
-        chrome_palette_for_terminal_theme, clear_terminal_input_state, clears_after_input_delivery,
-        clears_when_input_queue_is_empty, coalesce_last_resize, coalesce_last_wheel,
-        focused_settings_detail, has_ambiguous_worktree_source, herdr_row_actions,
-        herdr_session_menu_actions, host_header_action, host_landing_text,
+        can_open_directory_workspace, canonical_terminal_key_with, clear_terminal_input_state,
+        clears_after_input_delivery, clears_when_input_queue_is_empty, coalesce_last_resize,
+        coalesce_last_wheel, focused_settings_detail, has_ambiguous_worktree_source,
+        herdr_row_actions, herdr_session_menu_actions, host_header_action, host_landing_text,
         input_queue_has_capacity, kill_confirmation_description, kill_confirmation_title,
         kwt_operation_failure_owns_dialog, kwt_selection_matches_presentation, named_key,
         new_session_validation, normalize_cell_width, owns_created_worktree_navigation,
@@ -12476,16 +12649,6 @@ mod tests {
         assert!(appearance_draft_is_persistable(&draft));
         draft.font_size = "0".to_owned();
         assert!(!appearance_draft_is_persistable(&draft));
-    }
-
-    #[test]
-    fn terminal_themes_never_recolor_application_chrome() {
-        for theme in TerminalTheme::ALL {
-            assert_eq!(
-                chrome_palette_for_terminal_theme(theme),
-                (super::APP_CHROME_BACKGROUND, super::APP_CHROME_FOREGROUND)
-            );
-        }
     }
 
     #[test]

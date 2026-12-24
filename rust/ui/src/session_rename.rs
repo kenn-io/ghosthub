@@ -1,5 +1,5 @@
-use super::{RootView, dialog_text, is_paste_shortcut};
-use gpui::{Context, FontWeight, KeyDownEvent, Window, div, prelude::*, px, rgb, rgba};
+use super::{RootView, dialog_text, is_paste_shortcut, theme};
+use gpui::{Context, FontWeight, KeyDownEvent, Window, div, prelude::*, px};
 use workspace::SessionSelection;
 
 #[derive(Clone)]
@@ -177,7 +177,7 @@ impl RootView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(rgba(0x00_00_00_80))
+                .bg(theme::SCRIM)
                 .child(
                     div()
                         .id("rename-session-dialog")
@@ -187,8 +187,8 @@ impl RootView {
                         .flex_col()
                         .rounded_lg()
                         .border_1()
-                        .border_color(rgb(0x36_3c48))
-                        .bg(rgb(0x18_1b22))
+                        .border_color(theme::OUTLINE)
+                        .bg(theme::RAISED)
                         .shadow_lg()
                         .on_key_down(cx.listener(|this, event, window, cx| {
                             this.session_rename_key_down(event, window, cx);
@@ -198,10 +198,10 @@ impl RootView {
                                 .px_4()
                                 .py_3()
                                 .border_b_1()
-                                .border_color(rgb(0x2a_2f39))
+                                .border_color(theme::LINE)
                                 .text_sm()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(0xe0_e4eb))
+                                .text_color(theme::TEXT)
                                 .child("Rename tmux session"),
                         )
                         .child(
@@ -214,14 +214,20 @@ impl RootView {
                                 .items_center()
                                 .rounded_md()
                                 .border_1()
-                                .border_color(rgb(if focused { 0x4a_8f_cf } else { 0x3a_404c }))
-                                .bg(rgb(0x0f_1218))
+                                .border_color(if focused {
+                                    theme::ACCENT
+                                } else {
+                                    theme::OUTLINE
+                                })
+                                .bg(theme::FIELD)
                                 .cursor_text()
                                 .text_sm()
-                                .text_color(rgb(0xe1_e5ec))
+                                .text_color(theme::TEXT)
                                 .child(
                                     div()
-                                        .when(focused && draft.selected, |el| el.bg(rgb(0x25_4f7a)))
+                                        .when(focused && draft.selected, |el| {
+                                            el.bg(theme::SELECTED)
+                                        })
                                         .child(text),
                                 )
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -234,7 +240,7 @@ impl RootView {
                                 .px_4()
                                 .pb_3()
                                 .text_xs()
-                                .text_color(rgb(0xd0_7070))
+                                .text_color(theme::DANGER)
                                 .child(message)
                         }))
                         .child(
@@ -242,7 +248,7 @@ impl RootView {
                                 .px_4()
                                 .py_3()
                                 .border_t_1()
-                                .border_color(rgb(0x2a_2f39))
+                                .border_color(theme::LINE)
                                 .flex()
                                 .justify_end()
                                 .gap_2()
@@ -253,10 +259,10 @@ impl RootView {
                                         .py_1()
                                         .rounded_sm()
                                         .text_sm()
-                                        .text_color(rgb(0xb6_bcc7))
+                                        .text_color(theme::TEXT_SOFT)
                                         .when(!draft.submitting, |el| {
                                             el.cursor_pointer()
-                                                .hover(|style| style.bg(rgb(0x29_2e38)))
+                                                .hover(|style| style.bg(theme::HOVER))
                                                 .on_click(cx.listener(|this, _, window, cx| {
                                                     this.cancel_session_rename(window, cx);
                                                 }))
@@ -270,12 +276,16 @@ impl RootView {
                                         .py_1()
                                         .rounded_sm()
                                         .text_sm()
-                                        .bg(rgb(if can_submit { 0x1d_5f9a } else { 0x2b_3039 }))
-                                        .text_color(rgb(if can_submit {
-                                            0xf1_f5fa
+                                        .bg(if can_submit {
+                                            theme::ACCENT_FILL
                                         } else {
-                                            0x72_7986
-                                        }))
+                                            theme::CONTROL
+                                        })
+                                        .text_color(if can_submit {
+                                            theme::ON_FILL
+                                        } else {
+                                            theme::TEXT_MUTED
+                                        })
                                         .child(if draft.submitting {
                                             "Renaming…"
                                         } else {

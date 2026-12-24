@@ -4,7 +4,11 @@ use workspace::{AgentHookAction, AgentHookOverviewPhase, AgentHookStatus};
 fn note(text: &str, error: bool) -> gpui::Div {
     div()
         .text_sm()
-        .text_color(rgb(if error { 0xd0_7070 } else { 0x8f_96a3 }))
+        .text_color(if error {
+            theme::DANGER
+        } else {
+            theme::TEXT_MUTED
+        })
         .child(text.to_owned())
 }
 
@@ -414,7 +418,7 @@ impl RootView {
             return div()
                 .pt_6()
                 .text_sm()
-                .text_color(rgb(0x8f_96a3))
+                .text_color(theme::TEXT_MUTED)
                 .child("Save Host before setting up agent hooks.")
                 .into_any_element();
         };
@@ -440,7 +444,7 @@ impl RootView {
             .mt_6()
             .pt_5()
             .border_t_1()
-            .border_color(rgb(0x2a_2f39))
+            .border_color(theme::LINE)
             .flex()
             .flex_col()
             .gap_3()
@@ -475,7 +479,7 @@ impl RootView {
                     .justify_between()
                     .text_sm()
                     .child(status.display_name.clone())
-                    .child(div().text_color(rgb(0x8f_96a3)).child(label)),
+                    .child(div().text_color(theme::TEXT_MUTED).child(label)),
             );
         }
         if statuses
@@ -534,14 +538,14 @@ impl RootView {
                     .py_2()
                     .rounded_md()
                     .text_sm()
-                    .bg(rgb(if matches!(action, Action::Install) {
-                        0x1d_5f9a
+                    .bg(if matches!(action, Action::Install) {
+                        theme::ACCENT_FILL
                     } else {
-                        0x25_2d3a
-                    }))
+                        theme::SELECTED
+                    })
                     .when(
                         self.hooks_focus.is_focused(window) && panel.focus == index,
-                        |el| el.border_1().border_color(rgb(0x4a_8fcf)),
+                        |el| el.border_1().border_color(theme::ACCENT),
                     )
                     .when(busy, |el| el.opacity(0.5))
                     .when(!busy, |el| {

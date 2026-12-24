@@ -4,8 +4,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Context, FontWeight, KeyDownEvent, MouseButton as GpuiMouseButton, Window, div, prelude::*, px,
-    rgb, rgba,
+    Context, FontWeight, KeyDownEvent, MouseButton as GpuiMouseButton, Rgba, Window, div,
+    prelude::*, px,
 };
 use workspace::{
     BackendLabel, HostConnectionState, HostItem, ShortcutAction, SidebarPreferences,
@@ -16,10 +16,11 @@ use workspace::{
 
 use super::{
     APP_NAVIGATION_WIDTH, APP_TITLEBAR_HEIGHT, NAVIGATION_HEADER_HEIGHT, RootView,
-    UI_MONOSPACE_FONT, dialog_text, is_paste_shortcut, popup_position, sidebar,
+    UI_MONOSPACE_FONT, dialog_text,
+    icons::{Icon, icon},
+    is_paste_shortcut, popup_position, sidebar, theme,
 };
 
-const T3_BACKEND_TINT: u32 = 0x68_b5f6;
 const T3_FINDER_SEARCH_DEBOUNCE: Duration = Duration::from_millis(150);
 const T3_PERIODIC_POLL_INTERVAL: Duration = Duration::from_secs(15);
 
@@ -427,26 +428,26 @@ impl T3ThreadActionMenu {
 }
 
 #[must_use]
-pub(super) fn t3_row_title_color(thread: &T3ThreadSummary) -> u32 {
+pub(super) fn t3_row_title_color(thread: &T3ThreadSummary) -> Rgba {
     if thread.is_settled || thread.is_offline {
-        0x84_8c9a
+        theme::TEXT_MUTED
     } else {
-        0xd4_dae4
+        theme::TEXT
     }
 }
 
 #[must_use]
-pub(super) fn t3_status_badge(thread: &T3ThreadSummary) -> Option<(&'static str, u32)> {
+pub(super) fn t3_status_badge(thread: &T3ThreadSummary) -> Option<(&'static str, Rgba)> {
     if thread.is_offline {
-        Some(("Offline", 0x84_8c9a))
+        Some(("Offline", theme::TEXT_MUTED))
     } else if thread.needs_approval {
-        Some(("Needs Input", 0xc0_9be8))
+        Some(("Needs Input", theme::INPUT))
     } else if thread.is_settled {
-        Some(("Settled", 0x84_8c9a))
+        Some(("Settled", theme::TEXT_MUTED))
     } else if thread.is_snoozed {
-        Some(("Snoozed", 0x84_8c9a))
+        Some(("Snoozed", theme::TEXT_MUTED))
     } else if thread.is_running {
-        Some(("Working", 0x79_c9a3))
+        Some(("Working", theme::SUCCESS))
     } else {
         None
     }
@@ -476,25 +477,25 @@ fn t3_backend_badge(style: BackendLabel) -> gpui::AnyElement {
             .size(px(6.0))
             .flex_none()
             .rounded_full()
-            .bg(rgb(T3_BACKEND_TINT))
+            .bg(theme::BACKEND_T3)
             .into_any_element();
     }
     div()
         .flex_none()
         .text_size(px(10.0))
         .font_family(UI_MONOSPACE_FONT)
-        .text_color(rgb(T3_BACKEND_TINT))
+        .text_color(theme::BACKEND_T3)
         .px(px(5.0))
         .py(px(2.0))
         .rounded(px(4.0))
         .when(style == BackendLabel::Chip, |el| {
-            el.bg(rgba((T3_BACKEND_TINT << 8) | 0x1f))
+            el.bg(theme::faded(theme::BACKEND_T3, 12))
         })
         .child("t3")
         .into_any_element()
 }
 
-fn status_pill(label: &'static str, color: u32) -> gpui::Div {
+fn status_pill(label: &'static str, color: Rgba) -> gpui::Div {
     div()
         .flex_none()
         .flex()
@@ -502,8 +503,8 @@ fn status_pill(label: &'static str, color: u32) -> gpui::Div {
         .gap(px(3.0))
         .text_size(px(10.0))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(color))
-        .child(div().size(px(5.0)).rounded_full().bg(rgb(color)))
+        .text_color(color)
+        .child(div().size(px(5.0)).rounded_full().bg(color))
         .child(label)
 }
 
@@ -1349,9 +1350,17 @@ impl RootView {
             .cursor_pointer()
             .text_size(px(11.0))
             .font_weight(FontWeight::SEMIBOLD)
-            .text_color(rgb(if open { 0xff_ffff } else { T3_BACKEND_TINT }))
-            .bg(rgb(if open { 0x24_527c } else { 0x1d_2330 }))
-            .hover(|style| style.bg(rgb(0x25_2d3d)))
+            .text_color(if open {
+                theme::ON_FILL
+            } else {
+                theme::BACKEND_T3
+            })
+            .bg(if open {
+                theme::ACCENT_FILL
+            } else {
+                theme::SELECTED
+            })
+            .hover(|style| style.bg(theme::HOVER))
             .child("T3")
             .on_click(cx.listener(|this, _, window, cx| {
                 this.toggle_t3_finder(window, cx);
@@ -1362,10 +1371,10 @@ impl RootView {
                     .px(px(4.0))
                     .py(px(1.0))
                     .rounded_full()
-                    .bg(rgb(0xc0_9be8))
+                    .bg(theme::INPUT)
                     .text_size(px(9.0))
                     .font_weight(FontWeight::BOLD)
-                    .text_color(rgb(0x11_1318))
+                    .text_color(theme::CHROME)
                     .child(attention.to_string()),
             );
         }
@@ -1434,7 +1443,7 @@ impl RootView {
                             .flex_1()
                             .truncate()
                             .text_size(px(13.0))
-                            .text_color(rgb(t3_row_title_color(&thread)))
+                            .text_color(t3_row_title_color(&thread))
                             .child(thread.title.clone()),
                     );
 
@@ -1467,9 +1476,9 @@ impl RootView {
                     .flex()
                     .items_center()
                     .cursor_pointer()
-                    .when(is_active, |style| style.bg(rgb(0x23_2a38)))
+                    .when(is_active, |style| style.bg(theme::SELECTED))
                     .when(!is_active, |style| {
-                        style.hover(|style| style.bg(rgb(0x1f_242e)))
+                        style.hover(|style| style.bg(theme::HOVER))
                     })
                     .tooltip(move |_, cx| sidebar::tooltip(hint.clone(), cx))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -1506,14 +1515,12 @@ impl RootView {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .text_xs()
-                            .text_color(rgb(0x8f_96a3))
                             .opacity(0.0)
                             .group_hover(gpui::SharedString::from(group), |style| {
                                 style.opacity(1.0)
                             })
-                            .hover(|style| style.bg(rgb(0x2d_3442)).text_color(rgb(0xe1_e5ec)))
-                            .child("⋯")
+                            .hover(|style| style.bg(theme::HOVER))
+                            .child(icon(Icon::Ellipsis, 14.0, theme::TEXT_MUTED))
                             .on_click(cx.listener(
                                 move |this, event: &gpui::ClickEvent, window, cx| {
                                     this.open_t3_thread_action_menu(
@@ -1614,8 +1621,8 @@ impl RootView {
             .p_1()
             .rounded_md()
             .border_1()
-            .border_color(rgb(0x36_3c48))
-            .bg(rgb(0x1b_1f27))
+            .border_color(theme::OUTLINE)
+            .bg(theme::RAISED)
             .shadow_lg()
             .on_mouse_down(GpuiMouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
@@ -1659,10 +1666,10 @@ impl RootView {
                     .flex()
                     .items_center()
                     .text_sm()
-                    .text_color(rgb(0xd4_dae4))
+                    .text_color(theme::TEXT)
                     .cursor_pointer()
-                    .when(index == menu.selected_index, |el| el.bg(rgb(0x29_3342)))
-                    .hover(|el| el.bg(rgb(0x29_3342)))
+                    .when(index == menu.selected_index, |el| el.bg(theme::SELECTED))
+                    .hover(|el| el.bg(theme::HOVER))
                     .child(label)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.execute_t3_row_menu_action(action, window, cx);
@@ -1733,7 +1740,7 @@ impl RootView {
                     .px_3()
                     .py_4()
                     .text_sm()
-                    .text_color(rgb(0x84_8c9a))
+                    .text_color(theme::TEXT_MUTED)
                     .child(empty_text),
             );
         } else {
@@ -1748,7 +1755,7 @@ impl RootView {
                             .pb_1()
                             .text_size(px(10.0))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(0x7c_8594))
+                            .text_color(theme::TEXT_MUTED)
                             .child(finder_section_title(item.section)),
                     );
                 }
@@ -1760,7 +1767,7 @@ impl RootView {
                         .min_w_0()
                         .truncate()
                         .text_sm()
-                        .text_color(rgb(0xe1_e5ec))
+                        .text_color(theme::TEXT)
                         .child(item.thread.title.clone()),
                 );
                 if let Some((badge, color)) = t3_status_badge(&item.thread) {
@@ -1772,9 +1779,9 @@ impl RootView {
                         .px(px(5.0))
                         .py(px(1.0))
                         .rounded(px(4.0))
-                        .bg(rgb(0x23_2936))
+                        .bg(theme::CONTROL)
                         .text_size(px(10.0))
-                        .text_color(rgb(0x9b_a4b3))
+                        .text_color(theme::TEXT_SECONDARY)
                         .child(item.host_name.clone()),
                 );
 
@@ -1800,8 +1807,8 @@ impl RootView {
                     .flex_col()
                     .gap(px(2.0))
                     .cursor_pointer()
-                    .when(is_selected, |el| el.bg(rgb(0x24_364d)))
-                    .when(!is_selected, |el| el.hover(|el| el.bg(rgb(0x22_2834))))
+                    .when(is_selected, |el| el.bg(theme::SELECTED))
+                    .when(!is_selected, |el| el.hover(|el| el.bg(theme::HOVER)))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.open_finder_item(&item_clone, window, cx);
                     }))
@@ -1811,7 +1818,7 @@ impl RootView {
                         div()
                             .truncate()
                             .text_xs()
-                            .text_color(rgb(0x84_8c9a))
+                            .text_color(theme::TEXT_MUTED)
                             .child(subtitle),
                     );
                 }
@@ -1820,7 +1827,7 @@ impl RootView {
                         div()
                             .truncate()
                             .text_xs()
-                            .text_color(rgb(0x9b_b3cf))
+                            .text_color(theme::ACCENT)
                             .child(snippet.clone()),
                     );
                 }
@@ -1844,8 +1851,8 @@ impl RootView {
             .max_h(px(490.0))
             .rounded_lg()
             .border_1()
-            .border_color(rgb(0x36_3c48))
-            .bg(rgb(0x18_1c24))
+            .border_color(theme::OUTLINE)
+            .bg(theme::RAISED)
             .shadow_lg()
             .flex()
             .flex_col()
@@ -1859,7 +1866,7 @@ impl RootView {
                     .px_3()
                     .py_2()
                     .border_b_1()
-                    .border_color(rgb(0x26_2c38))
+                    .border_color(theme::LINE)
                     .flex()
                     .items_center()
                     .gap_2()
@@ -1870,14 +1877,14 @@ impl RootView {
                             .py_1()
                             .rounded_md()
                             .border_1()
-                            .border_color(rgb(0x4a_8fcf))
-                            .bg(rgb(0x10_1319))
+                            .border_color(theme::ACCENT)
+                            .bg(theme::FIELD)
                             .text_sm()
-                            .text_color(rgb(if finder.query.is_empty() {
-                                0x72_7986
+                            .text_color(if finder.query.is_empty() {
+                                theme::TEXT_MUTED
                             } else {
-                                0xe1_e5ec
-                            }))
+                                theme::TEXT
+                            })
                             .child(query_display),
                     )
                     .child(
@@ -1887,11 +1894,11 @@ impl RootView {
                             .py_1()
                             .rounded_sm()
                             .border_1()
-                            .border_color(rgb(0x36_3c48))
+                            .border_color(theme::OUTLINE)
                             .text_xs()
-                            .text_color(rgb(0xd4_dae4))
+                            .text_color(theme::TEXT)
                             .cursor_pointer()
-                            .hover(|el| el.bg(rgb(0x26_2d3a)))
+                            .hover(|el| el.bg(theme::HOVER))
                             .child("Refresh")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.workspace.refresh_all_t3_hosts_async(true);
@@ -1906,11 +1913,11 @@ impl RootView {
                                 .px_2()
                                 .py_1()
                                 .rounded_sm()
-                                .bg(rgb(0x24_527c))
+                                .bg(theme::ACCENT_FILL)
                                 .text_xs()
-                                .text_color(rgb(0xff_ffff))
+                                .text_color(theme::ON_FILL)
                                 .cursor_pointer()
-                                .hover(|el| el.bg(rgb(0x2d_6496)))
+                                .hover(|el| el.bg(theme::ACCENT_FILL_HOVER))
                                 .child("+ New")
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.open_new_t3_thread_dialog(
@@ -1930,9 +1937,9 @@ impl RootView {
                     .px_3()
                     .py_1()
                     .border_t_1()
-                    .border_color(rgb(0x26_2c38))
+                    .border_color(theme::LINE)
                     .text_xs()
-                    .text_color(rgb(0xd0_9a60))
+                    .text_color(theme::WARNING)
                     .child(format!(
                         "Search unavailable on: {}",
                         finder.failed_host_names.join(", ")
@@ -2089,11 +2096,11 @@ impl RootView {
             available_hosts.len() > 1 || (!host_available && !available_hosts.is_empty());
 
         let border_for = |field: NewThreadField| {
-            rgb(if dialog.field == field {
-                0x4a_8fcf
+            if dialog.field == field {
+                theme::ACCENT
             } else {
-                0x36_3c48
-            })
+                theme::OUTLINE
+            }
         };
 
         let mut form = div()
@@ -2103,8 +2110,8 @@ impl RootView {
             .p_5()
             .rounded_lg()
             .border_1()
-            .border_color(rgb(0x36_3c48))
-            .bg(rgb(0x18_1c24))
+            .border_color(theme::OUTLINE)
+            .bg(theme::RAISED)
             .shadow_lg()
             .flex()
             .flex_col()
@@ -2118,7 +2125,7 @@ impl RootView {
                 div()
                     .text_base()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(0xe1_e5ec))
+                    .text_color(theme::TEXT)
                     .child("New T3 Thread"),
             )
             .child(
@@ -2126,7 +2133,12 @@ impl RootView {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(div().text_xs().text_color(rgb(0x9b_a4b3)).child("Host"))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme::TEXT_SECONDARY)
+                            .child("Host"),
+                    )
                     .child(
                         div()
                             .id("t3-new-host")
@@ -2135,15 +2147,19 @@ impl RootView {
                             .rounded_md()
                             .border_1()
                             .border_color(border_for(NewThreadField::Host))
-                            .bg(rgb(0x10_1319))
+                            .bg(theme::FIELD)
                             .text_sm()
-                            .text_color(rgb(if host_available { 0xe1_e5ec } else { 0x84_8c9a }))
+                            .text_color(if host_available {
+                                theme::TEXT
+                            } else {
+                                theme::TEXT_MUTED
+                            })
                             .cursor_pointer()
                             .flex()
                             .items_center()
                             .child(div().flex_1().child(host_label.to_owned()))
                             .when(can_cycle_host, |el| {
-                                el.child(div().text_xs().text_color(rgb(0x84_8c9a)).child("⇄"))
+                                el.child(icon(Icon::ChevronsUpDown, 14.0, theme::TEXT_MUTED))
                             })
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.cycle_new_t3_thread_host(false);
@@ -2160,7 +2176,12 @@ impl RootView {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(div().text_xs().text_color(rgb(0x9b_a4b3)).child("Project"))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme::TEXT_SECONDARY)
+                            .child("Project"),
+                    )
                     .child(
                         div()
                             .id("t3-new-project")
@@ -2169,14 +2190,14 @@ impl RootView {
                             .rounded_md()
                             .border_1()
                             .border_color(border_for(NewThreadField::Project))
-                            .bg(rgb(0x10_1319))
+                            .bg(theme::FIELD)
                             .text_sm()
-                            .text_color(rgb(0xe1_e5ec))
+                            .text_color(theme::TEXT)
                             .cursor_pointer()
                             .flex()
                             .items_center()
                             .child(div().flex_1().truncate().child(project_label))
-                            .child(div().text_xs().text_color(rgb(0x84_8c9a)).child("⇄"))
+                            .child(icon(Icon::ChevronsUpDown, 14.0, theme::TEXT_MUTED))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.cycle_new_t3_thread_project(false);
                                 if let Some(d) = &mut this.t3.new_thread {
@@ -2208,7 +2229,7 @@ impl RootView {
                     .child(
                         div()
                             .text_xs()
-                            .text_color(rgb(0x9b_a4b3))
+                            .text_color(theme::TEXT_SECONDARY)
                             .child("Folder path"),
                     )
                     .child(
@@ -2219,18 +2240,18 @@ impl RootView {
                             .rounded_md()
                             .border_1()
                             .border_color(border_for(NewThreadField::CustomFolder))
-                            .bg(rgb(0x10_1319))
+                            .bg(theme::FIELD)
                             .font_family(UI_MONOSPACE_FONT)
                             .text_sm()
-                            .text_color(rgb(
+                            .text_color(
                                 if dialog.custom_folder.is_empty()
                                     && dialog.field != NewThreadField::CustomFolder
                                 {
-                                    0x72_7986
+                                    theme::TEXT_MUTED
                                 } else {
-                                    0xe1_e5ec
+                                    theme::TEXT
                                 },
-                            ))
+                            )
                             .cursor_text()
                             .child(folder_display)
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -2262,7 +2283,12 @@ impl RootView {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(div().text_xs().text_color(rgb(0x9b_a4b3)).child("Title"))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme::TEXT_SECONDARY)
+                            .child("Title"),
+                    )
                     .child(
                         div()
                             .id("t3-new-title")
@@ -2271,16 +2297,16 @@ impl RootView {
                             .rounded_md()
                             .border_1()
                             .border_color(border_for(NewThreadField::Title))
-                            .bg(rgb(0x10_1319))
+                            .bg(theme::FIELD)
                             .text_sm()
-                            .text_color(rgb(
+                            .text_color(
                                 if dialog.title.is_empty() && dialog.field != NewThreadField::Title
                                 {
-                                    0x72_7986
+                                    theme::TEXT_MUTED
                                 } else {
-                                    0xe1_e5ec
+                                    theme::TEXT
                                 },
-                            ))
+                            )
                             .cursor_text()
                             .child(title_display)
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -2294,7 +2320,7 @@ impl RootView {
             )
             .when(dialog.submitting, |el| {
                 el.child(
-                    div().text_xs().text_color(rgb(0x9b_a4b3)).child(
+                    div().text_xs().text_color(theme::TEXT_SECONDARY).child(
                         "Closing this dialog lets thread creation finish in the background.",
                     ),
                 )
@@ -2303,7 +2329,7 @@ impl RootView {
                 el.child(
                     div()
                         .text_xs()
-                        .text_color(rgb(0xd0_7070))
+                        .text_color(theme::DANGER)
                         .child(error.clone()),
                 )
             })
@@ -2320,11 +2346,11 @@ impl RootView {
                             .py_1()
                             .rounded_sm()
                             .border_1()
-                            .border_color(rgb(0x36_3c48))
+                            .border_color(theme::OUTLINE)
                             .text_sm()
-                            .text_color(rgb(0xd4_dae4))
+                            .text_color(theme::TEXT)
                             .cursor_pointer()
-                            .hover(|el| el.bg(rgb(0x26_2d3a)))
+                            .hover(|el| el.bg(theme::HOVER))
                             .child(if dialog.submitting { "Close" } else { "Cancel" })
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.t3.new_thread = None;
@@ -2338,11 +2364,11 @@ impl RootView {
                             .px_3()
                             .py_1()
                             .rounded_sm()
-                            .bg(rgb(0x24_527c))
+                            .bg(theme::ACCENT_FILL)
                             .text_sm()
-                            .text_color(rgb(0xff_ffff))
+                            .text_color(theme::ON_FILL)
                             .cursor_pointer()
-                            .hover(|el| el.bg(rgb(0x2d_6496)))
+                            .hover(|el| el.bg(theme::ACCENT_FILL_HOVER))
                             .child(if dialog.submitting {
                                 "Creating…"
                             } else {
@@ -2359,7 +2385,7 @@ impl RootView {
                 .occlude()
                 .absolute()
                 .inset_0()
-                .bg(rgba(0x0000_0070))
+                .bg(theme::SCRIM)
                 .flex()
                 .items_center()
                 .justify_center()

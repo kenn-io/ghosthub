@@ -790,19 +790,23 @@ impl RootView {
                     .justify_center()
                     .overflow_hidden()
                     .cursor_pointer()
-                    .bg(rgb(if selected { 0x20_344b } else { 0x18_1b22 }))
-                    .hover(|style| style.bg(rgb(0x25_2d3a)))
+                    .bg(if selected {
+                        theme::SELECTED
+                    } else {
+                        theme::RAISED
+                    })
+                    .hover(|style| style.bg(theme::HOVER))
                     .child(
                         div()
                             .text_sm()
-                            .text_color(rgb(0xe5_e9f0))
+                            .text_color(theme::TEXT)
                             .text_ellipsis()
                             .child(entry.title.clone()),
                     )
                     .child(
                         div()
                             .text_xs()
-                            .text_color(rgb(0xa5_acb8))
+                            .text_color(theme::TEXT_SECONDARY)
                             .text_ellipsis()
                             .child(entry.subtitle.clone()),
                     )
@@ -817,7 +821,7 @@ impl RootView {
                     .px_4()
                     .py_4()
                     .text_sm()
-                    .text_color(rgb(0xa5_acb8))
+                    .text_color(theme::TEXT_SECONDARY)
                     .child("No matching commands"),
             );
         }
@@ -830,7 +834,7 @@ impl RootView {
                 .flex()
                 .items_start()
                 .justify_center()
-                .bg(rgba(0x00_00_00_80))
+                .bg(theme::SCRIM)
                 .on_mouse_down(
                     GpuiMouseButton::Left,
                     cx.listener(|this, _, window, cx| this.close_command_palette(window, cx)),
@@ -848,8 +852,8 @@ impl RootView {
                         .rounded_lg()
                         .overflow_hidden()
                         .border_1()
-                        .border_color(rgb(0x48_5568))
-                        .bg(rgb(0x18_1b22))
+                        .border_color(theme::OUTLINE)
+                        .bg(theme::RAISED)
                         .on_mouse_down(GpuiMouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_key_down(cx.listener(Self::on_palette_key_down))
                         .on_key_up(cx.listener(|this, event, window, cx| {
@@ -867,26 +871,31 @@ impl RootView {
                                 .flex()
                                 .items_center()
                                 .border_b_1()
-                                .border_color(rgb(0x36_3c48))
+                                .border_color(theme::OUTLINE)
                                 .text_size(px(16.0))
                                 .child(
                                     div()
                                         .flex_1()
                                         .overflow_hidden()
                                         .text_ellipsis()
-                                        .text_color(rgb(if dialog.query.is_empty() {
-                                            0xa5_acb8
+                                        .text_color(if dialog.query.is_empty() {
+                                            theme::TEXT_SECONDARY
                                         } else {
-                                            0xe5_e9f0
-                                        }))
-                                        .when(dialog.select_all, |el| el.bg(rgb(0x20_344b)))
+                                            theme::TEXT
+                                        })
+                                        .when(dialog.select_all, |el| el.bg(theme::SELECTED))
                                         .child(if dialog.query.is_empty() {
                                             "Search commands…".into()
                                         } else {
                                             format!("{}▏", dialog.query)
                                         }),
                                 )
-                                .child(div().text_xs().text_color(rgb(0xa5_acb8)).child("Esc")),
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme::TEXT_SECONDARY)
+                                        .child("Esc"),
+                                ),
                         )
                         .child(results),
                 )
