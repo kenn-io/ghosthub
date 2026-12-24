@@ -12,7 +12,10 @@ on:
       - KWT_REVISION
       - KWT_GO_VERSION
       - tools/build_pinned_kwt.sh
+      - tools/build_pinned_kwt_variants.sh
       - tools/build_rust_kwt.ps1
+      - tools/validate_kwt_variants.py
+      - tools/validate_kwt_identity.py
       - tools/run_rust_ssh_fixture.sh
       - tools/run_rust_windows_ssh_fixture.ps1
       - tools/build_libghostty_vt.py
@@ -29,7 +32,10 @@ on:
       - KWT_REVISION
       - KWT_GO_VERSION
       - tools/build_pinned_kwt.sh
+      - tools/build_pinned_kwt_variants.sh
       - tools/build_rust_kwt.ps1
+      - tools/validate_kwt_variants.py
+      - tools/validate_kwt_identity.py
       - tools/run_rust_ssh_fixture.sh
       - tools/run_rust_windows_ssh_fixture.ps1
       - tools/build_libghostty_vt.py
@@ -95,6 +101,7 @@ jobs:
             ~/.cargo/git/db
             rust/target/debug
           key: rust-${{ matrix.target }}-${{ hashFiles('rust/rust-toolchain.toml', 'rust/.cargo/config.toml', 'rust/**/Cargo.toml', 'rust/Cargo.lock') }}
+          restore-keys: rust-${{ matrix.target }}-
 
       - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
 
