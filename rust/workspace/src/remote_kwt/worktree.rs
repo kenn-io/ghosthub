@@ -1,6 +1,6 @@
 use super::{
     Arc, DiagnosticKind, Kind, KwtState, Ordering, Scene, Task, WorkspaceError, WorkspaceEvent,
-    current_remote_context, fail, finish, publish, reserve, scene, schedule, update_host,
+    current_remote_context, fail, finish, publish, reserve, scene, schedule, start, update_host,
 };
 use crate::{KwtBranchItem, KwtWorktreeOperation, KwtWorktreeTarget};
 
@@ -136,6 +136,18 @@ pub(crate) fn start_worktree(
 }
 
 pub(crate) fn cancel_listing(scene: &Arc<Scene>, id: u64) -> bool {
+    let Some((host_id, refresh_owed)) = take_listing(scene, id) else {
+        return false;
+    };
+    // A cancelled listing never reaches `finish`, so settle the debt here.
+    if refresh_owed {
+        start(scene, &host_id);
+    }
+    true
+}
+
+/// Releases a cancelled listing, returning its host and whether it owes a refresh.
+fn take_listing(scene: &Scene, id: u64) -> Option<(String, bool)> {
     let _publication = scene
         .runtime
         .remote_publication
@@ -155,10 +167,10 @@ pub(crate) fn cancel_listing(scene: &Arc<Scene>, id: u64) -> bool {
         {
             entry.kwt.operation.take().unwrap().cancellation.cancel();
             update_host(scene, host_id, |host| host.kwt_state = KwtState::Ready);
-            return true;
+            return Some((host_id.clone(), entry.kwt.refresh_owed));
         }
     }
-    false
+    None
 }
 
 pub(super) fn run(scene: &Arc<Scene>, task: &Task, request: &Request) {
@@ -375,7 +387,7 @@ fn create_worktree(
     if !publish(scene, task, |state, host| {
         scene::apply_kwt_inventory(host, &inventory);
         host.kwt_state = KwtState::Mutating;
-        state.inventory = Some(inventory);
+        state.publish_inventory(inventory);
     }) {
         return Err(WorkspaceError::new(
             "SSH connection changed after worktree creation; refresh the host",
@@ -478,7 +490,7 @@ fn import_pull_request(
             );
         }
         host.kwt_state = KwtState::Mutating;
-        state.inventory = Some(inventory);
+        state.publish_inventory(inventory);
     }) {
         return Err(WorkspaceError::new(
             "SSH connection changed during import; refresh the host",

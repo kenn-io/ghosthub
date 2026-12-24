@@ -519,7 +519,7 @@ fn remove(
     if !publish(scene, task, |state, host| {
         scene::apply_kwt_inventory(host, &fresh);
         host.kwt_state = KwtState::Mutating;
-        state.inventory = Some(fresh);
+        state.publish_inventory(fresh);
     }) {
         return Err(WorkspaceError::new(
             "Worktree removal completed. Refresh the SSH host.",

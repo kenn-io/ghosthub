@@ -12,6 +12,8 @@ pub(crate) use worktree::{cancel_listing, start_worktree};
 pub(crate) struct State {
     inventory: Option<host::KwtInventory>,
     operation: Option<Operation>,
+    /// An action interrupted a refresh and no fresh list has replaced it yet.
+    refresh_owed: bool,
 }
 
 impl State {
@@ -19,6 +21,21 @@ impl State {
         self.operation
             .as_ref()
             .is_some_and(|operation| operation.kind == Kind::Mutation)
+    }
+
+    fn publish_inventory(&mut self, inventory: host::KwtInventory) {
+        self.inventory = Some(inventory);
+        self.refresh_owed = false;
+    }
+
+    /// Cancels the refresh a `kind` operation is about to replace. Reserving a
+    /// refresh pays the debt, so a failing one is not restarted forever.
+    fn displace_refresh(&mut self, kind: Kind) {
+        if let Some(refresh) = &self.operation {
+            refresh.cancellation.cancel();
+        }
+        self.refresh_owed =
+            kind != Kind::Refresh && (self.refresh_owed || self.operation.is_some());
     }
 
     #[cfg(test)]
@@ -78,7 +95,7 @@ impl WorkspaceInventory<'_> {
         if publish(self.scene, &self.task, |state, host| {
             scene::apply_kwt_inventory(host, &inventory);
             host.kwt_state = KwtState::Mutating;
-            state.inventory = Some(inventory);
+            state.publish_inventory(inventory);
         }) {
             Ok(())
         } else {
@@ -381,9 +398,7 @@ fn reserve(
         mutation,
         worktree: None,
     };
-    if let Some(refresh) = &entry.kwt.operation {
-        refresh.cancellation.cancel();
-    }
+    entry.kwt.displace_refresh(kind);
     entry.kwt.operation = Some(Operation {
         id: task.id,
         cancellation: task.cancellation.clone(),
@@ -504,7 +519,7 @@ fn run(scene: &Arc<Scene>, task: &Task) {
             if task.mutation.is_some() {
                 host.kwt_state = KwtState::Mutating;
             }
-            state.inventory = Some(inventory);
+            state.publish_inventory(inventory);
         });
         Ok(())
     })();
@@ -553,7 +568,7 @@ fn fail(scene: &Scene, task: &Task, error: &dyn std::fmt::Display) {
 }
 
 fn finish(scene: &Arc<Scene>, task: &Task) {
-    let changed = {
+    let restart = {
         let _publication = scene
             .runtime
             .remote_publication
@@ -583,9 +598,9 @@ fn finish(scene: &Arc<Scene>, task: &Task) {
                 KwtState::Unavailable
             };
         });
-        entry.generation != task.generation
+        entry.generation != task.generation || entry.kwt.refresh_owed
     };
-    if changed {
+    if restart {
         start(scene, &task.host_id);
     }
 }
