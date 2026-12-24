@@ -334,7 +334,9 @@ struct AccountCommandRunnerTests {
             )
         }.value
 
-        #expect(result.status == (cancel ? AccountCommandRunner.cancelledStatus : AccountCommandRunner.timedOutStatus))
+        #expect(result
+            .status ==
+            (cancel ? AccountCommandRunner.cancelledStatus : AccountCommandRunner.timedOutStatus))
     }
 
     @Test("closing both pipes does not finish a running command")
