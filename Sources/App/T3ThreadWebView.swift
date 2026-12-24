@@ -1810,42 +1810,18 @@ final class T3ThreadWebViewModel: ObservableObject {
         }
     }
 
-    private final class LeaseBatch: @unchecked Sendable {
-        private let lock = NSLock()
-        private var leases: [T3CodeLocalForwardListener.ViewLease]
-
-        init(_ leases: [T3CodeLocalForwardListener.ViewLease]) {
-            self.leases = leases
-        }
-
-        func releaseAll() {
-            let toRelease = lock.withLock { () -> [T3CodeLocalForwardListener.ViewLease] in
-                let current = leases
-                leases.removeAll()
-                return current
-            }
-            for lease in toRelease {
-                lease.release()
-            }
-        }
-
-        deinit {
-            releaseAll()
-        }
-    }
-
     /// Holds loopback listener leases on a retiring `WKWebView` via an
     /// associated object until `about:blank` finishes unloading the old
     /// authenticated document or the WebContent process terminates.
     @MainActor
     private final class RetiringWebViewDelegate: NSObject, WKNavigationDelegate {
         private static var associationKey: UInt8 = 0
-        private let leaseBatch: LeaseBatch
+        private let leases: [T3CodeLocalForwardListener.ViewLease]
         private var blankNavigation: WKNavigation?
         private var unloadingView: WKWebView?
 
         init(leases: [T3CodeLocalForwardListener.ViewLease]) {
-            leaseBatch = LeaseBatch(leases)
+            self.leases = leases
         }
 
         func retire(_ webView: WKWebView) {
@@ -1863,7 +1839,9 @@ final class T3ThreadWebViewModel: ObservableObject {
         private func finishRetirement(for webView: WKWebView) {
             unloadingView = nil
             blankNavigation = nil
-            leaseBatch.releaseAll()
+            for lease in leases {
+                lease.release()
+            }
             if webView.navigationDelegate === self {
                 webView.navigationDelegate = nil
             }
