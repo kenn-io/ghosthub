@@ -61,14 +61,15 @@ def test_fast_command_does_not_leave_watchdog_timer(tmp_path: Path) -> None:
     )
     observed_descendants: set[int] = set()
     deadline = time.monotonic() + 5
-    while time.monotonic() < deadline:
-        observed_descendants.update(descendant_pids(wrapper.pid))
-        if len(observed_descendants) >= 2:
-            break
-        time.sleep(0.01)
-
-    # Release cat only after observation, even when ps takes a while.
-    subprocess.run(["sh", "-c", ': > "$0"', str(gate)], check=True, timeout=10)
+    try:
+        while time.monotonic() < deadline:
+            observed_descendants.update(descendant_pids(wrapper.pid))
+            if len(observed_descendants) >= 2:
+                break
+            time.sleep(0.01)
+    finally:
+        # Release cat even if ps fails.
+        subprocess.run(["sh", "-c", ': > "$0"', str(gate)], check=True, timeout=10)
     _, stderr = wrapper.communicate(timeout=10)
     leaked = {
         pid
