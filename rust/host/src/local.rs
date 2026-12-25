@@ -248,7 +248,7 @@ impl LocalEndpoint {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct LinuxRuntimeIdentity {
     kernel_boot_id: String,
     init_start_ticks: u64,

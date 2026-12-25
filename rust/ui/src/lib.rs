@@ -13,8 +13,10 @@ mod windows_key;
 
 mod about_settings;
 mod agent_hooks_settings;
+mod agents_settings;
 mod command_palette;
 mod image_paste;
+mod integrations_settings;
 mod keyboard_settings;
 mod kwt_directories;
 mod pane_find;
@@ -26,6 +28,7 @@ mod t3_ui;
 mod terminal_links;
 mod window_frame;
 mod worktrees_settings;
+mod wsl_settings;
 use sidebar::menus::SidebarMenu;
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -820,11 +823,15 @@ enum SettingsPane {
     Worktrees,
     Agents,
     Hosts,
+    Integrations,
+    #[cfg(windows)]
+    Wsl,
     About,
 }
 
 impl SettingsPane {
-    const ALL: [Self; 9] = [
+    #[cfg(windows)]
+    const ALL: [Self; 11] = [
         Self::Appearance,
         Self::Sidebar,
         Self::Terminal,
@@ -833,6 +840,22 @@ impl SettingsPane {
         Self::Worktrees,
         Self::Agents,
         Self::Hosts,
+        Self::Integrations,
+        Self::Wsl,
+        Self::About,
+    ];
+
+    #[cfg(not(windows))]
+    const ALL: [Self; 10] = [
+        Self::Appearance,
+        Self::Sidebar,
+        Self::Terminal,
+        Self::T3Code,
+        Self::Keyboard,
+        Self::Worktrees,
+        Self::Agents,
+        Self::Hosts,
+        Self::Integrations,
         Self::About,
     ];
 
@@ -846,6 +869,9 @@ impl SettingsPane {
             Self::Worktrees => "Worktrees",
             Self::Agents => "Agents",
             Self::Hosts => "Hosts",
+            Self::Integrations => "Integrations",
+            #[cfg(windows)]
+            Self::Wsl => "WSL",
             Self::About => "About",
         }
     }
@@ -859,24 +885,33 @@ impl SettingsPane {
             | Self::Worktrees
             | Self::Hosts
             | Self::About => "",
-            Self::Agents => "Choose how Ghosthub resumes interrupted agents after a restart.",
+            Self::Agents => "Agent hooks and interrupted-agent restarts.",
+            Self::Integrations => "Connect third-party services that contribute hosts.",
+            #[cfg(windows)]
+            Self::Wsl => "Configure the local Windows WSL2 distro and tmux paths.",
             Self::Terminal => "Control cursor, pointer, and remote clipboard behavior.",
         }
     }
 
     const fn adjacent(self, reverse: bool) -> Option<Self> {
-        match (self, reverse) {
-            (Self::Sidebar, false) | (Self::T3Code, true) => Some(Self::Terminal),
-            (Self::Appearance, false) | (Self::Terminal, true) => Some(Self::Sidebar),
-            (Self::Terminal, false) | (Self::Keyboard, true) => Some(Self::T3Code),
-            (Self::T3Code, false) | (Self::Worktrees, true) => Some(Self::Keyboard),
-            (Self::Keyboard, false) | (Self::Agents, true) => Some(Self::Worktrees),
-            (Self::Worktrees, false) | (Self::Hosts, true) => Some(Self::Agents),
-            (Self::Agents, false) | (Self::About, true) => Some(Self::Hosts),
-            (Self::Hosts, false) => Some(Self::About),
-            (Self::About, false) | (Self::Appearance, true) => None,
-            (Self::Sidebar, true) => Some(Self::Appearance),
+        let mut index = 0;
+        while index < Self::ALL.len() {
+            if Self::ALL[index] as usize == self as usize {
+                return if reverse {
+                    if index == 0 {
+                        None
+                    } else {
+                        Some(Self::ALL[index - 1])
+                    }
+                } else if index + 1 >= Self::ALL.len() {
+                    None
+                } else {
+                    Some(Self::ALL[index + 1])
+                };
+            }
+            index += 1;
         }
+        None
     }
 }
 
@@ -1034,6 +1069,12 @@ struct SettingsDialog {
     t3_editor: t3_settings::Editor,
     worktrees_editor: worktrees_settings::Editor,
     keyboard_editor: keyboard_settings::Editor,
+    agents_editor: agents_settings::Editor,
+    integrations_editor: integrations_settings::Editor,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    wsl_editor: wsl_settings::WslEditor,
+    #[cfg_attr(windows, allow(dead_code))]
+    local_editor: wsl_settings::LocalEditor,
     hook_panels: HashMap<String, agent_hooks_settings::Panel>,
     selected_host_id: Option<String>,
     host_editor: Option<SshHostEditor>,
@@ -1059,6 +1100,10 @@ impl SettingsDialog {
             t3_editor: t3_settings::Editor::default(),
             worktrees_editor: worktrees_settings::Editor::default(),
             keyboard_editor: keyboard_settings::Editor::default(),
+            agents_editor: agents_settings::Editor::default(),
+            integrations_editor: integrations_settings::Editor::default(),
+            wsl_editor: wsl_settings::WslEditor::default(),
+            local_editor: wsl_settings::LocalEditor::default(),
             hook_panels: HashMap::new(),
             selected_host_id: selected.map(|host| host.id().to_owned()),
             host_editor: selected.map(|host| SshHostEditor::new(Some(host))),
@@ -1068,7 +1113,12 @@ impl SettingsDialog {
     }
 }
 
-fn focus_settings_detail(dialog: &mut SettingsDialog, reverse: bool, about_actions: usize) -> bool {
+fn focus_settings_detail(
+    dialog: &mut SettingsDialog,
+    reverse: bool,
+    about_actions: usize,
+    agents_controls: usize,
+) -> bool {
     match dialog.pane {
         SettingsPane::Keyboard => {
             dialog.keyboard_editor.focus = if reverse {
@@ -1082,7 +1132,22 @@ fn focus_settings_detail(dialog: &mut SettingsDialog, reverse: bool, about_actio
             dialog.worktrees_editor.clear_focused = reverse;
             true
         }
-        SettingsPane::Agents => true,
+        SettingsPane::Agents => {
+            if agents_controls == 0 {
+                return false;
+            }
+            dialog.agents_editor.focus_edge(reverse, agents_controls);
+            true
+        }
+        SettingsPane::Integrations => {
+            dialog.integrations_editor.focus_edge(reverse);
+            dialog.integrations_editor.focus.is_some()
+        }
+        #[cfg(windows)]
+        SettingsPane::Wsl => {
+            dialog.wsl_editor.focus_edge(reverse);
+            true
+        }
         SettingsPane::Sidebar => {
             dialog.sidebar_field = if reverse {
                 sidebar::settings::FIELD_COUNT - 1
@@ -1115,15 +1180,24 @@ fn focus_settings_detail(dialog: &mut SettingsDialog, reverse: bool, about_actio
             true
         }
         SettingsPane::Hosts => {
-            let Some(editor) = &mut dialog.host_editor else {
-                return false;
-            };
-            editor.field = if reverse {
-                SshField::Compression
-            } else {
-                SshField::Name
-            };
-            true
+            if let Some(editor) = &mut dialog.host_editor {
+                editor.field = if reverse {
+                    SshField::Compression
+                } else {
+                    SshField::Name
+                };
+                return true;
+            }
+            #[cfg(not(windows))]
+            if dialog.selected_host_id.is_some() {
+                dialog.local_editor.field = if reverse {
+                    wsl_settings::LocalField::Save
+                } else {
+                    wsl_settings::LocalField::TmuxBinary
+                };
+                return true;
+            }
+            false
         }
         SettingsPane::About => {
             if about_actions == 0 {
@@ -1135,8 +1209,13 @@ fn focus_settings_detail(dialog: &mut SettingsDialog, reverse: bool, about_actio
     }
 }
 
-#[allow(clippy::too_many_lines)] // Tab-order dispatch across all seven Settings panes.
-fn advance_settings_focus(dialog: &mut SettingsDialog, reverse: bool, about_actions: usize) {
+#[allow(clippy::too_many_lines)] // Tab-order dispatch across all Settings panes.
+fn advance_settings_focus(
+    dialog: &mut SettingsDialog,
+    reverse: bool,
+    about_actions: usize,
+    agents_controls: usize,
+) {
     let edge = Some(if reverse {
         SettingsPane::About
     } else {
@@ -1145,7 +1224,7 @@ fn advance_settings_focus(dialog: &mut SettingsDialog, reverse: bool, about_acti
     if let Some(pane) = dialog.sidebar_focus {
         if let Some(next) = pane.adjacent(reverse) {
             dialog.sidebar_focus = Some(next);
-        } else if focus_settings_detail(dialog, reverse, about_actions) {
+        } else if focus_settings_detail(dialog, reverse, about_actions, agents_controls) {
             dialog.sidebar_focus = None;
         } else {
             dialog.sidebar_focus = edge;
@@ -1173,7 +1252,20 @@ fn advance_settings_focus(dialog: &mut SettingsDialog, reverse: bool, about_acti
             }
         }
         SettingsPane::Agents => {
-            dialog.sidebar_focus = edge;
+            if dialog.agents_editor.advance_focus(reverse, agents_controls) {
+                dialog.sidebar_focus = edge;
+            }
+        }
+        SettingsPane::Integrations => {
+            if dialog.integrations_editor.advance_focus(reverse) {
+                dialog.sidebar_focus = edge;
+            }
+        }
+        #[cfg(windows)]
+        SettingsPane::Wsl => {
+            if dialog.wsl_editor.advance_focus(reverse) {
+                dialog.sidebar_focus = edge;
+            }
         }
         SettingsPane::Sidebar => {
             if (reverse && dialog.sidebar_field == 0)
@@ -1227,21 +1319,28 @@ fn advance_settings_focus(dialog: &mut SettingsDialog, reverse: bool, about_acti
             }
         }
         SettingsPane::Hosts => {
-            let Some(editor) = &mut dialog.host_editor else {
+            if let Some(editor) = &mut dialog.host_editor {
+                let at_edge = if reverse {
+                    editor.field == SshField::Name
+                } else {
+                    editor.field == SshField::Compression
+                };
+                if at_edge {
+                    dialog.sidebar_focus = edge;
+                } else {
+                    editor.field = editor.field.adjacent(reverse);
+                }
+                editor.error = None;
+            } else {
+                #[cfg(not(windows))]
+                if dialog.selected_host_id.is_some() {
+                    if dialog.local_editor.advance_focus(reverse) {
+                        dialog.sidebar_focus = edge;
+                    }
+                    return;
+                }
                 dialog.sidebar_focus = Some(SettingsPane::Appearance);
-                return;
-            };
-            let at_edge = if reverse {
-                editor.field == SshField::Name
-            } else {
-                editor.field == SshField::Compression
-            };
-            if at_edge {
-                dialog.sidebar_focus = edge;
-            } else {
-                editor.field = editor.field.adjacent(reverse);
             }
-            editor.error = None;
         }
         SettingsPane::About => {
             if about_actions == 0 {
@@ -2439,7 +2538,7 @@ impl RootView {
                         let scope_changed = view.sync_terminal_scope();
                         let handled = view.handle_events(cx);
                         let reopened = view.step_session_restore();
-                        let hooks = view.poll_agent_hooks();
+                        let hooks = view.poll_agent_hooks() || view.poll_agents_overview();
                         let t3 = view.poll_t3_events(cx);
                         let flushed = view.flush_pending_input();
                         let notice_expired = view.terminal_notice.expire(Instant::now());
@@ -2795,6 +2894,13 @@ impl RootView {
                 &self.workspace.configured_sidebar().hidden_session_patterns,
             );
             dialog.t3_editor = t3_settings::Editor::default();
+            dialog.agents_editor = agents_settings::Editor::default();
+            dialog.integrations_editor =
+                integrations_settings::Editor::new(self.workspace.configured_exe_accounts());
+            dialog.wsl_editor =
+                wsl_settings::WslEditor::new(self.workspace.configured_wsl_settings());
+            dialog.local_editor =
+                wsl_settings::LocalEditor::new(self.workspace.configured_local_settings());
         }
         self.session_action_menu = None;
         self.sidebar_menu = None;
@@ -3217,16 +3323,27 @@ impl RootView {
             self.edit_worktree_patterns(event, cx);
             return;
         }
-        if detail_pane == Some(SettingsPane::Agents)
-            && matches!(key.as_str(), "enter" | "space" | "left" | "right")
-            && !event.is_held
+        if detail_pane == Some(SettingsPane::Agents) && key != "tab" {
+            self.edit_agents_setting(event, cx);
+            return;
+        }
+        if detail_pane == Some(SettingsPane::Integrations) && key != "tab" {
+            self.edit_integrations_setting(event, cx);
+            return;
+        }
+        #[cfg(windows)]
+        if detail_pane == Some(SettingsPane::Wsl) && key != "tab" {
+            self.edit_wsl_setting(event, cx);
+            return;
+        }
+        #[cfg(not(windows))]
+        if detail_pane == Some(SettingsPane::Hosts)
+            && key != "tab"
+            && self.settings_dialog.as_ref().is_some_and(|dialog| {
+                dialog.host_editor.is_none() && dialog.selected_host_id.is_some()
+            })
         {
-            let next = !self
-                .workspace
-                .configured_agents()
-                .continue_interrupted_agents;
-            self.set_continue_interrupted_agents(next, cx);
-            cx.stop_propagation();
+            self.edit_local_host_setting(event, cx);
             return;
         }
         if detail_pane == Some(SettingsPane::Sidebar) && key != "tab" {
@@ -7749,101 +7866,6 @@ impl RootView {
             .into_any_element()
     }
 
-    fn settings_agents_editor(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let enabled = self
-            .workspace
-            .configured_agents()
-            .continue_interrupted_agents;
-        let keyboard_focused = self.settings_dialog.as_ref().is_some_and(|dialog| {
-            dialog.pane == SettingsPane::Agents && dialog.sidebar_focus.is_none()
-        });
-        let error = self
-            .settings_dialog
-            .as_ref()
-            .and_then(|dialog| dialog.error.clone());
-        let toggle = div()
-            .id("agents-continue-interrupted")
-            .w_full()
-            .px_4()
-            .py_3()
-            .rounded_md()
-            .border_1()
-            .border_color(rgb(if keyboard_focused {
-                0x4a_8f_cf
-            } else {
-                0x2a_2f39
-            }))
-            .bg(rgb(0x13_161c))
-            .cursor_pointer()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap_4()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::MEDIUM)
-                            .child("Continue interrupted agents after a restart"),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(0x8f_96_a3))
-                            .child(
-                                "Agents that were mid-turn get a prompt to check their work and continue. Worktree and directory sessions don't continue. Claude Code needs agent hooks.",
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .w(px(38.0))
-                    .h(px(22.0))
-                    .p(px(3.0))
-                    .flex()
-                    .justify_end()
-                    .when(!enabled, gpui::Styled::justify_start)
-                    .rounded_full()
-                    .bg(rgb(if enabled { 0x2b_72aa } else { 0x3a_404c }))
-                    .child(div().size(px(16.0)).rounded_full().bg(rgb(0xf1_f4f8))),
-            )
-            .on_click(cx.listener(move |this, _, window, cx| {
-                if let Some(dialog) = &mut this.settings_dialog {
-                    dialog.sidebar_focus = None;
-                }
-                window.focus(&this.settings_focus);
-                this.set_continue_interrupted_agents(!enabled, cx);
-            }))
-            .into_any_element();
-        let mut form = div()
-            .w_full()
-            .max_w(px(900.0))
-            .flex()
-            .flex_col()
-            .gap_6()
-            .child(Self::terminal_settings_section("After a Restart", toggle));
-        if let Some(error) = error {
-            form = form.child(div().text_xs().text_color(rgb(0xd0_7070)).child(error));
-        }
-        div()
-            .id("settings-agents-editor")
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .overflow_y_scroll()
-            .px_6()
-            .py_5()
-            .child(form)
-            .into_any_element()
-    }
-
     fn settings_sidebar(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let active = self
             .settings_dialog
@@ -8295,6 +8317,9 @@ impl RootView {
                     },
                 )
                 .into_any_element(),
+            SettingsPane::Integrations => self.settings_integrations_editor(cx),
+            #[cfg(windows)]
+            SettingsPane::Wsl => self.settings_wsl_editor(cx),
             SettingsPane::About => self.settings_about_editor(cx),
         };
         let pane_header = div()
@@ -12196,6 +12221,7 @@ mod tests {
             vec!["Cascadia Mono".to_owned()],
         );
 
+        #[cfg(windows)]
         assert_eq!(
             SettingsPane::ALL,
             [
@@ -12207,6 +12233,24 @@ mod tests {
                 SettingsPane::Worktrees,
                 SettingsPane::Agents,
                 SettingsPane::Hosts,
+                SettingsPane::Integrations,
+                SettingsPane::Wsl,
+                SettingsPane::About,
+            ]
+        );
+        #[cfg(not(windows))]
+        assert_eq!(
+            SettingsPane::ALL,
+            [
+                SettingsPane::Appearance,
+                SettingsPane::Sidebar,
+                SettingsPane::Terminal,
+                SettingsPane::T3Code,
+                SettingsPane::Keyboard,
+                SettingsPane::Worktrees,
+                SettingsPane::Agents,
+                SettingsPane::Hosts,
+                SettingsPane::Integrations,
                 SettingsPane::About,
             ]
         );
@@ -12219,6 +12263,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn settings_sidebar_and_detail_fields_share_keyboard_focus_order() {
         let appearance = AppearanceSettingsDraft {
             theme: TerminalTheme::ClearDark,
@@ -12237,27 +12282,34 @@ mod tests {
         let mut dialog =
             SettingsDialog::new(&[], appearance, terminal, vec!["Cascadia Mono".to_owned()]);
 
-        advance_settings_focus(&mut dialog, false, 1);
+        advance_settings_focus(&mut dialog, false, 1, 2);
         assert_eq!(dialog.sidebar_focus, Some(SettingsPane::Sidebar));
-        advance_settings_focus(&mut dialog, false, 1);
+        advance_settings_focus(&mut dialog, false, 1, 2);
         assert_eq!(dialog.sidebar_focus, Some(SettingsPane::Terminal));
         assert!(activate_settings_sidebar_pane(&mut dialog));
         assert_eq!(dialog.pane, SettingsPane::Terminal);
         assert_eq!(focused_settings_detail(&dialog), None);
 
-        advance_settings_focus(&mut dialog, false, 1);
+        advance_settings_focus(&mut dialog, false, 1, 2);
         assert_eq!(dialog.sidebar_focus, Some(SettingsPane::T3Code));
-        advance_settings_focus(&mut dialog, false, 1);
+        advance_settings_focus(&mut dialog, false, 1, 2);
         assert_eq!(dialog.sidebar_focus, Some(SettingsPane::Keyboard));
-        advance_settings_focus(&mut dialog, false, 1);
+        advance_settings_focus(&mut dialog, false, 1, 2);
         assert_eq!(dialog.sidebar_focus, Some(SettingsPane::Worktrees));
-        advance_settings_focus(&mut dialog, false, 1);
+        advance_settings_focus(&mut dialog, false, 1, 2);
         assert_eq!(dialog.sidebar_focus, Some(SettingsPane::Agents));
-        advance_settings_focus(&mut dialog, false, 1);
+        advance_settings_focus(&mut dialog, false, 1, 2);
         assert_eq!(dialog.sidebar_focus, Some(SettingsPane::Hosts));
-        advance_settings_focus(&mut dialog, false, 1);
+        advance_settings_focus(&mut dialog, false, 1, 2);
+        assert_eq!(dialog.sidebar_focus, Some(SettingsPane::Integrations));
+        #[cfg(windows)]
+        {
+            advance_settings_focus(&mut dialog, false, 1, 2);
+            assert_eq!(dialog.sidebar_focus, Some(SettingsPane::Wsl));
+        }
+        advance_settings_focus(&mut dialog, false, 1, 2);
         assert_eq!(dialog.sidebar_focus, Some(SettingsPane::About));
-        advance_settings_focus(&mut dialog, false, 1);
+        advance_settings_focus(&mut dialog, false, 1, 2);
         assert_eq!(dialog.sidebar_focus, None);
         assert_eq!(dialog.terminal_editor.field, TerminalField::CursorStyle);
         assert_eq!(
@@ -12265,15 +12317,15 @@ mod tests {
             Some(SettingsPane::Terminal)
         );
 
-        advance_settings_focus(&mut dialog, false, 1);
-        advance_settings_focus(&mut dialog, false, 1);
-        advance_settings_focus(&mut dialog, false, 1);
+        advance_settings_focus(&mut dialog, false, 1, 2);
+        advance_settings_focus(&mut dialog, false, 1, 2);
+        advance_settings_focus(&mut dialog, false, 1, 2);
         assert_eq!(dialog.terminal_editor.field, TerminalField::CopyOnSelect);
-        advance_settings_focus(&mut dialog, false, 1);
-        advance_settings_focus(&mut dialog, false, 1);
+        advance_settings_focus(&mut dialog, false, 1, 2);
+        advance_settings_focus(&mut dialog, false, 1, 2);
         assert_eq!(dialog.sidebar_focus, Some(SettingsPane::Appearance));
 
-        advance_settings_focus(&mut dialog, true, 1);
+        advance_settings_focus(&mut dialog, true, 1, 2);
         assert_eq!(dialog.sidebar_focus, None);
         assert_eq!(
             dialog.terminal_editor.field,
@@ -12281,17 +12333,17 @@ mod tests {
         );
         dialog.pane = SettingsPane::Keyboard;
         dialog.sidebar_focus = Some(SettingsPane::About);
-        advance_settings_focus(&mut dialog, false, 1);
+        advance_settings_focus(&mut dialog, false, 1, 2);
         assert_eq!(dialog.keyboard_editor.focus, 0);
         assert_eq!(
             focused_settings_detail(&dialog),
             Some(SettingsPane::Keyboard)
         );
         for _ in 0..super::keyboard_settings::FIELD_COUNT {
-            advance_settings_focus(&mut dialog, false, 1);
+            advance_settings_focus(&mut dialog, false, 1, 2);
         }
         assert_eq!(dialog.sidebar_focus, Some(SettingsPane::Appearance));
-        advance_settings_focus(&mut dialog, true, 1);
+        advance_settings_focus(&mut dialog, true, 1, 2);
         assert_eq!(
             dialog.keyboard_editor.focus,
             super::keyboard_settings::FIELD_COUNT - 1
@@ -12301,23 +12353,47 @@ mod tests {
             Some(SettingsPane::Keyboard)
         );
 
+        // Agents and Integrations panes participate in Tab focus order.
+        dialog.pane = SettingsPane::Agents;
+        dialog.sidebar_focus = Some(SettingsPane::About);
+        advance_settings_focus(&mut dialog, false, 1, 3);
+        assert_eq!(focused_settings_detail(&dialog), Some(SettingsPane::Agents));
+        assert_eq!(dialog.agents_editor.focus, 0);
+        advance_settings_focus(&mut dialog, false, 1, 3);
+        assert_eq!(dialog.agents_editor.focus, 1);
+        advance_settings_focus(&mut dialog, false, 1, 3);
+        assert_eq!(dialog.agents_editor.focus, 2);
+        advance_settings_focus(&mut dialog, false, 1, 3);
+        assert_eq!(dialog.sidebar_focus, Some(SettingsPane::Appearance));
+
+        dialog.pane = SettingsPane::Integrations;
+        dialog.sidebar_focus = Some(SettingsPane::About);
+        advance_settings_focus(&mut dialog, false, 1, 2);
+        assert_eq!(
+            focused_settings_detail(&dialog),
+            Some(SettingsPane::Integrations)
+        );
+        advance_settings_focus(&mut dialog, false, 1, 2);
+        advance_settings_focus(&mut dialog, false, 1, 2);
+        assert_eq!(dialog.sidebar_focus, Some(SettingsPane::Appearance));
+
         // About pane cycles through its active controls and skips detail focus when busy (0 actions).
         dialog.pane = SettingsPane::About;
         dialog.sidebar_focus = Some(SettingsPane::About);
-        advance_settings_focus(&mut dialog, false, 3);
+        advance_settings_focus(&mut dialog, false, 3, 2);
         assert_eq!(focused_settings_detail(&dialog), Some(SettingsPane::About));
         assert_eq!(dialog.about_focus, 0);
-        advance_settings_focus(&mut dialog, false, 3);
+        advance_settings_focus(&mut dialog, false, 3, 2);
         assert_eq!(dialog.about_focus, 1);
-        advance_settings_focus(&mut dialog, false, 3);
+        advance_settings_focus(&mut dialog, false, 3, 2);
         assert_eq!(dialog.about_focus, 2);
-        advance_settings_focus(&mut dialog, false, 3);
+        advance_settings_focus(&mut dialog, false, 3, 2);
         assert_eq!(dialog.sidebar_focus, Some(SettingsPane::Appearance));
-        advance_settings_focus(&mut dialog, true, 3);
+        advance_settings_focus(&mut dialog, true, 3, 2);
         assert_eq!(focused_settings_detail(&dialog), Some(SettingsPane::About));
         assert_eq!(dialog.about_focus, 2);
         dialog.sidebar_focus = Some(SettingsPane::About);
-        advance_settings_focus(&mut dialog, false, 0);
+        advance_settings_focus(&mut dialog, false, 0, 2);
         assert_eq!(dialog.sidebar_focus, Some(SettingsPane::Appearance));
     }
 
@@ -12343,25 +12419,25 @@ mod tests {
         );
         dialog.pane = SettingsPane::Worktrees;
         dialog.sidebar_focus = Some(SettingsPane::About);
-        advance_settings_focus(&mut dialog, false, 1);
+        advance_settings_focus(&mut dialog, false, 1, 2);
         assert_eq!(
             focused_settings_detail(&dialog),
             Some(SettingsPane::Worktrees)
         );
         assert!(!dialog.worktrees_editor.clear_focused);
-        advance_settings_focus(&mut dialog, false, 1);
+        advance_settings_focus(&mut dialog, false, 1, 2);
         assert!(dialog.worktrees_editor.clear_focused);
-        advance_settings_focus(&mut dialog, false, 1);
+        advance_settings_focus(&mut dialog, false, 1, 2);
         assert_eq!(dialog.sidebar_focus, Some(SettingsPane::Appearance));
-        advance_settings_focus(&mut dialog, true, 1);
+        advance_settings_focus(&mut dialog, true, 1, 2);
         assert_eq!(
             focused_settings_detail(&dialog),
             Some(SettingsPane::Worktrees)
         );
         assert!(dialog.worktrees_editor.clear_focused);
-        advance_settings_focus(&mut dialog, true, 1);
+        advance_settings_focus(&mut dialog, true, 1, 2);
         assert!(!dialog.worktrees_editor.clear_focused);
-        advance_settings_focus(&mut dialog, true, 1);
+        advance_settings_focus(&mut dialog, true, 1, 2);
         assert_eq!(dialog.sidebar_focus, Some(SettingsPane::About));
     }
 

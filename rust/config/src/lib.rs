@@ -1,5 +1,8 @@
 //! Configuration and path resolution for the Rust Ghosthub application.
 
+mod integrations;
+pub use integrations::{ExeAccountIdentity, ExeAccountSettings, ExeTagFilter};
+
 mod keyboard;
 pub use keyboard::{KeyChord, KeyboardPreferences, ShortcutAction};
 
@@ -35,6 +38,38 @@ pub struct LocalSettings {
 }
 
 impl LocalSettings {
+    /// Validate local Linux tmux settings.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when paths contain control characters or are not
+    /// absolute POSIX paths.
+    pub fn new(
+        tmux_binary: impl Into<String>,
+        socket_directory: Option<String>,
+    ) -> Result<Self, ConfigError> {
+        let tmux_binary = tmux_binary.into();
+        let trimmed = tmux_binary.trim();
+        let tmux_binary = if trimmed.is_empty() {
+            DEFAULT_TMUX_BINARY.to_owned()
+        } else {
+            trimmed.to_owned()
+        };
+        require_safe_nonempty("local.tmux-binary", &tmux_binary)?;
+        require_posix_absolute("local.tmux-binary", &tmux_binary)?;
+        let socket_directory = socket_directory
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
+        if let Some(path) = &socket_directory {
+            require_safe_nonempty("local.socket-directory", path)?;
+            require_posix_absolute("local.socket-directory", path)?;
+        }
+        Ok(Self {
+            tmux_binary,
+            socket_directory,
+        })
+    }
+
     #[must_use]
     pub fn tmux_binary(&self) -> &str {
         &self.tmux_binary
@@ -63,6 +98,46 @@ pub struct WslSettings {
 }
 
 impl WslSettings {
+    /// Validate Windows WSL2 settings.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when values contain control characters or POSIX paths
+    /// are not absolute.
+    pub fn new(
+        distro: Option<String>,
+        tmux_binary: impl Into<String>,
+        socket_directory: Option<String>,
+    ) -> Result<Self, ConfigError> {
+        let distro = distro
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
+        if let Some(distro) = &distro {
+            require_safe_nonempty("wsl.distro", distro)?;
+        }
+        let tmux_binary = tmux_binary.into();
+        let trimmed = tmux_binary.trim();
+        let tmux_binary = if trimmed.is_empty() {
+            DEFAULT_TMUX_BINARY.to_owned()
+        } else {
+            trimmed.to_owned()
+        };
+        require_safe_nonempty("wsl.tmux-binary", &tmux_binary)?;
+        require_posix_absolute("wsl.tmux-binary", &tmux_binary)?;
+        let socket_directory = socket_directory
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
+        if let Some(path) = &socket_directory {
+            require_safe_nonempty("wsl.socket-directory", path)?;
+            require_posix_absolute("wsl.socket-directory", path)?;
+        }
+        Ok(Self {
+            distro,
+            tmux_binary,
+            socket_directory,
+        })
+    }
+
     #[must_use]
     pub fn distro(&self) -> Option<&str> {
         self.distro.as_deref()
@@ -92,6 +167,7 @@ impl Default for WslSettings {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct AgentPreferences {
+    pub auto_install_agent_hooks: bool,
     pub continue_interrupted_agents: bool,
 }
 
@@ -105,6 +181,7 @@ pub struct ApplicationConfig {
     agents: AgentPreferences,
     t3_code: T3CodePreferences,
     ssh_hosts: Vec<SshHostSettings>,
+    exe_accounts: Vec<ExeAccountSettings>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -303,6 +380,57 @@ impl ApplicationConfig {
         self.t3_code
     }
 
+    #[must_use]
+    pub fn exe_accounts(&self) -> &[ExeAccountSettings] {
+        &self.exe_accounts
+    }
+
+    /// Save local Linux tmux settings without changing other sections.
+    ///
+    /// # Errors
+    /// Returns an error if configuration cannot be written.
+    pub fn replace_local(
+        &mut self,
+        roots: &Roots,
+        local: LocalSettings,
+    ) -> Result<(), ConfigError> {
+        let mut candidate = self.clone();
+        candidate.local = local;
+        candidate.save(roots)?;
+        *self = candidate;
+        Ok(())
+    }
+
+    /// Save Windows WSL2 settings without changing other sections.
+    ///
+    /// # Errors
+    /// Returns an error if configuration cannot be written.
+    pub fn replace_wsl(&mut self, roots: &Roots, wsl: WslSettings) -> Result<(), ConfigError> {
+        let mut candidate = self.clone();
+        candidate.wsl = wsl;
+        candidate.save(roots)?;
+        *self = candidate;
+        Ok(())
+    }
+
+    /// Replace configured exe.dev integration accounts and persist atomically.
+    ///
+    /// # Errors
+    /// Returns an error when account keys or enabled destinations collide or
+    /// the file cannot be written.
+    pub fn replace_exe_accounts(
+        &mut self,
+        roots: &Roots,
+        accounts: Vec<ExeAccountSettings>,
+    ) -> Result<(), ConfigError> {
+        integrations::validate_exe_accounts(&accounts)?;
+        let mut candidate = self.clone();
+        candidate.exe_accounts = accounts;
+        candidate.save(roots)?;
+        *self = candidate;
+        Ok(())
+    }
+
     /// Save T3 Code preferences without changing hosts or terminal settings.
     ///
     /// # Errors
@@ -485,6 +613,8 @@ struct ConfigFile {
     t3_code: T3CodePreferences,
     #[serde(rename = "ssh-host")]
     ssh_hosts: Vec<SshHostFile>,
+    #[serde(rename = "exe-account")]
+    exe_accounts: Vec<integrations::ExeAccountFile>,
 }
 
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -501,8 +631,10 @@ impl TryFrom<LocalFile> for LocalSettings {
         let tmux_binary = file
             .tmux_binary
             .unwrap_or_else(|| DEFAULT_TMUX_BINARY.to_owned());
+        require_safe_nonempty("local.tmux-binary", &tmux_binary)?;
         require_posix_absolute("local.tmux-binary", &tmux_binary)?;
         if let Some(path) = &file.socket_directory {
+            require_safe_nonempty("local.socket-directory", path)?;
             require_posix_absolute("local.socket-directory", path)?;
         }
         Ok(Self {
@@ -559,11 +691,13 @@ impl TryFrom<ConfigFile> for ApplicationConfig {
             .wsl
             .tmux_binary
             .unwrap_or_else(|| defaults.wsl.tmux_binary.clone());
+        require_safe_nonempty("wsl.tmux-binary", &tmux_binary)?;
         require_posix_absolute("wsl.tmux-binary", &tmux_binary)?;
         if let Some(distro) = &file.wsl.distro {
-            require_nonempty("wsl.distro", distro)?;
+            require_safe_nonempty("wsl.distro", distro)?;
         }
         if let Some(path) = &file.wsl.socket_directory {
+            require_safe_nonempty("wsl.socket-directory", path)?;
             require_posix_absolute("wsl.socket-directory", path)?;
         }
 
@@ -593,6 +727,21 @@ impl TryFrom<ConfigFile> for ApplicationConfig {
             .collect::<Result<Vec<_>, ConfigError>>()?;
         validate_unique_ssh_hosts(&ssh_hosts)?;
 
+        let exe_accounts = file
+            .exe_accounts
+            .into_iter()
+            .map(|account| {
+                ExeAccountSettings::new(
+                    account.config_key,
+                    account.name,
+                    account.ssh_destination,
+                    account.tag_filter.unwrap_or_default(),
+                    account.enabled.unwrap_or(true),
+                )
+            })
+            .collect::<Result<Vec<_>, ConfigError>>()?;
+        integrations::validate_exe_accounts(&exe_accounts)?;
+
         let mut t3_code = file.t3_code;
         t3_code.normalize();
 
@@ -609,6 +758,7 @@ impl TryFrom<ConfigFile> for ApplicationConfig {
             agents: file.agents,
             t3_code,
             ssh_hosts,
+            exe_accounts,
         })
     }
 }
@@ -716,6 +866,11 @@ impl From<&ApplicationConfig> for ConfigFile {
                     forward_agent: host.forward_agent,
                     compression: Some(host.compression),
                 })
+                .collect(),
+            exe_accounts: config
+                .exe_accounts
+                .iter()
+                .map(integrations::ExeAccountFile::from)
                 .collect(),
         }
     }

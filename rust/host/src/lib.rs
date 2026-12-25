@@ -14,6 +14,7 @@ pub use model::DiagnosticKind as HostErrorKind;
 mod agent_hooks;
 mod command_process;
 pub use agent_hooks::{AgentHookAction, AgentHookStatus, ForeignAgentHook};
+pub mod exe_dev;
 mod find;
 mod herdr;
 pub mod herdr_core;

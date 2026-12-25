@@ -1864,8 +1864,8 @@ local timer independent of remote latency.
 
 Completed-turn badges (which require tracking the tmux client's active session,
 including switches inside tmux), protected worktree servers, Herdr, Zellij,
-hook status in the Agents settings pane, worktree diff/sync/check status, and
-hidden-worktree metadata remain separate parity work.
+worktree diff/sync/check status, and hidden-worktree metadata remain separate
+parity work.
 
 #### Saved tmux session restore
 
@@ -1936,19 +1936,17 @@ purpose is not started again.
 
 | Swift domain | Rust state |
 | --- | --- |
-| Hosts | Native add, edit, remove, explicit connect, SSH prompt UI, and per-host agent hook status (`Install Hooks` / `Replace Hooks`) |
+| Hosts | Native add, edit, remove, explicit connect, SSH prompt UI, per-host agent hook status (`Install Hooks` / `Replace Hooks`), and live `[local]` tmux settings on Linux |
 | Appearance | Built-in themes, Custom colors, installed-font and size pickers, live preview, and atomic persistence |
 | Sidebar | Shared session list; Manual, Name, Backend, and Needs Attention sorting; saved drag order; Chip, Text, or Dot labels; Regular or Compact rows; worktree-session and root-checkout visibility; live preview |
 | Terminal | Window-scoped font zoom, cursor shape, shell-controlled cursor permission, mouse hiding while typing, drag selection, explicit/automatic selection copying, remote clipboard writes, local and SSH tmux image paste, and atomic persistence |
 | Keyboard | Record, clear, and restore Command Palette, T3 Thread Finder, sidebar, session navigation, pane split, terminal Find, and font zoom shortcuts; validate conflicts; save immediately across windows; remaining actions follow their feature work |
 | Worktrees | Saved wildcard patterns hide tmux rows from the sidebar and sibling navigation; project worktrees and terminals stay available |
-| Agents | Live approval, input, unseen done, and working badges with active-client tmux observation and persistent done acknowledgement; **Continue interrupted agents after a restart** in the Agents pane; per-host hook status and explicit installation in Hosts; automatic multi-host hook status in the Agents pane remains unimplemented |
+| Agents | Live approval, input, unseen done, and working badges with active-client tmux observation and persistent done acknowledgement; automatic and on-demand multi-host hook status and installation across connected hosts; **Continue interrupted agents after a restart** (macOS notification and sound controls stay omitted until Windows/Linux desktop notifications exist) |
 | T3 Code | Sidebar thread visibility (**Watched only** / **Active & watched**) on Linux and Windows, plus embedded appearance controls (color scheme, chat width, font sizes, diff layout, diff colors, word wrap) on Windows |
-| Privacy | Anonymous usage-reporting preference not yet implemented |
-| Integrations | Not yet implemented |
-
-Remaining panes will extend the existing shell. WSL settings remain
-startup-only until their settings UI lands.
+| Privacy | Omitted (telemetry is disabled in the Rust port) |
+| Integrations | Configure `exe.dev` accounts (`[[exe-account]]`) with tag filtering, explicit **Connect and Discover VMs** over KWT-leased SSH, and live VM host reconciliation (discovered VMs require re-discovery on relaunch) |
+| WSL | Windows-only **Settings → WSL** pane for distro, tmux binary, and `TMUX_TMPDIR` with live reconfiguration; omitted on Linux where `[local]` lives under **Settings → Hosts → Local** |
 
 #### Configuration schema (`config.toml`)
 
@@ -1985,6 +1983,8 @@ session-order = [] # Saved by dragging rows in Manual mode.
 hidden-session-patterns = [] # Case-sensitive whole-name wildcards: * and ?.
 
 [agents]
+# Automatically install and update non-foreign kwt hooks on connected hosts.
+auto-install-agent-hooks = false
 # Add --continue to every saved tmux session restore.
 continue-interrupted-agents = false
 
@@ -2002,20 +2002,32 @@ port = 22
 # Optional: otherwise resolved through the remote login environment.
 tmux-binary = "/opt/homebrew/bin/tmux"
 socket-directory = "/run/user/1000/tmux"
+
+[[exe-account]]
+config-key = "exe-dev"
+name = "Personal"
+ssh-destination = "exe.dev"
+tag-filter = "dev, prod"
+enabled = true
 ~~~
 
-All `[wsl]`, `[terminal]`, `[sidebar]`, and `[keyboard.shortcuts]` fields are
-optional. `[[ssh-host]]` requires `name` and `hostname`; `user`, `port`,
-`tmux-binary`, and `socket-directory` are optional. Remote tmux, Herdr, and
-Zellij resolve via the remote login environment unless overridden. SSH endpoint
-identity is `(user, hostname, port)`, and duplicates are rejected.
-`clipboard-write` controls remote OSC 52 writes (remote OSC 52 reads are always
-denied), and `cursor-style` accepts `block`, `bar`, or `underline`.
+All `[local]`, `[wsl]`, `[terminal]`, `[sidebar]`, `[agents]`, and
+`[keyboard.shortcuts]` fields are optional. `[[ssh-host]]` requires `name` and
+`hostname`; `user`, `port`, `tmux-binary`, and `socket-directory` are optional.
+`[[exe-account]]` requires `config-key`, `name`, and `ssh-destination`; enabled
+accounts must use distinct SSH destinations, and `tag-filter` normalizes comma-
+or space-separated tags. Remote tmux, Herdr, and Zellij resolve via the remote
+login environment unless overridden. SSH endpoint identity is
+`(user, hostname, port)`, and duplicates are rejected. `clipboard-write`
+controls remote OSC 52 writes (remote OSC 52 reads are always denied), and
+`cursor-style` accepts `block`, `bar`, or `underline`.
 
-Read-only WSL config may specify a distro name, absolute POSIX tmux path, and
-absolute POSIX `TMUX_TMPDIR` (defaulting to the current WSL distro,
-`/usr/bin/tmux`, and tmux's default socket path). Because Ghosthub does not
-source WSL shell files in this slice, custom binaries or socket paths must be
+WSL config may specify a distro name, absolute POSIX tmux path, and absolute
+POSIX `TMUX_TMPDIR` (defaulting to the current WSL distro, `/usr/bin/tmux`, and
+tmux's default socket path). Saving changes in **Settings → WSL** on Windows
+(or **Settings → Hosts → Local** on Linux) persists `config.toml` atomically
+and re-runs local discovery only when values actually changed. Because Ghosthub
+does not source WSL shell files, custom binaries or socket paths must be
 configured explicitly; empty inventory always names the resolved distro and
 socket setting.
 

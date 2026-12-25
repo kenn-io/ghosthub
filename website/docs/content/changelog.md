@@ -810,6 +810,15 @@ from source; not yet packaged as public releases).
 
 ### Added
 
+- Complete the remaining Rust Settings panes with live configuration and
+  persistence: **Settings → Agents** now shows multi-host agent hook status,
+  **Install and update agent hooks automatically**, and **Install on Connected
+  Hosts** alongside **Continue interrupted agents after a restart**;
+  **Settings → Integrations** configures `exe.dev` accounts with tag filters
+  and explicit **Connect and Discover VMs** (discovered VMs require re-discovery
+  on relaunch); **Settings → WSL** (on Windows) and **Settings → Hosts → Local**
+  (on Linux) edit tmux binary, socket directory, and WSL distro settings without
+  restarting Ghosthub.
 - Reopening Ghosthub in the Rust app now restores Herdr TUI, Zellij, Rex, and
   protected pull-request worktree sessions alongside default-server tmux
   sessions without creating missing sessions (protected PR worktrees probe
