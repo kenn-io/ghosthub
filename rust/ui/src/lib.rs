@@ -886,6 +886,9 @@ impl SettingsPane {
             Self::Worktrees => Icon::GitBranch,
             Self::Agents => Icon::Bot,
             Self::Hosts => Icon::Server,
+            Self::Integrations => Icon::Settings,
+            #[cfg(windows)]
+            Self::Wsl => Icon::Terminal,
             Self::About => Icon::Info,
         }
     }
