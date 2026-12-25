@@ -33,8 +33,17 @@ are **Off**, limiting row construction to the viewport and nearby rows. When
 previews are enabled, rows stay mounted because view lifetime drives preview
 capture and parking. Full sibling drag lists still include offscreen rows, and
 expansion state plus cached Changes results stay owned by the sidebar. An
-offscreen Changes panel stops polling and resumes on remount, matching collapse
-behavior.
+offscreen Changes panel stops polling and resumes when it scrolls back into
+view.
+
+Each lazy stack of worktrees holds only rows of the same height. A worktree
+with an open Changes panel sits between lazy stacks and stays mounted. A
+`LazyVStack` estimates its height from the rows it has built, so one tall row
+among one-line rows makes the estimate move as the visible range changes, and
+each resize moves the range again. AppKit aborts the app when one window repeats
+that more times than it has views. In a synthetic sidebar with three hosts, 24
+projects, and open Changes panels, one scroll or resize caused up to 61
+consecutive content resizes before the split and at most 2 after it.
 
 `WorktreeChangesStore` uses Swift's native observation: the sidebar observes
 expansion while `WorktreeChangesPanel` observes results and owns the polling
