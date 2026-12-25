@@ -272,13 +272,12 @@ impl RootView {
             .py_3()
             .rounded_md()
             .border_1()
-            .border_color(rgb(
+            .border_color(
                 if focused_control == Some(AgentsControl::AutoInstallToggle) {
                     theme::ACCENT
                 } else {
                     theme::LINE
-                },
-            ))
+                })
             .bg(theme::PANEL)
             .cursor_pointer()
             .flex()
@@ -480,13 +479,12 @@ impl RootView {
             .py_3()
             .rounded_md()
             .border_1()
-            .border_color(rgb(
+            .border_color(
                 if focused_control == Some(AgentsControl::ContinueInterruptedToggle) {
                     theme::ACCENT
                 } else {
                     theme::LINE
-                },
-            ))
+                })
             .bg(theme::PANEL)
             .cursor_pointer()
             .flex()
