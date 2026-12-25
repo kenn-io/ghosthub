@@ -11,8 +11,7 @@ use crate::{
     HostConnectionState, KwtState, NavigationFence, RetainedPresentations, Workspace,
     WorkspaceContent, WorkspaceError, begin_snapshot_write, bump_scene_revision,
     detach_scene_locked, drop_matching_kill_confirmations, finish_pending_creation,
-    invalidate_kwt_inventory, invalidate_pending_herdr_lifecycle, is_local_host_id, live_scenes,
-    lock_live_navigation, reserve_constructive_inventory,
+    invalidate_pending_herdr_lifecycle, is_local_host_id, live_scenes, lock_live_navigation,
 };
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -251,13 +250,25 @@ impl Workspace {
             navigation.fences(&self.scene),
             "the fence must belong to the initiating scene"
         );
-        // Fence any in-flight local discovery and KWT inventory reads before
-        // clearing the cached host handle so stale projects or sessions from
-        // the previous distro or socket cannot linger or publish after the switch.
-        let _generation = reserve_constructive_inventory(&self.scene.runtime);
-        invalidate_kwt_inventory(&self.scene.runtime);
-        let mut retired_retained = Vec::new();
+        // Hold both publication fences across the configuration update,
+        // `local_reconfigure_generation` bump, cached-host reset, in-flight
+        // discovery/KWT cancellation, and host-row reset so no overlapping
+        // refresh or KWT poll can reserve with the previous configuration or
+        // publish stale state across the transition. Release both fences before
+        // cancelling auxiliary tasks or locking other scenes' navigation locks.
         let local_host_id = {
+            let _refresh_publication = self
+                .scene
+                .runtime
+                .refresh_publication
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _kwt_publication = self
+                .scene
+                .runtime
+                .kwt_publication
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let _snapshot_write = begin_snapshot_write(&self.scene.runtime);
             {
                 let mut guard = self
@@ -290,6 +301,34 @@ impl Workspace {
                     .take()
                     .map(|published| published.value.snapshot.endpoint().host_id().to_owned())
             };
+            self.scene
+                .runtime
+                .refresh_generation
+                .fetch_add(1, Ordering::AcqRel);
+            if let Some(previous) = self
+                .scene
+                .runtime
+                .discovery_cancel
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take()
+            {
+                previous.cancel();
+            }
+            self.scene
+                .runtime
+                .kwt_refresh_generation
+                .fetch_add(1, Ordering::AcqRel);
+            if let Some(previous) = self
+                .scene
+                .runtime
+                .kwt_discovery_cancel
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take()
+            {
+                previous.cancel();
+            }
             let mut local_host_id = old_host_id;
             if let Some(local_host) = self
                 .scene
@@ -333,6 +372,12 @@ impl Workspace {
                 }
                 local_host.socket_directory = socket_directory.map(str::to_owned);
             }
+            self.scene.runtime.revision.fetch_add(1, Ordering::Release);
+            local_host_id
+        };
+        let mut retired_retained = Vec::new();
+        {
+            let _snapshot_write = begin_snapshot_write(&self.scene.runtime);
             if let Some(host_id) = local_host_id.as_deref() {
                 crate::agent_attention::clear_host(&self.scene.runtime, host_id);
                 crate::agent_hooks::cancel_host(&self.scene.runtime, host_id);
@@ -403,10 +448,8 @@ impl Workspace {
                 bump_scene_revision(&scene);
             }
             self.scene.runtime.revision.fetch_add(1, Ordering::Release);
-            local_host_id
-        };
+        }
         drop(retired_retained);
-        let _ = local_host_id;
         drop_matching_kill_confirmations(
             &self.scene.runtime,
             |pending| is_local_host_id(pending.selection.host_id()),
@@ -1315,6 +1358,170 @@ mod tests {
             replacement_kwt_gen
         );
         assert_eq!(workspace.snapshot().hosts()[0], host_before);
+
+        let tasks = refresh.work.lock().unwrap().drain(..).collect::<Vec<_>>();
+        drop(tasks);
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn overlapping_refresh_and_kwt_reservations_block_until_reconfiguration_commits() {
+        let root = tempfile::tempdir().unwrap();
+        let roots = config::Roots {
+            ghosthub_home: root.path().display().to_string(),
+            config: root.path().join("config").display().to_string(),
+            state: root.path().join("state").display().to_string(),
+            helpers: root.path().join("helpers").display().to_string(),
+        };
+        let refresh = Arc::new(ManualRefreshRuntime::default());
+        let discovery = Arc::new(RecordingDiscovery::new("Ubuntu-24.04"));
+        let kwt_bundle = host::KwtBundle::new(
+            "0123456789abcdef0123456789abcdef01234567",
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            b"kwt-stub".as_slice(),
+        )
+        .unwrap();
+        let wsl_exec = host::WslExecutable::from_absolute(std::ffi::OsString::from(
+            r"C:\Windows\System32\wsl.exe",
+        ))
+        .unwrap();
+        let spec = crate::LocalHostSpec::available(
+            LocalConfig::configured(
+                Some("Ubuntu-24.04".to_owned()),
+                "/usr/bin/tmux",
+                Some("/tmp/old-tmux".to_owned()),
+            )
+            .unwrap()
+            .with_kwt_bundle(kwt_bundle.clone()),
+            wsl_exec.clone(),
+        );
+        let workspace = Workspace::application_with_services(
+            config::TerminalAppearance::default(),
+            Some(spec),
+            discovery.clone(),
+            refresh.clone(),
+        );
+        *workspace.scene.runtime.settings.lock().unwrap() = Some(crate::SettingsState {
+            roots,
+            config: config::ApplicationConfig::default(),
+        });
+        seed_ready_local_host_with_project(
+            &workspace,
+            "Ubuntu-24.04",
+            host::LocalExecutable::Wsl(wsl_exec),
+        );
+
+        // Capture both a local refresh input and a KWT refresh context before
+        // reconfiguration starts.
+        let stale_refresh = workspace
+            .capture_local_refresh_input()
+            .expect("capture pre-reconfigure local refresh input");
+        let stale_kwt = crate::scene::capture_kwt_refresh(&workspace.scene)
+            .expect("capture pre-reconfigure KWT refresh");
+
+        // Hold `runtime.host` so `reconfigure_local_runtime` pauses right after
+        // writing the new `local_config` and before bumping
+        // `local_reconfigure_generation` / clearing `runtime.host`.
+        let host_guard = workspace.scene.runtime.host.lock().unwrap();
+        let save_workspace = Workspace {
+            scene: Arc::clone(&workspace.scene),
+        };
+        let save_thread = std::thread::spawn(move || {
+            save_workspace.save_wsl_settings(&WslSettingsDraft {
+                distro: "Ubuntu-24.04".to_owned(),
+                tmux_binary: "/opt/tmux/bin/tmux".to_owned(),
+                socket_directory: "/run/user/1000/tmux".to_owned(),
+            })
+        });
+
+        // Deterministically wait until `reconfigure_local_runtime` has updated
+        // `local_config` and is now blocked on `runtime.host`.
+        while workspace
+            .scene
+            .runtime
+            .local_config
+            .read()
+            .unwrap()
+            .as_ref()
+            .and_then(LocalConfig::socket_directory)
+            != Some("/run/user/1000/tmux")
+        {
+            std::thread::yield_now();
+        }
+
+        // Both publication fences must already be held across the config write,
+        // host reset, and generation bump so overlapping polls cannot slip into
+        // the transition window.
+        assert!(
+            workspace
+                .scene
+                .runtime
+                .refresh_publication
+                .try_lock()
+                .is_err(),
+            "refresh_publication must stay locked across local reconfiguration"
+        );
+        assert!(
+            workspace.scene.runtime.kwt_publication.try_lock().is_err(),
+            "kwt_publication must stay locked across local reconfiguration"
+        );
+
+        let (refresh_ready_tx, refresh_ready_rx) = std::sync::mpsc::channel();
+        let refresh_runtime = Arc::clone(&workspace.scene.runtime);
+        let stale_refresh_gen = stale_refresh.reconfigure_generation;
+        let refresh_reserver = std::thread::spawn(move || {
+            refresh_ready_tx.send(()).unwrap();
+            crate::runtime::reserve_refresh_if_current(
+                &refresh_runtime,
+                stale_refresh_gen,
+                &crate::CancellationToken::new(),
+            )
+        });
+
+        let (kwt_ready_tx, kwt_ready_rx) = std::sync::mpsc::channel();
+        let kwt_scene = Arc::clone(&workspace.scene);
+        let kwt_reserver = std::thread::spawn(move || {
+            kwt_ready_tx.send(()).unwrap();
+            crate::scene::reserve_kwt_refresh_from_capture(&kwt_scene, stale_kwt, true)
+        });
+
+        refresh_ready_rx.recv().unwrap();
+        kwt_ready_rx.recv().unwrap();
+
+        // Release `runtime.host` so reconfiguration finishes atomically before
+        // either overlapping reservation can acquire its publication fence.
+        drop(host_guard);
+
+        save_thread.join().unwrap().unwrap();
+        assert!(
+            refresh_reserver.join().unwrap().is_none(),
+            "overlapping pre-reconfigure refresh reservation must be rejected"
+        );
+        assert!(
+            kwt_reserver.join().unwrap().is_none(),
+            "overlapping pre-reconfigure KWT reservation must be rejected"
+        );
+
+        // The replacement discovery must run with the new settings and no
+        // cached host from before reconfiguration, and KWT must not be stuck
+        // refreshing while discovery is still in flight.
+        assert!(!workspace.snapshot().hosts()[0].kwt_refreshing());
+        refresh.run_next_work();
+        let expected_config = LocalConfig::configured(
+            Some("Ubuntu-24.04".to_owned()),
+            "/opt/tmux/bin/tmux",
+            Some("/run/user/1000/tmux".to_owned()),
+        )
+        .unwrap()
+        .with_kwt_bundle(kwt_bundle);
+        let calls = discovery.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, expected_config);
+        assert!(
+            !calls[0].1,
+            "replacement discovery must not reuse old cached host"
+        );
+        drop(calls);
 
         let tasks = refresh.work.lock().unwrap().drain(..).collect::<Vec<_>>();
         drop(tasks);
