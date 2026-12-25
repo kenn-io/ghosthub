@@ -50,7 +50,7 @@ pub(crate) struct Runtime {
     pub(crate) appearance: RwLock<Appearance>,
     pub(crate) cursor_default: crate::CursorDefault,
     pub(crate) host_scoped_inventory: bool,
-    pub(crate) local_config: Option<LocalConfig>,
+    pub(crate) local_config: RwLock<Option<LocalConfig>>,
     pub(crate) local_executable: Mutex<Option<LocalExecutable>>,
     pub(crate) hosts: RwLock<Vec<HostItem>>,
     pub(crate) inventory_state: Mutex<WorkspaceContent>,
@@ -92,11 +92,13 @@ pub(crate) struct Runtime {
     pub(crate) session_operations: Mutex<()>,
     pub(crate) remote_constructive_in_flight: AtomicBool,
     pub(crate) refresh_generation: AtomicU64,
+    pub(crate) local_reconfigure_generation: AtomicU64,
     pub(crate) refresh_finished: AtomicU64,
     pub(crate) refresh_publication: Mutex<()>,
     pub(crate) inventory_cadence_started: AtomicBool,
     pub(crate) agent_attention: Mutex<crate::agent_attention::State>,
     pub(crate) agent_hooks: Mutex<crate::agent_hooks::State>,
+    pub(crate) integrations: Mutex<crate::integrations::State>,
     pub(crate) app_update: Mutex<crate::update::State>,
     pub(crate) attention_polls: Mutex<crate::remote_attention::Polls>,
     pub(crate) kwt_cadence_started: AtomicBool,
@@ -1124,11 +1126,27 @@ pub(crate) fn refresh_is_in_flight(runtime: &Runtime) -> bool {
         .is_some_and(|cancellation| !cancellation.is_cancelled())
 }
 
+#[cfg(test)]
 pub(crate) fn reserve_refresh(runtime: &Runtime, cancellation: &CancellationToken) -> u64 {
+    let expected = runtime.local_reconfigure_generation.load(Ordering::Acquire);
+    reserve_refresh_if_current(runtime, expected, cancellation)
+        .expect("test refresh generation matches")
+}
+
+pub(crate) fn reserve_refresh_if_current(
+    runtime: &Runtime,
+    expected_reconfigure_generation: u64,
+    cancellation: &CancellationToken,
+) -> Option<u64> {
     let _publication = runtime
         .refresh_publication
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if runtime.local_reconfigure_generation.load(Ordering::Acquire)
+        != expected_reconfigure_generation
+    {
+        return None;
+    }
     let generation = runtime.refresh_generation.fetch_add(1, Ordering::AcqRel) + 1;
     if let Some(previous) = runtime
         .discovery_cancel
@@ -1138,7 +1156,7 @@ pub(crate) fn reserve_refresh(runtime: &Runtime, cancellation: &CancellationToke
     {
         previous.cancel();
     }
-    generation
+    Some(generation)
 }
 
 pub(crate) fn reserve_constructive_inventory(runtime: &Runtime) -> u64 {

@@ -10,9 +10,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 pub use config::{
-    AgentPreferences, CursorStyle, KeyChord, KeyboardPreferences, ShortcutAction,
-    SidebarT3ThreadVisibility, T3AppearanceColorScheme, T3AppearancePreferences, T3ChatWidth,
-    T3CodePreferences, T3DesktopClientSettingsReader, T3DiffColorScheme, T3DiffLayout,
+    AgentPreferences, CursorStyle, ExeAccountIdentity, ExeTagFilter, KeyChord, KeyboardPreferences,
+    ShortcutAction, SidebarT3ThreadVisibility, T3AppearanceColorScheme, T3AppearancePreferences,
+    T3ChatWidth, T3CodePreferences, T3DesktopClientSettingsReader, T3DiffColorScheme, T3DiffLayout,
     T3ResolvedAppearancePayload, TerminalTheme,
 };
 use config::{ApplicationConfig, Roots, SshHostSettings, TerminalAppearance};
@@ -43,9 +43,14 @@ use terminal::{
 
 mod agent_attention;
 mod agent_hooks;
+pub use agent_hooks::{AgentHookOverviewPhase, needs_install as agent_hooks_need_install};
 mod ended_session;
 mod file_preview;
+mod integrations;
+pub use integrations::{ExeAccountDraft, ExeAccountStatus};
 mod last_session;
+mod local_settings;
+pub use local_settings::{LocalSettingsDraft, WslSettingsDraft};
 mod window_state;
 pub use file_preview::{TerminalFilePreview, TerminalFilePreviewState, TerminalLinkAction};
 pub use host::{
@@ -113,6 +118,8 @@ pub use update::{AppUpdateState, UpdateOffer};
 pub use config::{BackendLabel, SidebarPreferences, SidebarRowHeight, SidebarSort};
 
 use pump::start_event_pump;
+#[cfg(test)]
+use runtime::reserve_refresh;
 use runtime::{
     Runtime, SceneId, ZellijKillKey, ZellijKillReservation, ZellijKillState, begin_snapshot_write,
     cadence_fallback_scene, cancel_refresh, cancel_scene_remote_attachments,
@@ -135,14 +142,16 @@ use runtime::{
     register_remote_constructive, register_scene, release_zellij_kill,
     remember_pending_kwt_creation, remote_constructive_is_current, remote_host_for_connection,
     remove_killed_zellij_session, require_current_kwt_selection, require_host_session_actions,
-    reserve_constructive_inventory, reserve_refresh, reserve_zellij_kill, scene_by_id,
+    reserve_constructive_inventory, reserve_refresh_if_current, reserve_zellij_kill, scene_by_id,
     set_herdr_core_inventory, set_herdr_inventory, set_remote_herdr_launch_pending,
     set_remote_host_snapshot, set_remote_host_state, set_zellij_inventory,
     settle_remote_constructive_task, unregister_scene, with_current_remote_constructive,
     zellij_kill_is_current,
 };
+#[cfg(test)]
+use scene::begin_refresh;
 use scene::{
-    NavigationFence, Scene, activate_retained_presentation, attach_scene, begin_refresh,
+    NavigationFence, Scene, activate_retained_presentation, attach_scene, begin_refresh_if_current,
     begin_scene_navigation, bump_scene_revision, cancel_owned_kwt_listing, cancel_pending_paste,
     capture_attach_request, capture_create_request, capture_herdr_create_request,
     capture_herdr_lifecycle, capture_herdr_restart_request, capture_kill_request,
@@ -1930,6 +1939,7 @@ pub struct SavedRestoreIntent {
     id: u64,
     navigation_generation: u64,
     selected_host: Option<String>,
+    local_reconfigure_generation: Option<u64>,
 }
 
 pub enum WorkspaceEvent {
@@ -4796,6 +4806,13 @@ fn remote_constructive_target_is_present(
     }
 }
 
+/// Local settings read for one discovery, and the generation they belong to.
+struct LocalRefreshInput {
+    config: LocalConfig,
+    executable: Option<LocalExecutable>,
+    reconfigure_generation: u64,
+}
+
 impl Workspace {
     #[must_use]
     pub fn startup_error(appearance: TerminalAppearance, message: impl Into<String>) -> Self {
@@ -4864,7 +4881,7 @@ impl Workspace {
                     cursor_default: CursorDefault::new(snapshot.appearance.cursor_style()),
                     appearance: RwLock::new(snapshot.appearance),
                     host_scoped_inventory: false,
-                    local_config: None,
+                    local_config: RwLock::new(None),
                     local_executable: Mutex::new(None),
                     hosts: RwLock::new(snapshot.hosts),
                     inventory_state: Mutex::new(snapshot.content.clone()),
@@ -4897,12 +4914,14 @@ impl Workspace {
                     session_operations: Mutex::new(()),
                     remote_constructive_in_flight: AtomicBool::new(false),
                     refresh_generation: AtomicU64::new(0),
+                    local_reconfigure_generation: AtomicU64::new(0),
                     refresh_finished: AtomicU64::new(0),
                     refresh_publication: Mutex::new(()),
                     inventory_cadence_started: AtomicBool::new(false),
                     attention_polls: Mutex::new(remote_attention::Polls::default()),
                     agent_attention: Mutex::new(agent_attention::State::default()),
                     agent_hooks: Mutex::new(agent_hooks::State::default()),
+                    integrations: Mutex::new(integrations::State::default()),
                     app_update: Mutex::new(update::State::default()),
                     kwt_cadence_started: AtomicBool::new(false),
                     kwt_refresh_generation: AtomicU64::new(0),
@@ -5069,7 +5088,7 @@ impl Workspace {
                 cursor_default: CursorDefault::new(appearance.cursor_style()),
                 appearance: RwLock::new(appearance.into()),
                 host_scoped_inventory: true,
-                local_config,
+                local_config: RwLock::new(local_config),
                 local_executable: Mutex::new(local_executable),
                 hosts: RwLock::new(hosts),
                 inventory_state: Mutex::new(WorkspaceContent::Shell),
@@ -5100,12 +5119,14 @@ impl Workspace {
                 session_operations: Mutex::new(()),
                 remote_constructive_in_flight: AtomicBool::new(false),
                 refresh_generation: AtomicU64::new(0),
+                local_reconfigure_generation: AtomicU64::new(0),
                 refresh_finished: AtomicU64::new(0),
                 refresh_publication: Mutex::new(()),
                 inventory_cadence_started: AtomicBool::new(false),
                 attention_polls: Mutex::new(remote_attention::Polls::default()),
                 agent_attention: Mutex::new(agent_attention::State::default()),
                 agent_hooks: Mutex::new(agent_hooks::State::default()),
+                integrations: Mutex::new(integrations::State::default()),
                 app_update: Mutex::new(update::State::default()),
                 kwt_cadence_started: AtomicBool::new(false),
                 kwt_refresh_generation: AtomicU64::new(0),
@@ -5135,7 +5156,7 @@ impl Workspace {
                     cursor_default: CursorDefault::new(appearance.cursor_style()),
                     appearance: RwLock::new(appearance.into()),
                     host_scoped_inventory: false,
-                    local_config: Some(config.clone()),
+                    local_config: RwLock::new(Some(config.clone())),
                     local_executable: Mutex::new(None),
                     hosts: RwLock::new(vec![HostItem::wsl(
                         config.distro().unwrap_or("Default distro"),
@@ -5174,12 +5195,14 @@ impl Workspace {
                     session_operations: Mutex::new(()),
                     remote_constructive_in_flight: AtomicBool::new(false),
                     refresh_generation: AtomicU64::new(0),
+                    local_reconfigure_generation: AtomicU64::new(0),
                     refresh_finished: AtomicU64::new(0),
                     refresh_publication: Mutex::new(()),
                     inventory_cadence_started: AtomicBool::new(false),
                     attention_polls: Mutex::new(remote_attention::Polls::default()),
                     agent_attention: Mutex::new(agent_attention::State::default()),
                     agent_hooks: Mutex::new(agent_hooks::State::default()),
+                    integrations: Mutex::new(integrations::State::default()),
                     app_update: Mutex::new(update::State::default()),
                     kwt_cadence_started: AtomicBool::new(false),
                     kwt_refresh_generation: AtomicU64::new(0),
@@ -5201,7 +5224,14 @@ impl Workspace {
                 None,
             ),
         };
-        workspace.start_refresh(config, None, RefreshPresentation::Connecting);
+        workspace.start_refresh(
+            LocalRefreshInput {
+                config,
+                executable: None,
+                reconfigure_generation: 0,
+            },
+            RefreshPresentation::Connecting,
+        );
         workspace
     }
 
@@ -5215,18 +5245,10 @@ impl Workspace {
         // Same close fence as refresh: startup discovery is constructive
         // shared work no closed scene may initiate.
         let _navigation = lock_live_navigation(&self.scene)?;
-        let Some(config) = self.scene.runtime.local_config.clone() else {
-            return Ok(());
-        };
-        let executable = self
-            .scene
-            .runtime
-            .local_executable
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        if executable.is_some() {
-            self.start_refresh(config, executable, RefreshPresentation::Connecting);
+        if let Some(input) = self.capture_local_refresh_input()
+            && input.executable.is_some()
+        {
+            self.start_refresh(input, RefreshPresentation::Connecting);
         }
         Ok(())
     }
@@ -5880,6 +5902,9 @@ impl Workspace {
 
     #[must_use]
     pub fn ssh_prompt_is_current(&self, host_id: &str, generation: u64) -> bool {
+        if integrations::prompt_is_current(&self.scene.runtime, host_id, generation) {
+            return true;
+        }
         let rex_generation = rex::prompt_connection_generation(&self.scene, host_id, generation)
             .or_else(|| herdr_tab::prompt_connection_generation(&self.scene, host_id, generation));
         self.scene
@@ -6180,22 +6205,15 @@ impl Workspace {
 
     /// Refresh with the live-navigation fence already held by the caller.
     fn refresh_locked(&self) -> Result<(), WorkspaceError> {
-        let config = self.scene.runtime.local_config.clone().ok_or_else(|| {
+        let input = self.capture_local_refresh_input().ok_or_else(|| {
             WorkspaceError::new("preview workspace cannot refresh the local host")
         })?;
-        let executable = self
-            .scene
-            .runtime
-            .local_executable
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
         let presentation = if self.host_is_ready() {
             RefreshPresentation::PreserveReady
         } else {
             RefreshPresentation::Connecting
         };
-        self.start_refresh(config, executable, presentation);
+        self.start_refresh(input, presentation);
         start_kwt_refresh(&self.scene, true);
         Ok(())
     }
@@ -6312,10 +6330,15 @@ impl Workspace {
     #[must_use]
     pub fn kwt_config_trust_command(&self, host_id: &str, path: &str) -> String {
         if is_local_host_id(host_id) {
-            let local = self.scene.runtime.local_config.as_ref();
+            let local = self
+                .scene
+                .runtime
+                .local_config
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             host::local_config_trust_command(
-                local.and_then(LocalConfig::kwt_helper_root),
-                local.and_then(LocalConfig::kwt_bundle),
+                local.as_ref().and_then(LocalConfig::kwt_helper_root),
+                local.as_ref().and_then(LocalConfig::kwt_bundle),
                 path,
             )
         } else {
@@ -6872,7 +6895,18 @@ impl Workspace {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .is_empty();
-        if self.scene.runtime.local_config.is_none() && !has_remote_hosts {
+        let local_config_guard = self
+            .scene
+            .runtime
+            .local_config
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let has_local_config = local_config_guard.is_some();
+        let local_has_kwt = local_config_guard
+            .as_ref()
+            .is_some_and(|config| config.kwt_bundle().is_some());
+        drop(local_config_guard);
+        if !has_local_config && !has_remote_hosts {
             return Ok(());
         }
         if self
@@ -6891,12 +6925,6 @@ impl Workspace {
                 "schedule inventory refresh cadence: {error}"
             )));
         }
-        let local_has_kwt = self
-            .scene
-            .runtime
-            .local_config
-            .as_ref()
-            .is_some_and(|config| config.kwt_bundle().is_some());
         let remote_has_kwt = has_remote_hosts && !self.scene.runtime.remote_kwt_bundles.is_empty();
         if (local_has_kwt || remote_has_kwt)
             && self
@@ -6939,18 +6967,10 @@ impl Workspace {
         if !self.host_is_ready() || refresh_is_in_flight(&self.scene.runtime) {
             return Ok(false);
         }
-        let config = self.scene.runtime.local_config.clone().ok_or_else(|| {
+        let input = self.capture_local_refresh_input().ok_or_else(|| {
             WorkspaceError::new("preview workspace cannot refresh the local host")
         })?;
-        let executable = self
-            .scene
-            .runtime
-            .local_executable
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        self.start_refresh(config, executable, RefreshPresentation::PreserveReady);
-        Ok(true)
+        Ok(self.start_refresh(input, RefreshPresentation::PreserveReady))
     }
 
     fn host_is_ready(&self) -> bool {
@@ -8610,6 +8630,15 @@ impl Workspace {
                 .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 == intent.selected_host
+            && intent
+                .local_reconfigure_generation
+                .is_none_or(|generation| {
+                    self.scene
+                        .runtime
+                        .local_reconfigure_generation
+                        .load(Ordering::Acquire)
+                        == generation
+                })
     }
 
     #[must_use]
@@ -9572,8 +9601,7 @@ impl Workspace {
             {
                 return Ok(());
             }
-            // Background creation reconciliation can publish outside the operation
-            // lane. Losing that race requires another read, not a stale row or payload.
+            // Retry only if the same connection still owns the inventory.
         }
         Ok(())
     }
@@ -10427,15 +10455,45 @@ impl Workspace {
         clippy::too_many_lines,
         reason = "the runtime/scene split lengthens shared-state paths without adding logic"
     )]
-    fn start_refresh(
-        &self,
-        config: LocalConfig,
-        executable: Option<LocalExecutable>,
-        presentation: RefreshPresentation,
-    ) {
+    /// Read what a local refresh needs. The generation is read first, so a
+    /// settings change that lands during or after the read makes the input stale.
+    fn capture_local_refresh_input(&self) -> Option<LocalRefreshInput> {
+        let runtime = &self.scene.runtime;
+        let reconfigure_generation = runtime.local_reconfigure_generation.load(Ordering::Acquire);
+        let config = runtime
+            .local_config
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()?;
+        let executable = runtime
+            .local_executable
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        Some(LocalRefreshInput {
+            config,
+            executable,
+            reconfigure_generation,
+        })
+    }
+
+    /// Start local discovery. Returns `false` without touching the current
+    /// refresh when the local settings changed after `input` was read: that
+    /// change starts its own refresh.
+    #[allow(clippy::too_many_lines)] // One task and the publication it owns.
+    fn start_refresh(&self, input: LocalRefreshInput, presentation: RefreshPresentation) -> bool {
+        let LocalRefreshInput {
+            config,
+            executable,
+            reconfigure_generation,
+        } = input;
         let scene = Arc::clone(&self.scene);
         let cancellation = CancellationToken::new();
-        let generation = begin_refresh(&scene, &cancellation, presentation);
+        let Some(generation) =
+            begin_refresh_if_current(&scene, reconfigure_generation, &cancellation, presentation)
+        else {
+            return false;
+        };
         let deadline_scene = Arc::clone(&scene);
         let deadline_cancellation = cancellation.clone();
         if let Err(error) = scene.runtime.refresh_runtime.spawn_after(
@@ -10453,7 +10511,7 @@ impl Workspace {
                 "schedule local refresh deadline",
                 &error,
             );
-            return;
+            return true;
         }
         let discovery = Arc::clone(&scene.runtime.discovery);
         let existing_host = scene
@@ -10486,12 +10544,29 @@ impl Workspace {
                     )
                 });
                 let mut delayed_recoveries = Vec::new();
+                let mut initial_hook_maintenance_host = None;
                 let published = publish_refresh(&task_scene.runtime, generation, || {
                     if task_cancellation.is_cancelled() {
                         return;
                     }
                     match resolved {
                         Ok(context) => {
+                            let is_first_for_epoch = task_scene
+                                .runtime
+                                .host
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .as_ref()
+                                .is_none_or(|published| {
+                                    published.value.snapshot.endpoint()
+                                        != context.snapshot.endpoint()
+                                        || published.value.snapshot.runtime()
+                                            != context.snapshot.runtime()
+                                });
+                            if is_first_for_epoch {
+                                initial_hook_maintenance_host =
+                                    Some(context.snapshot.endpoint().host_id().to_owned());
+                            }
                             delayed_recoveries =
                                 publish_discovered_host(&task_scene, context, generation);
                         }
@@ -10520,6 +10595,9 @@ impl Workspace {
                 if published {
                     Self::restore_delayed_herdr_presentations(&task_scene, delayed_recoveries);
                     start_initial_kwt_refresh(&task_scene);
+                    if let Some(host_id) = initial_hook_maintenance_host {
+                        agent_hooks::maybe_maintain_host(&task_scene.runtime, &host_id);
+                    }
                 }
             }),
         );
@@ -10532,6 +10610,7 @@ impl Workspace {
                 &error,
             );
         }
+        true
     }
 
     fn restore_delayed_herdr_presentations(

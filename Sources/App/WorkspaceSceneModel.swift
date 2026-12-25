@@ -338,6 +338,7 @@ final class WorkspaceSceneModel: ObservableObject {
     private let herdrSessionExactProbe: HerdrSessionExactProbe
     private let tmuxReconnectIntervals: [Duration]
     private let tmuxReconnectProbeDeadline: Duration
+    private let tmuxReconnectProbeSleep: SessionReconnectSupervisor.Sleep
     private let herdrReconnectSupervisor: SessionReconnectSupervisor
     private let zellijReconnectSupervisor: SessionReconnectSupervisor
     @Published private(set) var workspaceInventoryState:
@@ -1875,6 +1876,8 @@ final class WorkspaceSceneModel: ObservableObject {
         ],
         tmuxReconnectProbeDeadline: Duration =
             SessionReconnectSupervisor.defaultProbeDeadline,
+        tmuxReconnectProbeSleep: @escaping SessionReconnectSupervisor.Sleep =
+            SessionReconnectSupervisor.defaultSleep,
         startServices: Bool = false
     ) throws {
         self.database = database
@@ -1979,6 +1982,7 @@ final class WorkspaceSceneModel: ObservableObject {
         )
         self.tmuxReconnectIntervals = tmuxReconnectIntervals
         self.tmuxReconnectProbeDeadline = tmuxReconnectProbeDeadline
+        self.tmuxReconnectProbeSleep = tmuxReconnectProbeSleep
         herdrSessionProbeBroker = HerdrSessionProbeBroker(
             discover: { host in
                 let probe = Task.detached(priority: .utility) {
@@ -11341,7 +11345,8 @@ final class WorkspaceSceneModel: ObservableObject {
             reconnectContext: reconnectContext,
             reconnectSupervisor: SessionReconnectSupervisor(
                 intervals: tmuxReconnectIntervals,
-                probeDeadline: tmuxReconnectProbeDeadline
+                probeDeadline: tmuxReconnectProbeDeadline,
+                probeSleep: tmuxReconnectProbeSleep
             ),
             verifiedPreviewIdentity: nil
         )
@@ -15117,6 +15122,9 @@ final class WorkspaceSceneModel: ObservableObject {
         let startsNonSizing = reconnectsNonSizing
             && !defersHiddenSizingForWorkspaceEstablishment
         let previewGridSize = previewGridSize(for: selection)
+        // The new client can connect before the probe's deadline task exits.
+        // Let that connection apply any rename deferred during recovery.
+        presentation.reconnectSupervisor.cancel()
         let handle = nativeTmuxSessionCoordinator.attach(
             hostID: selection.hostID,
             name: selection.name,

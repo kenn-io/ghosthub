@@ -50,7 +50,7 @@ use crate::{
     refreshed_session_name, register_scene, remember_pending_kwt_creation,
     remote_constructive_is_current, remote_constructive_target_is_present,
     remove_cached_kwt_worktree, require_current_kwt_selection, require_host_session_actions,
-    require_local_host_id, reserve_constructive_inventory, reserve_refresh,
+    require_local_host_id, reserve_constructive_inventory, reserve_refresh_if_current,
     reserve_retained_attachment, resize_terminal_worker, resolve_remote_herdr_attach_target,
     resolve_remote_herdr_core_attach_target, resolve_remote_zellij_attach_target,
     resolve_retained_retry_request, retain_remote_session, set_herdr_core_inventory,
@@ -432,12 +432,14 @@ pub(crate) fn release_scene(scene: &Scene) {
     scene.runtime.window_state.release_key(&scene.window.key());
     if crate::runtime::live_scenes(&scene.runtime).is_empty() {
         crate::window_state::flush(&scene.runtime);
+        crate::integrations::cancel_all(&scene.runtime);
     }
     crate::remote_kwt::cancel_scene(scene);
     crate::kwt_directory::cancel_scene(&scene.runtime, scene.id);
     crate::rex::cancel_scene(scene);
     crate::runtime::cancel_scene_remote_renames(&scene.runtime, scene.id);
     crate::agent_hooks::cancel_scene(scene);
+    crate::integrations::cancel_scene(scene);
     crate::t3::cancel_scene(scene);
     crate::image_paste::cancel_scene(scene);
     {
@@ -736,6 +738,7 @@ pub(crate) fn publish_remote_connection(
     crate::remote_kwt::start(scene, host_id);
     crate::rex::refresh(scene, host_id);
     crate::saved_sessions::refresh_remote(scene, host_id);
+    crate::agent_hooks::maybe_maintain_host(&scene.runtime, host_id);
     if let Some((host, snapshot, target)) = pending_reconciliation {
         reconcile_remote_constructive_after_connection(
             scene, host_id, generation, &host, snapshot, &target,
@@ -794,6 +797,12 @@ pub(crate) fn reconcile_remote_constructive_with_backoff<E>(
         let Ok(inventory) = refresh(&snapshot, &cancellation) else {
             continue;
         };
+        // Let the SSH probe overlap an open, but don't invalidate its inventory mid-open.
+        let _operation = scene
+            .runtime
+            .session_operations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Ok(refreshed) = publish_remote_inventory(
             scene,
             host_id,
@@ -2282,12 +2291,31 @@ pub(crate) fn capture_herdr_restart_request(
     })
 }
 
+#[cfg(test)]
 pub(crate) fn begin_refresh(
     scene: &Scene,
     cancellation: &CancellationToken,
     presentation: RefreshPresentation,
 ) -> u64 {
-    let generation = reserve_refresh(&scene.runtime, cancellation);
+    let expected = scene
+        .runtime
+        .local_reconfigure_generation
+        .load(Ordering::Acquire);
+    begin_refresh_if_current(scene, expected, cancellation, presentation)
+        .expect("test refresh generation matches")
+}
+
+pub(crate) fn begin_refresh_if_current(
+    scene: &Scene,
+    expected_reconfigure_generation: u64,
+    cancellation: &CancellationToken,
+    presentation: RefreshPresentation,
+) -> Option<u64> {
+    let generation = reserve_refresh_if_current(
+        &scene.runtime,
+        expected_reconfigure_generation,
+        cancellation,
+    )?;
     if presentation == RefreshPresentation::Connecting {
         publish_refresh(&scene.runtime, generation, || {
             if scene.runtime.host_scoped_inventory {
@@ -2306,7 +2334,7 @@ pub(crate) fn begin_refresh(
             }
         });
     }
-    generation
+    Some(generation)
 }
 
 pub(crate) fn reserve_current_constructive_inventory(
@@ -2450,7 +2478,12 @@ pub(crate) fn schedule_inventory_refresh(scene: &Arc<Scene>) -> std::io::Result<
                     Err(TryLockError::WouldBlock) => None,
                 };
                 if let Some(_operation) = operation
-                    && scene.runtime.local_config.is_some()
+                    && scene
+                        .runtime
+                        .local_config
+                        .read()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .is_some()
                 {
                     let _refresh_started = workspace.refresh_if_ready();
                 }
@@ -2490,10 +2523,22 @@ pub(crate) fn schedule_kwt_refresh(scene: &Arc<Scene>) -> std::io::Result<()> {
                 if scene
                     .runtime
                     .local_config
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .as_ref()
                     .is_some_and(|config| config.kwt_bundle().is_some())
                 {
                     start_kwt_refresh(&scene, false);
+                }
+                let local_host_id = scene
+                    .runtime
+                    .host
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .as_ref()
+                    .map(|published| published.value.snapshot.endpoint().host_id().to_owned());
+                if let Some(host_id) = local_host_id {
+                    crate::agent_hooks::maybe_maintain_host(&scene.runtime, &host_id);
                 }
                 crate::remote_kwt::refresh_all(&scene);
                 let ids: Vec<_> = scene
@@ -2507,6 +2552,7 @@ pub(crate) fn schedule_kwt_refresh(scene: &Arc<Scene>) -> std::io::Result<()> {
                 for id in ids {
                     crate::rex::refresh(&scene, &id);
                     crate::saved_sessions::refresh_remote(&scene, &id);
+                    crate::agent_hooks::maybe_maintain_host(&scene.runtime, &id);
                 }
             }
             if let Err(error) = schedule_kwt_refresh(&scene) {
@@ -3793,29 +3839,71 @@ pub(crate) fn resolve_pending_kwt_creations_at(
     }
 }
 
+pub(crate) struct KwtRefreshCapture {
+    host: RuntimeHost,
+    endpoint: host::LocalEndpoint,
+    runtime: host::LinuxRuntimeIdentity,
+    reconfigure_generation: u64,
+}
+
+pub(crate) fn capture_kwt_refresh(scene: &Scene) -> Option<KwtRefreshCapture> {
+    let host_guard = scene
+        .runtime
+        .host
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let published = host_guard.as_ref()?;
+    let reconfigure_generation = scene
+        .runtime
+        .local_reconfigure_generation
+        .load(Ordering::Acquire);
+    Some(KwtRefreshCapture {
+        host: published.value.host.clone(),
+        endpoint: published.value.snapshot.endpoint().clone(),
+        runtime: published.value.snapshot.runtime().clone(),
+        reconfigure_generation,
+    })
+}
+
 pub(crate) fn reserve_kwt_refresh(scene: &Arc<Scene>, supersede: bool) -> Option<KwtRefresh> {
     if scene.runtime.kwt_mutation_in_flight.load(Ordering::Acquire) {
         return None;
     }
-    let (host, endpoint, runtime) = scene
-        .runtime
-        .host
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .as_ref()
-        .map(|published| {
-            (
-                published.value.host.clone(),
-                published.value.snapshot.endpoint().clone(),
-                published.value.snapshot.runtime().clone(),
-            )
-        })?;
+    let capture = capture_kwt_refresh(scene)?;
+    reserve_kwt_refresh_from_capture(scene, capture, supersede)
+}
+
+#[allow(clippy::too_many_lines)] // One reservation; splitting it would hide the lock order.
+pub(crate) fn reserve_kwt_refresh_from_capture(
+    scene: &Arc<Scene>,
+    capture: KwtRefreshCapture,
+    supersede: bool,
+) -> Option<KwtRefresh> {
+    if scene.runtime.kwt_mutation_in_flight.load(Ordering::Acquire) {
+        return None;
+    }
+    let KwtRefreshCapture {
+        host,
+        endpoint,
+        runtime,
+        reconfigure_generation,
+    } = capture;
     if scene
         .runtime
         .local_config
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .as_ref()
         .is_none_or(|config| config.kwt_bundle().is_none())
     {
+        if scene
+            .runtime
+            .local_reconfigure_generation
+            .load(Ordering::Acquire)
+            != reconfigure_generation
+        {
+            return None;
+        }
         // A missing discovery tool cannot establish that KWT owns no sessions.
         publish_kwt_error(
             scene,
@@ -3851,7 +3939,13 @@ pub(crate) fn reserve_kwt_refresh(scene: &Arc<Scene>, supersede: bool) -> Option
             .kwt_publication
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if scene.runtime.kwt_mutation_in_flight.load(Ordering::Acquire) {
+        if scene.runtime.kwt_mutation_in_flight.load(Ordering::Acquire)
+            || scene
+                .runtime
+                .local_reconfigure_generation
+                .load(Ordering::Acquire)
+                != reconfigure_generation
+        {
             return None;
         }
         let generation = scene
@@ -4648,6 +4742,7 @@ pub(crate) fn broadcast_event(runtime: &Runtime, event: impl Fn() -> WorkspaceEv
     }
 }
 
+#[allow(clippy::too_many_lines)]
 pub(crate) fn start_kwt_refresh(scene: &Arc<Scene>, supersede: bool) -> bool {
     // Saved sessions come from their own kwt command, so a failing project
     // inventory must not hide them.
@@ -9983,6 +10078,12 @@ pub(crate) fn set_scene_state(scene: &Scene, state: WorkspaceContent) {
 /// Publish one inventory transition to the runtime host list and project it
 /// into every registered scene that is not presenting a terminal.
 pub(crate) fn set_inventory_state(runtime: &Runtime, state: &WorkspaceContent) {
+    let local_missing_kwt = runtime
+        .local_config
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        .is_none_or(|config| config.kwt_bundle().is_none());
     let host_updated = {
         let mut hosts = runtime
             .hosts
@@ -10003,15 +10104,13 @@ pub(crate) fn set_inventory_state(runtime: &Runtime, state: &WorkspaceContent) {
                     }
                     host.endpoint.clone_from(endpoint);
                     host.connection = HostConnectionState::Ready;
+                    host.tmux_available = true;
+                    host.tmux_diagnostic = None;
                     host.sessions.clone_from(sessions);
                     reconcile_kwt_session_availability(host);
                     host.diagnostic = None;
                     host.inventory_reads += 1;
-                    if runtime
-                        .local_config
-                        .as_ref()
-                        .is_none_or(|config| config.kwt_bundle().is_none())
-                    {
+                    if local_missing_kwt {
                         host.kwt_inventory_reads += 1;
                     }
                 }

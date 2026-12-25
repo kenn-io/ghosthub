@@ -10,6 +10,7 @@ final class SessionReconnectSupervisor {
     typealias Attempt = @MainActor @Sendable () async -> SessionReconnectDecision
     typealias Sleep = @Sendable (Duration) async throws -> Void
 
+    nonisolated static let defaultSleep: Sleep = { try await Task.sleep(for: $0) }
     nonisolated static let defaultProbeDeadline = Duration.seconds(15)
     private nonisolated static let defaultIntervals = [
         Duration.seconds(1),
@@ -47,8 +48,8 @@ final class SessionReconnectSupervisor {
     init(
         intervals: [Duration] = defaultIntervals,
         probeDeadline: Duration = defaultProbeDeadline,
-        sleep: @escaping Sleep = { try await Task.sleep(for: $0) },
-        probeSleep: @escaping Sleep = { try await Task.sleep(for: $0) }
+        sleep: @escaping Sleep = defaultSleep,
+        probeSleep: @escaping Sleep = defaultSleep
     ) {
         precondition(!intervals.isEmpty)
         self.intervals = intervals

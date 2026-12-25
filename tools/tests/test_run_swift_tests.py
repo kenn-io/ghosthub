@@ -240,6 +240,7 @@ def test_cancellation_still_kills_group_without_run_directory(
 )
 def test_outer_timeout_leaves_inner_wrapper_time_to_cleanup(
     tmp_path: Path,
+    watchdog_timeout: str,
     inherited_grace: str | None,
 ) -> None:
     pid_file = tmp_path / "command-pids"
@@ -250,6 +251,7 @@ def test_outer_timeout_leaves_inner_wrapper_time_to_cleanup(
         "trap '' TERM\n"
         f'echo $$ >> "{pid_file}"\n'
         f'echo "$TMUX_TMPDIR" >> "{tmux_dirs_file}"\n'
+        ': > "$WATCHDOG_READY"\n'
         "sleep 30\n"
     )
     command.chmod(0o755)
@@ -264,18 +266,22 @@ def test_outer_timeout_leaves_inner_wrapper_time_to_cleanup(
         [
             "sh",
             str(TIMEOUT_SCRIPT),
-            "1",
+            watchdog_timeout,
             "sh",
+            "-c",
+            # Check before the retry sweeps abandoned directories.
+            '[ ! -f "$0" ] || [ ! -d "$(cat "$0")" ] || : > "$0.leaked"; exec sh "$@"',
+            str(tmux_dirs_file),
             str(SCRIPT),
             str(command),
         ],
         capture_output=True,
         text=True,
-        timeout=15,
+        timeout=60,
         env=environment,
     )
 
-    assert result.returncode != 0
+    assert result.returncode == 143, result.stderr
     command_pids = [
         int(value) for value in pid_file.read_text().splitlines()
     ]
@@ -298,6 +304,7 @@ def test_outer_timeout_leaves_inner_wrapper_time_to_cleanup(
             pass
 
     assert not alive, "nested timeout left a test command running"
+    assert not Path(f"{tmux_dirs_file}.leaked").exists(), "first attempt kept its folder"
     assert not any(directory.exists() for directory in tmux_dirs)
 
 
@@ -464,6 +471,7 @@ def test_cleanup_bounds_stalled_tmux_clients(tmp_path: Path) -> None:
         "sock.close()\n"
     )
     tmux_dir_file = tmp_path / "tmux-dir"
+    cleanup_start = tmp_path / "cleanup-start"
     # Six sockets so a serialized one-second-per-socket shutdown would blow
     # the five-second bound; the shared deadline finishes in about a second.
     command = tmp_path / "create-sockets.sh"
@@ -474,6 +482,7 @@ def test_cleanup_bounds_stalled_tmux_clients(tmp_path: Path) -> None:
         f'    "{sys.executable}" "{socket_writer}" '
         '"$TMUX_TMPDIR/stalled-$name"\n'
         "done\n"
+        f'exec "{sys.executable}" -c \'import time; print(time.monotonic())\' > "{cleanup_start}"\n'
     )
     command.chmod(0o755)
     environment = os.environ.copy()
@@ -483,9 +492,10 @@ def test_cleanup_bounds_stalled_tmux_clients(tmp_path: Path) -> None:
         ["sh", str(SCRIPT), str(command)],
         capture_output=True,
         text=True,
-        timeout=5,
+        timeout=60,
         env=environment,
     )
+    cleanup_end = time.monotonic()
 
     assert result.returncode == 0, result.stderr
     fake_pids = [
@@ -502,3 +512,4 @@ def test_cleanup_bounds_stalled_tmux_clients(tmp_path: Path) -> None:
         os.killpg(fake_pid, signal.SIGKILL)
     assert not survivors, "stalled tmux clients survived the shared deadline"
     assert not Path(tmux_dir_file.read_text().strip()).exists()
+    assert cleanup_end - float(cleanup_start.read_text()) < 5

@@ -14,6 +14,7 @@ pub use model::DiagnosticKind as HostErrorKind;
 mod agent_hooks;
 mod command_process;
 pub use agent_hooks::{AgentHookAction, AgentHookStatus, ForeignAgentHook};
+pub mod exe_dev;
 mod file_preview;
 mod find;
 mod herdr;
@@ -484,6 +485,7 @@ impl CommandRunner for StdCommandRunner {
             args,
             cancellation,
             timeout,
+            MAX_CAPTURE_BYTES,
             stdout_sink,
         )
     }
@@ -495,6 +497,7 @@ fn run_command_streaming_stdout(
     args: &[OsString],
     cancellation: &CancellationToken,
     timeout: Duration,
+    max_capture_bytes: usize,
     stdout_sink: &mut dyn FnMut(&[u8]) -> bool,
 ) -> io::Result<StreamingCommandOutput> {
     command_process::prepare(&mut command);
@@ -525,7 +528,7 @@ fn run_command_streaming_stdout(
     let mut stdout_aborted = false;
     let deadline = Instant::now() + timeout;
     let status = loop {
-        match drain_streaming(&receiver, &mut captured, stdout_sink) {
+        match drain_streaming(&receiver, &mut captured, max_capture_bytes, stdout_sink) {
             Ok(true) => {}
             Ok(false) => {
                 terminate_command(&mut child, &mut containment);
@@ -602,6 +605,7 @@ fn run_command_streaming_stdout(
         &mut captured,
         cancellation,
         Instant::now() + OUTPUT_DRAIN_TIMEOUT,
+        max_capture_bytes,
         stdout_sink,
     ) {
         Ok(true) => {}
@@ -669,12 +673,13 @@ fn discard_streaming_readers(
 fn drain_streaming(
     receiver: &Receiver<ReaderEvent>,
     captured: &mut CapturedOutput,
+    max_capture_bytes: usize,
     stdout_sink: &mut dyn FnMut(&[u8]) -> bool,
 ) -> io::Result<bool> {
     loop {
         match receiver.try_recv() {
             Ok(event) => {
-                if !capture_streaming_event(captured, event, stdout_sink)? {
+                if !capture_streaming_event(captured, event, max_capture_bytes, stdout_sink)? {
                     return Ok(false);
                 }
             }
@@ -688,6 +693,7 @@ fn finish_streaming_readers(
     captured: &mut CapturedOutput,
     cancellation: &CancellationToken,
     deadline: Instant,
+    max_capture_bytes: usize,
     stdout_sink: &mut dyn FnMut(&[u8]) -> bool,
 ) -> io::Result<bool> {
     let mut cancelled = false;
@@ -716,7 +722,8 @@ fn finish_streaming_readers(
                             record_reader_result(captured, result);
                         }
                     }
-                } else if !capture_streaming_event(captured, event, stdout_sink)? {
+                } else if !capture_streaming_event(captured, event, max_capture_bytes, stdout_sink)?
+                {
                     aborted = true;
                 }
             }
@@ -742,12 +749,13 @@ fn finish_streaming_readers(
 fn capture_streaming_event(
     captured: &mut CapturedOutput,
     event: ReaderEvent,
+    max_capture_bytes: usize,
     stdout_sink: &mut dyn FnMut(&[u8]) -> bool,
 ) -> io::Result<bool> {
     match event {
         ReaderEvent::Chunk(OutputStream::Stdout, chunk) => Ok(stdout_sink(&chunk)),
         ReaderEvent::Chunk(OutputStream::Stderr, chunk) => {
-            append_capped(&mut captured.stderr, &chunk)?;
+            append_capped_with_limit(&mut captured.stderr, &chunk, max_capture_bytes)?;
             Ok(true)
         }
         ReaderEvent::Done(OutputStream::Stdout, result) => {
@@ -1032,7 +1040,11 @@ fn capture_event(captured: &mut CapturedOutput, event: ReaderEvent) -> io::Resul
 }
 
 fn append_capped(output: &mut Vec<u8>, chunk: &[u8]) -> io::Result<()> {
-    if output.len().saturating_add(chunk.len()) > MAX_CAPTURE_BYTES {
+    append_capped_with_limit(output, chunk, MAX_CAPTURE_BYTES)
+}
+
+fn append_capped_with_limit(output: &mut Vec<u8>, chunk: &[u8], limit: usize) -> io::Result<()> {
+    if output.len().saturating_add(chunk.len()) > limit {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "command output exceeded capture limit",
@@ -1210,23 +1222,24 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn run_streaming_stdout_delivers_more_than_the_capture_limit() {
-        let size = MAX_CAPTURE_BYTES + OUTPUT_CHUNK_BYTES + 1;
+        let capture_limit = 64 * 1024;
+        let size = capture_limit + OUTPUT_CHUNK_BYTES + 1;
         let mut received = 0_usize;
-        let output = StdCommandRunner
-            .run_streaming_stdout(
-                OsStr::new("/bin/sh"),
-                &[
-                    OsString::from("-c"),
-                    OsString::from(format!("echo note >&2; head -c {size} /dev/zero")),
-                ],
-                &CancellationToken::new(),
-                Duration::from_secs(30),
-                &mut |chunk| {
-                    received += chunk.len();
-                    true
-                },
-            )
-            .expect("streamed output is not subject to the capture limit");
+        let output = run_command_streaming_stdout(
+            Command::new("/bin/sh"),
+            &[
+                OsString::from("-c"),
+                OsString::from(format!("echo note >&2; head -c {size} /dev/zero")),
+            ],
+            &CancellationToken::new(),
+            Duration::from_secs(30),
+            capture_limit,
+            &mut |chunk| {
+                received += chunk.len();
+                true
+            },
+        )
+        .expect("streamed output is not subject to the capture limit");
         assert_eq!(output.status, 0);
         assert!(!output.stdout_aborted);
         assert_eq!(received, size);
@@ -1236,18 +1249,25 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn run_streaming_stdout_returns_promptly_when_stderr_exceeds_capture_limit() {
-        let error = StdCommandRunner
-            .run_streaming_stdout(
-                OsStr::new("/bin/sh"),
-                &[
-                    OsString::from("-c"),
-                    OsString::from("dd if=/dev/zero bs=65536 count=160 1>&2 2>/dev/null; sleep 30"),
-                ],
-                &CancellationToken::new(),
-                Duration::from_secs(10),
-                &mut |_| true,
-            )
-            .expect_err("stderr past 8 MiB capture limit must fail without hanging");
+        // Use a small injectable limit while writing enough stderr to exceed
+        // both the limit and the bounded reader channel (`OUTPUT_CHANNEL_DEPTH`
+        // chunks) so queued-output cleanup is exercised without allocating MiB.
+        let capture_limit = 32 * 1024;
+        let stderr_chunks = OUTPUT_CHANNEL_DEPTH + 8;
+        let error = run_command_streaming_stdout(
+            Command::new("/bin/sh"),
+            &[
+                OsString::from("-c"),
+                OsString::from(format!(
+                    "dd if=/dev/zero bs={OUTPUT_CHUNK_BYTES} count={stderr_chunks} 1>&2 2>/dev/null; sleep 30"
+                )),
+            ],
+            &CancellationToken::new(),
+            Duration::from_secs(10),
+            capture_limit,
+            &mut |_| true,
+        )
+        .expect_err("stderr past capture limit must fail without hanging");
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
     }
 
@@ -1275,6 +1295,7 @@ mod tests {
             &mut captured,
             &CancellationToken::new(),
             Instant::now() + Duration::from_secs(2),
+            MAX_CAPTURE_BYTES,
             &mut |_| {
                 sink_calls += 1;
                 false

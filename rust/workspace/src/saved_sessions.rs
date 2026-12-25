@@ -168,8 +168,9 @@ impl SavedTmuxRestoreCoordinator {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .refreshes_in_flight
-            .get(host_id)
+            .get_mut(host_id)
         {
+            listing.again = false;
             listing.cancellation.cancel();
         }
     }
@@ -494,13 +495,12 @@ pub(crate) fn hide_fenced_entries(scene: &Scene, host_id: &str) {
     }
 }
 
-fn publish_saved_sessions(
+fn publish_saved_sessions_locked(
     scene: &Scene,
     host_id: &str,
     socket_directory: Option<&str>,
     sessions: Vec<SavedTmuxSession>,
 ) {
-    let _snapshot_write = begin_snapshot_write(&scene.runtime);
     let coordinator = &scene.runtime.saved_tmux_restores;
     let mut hosts = scene
         .runtime
@@ -539,6 +539,48 @@ fn publish_saved_sessions(
     }
 }
 
+fn publish_saved_sessions(
+    scene: &Scene,
+    host_id: &str,
+    socket_directory: Option<&str>,
+    sessions: Vec<SavedTmuxSession>,
+) {
+    let _snapshot_write = begin_snapshot_write(&scene.runtime);
+    publish_saved_sessions_locked(scene, host_id, socket_directory, sessions);
+}
+
+pub(crate) fn publish_local_saved_sessions(
+    scene: &Scene,
+    host_id: &str,
+    reconfigure_generation: u64,
+    endpoint: &host::LocalEndpoint,
+    runtime: &host::LinuxRuntimeIdentity,
+    socket_directory: Option<&str>,
+    sessions: Vec<SavedTmuxSession>,
+) {
+    let _snapshot_write = begin_snapshot_write(&scene.runtime);
+    let host_guard = scene
+        .runtime
+        .host
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let still_current = scene
+        .runtime
+        .local_reconfigure_generation
+        .load(Ordering::Acquire)
+        == reconfigure_generation
+        && host_guard.as_ref().is_some_and(|published| {
+            published.value.snapshot.endpoint() == endpoint
+                && published.value.snapshot.runtime() == runtime
+                && published.value.host.socket_directory() == socket_directory
+        });
+    if !still_current {
+        return;
+    }
+    publish_saved_sessions_locked(scene, host_id, socket_directory, sessions);
+    drop(host_guard);
+}
+
 /// The scene that started a background task, or another live scene when that
 /// one has closed. Saved sessions and kill fences belong to the host, which
 /// every scene shows, so their follow-up work must outlive one window.
@@ -557,7 +599,7 @@ pub(crate) fn refresh_local(scene: &Arc<Scene>) {
     if scene.closed.load(Ordering::Acquire) {
         return;
     }
-    let Some((host_id, host, endpoint, runtime)) = ({
+    let Some((host_id, reconfigure_generation, host, endpoint, runtime)) = ({
         let host_lock = scene
             .runtime
             .host
@@ -568,8 +610,10 @@ pub(crate) fn refresh_local(scene: &Arc<Scene>) {
             scene
                 .runtime
                 .local_config
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .as_ref()
-                .and_then(|config| config.kwt_bundle())?;
+                .and_then(host::LocalConfig::kwt_bundle)?;
             let host_id = scene
                 .runtime
                 .hosts
@@ -578,8 +622,13 @@ pub(crate) fn refresh_local(scene: &Arc<Scene>) {
                 .iter()
                 .find(|item| is_local_host_id(item.id()))
                 .map(|item| item.id().to_owned())?;
+            let reconfigure_generation = scene
+                .runtime
+                .local_reconfigure_generation
+                .load(Ordering::Acquire);
             Some((
                 host_id,
+                reconfigure_generation,
                 context.host.clone(),
                 context.snapshot.endpoint().clone(),
                 context.snapshot.runtime().clone(),
@@ -608,10 +657,15 @@ pub(crate) fn refresh_local(scene: &Arc<Scene>) {
             };
             if stale {
                 refresh_local(&scene);
-            } else if let Ok(Some(sessions)) = result {
-                publish_saved_sessions(
+            } else if !cancellation.is_cancelled()
+                && let Ok(Some(sessions)) = result
+            {
+                publish_local_saved_sessions(
                     &scene,
                     &task_host_id,
+                    reconfigure_generation,
+                    &endpoint,
+                    &runtime,
                     socket_directory.as_deref(),
                     sessions,
                 );
@@ -894,7 +948,7 @@ fn finish_restore_report(
 }
 
 /// Record where the person is as they ask to restore one session.
-fn begin_restore_intent(scene: &Scene) -> crate::SavedRestoreIntent {
+pub(crate) fn begin_restore_intent(scene: &Scene, host_id: &str) -> crate::SavedRestoreIntent {
     crate::SavedRestoreIntent {
         id: scene.saved_restore_intent.fetch_add(1, Ordering::AcqRel) + 1,
         navigation_generation: scene.navigation_generation.load(Ordering::Acquire),
@@ -903,6 +957,12 @@ fn begin_restore_intent(scene: &Scene) -> crate::SavedRestoreIntent {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone(),
+        local_reconfigure_generation: is_local_host_id(host_id).then(|| {
+            scene
+                .runtime
+                .local_reconfigure_generation
+                .load(Ordering::Acquire)
+        }),
     }
 }
 
@@ -972,29 +1032,42 @@ impl Workspace {
         &self,
         update: impl FnOnce(&mut config::AgentPreferences),
     ) -> Result<(), WorkspaceError> {
-        let _mutation = self
+        let mutation = self
             .scene
             .runtime
             .settings_mutation
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _navigation = lock_live_navigation(&self.scene)?;
-        let mut settings = self
-            .scene
-            .runtime
-            .settings
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let settings = settings
-            .as_mut()
-            .ok_or_else(|| WorkspaceError::new("Agent settings storage is unavailable"))?;
-        let mut preferences = settings.config.agents();
-        update(&mut preferences);
-        settings
-            .config
-            .replace_agents(&settings.roots, preferences)
-            .map_err(|error| WorkspaceError::new(error.to_string()))?;
+        let navigation = lock_live_navigation(&self.scene)?;
+        let (was_auto, is_auto) = {
+            let mut settings = self
+                .scene
+                .runtime
+                .settings
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let settings = settings
+                .as_mut()
+                .ok_or_else(|| WorkspaceError::new("Agent settings storage is unavailable"))?;
+            let previous = settings.config.agents();
+            let mut preferences = previous;
+            update(&mut preferences);
+            let roots = settings.roots.clone();
+            settings
+                .config
+                .replace_agents(&roots, preferences)
+                .map_err(|error| WorkspaceError::new(error.to_string()))?;
+            (
+                previous.auto_install_agent_hooks,
+                preferences.auto_install_agent_hooks,
+            )
+        };
         self.scene.runtime.revision.fetch_add(1, Ordering::Release);
+        drop(navigation);
+        drop(mutation);
+        if !was_auto && is_auto {
+            crate::agent_hooks::maybe_maintain_ready_hosts(&self.scene.runtime);
+        }
         Ok(())
     }
 
@@ -1007,6 +1080,7 @@ impl Workspace {
     /// # Errors
     /// Returns an error if the scene is closed, the host is disconnected, or
     /// the background task cannot be scheduled.
+    #[allow(clippy::too_many_lines)]
     pub fn restore_saved_tmux_sessions(
         &self,
         host_id: &str,
@@ -1047,8 +1121,12 @@ impl Workspace {
         let ids: Vec<String> = valid_entries.iter().map(|entry| entry.id.clone()).collect();
         // Asking for one session supersedes an earlier request still
         // running, so only the latest one opens.
-        let opening = (valid_entries.len() == 1)
-            .then(|| (valid_entries[0].clone(), begin_restore_intent(&self.scene)));
+        let opening = (valid_entries.len() == 1).then(|| {
+            (
+                valid_entries[0].clone(),
+                begin_restore_intent(&self.scene, &host_id),
+            )
+        });
         let workspace = self.clone();
 
         self.scene
@@ -1461,24 +1539,24 @@ mod tests {
             "Ubuntu",
             Vec::new(),
         ));
-        let first = begin_restore_intent(&workspace.scene);
+        let first = begin_restore_intent(&workspace.scene, "wsl");
         assert!(workspace.saved_restore_intent_is_current(&first));
 
-        let second = begin_restore_intent(&workspace.scene);
+        let second = begin_restore_intent(&workspace.scene, "wsl");
         assert!(!workspace.saved_restore_intent_is_current(&first));
         assert!(workspace.saved_restore_intent_is_current(&second));
 
         *workspace.scene.selected_host.write().unwrap() = Some("ssh:studio".to_owned());
         assert!(!workspace.saved_restore_intent_is_current(&second));
 
-        let third = begin_restore_intent(&workspace.scene);
+        let third = begin_restore_intent(&workspace.scene, "ssh:studio");
         workspace
             .scene
             .navigation_generation
             .fetch_add(1, Ordering::AcqRel);
         assert!(!workspace.saved_restore_intent_is_current(&third));
 
-        let fourth = begin_restore_intent(&workspace.scene);
+        let fourth = begin_restore_intent(&workspace.scene, "ssh:studio");
         let nav_before = workspace
             .scene
             .navigation_generation

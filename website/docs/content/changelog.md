@@ -14,6 +14,10 @@ Windows packages ship.
 
 ### Fixed
 
+- If you rename a tmux session on another computer while its SSH connection is
+  down, Ghosthub now shows the new name as soon as the terminal reconnects.
+  Before, the old name could stay for up to 30 seconds.
+- Large local files open faster when you click a file link in the terminal.
 - When Ghosthub discards an embedded T3 Code page on macOS, such as when its
   server stops being available, its host is removed, or its workspace window
   closes, it now holds the page's local port until the page unloads, so another
@@ -813,6 +817,15 @@ from source; not yet packaged as public releases).
   SSH lease, local Linux, or the pinned WSL distro namespace) into a private
   `0700` folder deleted on close, and open in a native GPUI preview window for
   images (with **Copy Image** / `Ctrl+C`), multi-page PDFs, and UTF-8 text.
+- Complete the remaining Rust Settings panes with live configuration and
+  persistence: **Settings → Agents** now shows multi-host agent hook status,
+  **Install and update agent hooks automatically**, and **Install on Connected
+  Hosts** alongside **Continue interrupted agents after a restart**;
+  **Settings → Integrations** configures `exe.dev` accounts with tag filters
+  and explicit **Connect and Discover VMs** (discovered VMs require re-discovery
+  on relaunch); **Settings → WSL** (on Windows) and **Settings → Hosts → Local**
+  (on Linux) edit tmux binary, socket directory, and WSL distro settings without
+  restarting Ghosthub.
 - Reopening Ghosthub in the Rust app now restores Herdr TUI, Zellij, Rex, and
   protected pull-request worktree sessions alongside default-server tmux
   sessions without creating missing sessions (protected PR worktrees probe
@@ -928,6 +941,11 @@ from source; not yet packaged as public releases).
 
 ### Fixed
 
+- You can now remove a worktree or start another project action while Ghosthub
+  refreshes the project list over SSH.
+- If creating a remote session fails partway or SSH drops during it, opening a
+  worktree on that host while Ghosthub checks whether the session exists no
+  longer fails with an error that the SSH connection changed.
 - Reopening a remote worktree right after killing its tmux session no longer
   reports that the SSH connection changed when it stayed connected.
 - On Linux, pressing Ctrl+C while connecting over SSH no longer disconnects

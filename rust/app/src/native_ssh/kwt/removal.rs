@@ -120,25 +120,7 @@ fn removes_remote_worktrees_and_keeps_their_branches() {
         ("default", Some(false)),
         ("named", Some(true)),
     ] {
-        remote_kwt_in(
-            path.to_str().unwrap(),
-            &["add", "--branch", branch, "--no-launch"],
-        );
-        fixture.connect();
-        wait_kwt_ready(&fixture);
-        let target = Target::current(&fixture, branch);
-        if let Some(kwt_socket) = socket {
-            start_workspace_session(
-                &fixture,
-                kwt_socket,
-                target.worktree.session_name(),
-                target.worktree.path(),
-                target.worktree.generation(),
-            );
-            fixture.connect();
-            wait_kwt_ready(&fixture);
-        }
-        let target = Target::current(&fixture, branch);
+        let target = seed(&fixture, &path, branch, socket);
         let other = fixture.open_scene();
         if socket.is_some() {
             other
@@ -219,7 +201,13 @@ fn seed(fixture: &Fixture, path: &Path, branch: &str, socket: Option<bool>) -> T
             target.worktree.generation(),
         );
         fixture.connect();
-        wait_kwt_ready(fixture);
+        wait_kwt_inventory(fixture, |host| {
+            host.projects().iter().any(|project| {
+                project.worktrees().iter().any(|row| {
+                    row.branch() == branch && row.tmux_socket_name() == kwt_socket.then_some("kwt")
+                })
+            })
+        });
     }
     Target::current(fixture, branch)
 }

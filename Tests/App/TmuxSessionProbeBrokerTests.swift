@@ -66,7 +66,7 @@ private actor ProbeGate {
         }
     }
 
-    func waitUntilBlocked(count: Int = 1) async {
+    func waitUntilBlocked(count: Int) async {
         guard waiters.count < count else { return }
         await withCheckedContinuation { continuation in
             arrivalWaiters.append(continuation)
@@ -138,8 +138,7 @@ struct TmuxSessionProbeBrokerTests {
 
         async let first = broker.sessions(on: .local)
         async let second = broker.sessions(on: .local)
-        await gate.waitUntilBlocked()
-        await Task.yield()
+        await waitUntilMainActor { broker.discoveryConsumerCount(on: .local) == 2 }
         await gate.open()
         _ = await (first, second)
 
@@ -235,7 +234,7 @@ struct TmuxSessionProbeBrokerTests {
         )
 
         let second = Task { await broker.sessions(on: .local) }
-        try? await Task.sleep(for: .milliseconds(25))
+        await waitUntilMainActor { broker.discoveryConsumerCount(on: .local) == 1 }
         #expect(lifetime.snapshot.starts == 1)
         #expect(lifetime.snapshot.maximumActive == 1)
 
@@ -280,7 +279,7 @@ struct TmuxSessionProbeBrokerTests {
         )
 
         let replacement = Task { await broker.sessions(on: .local) }
-        try? await Task.sleep(for: .milliseconds(25))
+        await waitUntilMainActor { broker.discoveryConsumerCount(on: .local) == 1 }
         #expect(lifetime.snapshot.starts == 1)
         #expect(lifetime.snapshot.maximumActive == 1)
 

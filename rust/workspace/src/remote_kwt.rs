@@ -12,13 +12,30 @@ pub(crate) use worktree::{cancel_listing, start_worktree};
 pub(crate) struct State {
     inventory: Option<host::KwtInventory>,
     operation: Option<Operation>,
+    /// An action interrupted a refresh and no fresh list has replaced it yet.
+    refresh_owed: bool,
 }
 
 impl State {
     pub(crate) fn blocks_reconnect(&self) -> bool {
         self.operation
             .as_ref()
-            .is_some_and(|operation| operation.mutation && !operation.removal)
+            .is_some_and(|operation| operation.kind == Kind::Mutation)
+    }
+
+    fn publish_inventory(&mut self, inventory: host::KwtInventory) {
+        self.inventory = Some(inventory);
+        self.refresh_owed = false;
+    }
+
+    /// Cancels the refresh a `kind` operation is about to replace. Reserving a
+    /// refresh pays the debt, so a failing one is not restarted forever.
+    fn displace_refresh(&mut self, kind: Kind) {
+        if let Some(refresh) = &self.operation {
+            refresh.cancellation.cancel();
+        }
+        self.refresh_owed =
+            kind != Kind::Refresh && (self.refresh_owed || self.operation.is_some());
     }
 
     #[cfg(test)]
@@ -35,10 +52,17 @@ impl State {
 struct Operation {
     id: u64,
     cancellation: CancellationToken,
-    mutation: bool,
-    removal: bool,
+    kind: Kind,
     scene_id: crate::SceneId,
-    listing: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Refresh,
+    Listing,
+    RemovalCheck,
+    Removal,
+    Mutation,
 }
 
 #[derive(Clone)]
@@ -71,7 +95,7 @@ impl WorkspaceInventory<'_> {
         if publish(self.scene, &self.task, |state, host| {
             scene::apply_kwt_inventory(host, &inventory);
             host.kwt_state = KwtState::Mutating;
-            state.inventory = Some(inventory);
+            state.publish_inventory(inventory);
         }) {
             Ok(())
         } else {
@@ -107,22 +131,16 @@ pub(crate) fn reserve_workspace<'a>(
             .get_mut(fence.host_id)
             .ok_or_else(|| WorkspaceError::new("SSH host is no longer configured"))?;
         crate::validate_remote_publication_fence(entry, fence)?;
-        if entry
+        // An older read must not restore the socket captured before this open.
+        if let Some(read) = entry
             .kwt
             .operation
-            .as_ref()
-            .is_some_and(|operation| operation.mutation)
+            .take_if(|op| matches!(op.kind, Kind::Listing | Kind::RemovalCheck))
         {
-            return Err(WorkspaceError::new(
-                "another KWT project operation is already running",
-            ));
-        }
-        // An older read must not restore the socket captured before this open.
-        if let Some(operation) = entry.kwt.operation.take() {
-            operation.cancellation.cancel();
+            read.cancellation.cancel();
         }
     }
-    let mut task = reserve(scene, &publication, fence.host_id, None)?;
+    let mut task = reserve(scene, &publication, fence.host_id, Kind::Mutation, None)?;
     task.cancellation = fence.cancellation.clone();
     {
         let mut entries = scene
@@ -137,12 +155,8 @@ pub(crate) fn reserve_workspace<'a>(
             .operation
             .as_mut()
             .unwrap();
-        operation.mutation = true;
         operation.cancellation = task.cancellation.clone();
     }
-    update_host(scene, fence.host_id, |host| {
-        host.kwt_state = KwtState::Mutating;
-    });
     Ok(WorkspaceInventory { scene, task })
 }
 
@@ -154,7 +168,7 @@ pub(crate) fn cancel(entry: &RemoteEntry) {
 
 pub(crate) fn cancel_for_reconnect(entry: &RemoteEntry) {
     if let Some(operation) = &entry.kwt.operation
-        && (!operation.mutation || operation.removal)
+        && operation.kind != Kind::Mutation
     {
         operation.cancellation.cancel();
     }
@@ -203,7 +217,7 @@ pub(crate) fn start(scene: &Arc<Scene>, host_id: &str) {
             .remote_publication
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        reserve(scene, &publication, host_id, None)
+        reserve(scene, &publication, host_id, Kind::Refresh, None)
     };
     if let Ok(task) = task {
         schedule(scene, &task);
@@ -225,7 +239,13 @@ pub(crate) fn mutate(
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _navigation = scene::lock_live_navigation(scene)?;
-        reserve(scene, &publication, host_id, Some((endpoint, request)))?
+        reserve(
+            scene,
+            &publication,
+            host_id,
+            Kind::Mutation,
+            Some((endpoint, request)),
+        )?
     };
     let operation_id = task.id;
     // Close or host removal can now cancel the registered task. Scheduling
@@ -343,6 +363,7 @@ fn reserve(
     scene: &Scene,
     _publication: &std::sync::MutexGuard<'_, ()>,
     host_id: &str,
+    kind: Kind,
     mutation: Option<(&str, KwtProjectMutationRequest)>,
 ) -> Result<Task, WorkspaceError> {
     let mut entries = scene
@@ -353,7 +374,9 @@ fn reserve(
     let entry = entries
         .get_mut(host_id)
         .ok_or_else(|| WorkspaceError::new("SSH host is no longer configured"))?;
-    if entry.kwt.operation.is_some() {
+    if let Some(active) = &entry.kwt.operation
+        && (kind == Kind::Refresh || active.kind != Kind::Refresh)
+    {
         return Err(WorkspaceError::new(
             "another KWT project operation is already running",
         ));
@@ -375,21 +398,20 @@ fn reserve(
         mutation,
         worktree: None,
     };
+    entry.kwt.displace_refresh(kind);
     entry.kwt.operation = Some(Operation {
         id: task.id,
         cancellation: task.cancellation.clone(),
-        mutation: task.mutation.is_some(),
-        removal: false,
+        kind,
         scene_id: scene.id,
-        listing: false,
     });
     update_host(scene, host_id, |host| {
-        host.kwt_state = if task.mutation.is_some() {
-            KwtState::Mutating
-        } else {
+        host.kwt_state = if matches!(kind, Kind::Refresh | Kind::RemovalCheck) {
             KwtState::Refreshing {
                 available: host.kwt_available(),
             }
+        } else {
+            KwtState::Mutating
         };
     });
     Ok(task)
@@ -497,7 +519,7 @@ fn run(scene: &Arc<Scene>, task: &Task) {
             if task.mutation.is_some() {
                 host.kwt_state = KwtState::Mutating;
             }
-            state.inventory = Some(inventory);
+            state.publish_inventory(inventory);
         });
         Ok(())
     })();
@@ -546,7 +568,7 @@ fn fail(scene: &Scene, task: &Task, error: &dyn std::fmt::Display) {
 }
 
 fn finish(scene: &Arc<Scene>, task: &Task) {
-    let changed = {
+    let restart = {
         let _publication = scene
             .runtime
             .remote_publication
@@ -576,9 +598,9 @@ fn finish(scene: &Arc<Scene>, task: &Task) {
                 KwtState::Unavailable
             };
         });
-        entry.generation != task.generation
+        entry.generation != task.generation || entry.kwt.refresh_owed
     };
-    if changed {
+    if restart {
         start(scene, &task.host_id);
     }
 }
@@ -630,11 +652,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn worktree_open_supersedes_reads_and_excludes_project_mutations() {
+    fn project_action_supersedes_background_refresh() {
         let (workspace, _) = crate::tests::remote_kill_refresh_fixture();
         let scene = &workspace.scene;
         let publication = scene.runtime.remote_publication.lock().unwrap();
-        let read = reserve(scene, &publication, "ssh:studio", None).unwrap();
+        let read = reserve(scene, &publication, "ssh:studio", Kind::Refresh, None).unwrap();
+        drop(publication);
+        workspace
+            .add_kwt_project("ssh:studio", "studio.example", "/projects/orbit")
+            .unwrap();
+        assert!(read.cancellation.is_cancelled());
+        assert!(!publish(scene, &read, |_, host| host.sessions.clear()));
+        workspace.close();
+    }
+
+    #[test]
+    fn worktree_open_supersedes_reads_and_excludes_project_mutations() {
+        for kind in [Kind::Refresh, Kind::Listing, Kind::RemovalCheck] {
+            assert_open_supersedes(kind);
+        }
+    }
+
+    fn assert_open_supersedes(kind: Kind) {
+        let (workspace, _) = crate::tests::remote_kill_refresh_fixture();
+        let scene = &workspace.scene;
+        let publication = scene.runtime.remote_publication.lock().unwrap();
+        let read = reserve(scene, &publication, "ssh:studio", kind, None).unwrap();
         drop(publication);
         let cancellation = CancellationToken::new();
         let operation = reserve_workspace(
@@ -691,6 +734,7 @@ mod tests {
             &workspace.scene,
             &publication,
             "ssh:studio",
+            Kind::Mutation,
             Some((
                 "studio.example",
                 KwtProjectMutationRequest::Add {
@@ -717,7 +761,14 @@ mod tests {
     fn superseded_inventory_cannot_replace_the_new_connection() {
         let (workspace, _) = crate::tests::remote_kill_refresh_fixture();
         let publication = workspace.scene.runtime.remote_publication.lock().unwrap();
-        let task = reserve(&workspace.scene, &publication, "ssh:studio", None).unwrap();
+        let task = reserve(
+            &workspace.scene,
+            &publication,
+            "ssh:studio",
+            Kind::Refresh,
+            None,
+        )
+        .unwrap();
         drop(publication);
         {
             let mut entries = workspace.scene.runtime.remote_hosts.lock().unwrap();

@@ -13,10 +13,13 @@ if [ "${GHOSTHUB_SSH_FIXTURE:-}" = "" ]; then
     fixture=$(mktemp -d /tmp/gh-ssh.XXXXXX)
     trap 'rm -rf -- "$fixture"' EXIT HUP INT TERM
     cp -f -- "$0" "$fixture/fixture.sh"
-    cp -f -- "$1" "$fixture/client"
+    client=$(realpath -- "$1")
+    shift
+    set -- -- /bin/sh "$fixture/fixture.sh" "$@"
     if [ -n "${GHOSTHUB_REX_APP_TEST:-}" ]; then
         mkdir -p "$fixture/bin"
-        cp -f -- "$GHOSTHUB_REX_APP_TEST" "$fixture/bin/ghosthub-native"
+        app=$(realpath -- "$GHOSTHUB_REX_APP_TEST")
+        set -- --ro-bind "$app" "$fixture/bin/ghosthub-native" "$@"
         cp -f -- "$GHOSTHUB_XDTOOL_TEST" "$fixture/bin/xdotool"
         if [ -n "${VK_ICD_FILENAMES:-}" ]; then
             printf '%s' "$VK_ICD_FILENAMES" > "$fixture/rex-icd"
@@ -34,7 +37,6 @@ if [ "${GHOSTHUB_SSH_FIXTURE:-}" = "" ]; then
         mkdir -p "$fixture/bin"
         cp -f -- "$GHOSTHUB_ZELLIJ_TEST" "$fixture/bin/zellij"
     fi
-    shift
     printf 'ghosthub:x:%s:%s:Fixture:%s/home:/bin/sh\nsshd:x:65534:65534:SSH:/run/sshd:/usr/sbin/nologin\n' "$(id -u)" "$(id -g)" "$fixture" > "$fixture/passwd"
     printf 'ghosthub:x:%s:\nsshd:x:65534:\n' "$(id -g)" > "$fixture/group"
     printf 'ghosthub::20000:0:99999:7:::\nsshd:!:20000:0:99999:7:::\n' > "$fixture/shadow"
@@ -53,9 +55,7 @@ if [ "${GHOSTHUB_SSH_FIXTURE:-}" = "" ]; then
     fi
     printf '%s' "$port" > "$fixture/port"
 
-    # Rebind explicitly supplied library directories after hiding the host /tmp.
-    # The client itself is staged so Cargo target directories under /tmp work.
-    set -- -- /bin/sh "$fixture/fixture.sh" "$@"
+    # Bind host binaries and libraries after hiding /tmp so builds under /tmp work.
     if [ "$network" = --share-net ]; then
         cp -f /etc/resolv.conf "$fixture/resolv.conf"
         set -- --ro-bind "$fixture/resolv.conf" "$(realpath /etc/resolv.conf)" "$@"
@@ -73,6 +73,7 @@ if [ "${GHOSTHUB_SSH_FIXTURE:-}" = "" ]; then
         bwrap --unshare-user --unshare-pid "$network" \
         --unshare-uts --hostname ghosthub-fixture --die-with-parent \
         --ro-bind / / --tmpfs /tmp --bind "$fixture" "$fixture" \
+        --ro-bind "$client" "$fixture/client" \
         --tmpfs /run --proc /proc --dev /dev \
         --ro-bind "$fixture/passwd" /etc/passwd \
         --ro-bind "$fixture/group" /etc/group \

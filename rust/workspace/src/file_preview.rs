@@ -44,7 +44,9 @@ pub enum TerminalFilePreviewState {
 struct PreviewSlot {
     state: TerminalFilePreviewState,
     cache_entry: Option<PreviewCacheEntry>,
+    active_folder: Option<PathBuf>,
     closed: bool,
+    worker_finished: bool,
 }
 
 struct PreviewHandleInner {
@@ -127,7 +129,7 @@ impl TerminalFilePreview {
     /// Cancels any in-flight transfer and deletes the private preview folder.
     pub fn close(&self) {
         self.inner.cancellation.cancel();
-        let entry_to_drop = {
+        let (entry_to_drop, folder_to_remove) = {
             let mut slot = self
                 .inner
                 .slot
@@ -135,9 +137,12 @@ impl TerminalFilePreview {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             slot.closed = true;
             self.inner.settled.notify_all();
-            slot.cache_entry.take()
+            (slot.cache_entry.take(), slot.active_folder.take())
         };
         drop(entry_to_drop);
+        if let Some(folder) = folder_to_remove {
+            let _ignored = std::fs::remove_dir_all(&folder);
+        }
     }
 
     fn new(
@@ -155,7 +160,9 @@ impl TerminalFilePreview {
             slot: Mutex::new(PreviewSlot {
                 state: TerminalFilePreviewState::Loading,
                 cache_entry: None,
+                active_folder: None,
                 closed: false,
+                worker_finished: false,
             }),
             settled: Condvar::new(),
         });
@@ -474,6 +481,14 @@ impl Workspace {
                 );
             }),
         ) {
+            {
+                let mut slot = inner
+                    .slot
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                slot.worker_finished = true;
+                inner.settled.notify_all();
+            }
             finish_failed(
                 &inner,
                 FilePreviewFailure::new(
@@ -488,6 +503,36 @@ impl Workspace {
     }
 }
 
+struct PreviewWorkerGuard<'a> {
+    inner: &'a Arc<PreviewHandleInner>,
+    folder: Option<PathBuf>,
+}
+
+impl Drop for PreviewWorkerGuard<'_> {
+    fn drop(&mut self) {
+        let (closed, entry_to_drop) = {
+            let mut slot = self
+                .inner
+                .slot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            slot.worker_finished = true;
+            let entry = if slot.closed {
+                slot.active_folder = None;
+                slot.cache_entry.take()
+            } else {
+                None
+            };
+            self.inner.settled.notify_all();
+            (slot.closed, entry)
+        };
+        drop(entry_to_drop);
+        if closed && let Some(folder) = self.folder.take() {
+            let _ignored = std::fs::remove_dir_all(&folder);
+        }
+    }
+}
+
 fn run_file_preview_fetch(
     inner: &Arc<PreviewHandleInner>,
     cache: &PreviewCache,
@@ -496,10 +541,14 @@ fn run_file_preview_fetch(
     clicked_cell: Option<TerminalGridPoint>,
     maximum_file_bytes: u64,
 ) {
+    let mut worker_guard = PreviewWorkerGuard {
+        inner,
+        folder: None,
+    };
     if inner.cancellation.is_cancelled() {
         return;
     }
-    let (mut entry, file) = match cache.make_entry() {
+    let (entry, file) = match cache.make_entry() {
         Ok(pair) => pair,
         Err(reason) => {
             finish_failed(
@@ -510,6 +559,23 @@ fn run_file_preview_fetch(
             return;
         }
     };
+    let folder = entry.folder().to_path_buf();
+    {
+        let mut slot = inner
+            .slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if slot.closed || inner.cancellation.is_cancelled() {
+            drop(slot);
+            drop(file);
+            drop(entry);
+            return;
+        }
+        slot.active_folder = Some(folder.clone());
+        slot.cache_entry = Some(entry);
+    }
+    worker_guard.folder = Some(folder.clone());
+
     let fetch_result = match source {
         PreviewSource::Local {
             host,
@@ -547,50 +613,76 @@ fn run_file_preview_fetch(
     // `file` was moved into `fetch_preview_file` and dropped before returning,
     // so renaming or deleting the cache entry works on Windows as well as Unix.
     match fetch_result {
-        Ok(fetched) => {
-            if inner.cancellation.is_cancelled() {
-                drop(entry);
-                return;
-            }
-            match entry.finish(&fetched.candidate) {
-                Ok(path) => {
-                    let mut slot = inner
-                        .slot
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if slot.closed || inner.cancellation.is_cancelled() {
-                        drop(slot);
-                        drop(entry);
-                        return;
-                    }
-                    slot.state = TerminalFilePreviewState::Ready {
-                        path,
-                        candidate: fetched.candidate,
-                        byte_count: fetched.byte_count,
-                    };
-                    slot.cache_entry = Some(entry);
-                    inner.settled.notify_all();
-                }
-                Err(reason) => {
-                    drop(entry);
-                    finish_failed(
-                        inner,
-                        FilePreviewFailure::new(
-                            reason,
-                            inner.display_path.clone(),
-                            inner.host_name.clone(),
-                        )
-                        .to_string(),
-                    );
-                }
-            }
-        }
+        Ok(fetched) => publish_fetched_preview(inner, fetched),
         Err(failure) => {
+            let entry = {
+                let mut slot = inner
+                    .slot
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                slot.active_folder = None;
+                slot.cache_entry.take()
+            };
             drop(entry);
+            let _ignored = std::fs::remove_dir_all(&folder);
             if matches!(failure.reason, FilePreviewFailureReason::Cancelled) {
                 return;
             }
             finish_failed(inner, failure.to_string());
+        }
+    }
+}
+
+fn publish_fetched_preview(inner: &Arc<PreviewHandleInner>, fetched: host::FetchedPreviewFile) {
+    let entry = {
+        let mut slot = inner
+            .slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if slot.closed || inner.cancellation.is_cancelled() {
+            return;
+        }
+        slot.cache_entry.take()
+    };
+    let Some(mut entry) = entry else {
+        return;
+    };
+    match entry.finish(&fetched.candidate) {
+        Ok(path) => {
+            let mut slot = inner
+                .slot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if slot.closed || inner.cancellation.is_cancelled() {
+                drop(slot);
+                drop(entry);
+                return;
+            }
+            slot.state = TerminalFilePreviewState::Ready {
+                path,
+                candidate: fetched.candidate,
+                byte_count: fetched.byte_count,
+            };
+            slot.cache_entry = Some(entry);
+            inner.settled.notify_all();
+        }
+        Err(reason) => {
+            drop(entry);
+            let mut slot = inner
+                .slot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            slot.active_folder = None;
+            drop(slot);
+            finish_failed(
+                inner,
+                FilePreviewFailure::new(
+                    reason,
+                    inner.display_path.clone(),
+                    inner.host_name.clone(),
+                )
+                .to_string(),
+            );
         }
     }
 }
@@ -761,7 +853,10 @@ mod tests {
         }
     }
 
-    fn seed_remote_workspace(presentation_id: u64, runner: Arc<RecordingRunner>) -> Workspace {
+    fn seed_remote_workspace<R: host::CommandRunner + 'static>(
+        presentation_id: u64,
+        runner: Arc<R>,
+    ) -> Workspace {
         let workspace = Workspace::application_with_services(
             config::TerminalAppearance::default(),
             None,
@@ -1190,6 +1285,116 @@ mod tests {
             runner.calls.lock().expect("calls").is_empty(),
             "mismatched active attachment must fail closed without invoking host runner"
         );
+        workspace.close();
+    }
+
+    struct BlockingFetchRunner {
+        started: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+        release: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    }
+
+    impl host::CommandRunner for BlockingFetchRunner {
+        fn run(
+            &self,
+            _program: &OsStr,
+            _args: &[OsString],
+            _cancellation: &CancellationToken,
+            _timeout: Duration,
+        ) -> io::Result<host::CommandOutput> {
+            Err(io::Error::other("unexpected non-streaming run"))
+        }
+
+        fn run_streaming_stdout(
+            &self,
+            _program: &OsStr,
+            _args: &[OsString],
+            cancellation: &CancellationToken,
+            _timeout: Duration,
+            _stdout_sink: &mut dyn FnMut(&[u8]) -> bool,
+        ) -> io::Result<host::StreamingCommandOutput> {
+            if let Some(tx) = self.started.lock().expect("started").take() {
+                let _ignored = tx.send(());
+            }
+            if let Some(rx) = self.release.lock().expect("release").take() {
+                let _ignored = rx.recv_timeout(Duration::from_secs(10));
+            }
+            if cancellation.is_cancelled() {
+                Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "fetch cancelled",
+                ))
+            } else {
+                Ok(host::StreamingCommandOutput {
+                    status: 0,
+                    stderr: Vec::new(),
+                    stdout_aborted: false,
+                })
+            }
+        }
+    }
+
+    #[test]
+    fn closing_preview_during_blocked_fetch_cancels_and_removes_cache_folder() {
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let runner = Arc::new(BlockingFetchRunner {
+            started: Mutex::new(Some(started_tx)),
+            release: Mutex::new(Some(release_rx)),
+        });
+        let workspace = seed_remote_workspace(25, runner);
+
+        let action =
+            workspace.route_terminal_link(25, "file:///tmp/in-flight.png", LinkKind::Osc8, None);
+        let TerminalLinkAction::Preview(preview) = action else {
+            panic!("expected file preview");
+        };
+        started_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("worker entered fetch");
+
+        let folder = preview
+            .inner
+            .slot
+            .lock()
+            .expect("slot")
+            .active_folder
+            .clone()
+            .expect("unfinished fetch must register its cache folder");
+        assert!(folder.is_dir(), "preview folder must exist while blocked");
+        assert!(
+            folder.join("download").is_file(),
+            "download file must exist while blocked"
+        );
+
+        preview.close();
+        assert!(
+            preview.inner.cancellation.is_cancelled(),
+            "close must cancel the in-flight fetch"
+        );
+        #[cfg(unix)]
+        assert!(
+            !folder.exists(),
+            "close must remove the unfinished preview folder immediately on Unix even before the worker unblocks"
+        );
+
+        let _ignored = release_tx.send(());
+        let guard = preview.inner.slot.lock().expect("slot");
+        let (guard, _) = preview
+            .inner
+            .settled
+            .wait_timeout_while(guard, Duration::from_secs(5), |slot| !slot.worker_finished)
+            .expect("wait for preview worker");
+        assert!(
+            guard.worker_finished,
+            "preview worker must finish after cancel"
+        );
+        drop(guard);
+
+        assert!(
+            !folder.exists(),
+            "preview folder must be removed once the cancelled fetch unwinds"
+        );
+        drop(preview);
         workspace.close();
     }
 }

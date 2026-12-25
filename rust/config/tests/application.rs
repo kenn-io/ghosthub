@@ -461,34 +461,126 @@ hostname = "studio.example"
 }
 
 #[test]
-fn agents_continue_interrupted_preference_round_trips_and_defaults_false() {
+fn agents_preferences_round_trip_and_default_false() {
     let root = temporary_root("agents-preferences");
     let roots = roots_at(&root);
 
     let mut config = ApplicationConfig::load(&roots).unwrap();
+    assert!(!config.agents().auto_install_agent_hooks);
     assert!(!config.agents().continue_interrupted_agents);
 
     config
         .replace_agents(
             &roots,
             config::AgentPreferences {
+                auto_install_agent_hooks: true,
                 continue_interrupted_agents: true,
             },
         )
         .unwrap();
     let loaded = ApplicationConfig::load(&roots).unwrap();
+    assert!(loaded.agents().auto_install_agent_hooks);
     assert!(loaded.agents().continue_interrupted_agents);
 
     config
         .replace_agents(
             &roots,
             config::AgentPreferences {
+                auto_install_agent_hooks: false,
                 continue_interrupted_agents: false,
             },
         )
         .unwrap();
     let cleared = ApplicationConfig::load(&roots).unwrap();
+    assert!(!cleared.agents().auto_install_agent_hooks);
     assert!(!cleared.agents().continue_interrupted_agents);
+
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn exe_accounts_validate_normalize_tags_and_reject_duplicate_enabled_destinations() {
+    let root = temporary_root("exe-accounts");
+    let roots = roots_at(&root);
+
+    let mut config = ApplicationConfig::load(&roots).unwrap();
+    let first = config::ExeAccountSettings::new(
+        "exe-dev",
+        " Personal ",
+        " exe.dev ",
+        "dev, Prod dev,  staging",
+        true,
+    )
+    .expect("valid primary account");
+    assert_eq!(first.name(), "Personal");
+    assert_eq!(first.ssh_destination(), "exe.dev");
+    assert_eq!(first.tag_filter(), "dev, Prod, staging");
+    assert_eq!(
+        first.identity(),
+        config::ExeAccountIdentity::new("exe.dev", "staging, DEV, prod")
+    );
+    assert!(config::ExeTagFilter::matches(
+        &["PROD".to_owned()],
+        first.tag_filter()
+    ));
+    assert!(!config::ExeTagFilter::matches(
+        &["qa".to_owned()],
+        first.tag_filter()
+    ));
+    assert!(config::ExeTagFilter::matches(&["anything".to_owned()], ""));
+
+    // A disabled account may reuse the same destination without blocking persistence.
+    let disabled_dup =
+        config::ExeAccountSettings::new("exe-dev-2", "Work", "exe.dev", "", false).unwrap();
+    config
+        .replace_exe_accounts(&roots, vec![first.clone(), disabled_dup])
+        .unwrap();
+
+    let loaded = ApplicationConfig::load(&roots).unwrap();
+    assert_eq!(loaded.exe_accounts().len(), 2);
+    assert_eq!(loaded.exe_accounts()[0], first);
+    assert!(!loaded.exe_accounts()[1].enabled());
+
+    // Enabling a second account with the same destination must fail.
+    let enabled_dup =
+        config::ExeAccountSettings::new("exe-dev-2", "Work", "exe.dev", "", true).unwrap();
+    let err = config
+        .replace_exe_accounts(&roots, vec![first, enabled_dup])
+        .expect_err("duplicate enabled destination must be rejected");
+    assert!(err.to_string().contains("another enabled account"));
+
+    assert!(config::ExeAccountSettings::new("exe-dev", "Name", "bad host", "", true).is_err());
+    assert!(config::ExeAccountSettings::new("bad/key", "Name", "exe.dev", "", true).is_err());
+
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn wsl_and_local_settings_validate_and_persist_without_disturbing_other_sections() {
+    let root = temporary_root("wsl-local-settings");
+    let roots = roots_at(&root);
+
+    let mut config = ApplicationConfig::load(&roots).unwrap();
+    let wsl = config::WslSettings::new(
+        Some(" Ubuntu-24.04 ".to_owned()),
+        " /opt/tmux/bin/tmux ",
+        Some(" /run/user/1000/tmux ".to_owned()),
+    )
+    .unwrap();
+    config.replace_wsl(&roots, wsl.clone()).unwrap();
+
+    let local = config::LocalSettings::new("", Some("/tmp/custom-tmux".to_owned())).unwrap();
+    assert_eq!(local.tmux_binary(), "/usr/bin/tmux");
+    config.replace_local(&roots, local.clone()).unwrap();
+
+    let loaded = ApplicationConfig::load(&roots).unwrap();
+    assert_eq!(loaded.wsl(), &wsl);
+    assert_eq!(loaded.local(), &local);
+
+    assert!(config::WslSettings::new(Some("bad\ndistro".into()), "/usr/bin/tmux", None).is_err());
+    assert!(config::WslSettings::new(None, "relative/tmux", None).is_err());
+    assert!(config::WslSettings::new(None, "/usr/bin/tmux", Some("relative/sock".into())).is_err());
+    assert!(config::LocalSettings::new("relative/tmux", None).is_err());
 
     fs::remove_dir_all(root).unwrap();
 }

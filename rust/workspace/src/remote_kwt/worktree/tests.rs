@@ -1,5 +1,4 @@
 use super::*;
-use crate::tests::remote_kill_refresh_fixture;
 use host::{CommandOutput, CommandRunner};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
@@ -130,15 +129,16 @@ fn fixture(
     Arc<crate::tests::ManualRefreshRuntime>,
     Arc<Runner>,
 ) {
-    let (source, original) = remote_kill_refresh_fixture();
     let refresh = Arc::new(crate::tests::ManualRefreshRuntime::default());
-    let workspace = crate::Workspace::application_with_services(
-        crate::TerminalAppearance::default(),
+    let workspace = crate::tests::remote_cadence_workspace(
         None,
         Arc::new(crate::SystemLocalDiscovery::new()),
         refresh.clone(),
+        vec![(
+            host::RemoteKwtTarget::LinuxAmd64,
+            host::KwtBundle::new("a".repeat(40), "b".repeat(64), vec![1_u8]).unwrap(),
+        )],
     );
-    *workspace.scene.runtime.hosts.write().unwrap() = source.snapshot().hosts().to_vec();
     let runner = Arc::new(Runner {
         replies: Mutex::new(replies.into()),
         before_mutation_returns: Mutex::new(None),
@@ -151,10 +151,7 @@ fn fixture(
         None,
     )
     .unwrap()
-    .with_kwt_bundles(vec![(
-        host::RemoteKwtTarget::LinuxAmd64,
-        host::KwtBundle::new("a".repeat(40), "b".repeat(64), vec![1_u8]).unwrap(),
-    )]);
+    .with_kwt_bundles(workspace.scene.runtime.remote_kwt_bundles.clone());
     let host = host::RemoteTmuxHost::new(
         config,
         &host::KwtSshExecutable::from_absolute("/fixture/controller").unwrap(),
@@ -162,32 +159,139 @@ fn fixture(
         std::path::Path::new("/fixture/controller-home"),
         Arc::clone(&runner) as crate::SharedCommandRunner,
     );
-    let snapshot = original.snapshot.with_test_lease(lease());
     let inventory = host::KwtInventory::parse(PROJECTS.as_bytes(), b"[]", b"[]").unwrap();
-    let mut entry = source
-        .scene
-        .runtime
-        .remote_hosts
-        .lock()
-        .unwrap()
-        .remove("ssh:studio")
-        .unwrap();
+    let mut entries = workspace.scene.runtime.remote_hosts.lock().unwrap();
+    let entry = entries.get_mut("ssh:studio").unwrap();
     entry.native_host = Some(host.clone());
     let context = entry.context.as_mut().unwrap();
     context.host = host;
-    context.snapshot = snapshot;
+    context.snapshot = context.snapshot.clone().with_test_lease(lease());
     entry.kwt.inventory = Some(inventory.clone());
-    workspace
-        .scene
-        .runtime
-        .remote_hosts
-        .lock()
-        .unwrap()
-        .insert("ssh:studio".to_owned(), entry);
+    drop(entries);
     update_host(&workspace.scene, "ssh:studio", |host| {
         scene::apply_kwt_inventory(host, &inventory);
     });
     (workspace, refresh, runner)
+}
+
+#[test]
+fn removal_check_interrupts_only_background_refresh() {
+    let (workspace, scheduler, _) = fixture(vec![]);
+    let scene = &workspace.scene;
+    let generation = "0123456789abcdef0123456789abcdef";
+    let worktrees = WORKTREES.replace("checkout-17", generation);
+    let inventory =
+        host::KwtInventory::parse(PROJECTS.as_bytes(), worktrees.as_bytes(), b"[]").unwrap();
+    let publication = scene.runtime.remote_publication.lock().unwrap();
+    let read = reserve(scene, &publication, "ssh:studio", Kind::Refresh, None).unwrap();
+    drop(publication);
+    assert!(publish(scene, &read, |state, host| {
+        scene::apply_kwt_inventory(host, &inventory);
+        state.inventory = Some(inventory);
+    }));
+    workspace
+        .request_kwt_worktree_removal(
+            "ssh:studio",
+            "studio.example",
+            "github.com/acme/widget",
+            "/code/widget",
+            "registration",
+            "/work/widget/pr-17",
+            generation,
+            "widget-pr-17",
+            Some("kwt-pr-17"),
+            host::KwtTmuxAttachMode::Protected,
+        )
+        .unwrap();
+    assert!(read.cancellation.is_cancelled());
+    finish(scene, &read);
+    assert!(
+        workspace
+            .add_kwt_project("ssh:studio", "studio.example", "/projects/orbit")
+            .is_err()
+    );
+    workspace.cancel_kwt_worktree_removal();
+    scheduler.run_next_work();
+}
+
+#[test]
+fn cancelling_removal_restores_interrupted_refresh() {
+    let generation = "0123456789abcdef0123456789abcdef";
+    let selected = WORKTREES.replace("checkout-17", generation);
+    let sibling = WORKTREES.replace("17", "18");
+    let both = format!(
+        "{},{}",
+        selected.trim_end_matches(']'),
+        sibling.trim_start_matches('[')
+    );
+    let (workspace, scheduler, _) = fixture(vec![
+        ("projects", output(0, PROJECTS)),
+        ("--global", output(0, &both)),
+        ("workspace", output(0, "[]")),
+        ("projects", output(0, PROJECTS)),
+        ("--global", output(0, &selected)),
+        ("workspace", output(0, "[]")),
+    ]);
+    super::super::start(&workspace.scene, "ssh:studio");
+    scheduler.run_next_work();
+    assert_eq!(
+        workspace.snapshot().hosts()[0].projects()[0]
+            .worktrees()
+            .len(),
+        2
+    );
+
+    super::super::start(&workspace.scene, "ssh:studio");
+    workspace
+        .request_kwt_worktree_removal(
+            "ssh:studio",
+            "studio.example",
+            "github.com/acme/widget",
+            "/code/widget",
+            "registration",
+            "/work/widget/pr-17",
+            generation,
+            "widget-pr-17",
+            Some("kwt-pr-17"),
+            host::KwtTmuxAttachMode::Protected,
+        )
+        .unwrap();
+    workspace.cancel_kwt_worktree_removal();
+    scheduler.run_next_work(); // Interrupted refresh.
+    scheduler.run_next_work(); // Cancelled removal check.
+    if !scheduler.work.lock().unwrap().is_empty() {
+        scheduler.run_next_work();
+    }
+    assert_eq!(
+        workspace.snapshot().hosts()[0].projects()[0]
+            .worktrees()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn dialog_listing_interrupts_background_refresh() {
+    let (workspace, scheduler, _) = fixture(vec![]);
+    super::super::start(&workspace.scene, "ssh:studio");
+    let id = start_worktree(
+        &workspace.scene,
+        "ssh:studio",
+        "studio.example",
+        "github.com/acme/widget",
+        "/code/widget",
+        "registration",
+        KwtWorktreeOperation::Branches,
+    )
+    .unwrap();
+    assert!(
+        workspace
+            .add_kwt_project("ssh:studio", "studio.example", "/projects/orbit")
+            .is_err()
+    );
+    assert!(workspace.cancel_kwt_worktree_listing(id));
+    scheduler.run_next_work(); // Interrupted refresh.
+    scheduler.run_next_work(); // Cancelled listing.
 }
 
 fn start(workspace: &crate::Workspace, operation: KwtWorktreeOperation) {
