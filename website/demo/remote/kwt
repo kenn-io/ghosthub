@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Ghosthub probes remote hosts with `command -v kwt`; without this shim the
+# sidebar shows a "status 127" inventory error. No kwt projects remotely --
+# the box only carries raw tmux sessions.
+case "${1:-}" in
+  projects|list) echo "[]" ;;
+  workspace)
+    if [[ "${2:-}" == "list" && "${3:-}" == "--json" && "$#" -eq 3 ]]; then
+      echo "[]"
+    else
+      exit 64
+    fi
+    ;;
+  rex)
+    if [[ "${2:-}" == "ls" && "${3:-}" == "--json" && "$#" -eq 3 ]]; then
+      echo '{"status":"not_installed","terminals":[]}'
+    else
+      exit 64
+    fi
+    ;;
+  session)
+    if [[ "${2:-}" == "snapshot" && "${3:-}" == "--json" && "$#" -eq 3 ]]; then
+      echo '{"sessions":[]}'
+    else
+      exit 64
+    fi
+    ;;
+  *) exit 64 ;;
+esac

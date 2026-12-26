@@ -31,7 +31,6 @@ docker build --build-arg "RUST_TOOLCHAIN=$toolchain" --tag "$image" \
 # a freshly written dependency during a cold build.
 cache=ghosthub-rust-capture-cache
 docker volume create "$cache" >/dev/null
-docker run --rm --volume "$cache:/cache" "$image" chown "$(id -u):$(id -g)" /cache
 
 # Cargo decides what to rebuild from file times and hashes workspace crates
 # by their place in the workspace, so two checkouts sharing a build directory
