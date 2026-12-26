@@ -876,7 +876,8 @@ struct TmuxSessionPresentationLifecycleTests {
         )
 
         #expect(explicitSelections.isEmpty)
-        #expect(selection.selectedWorktreeID == environment.worktrees[0].id)
+        #expect(selection.selectedProjectID == environment.project.id)
+        #expect(selection.selectedWorktreeID == nil)
         withExtendedLifetime(hostingView) {}
     }
 
