@@ -378,7 +378,7 @@ impl RootView {
         let state = self.pane_find.state()?;
         let can_navigate = state.can_navigate();
         let status = status_text(state.result);
-        let button = |id: &'static str, label: &'static str, enabled: bool| {
+        let button = |id: &'static str, symbol: Icon, enabled: bool| {
             div()
                 .id(id)
                 .w(px(24.0))
@@ -387,12 +387,18 @@ impl RootView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_xs()
-                .text_color(rgb(if enabled { 0xd4_dae4 } else { 0x5c_6472 }))
                 .when(enabled, |el| {
-                    el.cursor_pointer().hover(|style| style.bg(rgb(0x2a_313d)))
+                    el.cursor_pointer().hover(|style| style.bg(theme::HOVER))
                 })
-                .child(label)
+                .child(icon(
+                    symbol,
+                    14.0,
+                    if enabled {
+                        theme::TEXT_SECONDARY
+                    } else {
+                        theme::TEXT_DISABLED
+                    },
+                ))
         };
         Some(
             div()
@@ -408,8 +414,8 @@ impl RootView {
                 .gap_1()
                 .rounded_md()
                 .border_1()
-                .border_color(rgb(0x36_3c48))
-                .bg(rgb(0x1b_1f27))
+                .border_color(theme::OUTLINE)
+                .bg(theme::RAISED)
                 .shadow_lg()
                 .on_mouse_down(
                     GpuiMouseButton::Left,
@@ -428,18 +434,18 @@ impl RootView {
                         .px_2()
                         .rounded_sm()
                         .border_1()
-                        .border_color(rgb(0x4a_8f_cf))
-                        .bg(rgb(0x12_151b))
+                        .border_color(theme::ACCENT)
+                        .bg(theme::FIELD)
                         .flex()
                         .items_center()
                         .overflow_hidden()
                         .text_sm()
-                        .text_color(rgb(if state.query.is_empty() {
-                            0x7b_8391
+                        .text_color(if state.query.is_empty() {
+                            theme::TEXT_MUTED
                         } else {
-                            0xe5_e9f0
-                        }))
-                        .when(state.select_all, |el| el.bg(rgb(0x20_344b)))
+                            theme::TEXT
+                        })
+                        .when(state.select_all, |el| el.bg(theme::SELECTED))
                         .child(if state.query.is_empty() {
                             "Find".to_owned()
                         } else {
@@ -452,27 +458,32 @@ impl RootView {
                             .id("terminal-find-status")
                             .px_1()
                             .text_xs()
-                            .text_color(rgb(0x9a_a2b1))
+                            .text_color(theme::TEXT_SECONDARY)
                             .child(text),
                     )
                 })
                 .child(
-                    button("terminal-find-next", "↑", can_navigate).when(can_navigate, |el| {
-                        el.on_click(cx.listener(|this, _, _, cx| {
-                            this.step_pane_find(PaneFindDirection::Next, cx);
-                        }))
-                    }),
+                    button("terminal-find-next", Icon::ArrowUp, can_navigate).when(
+                        can_navigate,
+                        |el| {
+                            el.on_click(cx.listener(|this, _, _, cx| {
+                                this.step_pane_find(PaneFindDirection::Next, cx);
+                            }))
+                        },
+                    ),
                 )
-                .child(button("terminal-find-previous", "↓", can_navigate).when(
-                    can_navigate,
-                    |el| {
-                        el.on_click(cx.listener(|this, _, _, cx| {
-                            this.step_pane_find(PaneFindDirection::Previous, cx);
-                        }))
-                    },
-                ))
                 .child(
-                    button("terminal-find-close", "×", true).on_click(cx.listener(
+                    button("terminal-find-previous", Icon::ArrowDown, can_navigate).when(
+                        can_navigate,
+                        |el| {
+                            el.on_click(cx.listener(|this, _, _, cx| {
+                                this.step_pane_find(PaneFindDirection::Previous, cx);
+                            }))
+                        },
+                    ),
+                )
+                .child(
+                    button("terminal-find-close", Icon::X, true).on_click(cx.listener(
                         |this, _, window, cx| {
                             this.close_pane_find(window, cx);
                         },

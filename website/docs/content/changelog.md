@@ -945,6 +945,13 @@ from source; not yet packaged as public releases).
   shortcut pass-through, automatic `/pair` recovery, and tunnel reconnect
   reloads.
 
+### Changed
+
+- The Rust app has a calmer look: one neutral dark palette with a single blue
+  accent replaces dozens of near-identical blues and grays, and drawn line icons
+  replace text characters that every machine displayed differently. Each Settings
+  pane now has its own icon.
+
 ### Fixed
 
 - You can now remove a worktree or start another project action while Ghosthub

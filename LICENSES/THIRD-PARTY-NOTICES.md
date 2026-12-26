@@ -38,6 +38,7 @@ below accompany the Windows DLL and Linux static build.
 | Symbols Nerd Font | `Symbols-Nerd-Font-MIT.txt` |
 | JetBrains Mono | `JetBrains-Mono-OFL-1.1.txt` |
 | Inter (Rust Linux UI) | `Inter-OFL-1.1.txt` |
+| Lucide icons (Rust UI) | `Lucide-ISC.txt` |
 | iTerm2-Color-Schemes theme corpus | `iTerm2-Color-Schemes-MIT.txt` |
 
 The bundled Ghostty themes are the iTerm2-Color-Schemes collection, which

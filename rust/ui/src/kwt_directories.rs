@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use gpui::{
     ClipboardItem, Context, FontWeight, KeyDownEvent, Pixels, Point, Window, deferred, div,
-    prelude::*, px, rgb, rgba,
+    prelude::*, px,
 };
 use workspace::{
     DirectoryWorkspaceItem, HostConnectionState, HostItem, KwtConfigTrust, KwtDirectoryEntry,
@@ -10,10 +10,10 @@ use workspace::{
 };
 
 use super::{
-    APP_CHROME_BACKGROUND, NESTED_SESSION_ROW_INSET, ProjectDialog, RootView,
-    SESSION_GROUP_ROW_HEIGHT, SESSION_ROW_INSET, UI_MONOSPACE_FONT, WorktreeSocket,
-    can_kill_directory_workspace, directory_row_can_open, kwt_selection_matches_presentation,
-    sidebar,
+    NESTED_SESSION_ROW_INSET, ProjectDialog, RootView, SESSION_GROUP_ROW_HEIGHT, SESSION_ROW_INSET,
+    UI_MONOSPACE_FONT, WorktreeSocket, can_kill_directory_workspace, directory_row_can_open,
+    icons::{Icon, icon},
+    kwt_selection_matches_presentation, sidebar, theme,
 };
 
 const MAX_BROWSE_DEPTH: usize = 12;
@@ -187,13 +187,13 @@ pub(super) fn kwt_trust_badge_button(
         .justify_center()
         .rounded_sm()
         .cursor_pointer()
-        .bg(rgb(0x3a_2914))
+        .bg(theme::WARNING_SOFT)
         .border_1()
-        .border_color(rgb(0xd4_8a29))
+        .border_color(theme::WARNING)
         .text_xs()
         .font_weight(FontWeight::BOLD)
-        .text_color(rgb(0xf6_b85c))
-        .hover(|style| style.bg(rgb(0x4d_3518)).text_color(rgb(0xff_d58f)))
+        .text_color(theme::WARNING)
+        .hover(|style| style.bg(theme::WARNING_SOFT).text_color(theme::WARNING))
         .child("!")
         .tooltip(move |_, cx| sidebar::tooltip(tooltip_text.to_owned(), cx))
         .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
@@ -280,7 +280,7 @@ impl RootView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(rgba(0x0000_0088))
+                .bg(theme::SCRIM)
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.close_kwt_trust_notice(window, cx);
                 }))
@@ -291,8 +291,8 @@ impl RootView {
                         .w(px(560.0))
                         .rounded_lg()
                         .border_1()
-                        .border_color(rgb(0x3a_404c))
-                        .bg(rgb(0x18_1b22))
+                        .border_color(theme::OUTLINE)
+                        .bg(theme::RAISED)
                         .shadow_lg()
                         .on_key_down(cx.listener(Self::kwt_trust_notice_key_down))
                         .on_click(|_, _, cx| cx.stop_propagation())
@@ -301,7 +301,7 @@ impl RootView {
                                 .px_4()
                                 .py_3()
                                 .border_b_1()
-                                .border_color(rgb(0x28_2d38))
+                                .border_color(theme::LINE)
                                 .flex()
                                 .items_center()
                                 .gap_2()
@@ -309,22 +309,22 @@ impl RootView {
                                     div()
                                         .size(px(20.0))
                                         .rounded_sm()
-                                        .bg(rgb(0x3a_2914))
+                                        .bg(theme::WARNING_SOFT)
                                         .border_1()
-                                        .border_color(rgb(0xd4_8a29))
+                                        .border_color(theme::WARNING)
                                         .flex()
                                         .items_center()
                                         .justify_center()
                                         .text_xs()
                                         .font_weight(FontWeight::BOLD)
-                                        .text_color(rgb(0xf6_b85c))
+                                        .text_color(theme::WARNING)
                                         .child("!"),
                                 )
                                 .child(
                                     div()
                                         .text_sm()
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rgb(0xe1_e5ec))
+                                        .text_color(theme::TEXT)
                                         .child(title),
                                 ),
                         )
@@ -338,7 +338,7 @@ impl RootView {
                                 .child(
                                     div()
                                         .text_sm()
-                                        .text_color(rgb(0xb6_bcc7))
+                                        .text_color(theme::TEXT_SOFT)
                                         .child(description),
                                 )
                                 .when(!is_unsafe, |body| {
@@ -351,15 +351,15 @@ impl RootView {
                                             .p_2()
                                             .rounded_md()
                                             .border_1()
-                                            .border_color(rgb(0x2e_3440))
-                                            .bg(rgb(0x0f_1218))
+                                            .border_color(theme::LINE)
+                                            .bg(theme::FIELD)
                                             .child(
                                                 div()
                                                     .min_w_0()
                                                     .flex_1()
                                                     .font_family(UI_MONOSPACE_FONT)
                                                     .text_xs()
-                                                    .text_color(rgb(0xd8_dee9))
+                                                    .text_color(theme::TEXT)
                                                     .child(command),
                                             )
                                             .child(
@@ -369,12 +369,12 @@ impl RootView {
                                                     .py_1()
                                                     .rounded_sm()
                                                     .border_1()
-                                                    .border_color(rgb(0x3d_4554))
-                                                    .bg(rgb(0x23_2936))
+                                                    .border_color(theme::OUTLINE)
+                                                    .bg(theme::CONTROL)
                                                     .cursor_pointer()
                                                     .text_xs()
-                                                    .text_color(rgb(0xe1_e5ec))
-                                                    .hover(|style| style.bg(rgb(0x2e_3647)))
+                                                    .text_color(theme::TEXT)
+                                                    .hover(|style| style.bg(theme::CONTROL_HOVER))
                                                     .child(if copied { "Copied" } else { "Copy" })
                                                     .on_click(cx.listener(
                                                         move |this, _, _, cx| {
@@ -400,7 +400,7 @@ impl RootView {
                                 .px_4()
                                 .py_3()
                                 .border_t_1()
-                                .border_color(rgb(0x28_2d38))
+                                .border_color(theme::LINE)
                                 .flex()
                                 .justify_end()
                                 .child(
@@ -409,12 +409,12 @@ impl RootView {
                                         .px_3()
                                         .py_1()
                                         .rounded_md()
-                                        .bg(rgb(0x25_3549))
+                                        .bg(theme::SELECTED)
                                         .cursor_pointer()
                                         .text_xs()
                                         .font_weight(FontWeight::MEDIUM)
-                                        .text_color(rgb(0xe1_e5ec))
-                                        .hover(|style| style.bg(rgb(0x2e_425b)))
+                                        .text_color(theme::TEXT)
+                                        .hover(|style| style.bg(theme::ACCENT_FILL_HOVER))
                                         .child("Close")
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.close_kwt_trust_notice(window, cx);
@@ -598,7 +598,7 @@ impl RootView {
                 .pl(px(SESSION_ROW_INSET))
                 .text_xs()
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(0x73_7a87))
+                .text_color(theme::TEXT_MUTED)
                 .child("DIRECTORY WORKSPACES")
                 .into_any_element(),
         );
@@ -704,15 +704,19 @@ impl RootView {
             .pl(px(SESSION_ROW_INSET))
             .pr_2()
             .rounded_md()
-            .bg(rgb(if is_active {
-                0x20_3349
+            .bg(if is_active {
+                theme::SELECTED
             } else {
-                APP_CHROME_BACKGROUND
-            }))
+                theme::CHROME
+            })
             .when(can_open, |element| {
-                element
-                    .cursor_pointer()
-                    .hover(|style| style.bg(rgb(if is_active { 0x26_3e58 } else { 0x1b_1f27 })))
+                element.cursor_pointer().hover(|style| {
+                    style.bg(if is_active {
+                        theme::SELECTED_HOVER
+                    } else {
+                        theme::HOVER
+                    })
+                })
             })
             .when(!can_open, |element| element.opacity(0.55))
             .child(
@@ -729,10 +733,16 @@ impl RootView {
                     .justify_center()
                     .rounded_sm()
                     .cursor_pointer()
-                    .text_xs()
-                    .text_color(rgb(0x7f_8794))
-                    .hover(|style| style.bg(rgb(0x25_2a34)).text_color(rgb(0xd2_d7_df)))
-                    .child(if expanded { "▾" } else { "▸" })
+                    .hover(|style| style.bg(theme::HOVER))
+                    .child(icon(
+                        if expanded {
+                            Icon::ChevronDown
+                        } else {
+                            Icon::ChevronRight
+                        },
+                        14.0,
+                        theme::TEXT_MUTED,
+                    ))
                     .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
                         cx.stop_propagation();
                     })
@@ -746,27 +756,28 @@ impl RootView {
                         );
                     })),
             )
-            .child(
-                div()
-                    .w(px(12.0))
-                    .flex_none()
-                    .text_xs()
-                    .text_color(rgb(if is_active {
-                        0x9d_c7ed
-                    } else if is_live {
-                        0x79_c9_a3
-                    } else {
-                        0x6e_7685
-                    }))
-                    .child(if is_active || is_live { "●" } else { "○" }),
-            )
+            .child(div().flex_none().child(icon(
+                Icon::Folder,
+                14.0,
+                if is_active {
+                    theme::ACCENT
+                } else if is_live {
+                    theme::SUCCESS
+                } else {
+                    theme::TEXT_MUTED
+                },
+            )))
             .child(
                 div()
                     .min_w_0()
                     .flex_1()
                     .truncate()
                     .text_sm()
-                    .text_color(rgb(if is_active { 0xee_f3f9 } else { 0xd0_d5df }))
+                    .text_color(if is_active {
+                        theme::TEXT
+                    } else {
+                        theme::TEXT_SOFT
+                    })
                     .child(workspace.name().to_owned()),
             );
 
@@ -816,8 +827,8 @@ impl RootView {
                 .rounded_sm()
                 .cursor_pointer()
                 .text_xs()
-                .text_color(rgb(0x8a_92a1))
-                .hover(|style| style.bg(rgb(0x28_2e3a)).text_color(rgb(0xe1_e5ec)))
+                .text_color(theme::TEXT_MUTED)
+                .hover(|style| style.bg(theme::SELECTED_HOVER).text_color(theme::TEXT))
                 .child("···")
                 .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
                     cx.stop_propagation();
@@ -880,7 +891,7 @@ impl RootView {
                     .pr_2()
                     .py_1()
                     .text_xs()
-                    .text_color(rgb(0xe0_8080))
+                    .text_color(theme::DANGER)
                     .child(error.clone())
                     .into_any_element(),
             );
@@ -893,7 +904,7 @@ impl RootView {
                     .pr_2()
                     .py_1()
                     .text_xs()
-                    .text_color(rgb(0x7c_8494))
+                    .text_color(theme::TEXT_MUTED)
                     .child("Loading folders…")
                     .into_any_element(),
             );
@@ -915,7 +926,7 @@ impl RootView {
                     .pr_2()
                     .py_1()
                     .text_xs()
-                    .text_color(rgb(0x7c_8494))
+                    .text_color(theme::TEXT_MUTED)
                     .child("No visible child folders")
                     .into_any_element(),
             );
@@ -952,7 +963,7 @@ impl RootView {
                     .pr_2()
                     .rounded_md()
                     .cursor_pointer()
-                    .hover(|style| style.bg(rgb(0x1b_1f27)))
+                    .hover(|style| style.bg(theme::HOVER))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.toggle_directory_folder(
                             &click_host_id,
@@ -976,9 +987,15 @@ impl RootView {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .text_xs()
-                            .text_color(rgb(0x7f_8794))
-                            .child(if child_expanded { "▾" } else { "▸" })
+                            .child(icon(
+                                if child_expanded {
+                                    Icon::ChevronDown
+                                } else {
+                                    Icon::ChevronRight
+                                },
+                                13.0,
+                                theme::TEXT_MUTED,
+                            ))
                             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
                                 cx.stop_propagation();
                             })
@@ -998,7 +1015,7 @@ impl RootView {
                             .flex_1()
                             .truncate()
                             .text_xs()
-                            .text_color(rgb(0x9a_a2b1))
+                            .text_color(theme::TEXT_SECONDARY)
                             .child(child.name().to_owned()),
                     )
                     .when(is_git, |row| {
@@ -1006,9 +1023,9 @@ impl RootView {
                             div()
                                 .px_1()
                                 .rounded_sm()
-                                .bg(rgb(0x21_2733))
+                                .bg(theme::CONTROL)
                                 .text_xs()
-                                .text_color(rgb(0x88_a4c7))
+                                .text_color(theme::ACCENT)
                                 .child("git"),
                         )
                     })
@@ -1029,8 +1046,8 @@ impl RootView {
                             .rounded_sm()
                             .cursor_pointer()
                             .text_xs()
-                            .text_color(rgb(0x8a_92a1))
-                            .hover(|style| style.bg(rgb(0x28_2e3a)).text_color(rgb(0xe1_e5ec)))
+                            .text_color(theme::TEXT_MUTED)
+                            .hover(|style| style.bg(theme::SELECTED_HOVER).text_color(theme::TEXT))
                             .child("···")
                             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
                                 cx.stop_propagation();
@@ -1075,7 +1092,7 @@ impl RootView {
                     .pr_2()
                     .py_1()
                     .text_xs()
-                    .text_color(rgb(0x7c_8494))
+                    .text_color(theme::TEXT_MUTED)
                     .child("Large folder: only the first 1,000 entries were inspected.")
                     .into_any_element(),
             );
@@ -1274,8 +1291,8 @@ impl RootView {
                             .p_1()
                             .rounded_md()
                             .border_1()
-                            .border_color(rgb(0x3a_404c))
-                            .bg(rgb(0x1a_1e26))
+                            .border_color(theme::OUTLINE)
+                            .bg(theme::RAISED)
                             .shadow_lg()
                             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
                                 cx.stop_propagation();
@@ -1301,8 +1318,18 @@ impl RootView {
             .rounded_sm()
             .cursor_pointer()
             .text_xs()
-            .text_color(rgb(if destructive { 0xe5_8686 } else { 0xd8_dee9 }))
-            .hover(move |style| style.bg(rgb(if destructive { 0x38_2327 } else { 0x26_2d3a })))
+            .text_color(if destructive {
+                theme::DANGER
+            } else {
+                theme::TEXT
+            })
+            .hover(move |style| {
+                style.bg(if destructive {
+                    theme::DANGER_SOFT
+                } else {
+                    theme::HOVER
+                })
+            })
             .child(label)
             .on_click(on_click)
             .into_any_element()

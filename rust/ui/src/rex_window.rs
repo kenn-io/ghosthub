@@ -2,12 +2,13 @@ use std::sync::Arc;
 
 use gpui::{
     Context, FontWeight, IntoElement, KeyDownEvent, MouseMoveEvent, MouseUpEvent, Window, div,
-    prelude::*, px, rgb, rgba,
+    prelude::*, px,
 };
 
 use super::{
     APP_TITLEBAR_HEIGHT, CursorShape, CursorStyle, GpuiMouseButton, RootView, dialog_text,
-    is_paste_shortcut, popup_position, sidebar,
+    icons::{Icon, icon},
+    is_paste_shortcut, popup_position, sidebar, theme,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -459,16 +460,16 @@ impl RootView {
         };
         let focused = self.create_focus.is_focused(window);
         let value = if draft.label.is_empty() {
-            div().text_color(rgb(0x6e_7786)).child(placeholder)
+            div().text_color(theme::TEXT_MUTED).child(placeholder)
         } else if draft.selected {
             div()
                 .px_1()
                 .rounded_xs()
-                .bg(rgb(0x28_4d7a))
-                .text_color(rgb(0xf2_f6fc))
+                .bg(theme::ACCENT_FILL)
+                .text_color(theme::ON_FILL)
                 .child(draft.label.clone())
         } else {
-            div().text_color(rgb(0xe8_eef7)).child(draft.label.clone())
+            div().text_color(theme::TEXT).child(draft.label.clone())
         };
         Some(
             div()
@@ -478,7 +479,7 @@ impl RootView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(rgba(0x00_00_00_80))
+                .bg(theme::SCRIM)
                 .on_mouse_down(GpuiMouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(
                     div()
@@ -491,21 +492,21 @@ impl RootView {
                         .gap_3()
                         .rounded_lg()
                         .border_1()
-                        .border_color(rgb(0x36_3c48))
-                        .bg(rgb(0x18_1b22))
+                        .border_color(theme::OUTLINE)
+                        .bg(theme::RAISED)
                         .shadow_lg()
                         .on_key_down(cx.listener(Self::rex_rename_key_down))
                         .child(
                             div()
                                 .text_base()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(0xef_f3f9))
+                                .text_color(theme::TEXT)
                                 .child(heading),
                         )
                         .child(
                             div()
                                 .text_xs()
-                                .text_color(rgb(0x9a_a3b2))
+                                .text_color(theme::TEXT_SECONDARY)
                                 .child(format!("Current: {current_name}")),
                         )
                         .child(
@@ -517,13 +518,17 @@ impl RootView {
                                 .items_center()
                                 .rounded_md()
                                 .border_1()
-                                .border_color(rgb(if focused { 0x5c_97d9 } else { 0x36_3c48 }))
-                                .bg(rgb(0x11_141a))
+                                .border_color(if focused {
+                                    theme::ACCENT
+                                } else {
+                                    theme::OUTLINE
+                                })
+                                .bg(theme::FIELD)
                                 .text_sm()
                                 .child(value),
                         )
                         .when_some(draft.error.clone(), |el, message| {
-                            el.child(div().text_xs().text_color(rgb(0xe3_8187)).child(message))
+                            el.child(div().text_xs().text_color(theme::DANGER).child(message))
                         })
                         .child(
                             div()
@@ -539,8 +544,8 @@ impl RootView {
                                         .rounded_sm()
                                         .cursor_pointer()
                                         .text_sm()
-                                        .text_color(rgb(0xc6_ceda))
-                                        .hover(|style| style.bg(rgb(0x25_2b35)))
+                                        .text_color(theme::TEXT_SOFT)
+                                        .hover(|style| style.bg(theme::HOVER))
                                         .child("Cancel")
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.cancel_rex_rename(window, cx);
@@ -554,9 +559,9 @@ impl RootView {
                                         .rounded_sm()
                                         .cursor_pointer()
                                         .text_sm()
-                                        .bg(rgb(0x1d_5f9a))
-                                        .text_color(rgb(0xff_ffff))
-                                        .hover(|style| style.bg(rgb(0x25_71b5)))
+                                        .bg(theme::ACCENT_FILL)
+                                        .text_color(theme::ON_FILL)
+                                        .hover(|style| style.bg(theme::ACCENT_FILL_HOVER))
                                         .child("Rename")
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.submit_rex_rename(window, cx);
@@ -611,8 +616,8 @@ impl RootView {
                         .py_1()
                         .rounded_md()
                         .border_1()
-                        .border_color(rgb(0x36_3c48))
-                        .bg(rgb(0x18_1b22))
+                        .border_color(theme::OUTLINE)
+                        .bg(theme::RAISED)
                         .shadow_lg()
                         .on_mouse_down(GpuiMouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(
@@ -626,8 +631,8 @@ impl RootView {
                                 .rounded_sm()
                                 .cursor_pointer()
                                 .text_sm()
-                                .text_color(rgb(0x87_b9e8))
-                                .hover(|style| style.bg(rgb(0x2a_2f39)))
+                                .text_color(theme::ACCENT)
+                                .hover(|style| style.bg(theme::HOVER))
                                 .child("Rename Window…")
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.open_rex_window_rename(
@@ -650,8 +655,8 @@ impl RootView {
                                 .rounded_sm()
                                 .cursor_pointer()
                                 .text_sm()
-                                .text_color(rgb(0xd6_747a))
-                                .hover(|style| style.bg(rgb(0x2a_2f39)))
+                                .text_color(theme::DANGER)
+                                .hover(|style| style.bg(theme::HOVER))
                                 .child("Close Window…")
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.request_rex_window_close(
@@ -702,11 +707,29 @@ impl RootView {
                     .rounded_sm()
                     .cursor_pointer()
                     .border_1()
-                    .border_color(rgb(if is_active { 0x3b_4659 } else { 0x1e_232d }))
-                    .bg(rgb(if is_active { 0x22_2935 } else { 0x14_1820 }))
+                    .border_color(if is_active {
+                        theme::OUTLINE
+                    } else {
+                        theme::LINE
+                    })
+                    .bg(if is_active {
+                        theme::SELECTED
+                    } else {
+                        theme::PANEL
+                    })
                     .text_xs()
-                    .text_color(rgb(if is_active { 0xe6_edf7 } else { 0x8c_95a5 }))
-                    .hover(|el| el.bg(rgb(if is_active { 0x28_3140 } else { 0x1b_212c })))
+                    .text_color(if is_active {
+                        theme::TEXT
+                    } else {
+                        theme::TEXT_MUTED
+                    })
+                    .hover(|el| {
+                        el.bg(if is_active {
+                            theme::SELECTED_HOVER
+                        } else {
+                            theme::HOVER
+                        })
+                    })
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.rex_tab_menu = None;
                         if let Err(e) = this.workspace.focus_rex_window(&tab_id) {
@@ -741,9 +764,8 @@ impl RootView {
                             .items_center()
                             .justify_center()
                             .rounded_xs()
-                            .text_color(rgb(0x8c_95a5))
-                            .hover(|el| el.bg(rgb(0x34_3e4e)).text_color(rgb(0xef_f3f9)))
-                            .child("×")
+                            .hover(|el| el.bg(theme::CONTROL_HOVER))
+                            .child(icon(Icon::X, 12.0, theme::TEXT_MUTED))
                             .tooltip(|_, cx| sidebar::tooltip("Close Window…".to_owned(), cx))
                             .on_mouse_down(GpuiMouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -768,9 +790,9 @@ impl RootView {
             .justify_between()
             .gap_2()
             .px_2()
-            .bg(rgb(0x11_151c))
+            .bg(theme::FIELD)
             .border_b_1()
-            .border_color(rgb(0x23_2935))
+            .border_color(theme::LINE)
             .child(tabs)
             .child(
                 div()
@@ -782,10 +804,8 @@ impl RootView {
                     .justify_center()
                     .rounded_sm()
                     .cursor_pointer()
-                    .text_sm()
-                    .text_color(rgb(0xad_b8c8))
-                    .hover(|el| el.bg(rgb(0x25_2d39)).text_color(rgb(0xef_f3f9)))
-                    .child("+")
+                    .hover(|el| el.bg(theme::HOVER))
+                    .child(icon(Icon::Plus, 14.0, theme::TEXT_SECONDARY))
                     .tooltip(|_, cx| sidebar::tooltip("New Rex Window".to_owned(), cx))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.rex_tab_menu = None;
@@ -827,7 +847,7 @@ impl RootView {
                 }
             }))
             .overflow_hidden()
-            .bg(rgb(snapshot.appearance().background()));
+            .bg(theme::content(snapshot.appearance().background()));
         for pane in &rex.panes {
             if pane.rect.width <= 0.0 || pane.rect.height <= 0.0 {
                 continue;
@@ -871,9 +891,17 @@ impl RootView {
                 .items_center()
                 .justify_between()
                 .px_2()
-                .bg(rgb(if pane.focused { 0x22_2935 } else { 0x16_1b23 }))
+                .bg(if pane.focused {
+                    theme::HEADER_FOCUSED
+                } else {
+                    theme::PANEL
+                })
                 .text_size(px(11.0))
-                .text_color(rgb(if pane.focused { 0xd6_deeb } else { 0x84_8c9a }))
+                .text_color(if pane.focused {
+                    theme::TEXT
+                } else {
+                    theme::TEXT_SECONDARY
+                })
                 .child(div().min_w_0().truncate().child(if pane.title.is_empty() {
                     "Terminal".to_owned()
                 } else {
@@ -893,36 +921,53 @@ impl RootView {
                     |binding| format!("Split Down ({})", binding.display()),
                 );
             let mut buttons = div().flex().items_center().gap_1();
-            let pane_buttons: Vec<(PaneAction, &str, String)> = if rex.read_only {
+            let pane_buttons: Vec<(PaneAction, &str, Icon, String)> = if rex.read_only {
                 vec![(
                     PaneAction::Zoom,
-                    "⛶",
+                    "zoom",
+                    Icon::Maximize2,
                     "Zoom Pane (Ctrl+Shift+Enter)".to_owned(),
                 )]
             } else {
                 vec![
-                    (PaneAction::SplitRight, "◫", split_right_tip),
-                    (PaneAction::SplitDown, "⬒", split_down_tip),
+                    (
+                        PaneAction::SplitRight,
+                        "split-right",
+                        Icon::SquareSplitHorizontal,
+                        split_right_tip,
+                    ),
+                    (
+                        PaneAction::SplitDown,
+                        "split-down",
+                        Icon::SquareSplitVertical,
+                        split_down_tip,
+                    ),
                     (
                         PaneAction::Zoom,
-                        "⛶",
+                        "zoom",
+                        Icon::Maximize2,
                         "Zoom Pane (Ctrl+Shift+Enter)".to_owned(),
                     ),
-                    (PaneAction::Close, "×", "Close Pane…".to_owned()),
+                    (
+                        PaneAction::Close,
+                        "close",
+                        Icon::X,
+                        "Close Pane…".to_owned(),
+                    ),
                 ]
             };
-            for (action, label, tip) in pane_buttons {
+            for (action, name, symbol, tip) in pane_buttons {
                 buttons = buttons.child(
                     div()
-                        .id((gpui::ElementId::from(("rex-control", presentation)), label))
+                        .id((gpui::ElementId::from(("rex-control", presentation)), name))
                         .size(px(21.0))
                         .flex()
                         .items_center()
                         .justify_center()
                         .rounded_sm()
                         .cursor_pointer()
-                        .hover(|el| el.bg(rgb(0x34_3e4e)))
-                        .child(label)
+                        .hover(|el| el.bg(theme::CONTROL_HOVER))
+                        .child(icon(symbol, 13.0, theme::TEXT_SECONDARY))
                         .tooltip(move |_, cx| sidebar::tooltip(tip.clone(), cx))
                         .on_mouse_down(GpuiMouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -947,7 +992,9 @@ impl RootView {
                         .flex()
                         .items_center()
                         .justify_center()
+                        .bg(theme::PANEL)
                         .text_sm()
+                        .text_color(theme::TEXT_SECONDARY)
                         .child("Connecting…"),
                 );
             } else if let Some(message) = &pane.error {
@@ -957,32 +1004,53 @@ impl RootView {
                         .inset_0()
                         .occlude()
                         .flex()
-                        .flex_col()
                         .items_center()
                         .justify_center()
-                        .gap_2()
-                        .bg(rgba(0x0c10_16dd))
+                        .p_4()
+                        .bg(theme::SCRIM)
                         .on_mouse_down(GpuiMouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .child(div().text_sm().child(message.clone()))
                         .child(
                             div()
-                                .id(("rex-pane-reconnect", presentation))
-                                .px_3()
-                                .py_1()
-                                .rounded_md()
-                                .cursor_pointer()
-                                .bg(rgb(0x29_3b55))
-                                .text_sm()
-                                .child("Reconnect")
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.diagnostic = this
-                                        .workspace
-                                        .reconnect_rex_pane(presentation)
-                                        .err()
-                                        .map(|e| e.to_string());
-                                    window.focus(&this.focus);
-                                    cx.notify();
-                                })),
+                                .max_w(px(420.0))
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .gap_3()
+                                .px_5()
+                                .py_4()
+                                .rounded_lg()
+                                .border_1()
+                                .border_color(theme::OUTLINE)
+                                .bg(theme::RAISED)
+                                .shadow_lg()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .text_color(theme::TEXT)
+                                        .child(message.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .id(("rex-pane-reconnect", presentation))
+                                        .px_3()
+                                        .py_1()
+                                        .rounded_md()
+                                        .cursor_pointer()
+                                        .bg(theme::ACCENT_FILL)
+                                        .hover(|el| el.bg(theme::ACCENT_FILL_HOVER))
+                                        .text_sm()
+                                        .text_color(theme::ON_FILL)
+                                        .child("Reconnect")
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.diagnostic = this
+                                                .workspace
+                                                .reconnect_rex_pane(presentation)
+                                                .err()
+                                                .map(|e| e.to_string());
+                                            window.focus(&this.focus);
+                                            cx.notify();
+                                        })),
+                                ),
                         ),
                 );
             }
@@ -1022,7 +1090,7 @@ impl RootView {
                 .top(px(divider.rect.y))
                 .w(px(divider.rect.width))
                 .h(px(divider.rect.height))
-                .bg(rgb(0x0c_1016));
+                .bg(theme::FIELD);
             if !rex.read_only {
                 let drag = divider.clone();
                 el = el
@@ -1033,7 +1101,7 @@ impl RootView {
                             gpui::CursorStyle::ResizeUpDown
                         },
                     )
-                    .hover(|el| el.bg(rgb(0x54_82b9)))
+                    .hover(|el| el.bg(theme::ACCENT_FILL_HOVER))
                     .on_mouse_down(
                         GpuiMouseButton::Left,
                         cx.listener(move |this, _, _, cx| {
@@ -1074,7 +1142,7 @@ impl RootView {
                     } else {
                         5.0
                     }))
-                    .bg(rgb(0x67_98d6)),
+                    .bg(theme::ACCENT),
             );
         }
         body = body
@@ -1101,31 +1169,54 @@ impl RootView {
                 div()
                     .absolute()
                     .inset_0()
+                    .occlude()
                     .flex()
-                    .flex_col()
                     .items_center()
                     .justify_center()
-                    .gap_3()
-                    .bg(rgba(0x0c10_16e8))
-                    .child(message.clone())
+                    .p_4()
+                    .bg(theme::SCRIM)
                     .child(
                         div()
-                            .id("rex-reconnect")
-                            .px_3()
-                            .py_1()
-                            .rounded_md()
-                            .bg(rgb(0x29_3b55))
-                            .cursor_pointer()
-                            .child("Reconnect")
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.diagnostic = this
-                                    .workspace
-                                    .switch_session(&selection)
-                                    .err()
-                                    .map(|e| e.to_string());
-                                window.focus(&this.focus);
-                                cx.notify();
-                            })),
+                            .max_w(px(440.0))
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap_3()
+                            .px_5()
+                            .py_4()
+                            .rounded_lg()
+                            .border_1()
+                            .border_color(theme::OUTLINE)
+                            .bg(theme::RAISED)
+                            .shadow_lg()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(theme::TEXT)
+                                    .child(message.clone()),
+                            )
+                            .child(
+                                div()
+                                    .id("rex-reconnect")
+                                    .px_3()
+                                    .py_1()
+                                    .rounded_md()
+                                    .bg(theme::ACCENT_FILL)
+                                    .hover(|el| el.bg(theme::ACCENT_FILL_HOVER))
+                                    .text_sm()
+                                    .text_color(theme::ON_FILL)
+                                    .cursor_pointer()
+                                    .child("Reconnect")
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.diagnostic = this
+                                            .workspace
+                                            .switch_session(&selection)
+                                            .err()
+                                            .map(|e| e.to_string());
+                                        window.focus(&this.focus);
+                                        cx.notify();
+                                    })),
+                            ),
                     ),
             );
         } else if !rex.has_view {
@@ -1136,8 +1227,9 @@ impl RootView {
                     .flex()
                     .items_center()
                     .justify_center()
+                    .bg(theme::CHROME)
                     .text_sm()
-                    .text_color(rgb(0x9a_a3b2))
+                    .text_color(theme::TEXT_SECONDARY)
                     .child(if rex.read_only {
                         "Opening Herdr tab…"
                     } else {
@@ -1154,10 +1246,11 @@ impl RootView {
                     .items_center()
                     .justify_center()
                     .gap_3()
+                    .bg(theme::CHROME)
                     .child(
                         div()
                             .text_base()
-                            .text_color(rgb(0xd6_deeb))
+                            .text_color(theme::TEXT)
                             .child("No open windows"),
                     )
                     .child(
@@ -1166,11 +1259,11 @@ impl RootView {
                             .px_3()
                             .py_1()
                             .rounded_md()
-                            .bg(rgb(0x1d_5f9a))
+                            .bg(theme::ACCENT_FILL)
                             .text_sm()
-                            .text_color(rgb(0xff_ffff))
+                            .text_color(theme::ON_FILL)
                             .cursor_pointer()
-                            .hover(|el| el.bg(rgb(0x25_71b5)))
+                            .hover(|el| el.bg(theme::ACCENT_FILL_HOVER))
                             .child("New Rex Window")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 if let Err(e) = this.workspace.new_rex_window() {
@@ -1222,7 +1315,7 @@ impl RootView {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .bg(rgba(0x0000_00a8))
+                    .bg(theme::SCRIM)
                     .on_mouse_down(GpuiMouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
                         div()
@@ -1231,9 +1324,9 @@ impl RootView {
                             .w(px(380.0))
                             .p_5()
                             .rounded_lg()
-                            .bg(rgb(0x1b_202a))
+                            .bg(theme::RAISED)
                             .border_1()
-                            .border_color(rgb(0x35_3f50))
+                            .border_color(theme::OUTLINE)
                             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                                 if !event.is_held {
                                     match event.keystroke.key.as_str() {
@@ -1274,7 +1367,7 @@ impl RootView {
                                 cx.stop_propagation();
                             }))
                             .child(div().text_lg().mb_3().child(title))
-                            .child(div().text_sm().text_color(rgb(0xad_b6c6)).child(detail))
+                            .child(div().text_sm().text_color(theme::TEXT_SOFT).child(detail))
                             .child(
                                 div()
                                     .flex()
@@ -1285,15 +1378,15 @@ impl RootView {
                                         div()
                                             .id("rex-close-cancel")
                                             .border_1()
-                                            .border_color(rgb(if confirm {
-                                                0x2a_3240
+                                            .border_color(if confirm {
+                                                theme::OUTLINE
                                             } else {
-                                                0x78_a7e2
-                                            }))
+                                                theme::ACCENT
+                                            })
                                             .px_3()
                                             .py_1()
                                             .rounded_md()
-                                            .bg(rgb(0x2a_3240))
+                                            .bg(theme::CONTROL)
                                             .cursor_pointer()
                                             .child("Cancel")
                                             .on_click(cx.listener(|this, _, window, cx| {
@@ -1306,15 +1399,17 @@ impl RootView {
                                         div()
                                             .id("rex-close-confirm")
                                             .border_1()
-                                            .border_color(rgb(if confirm {
-                                                0xf0_a1ad
+                                            .border_color(if confirm {
+                                                theme::DANGER
                                             } else {
-                                                0x8f_3544
-                                            }))
+                                                theme::DANGER_FILL
+                                            })
                                             .px_3()
                                             .py_1()
                                             .rounded_md()
-                                            .bg(rgb(0x8f_3544))
+                                            .bg(theme::DANGER_FILL)
+                                            .hover(|el| el.bg(theme::DANGER_FILL_HOVER))
+                                            .text_color(theme::ON_FILL)
                                             .cursor_pointer()
                                             .child(button_label)
                                             .on_click(cx.listener(|this, _, window, cx| {

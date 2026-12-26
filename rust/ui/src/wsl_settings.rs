@@ -3,11 +3,12 @@
 
 #[cfg(windows)]
 use gpui::px;
-use gpui::{Context, FontWeight, KeyDownEvent, div, prelude::*, rgb};
+use gpui::{Context, FontWeight, KeyDownEvent, div, prelude::*};
 use workspace::{LocalSettingsDraft, WslSettingsDraft};
 
 use super::{
     RootView, SETTINGS_FIELD_CHARACTER_LIMIT, UI_MONOSPACE_FONT, dialog_text, is_paste_shortcut,
+    theme,
 };
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -321,11 +322,11 @@ impl RootView {
             .p_4()
             .rounded_md()
             .border_1()
-            .border_color(rgb(0x2a_2f39))
-            .bg(rgb(0x13_161c));
+            .border_color(theme::LINE)
+            .bg(theme::PANEL);
 
         if !has_wsl {
-            body = body.child(div().text_xs().text_color(rgb(0x9b_a4b3)).child(
+            body = body.child(div().text_xs().text_color(theme::TEXT_SECONDARY).child(
                 "wsl.exe was not found on this machine. Saved values apply once WSL2 is installed.",
             ));
         }
@@ -397,16 +398,16 @@ impl RootView {
                             .py_1()
                             .rounded_sm()
                             .border_1()
-                            .border_color(rgb(if active_field == Some(WslField::Save) {
-                                0x6e_b5ff
+                            .border_color(if active_field == Some(WslField::Save) {
+                                theme::ACCENT
                             } else {
-                                0x1d_5f9a
-                            }))
-                            .bg(rgb(0x1d_5f9a))
+                                theme::ACCENT_FILL
+                            })
+                            .bg(theme::ACCENT_FILL)
                             .text_sm()
-                            .text_color(rgb(0xf0_f4fa))
+                            .text_color(theme::ON_FILL)
                             .cursor_pointer()
-                            .hover(|style| style.bg(rgb(0x25_6fb0)))
+                            .hover(|style| style.bg(theme::ACCENT_FILL_HOVER))
                             .child("Save")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 if let Some(dialog) = &mut this.settings_dialog {
@@ -424,15 +425,15 @@ impl RootView {
                             .py_1()
                             .rounded_sm()
                             .border_1()
-                            .border_color(rgb(if active_field == Some(WslField::Reset) {
-                                0x4a_8fcf
+                            .border_color(if active_field == Some(WslField::Reset) {
+                                theme::ACCENT
                             } else {
-                                0x3a_404c
-                            }))
+                                theme::OUTLINE
+                            })
                             .text_sm()
-                            .text_color(rgb(0xe1_e5ec))
+                            .text_color(theme::TEXT)
                             .cursor_pointer()
-                            .hover(|style| style.bg(rgb(0x29_2e38)))
+                            .hover(|style| style.bg(theme::HOVER))
                             .child("Reset to Defaults")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 if let Some(dialog) = &mut this.settings_dialog {
@@ -450,14 +451,14 @@ impl RootView {
                 div()
                     .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(0xd0_7070))
+                    .text_color(theme::DANGER)
                     .child(error.clone()),
             );
         } else if let Some(notice) = &editor.notice {
             body = body.child(
                 div()
                     .text_xs()
-                    .text_color(rgb(0x73_c991))
+                    .text_color(theme::SUCCESS)
                     .child(notice.clone()),
             );
         }
@@ -573,13 +574,13 @@ impl RootView {
             .p_4()
             .rounded_md()
             .border_1()
-            .border_color(rgb(0x2a_2f39))
-            .bg(rgb(0x13_161c))
+            .border_color(theme::LINE)
+            .bg(theme::PANEL)
             .child(
                 div()
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(0xe1_e5ec))
+                    .text_color(theme::TEXT)
                     .child("Local Tmux"),
             )
             .child(settings_input_row(
@@ -626,16 +627,16 @@ impl RootView {
                         .py_1()
                         .rounded_sm()
                         .border_1()
-                        .border_color(rgb(if active_field == Some(LocalField::Save) {
-                            0x6e_b5ff
+                        .border_color(if active_field == Some(LocalField::Save) {
+                            theme::ACCENT
                         } else {
-                            0x1d_5f9a
-                        }))
-                        .bg(rgb(0x1d_5f9a))
+                            theme::ACCENT_FILL
+                        })
+                        .bg(theme::ACCENT_FILL)
                         .text_sm()
-                        .text_color(rgb(0xf0_f4fa))
+                        .text_color(theme::ON_FILL)
                         .cursor_pointer()
-                        .hover(|style| style.bg(rgb(0x25_6fb0)))
+                        .hover(|style| style.bg(theme::ACCENT_FILL_HOVER))
                         .child("Save")
                         .on_click(cx.listener(|this, _, window, cx| {
                             if let Some(dialog) = &mut this.settings_dialog {
@@ -653,14 +654,14 @@ impl RootView {
                 div()
                     .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(0xd0_7070))
+                    .text_color(theme::DANGER)
                     .child(error.clone()),
             );
         } else if let Some(notice) = &editor.notice {
             section = section.child(
                 div()
                     .text_xs()
-                    .text_color(rgb(0x73_c991))
+                    .text_color(theme::SUCCESS)
                     .child(notice.clone()),
             );
         }
@@ -699,7 +700,7 @@ fn settings_input_row(
             div()
                 .text_xs()
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(0x9b_a4b3))
+                .text_color(theme::TEXT_SECONDARY)
                 .child(label),
         )
         .child(
@@ -710,26 +711,30 @@ fn settings_input_row(
                 .py_2()
                 .rounded_sm()
                 .border_1()
-                .border_color(rgb(if focused { 0x4a_8fcf } else { 0x30_3642 }))
-                .bg(rgb(0x0f_1218))
+                .border_color(if focused {
+                    theme::ACCENT
+                } else {
+                    theme::OUTLINE
+                })
+                .bg(theme::FIELD)
                 .text_sm()
                 .font_family(UI_MONOSPACE_FONT)
                 .cursor_text()
-                .text_color(rgb(if value.is_empty() && !focused {
-                    0x72_7986
+                .text_color(if value.is_empty() && !focused {
+                    theme::TEXT_MUTED
                 } else {
-                    0xe1_e5ec
-                }))
+                    theme::TEXT
+                })
                 .on_click(on_click)
                 .child(
                     div()
                         .when(focused && selected && !value.is_empty(), |el| {
-                            el.bg(rgb(0x24_527c))
+                            el.bg(theme::ACCENT_SOFT)
                         })
                         .child(display),
                 ),
         )
-        .child(div().text_xs().text_color(rgb(0x8f_96a3)).child(helper))
+        .child(div().text_xs().text_color(theme::TEXT_MUTED).child(helper))
 }
 
 #[cfg(test)]

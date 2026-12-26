@@ -274,7 +274,7 @@ impl RootView {
                     .rounded_md()
                     .text_sm()
                     .border_1()
-                    .border_color(rgb(
+                    .border_color(
                         if (self
                             .settings_dialog
                             .as_ref()
@@ -283,14 +283,18 @@ impl RootView {
                             && editor.focus == index)
                             || (recording && column == 0)
                         {
-                            0x4a_8fcf
+                            theme::ACCENT
                         } else {
-                            0x2a_2f39
+                            theme::LINE
                         },
-                    ))
-                    .bg(rgb(if column == 0 { 0x20_2835 } else { 0x17_1b23 }))
+                    )
+                    .bg(if column == 0 {
+                        theme::SELECTED
+                    } else {
+                        theme::PANEL
+                    })
                     .cursor_pointer()
-                    .hover(|style| style.bg(rgb(0x25_2d3a)))
+                    .hover(|style| style.bg(theme::HOVER))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         let dialog = this.settings_dialog.as_mut().unwrap();
                         dialog.sidebar_focus = None;
@@ -303,7 +307,7 @@ impl RootView {
         div()
             .py_4()
             .border_b_1()
-            .border_color(rgb(0x2a_2f39))
+            .border_color(theme::LINE)
             .flex()
             .items_center()
             .justify_between()
@@ -338,7 +342,7 @@ impl RootView {
                     div()
                         .mt_4()
                         .text_sm()
-                        .text_color(rgb(0xd0_7070))
+                        .text_color(theme::DANGER)
                         .child(error),
                 )
             })
@@ -347,7 +351,7 @@ impl RootView {
                     div()
                         .mt_4()
                         .text_sm()
-                        .text_color(rgb(0x8f_96a3))
+                        .text_color(theme::TEXT_MUTED)
                         .child("Press Escape to cancel."),
                 )
             })
@@ -376,7 +380,7 @@ impl RootView {
                     .child("Copy selection")
                     .child("Ctrl+Shift+C"),
             )
-            .child(div().mt_8().text_sm().text_color(rgb(0x8f_96a3)).child(
+            .child(div().mt_8().text_sm().text_color(theme::TEXT_MUTED).child(
                 "Other Rex pane shortcuts are fixed. Configure remaining pane shortcuts in tmux, Herdr, or Zellij.",
             ))
             .into_any_element()

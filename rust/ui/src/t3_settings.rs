@@ -1,5 +1,8 @@
 use super::RootView;
-use gpui::{Context, FontWeight, KeyDownEvent, div, prelude::*, px, rgb};
+#[cfg(windows)]
+use super::icons::{Icon, icon};
+use super::theme;
+use gpui::{Context, FontWeight, KeyDownEvent, div, prelude::*, px};
 use workspace::{SidebarT3ThreadVisibility, T3CodePreferences};
 #[cfg(windows)]
 use workspace::{
@@ -215,7 +218,7 @@ impl RootView {
                     .child(
                         div()
                             .text_xs()
-                            .text_color(rgb(0x9b_a4b3))
+                            .text_color(theme::TEXT_SECONDARY)
                             .child("Active & watched lists unsettled, snoozed, and working threads under each host without showing settled history."),
                     ),
             );
@@ -237,7 +240,7 @@ impl RootView {
             body = body.child(
                 div()
                     .text_xs()
-                    .text_color(rgb(0xd0_7070))
+                    .text_color(theme::DANGER)
                     .child(error.clone()),
             );
         }
@@ -538,11 +541,11 @@ impl RootView {
                             .py_1()
                             .rounded_md()
                             .border_1()
-                            .border_color(rgb(0x30_3642))
-                            .bg(rgb(0x1a_202c))
-                            .hover(|style| style.bg(rgb(0x25_2d3d)))
+                            .border_color(theme::OUTLINE)
+                            .bg(theme::PANEL)
+                            .hover(|style| style.bg(theme::HOVER))
                             .text_xs()
-                            .text_color(rgb(0xd4_dae4))
+                            .text_color(theme::TEXT)
                             .cursor_pointer()
                             .child("Reset Appearance")
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -565,7 +568,7 @@ fn section_header(title: &'static str) -> gpui::Div {
     div()
         .text_xs()
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(0x8f_96a3))
+        .text_color(theme::TEXT_MUTED)
         .child(title)
 }
 
@@ -573,7 +576,7 @@ fn field_label(title: &'static str) -> gpui::Div {
     div()
         .text_sm()
         .font_weight(FontWeight::MEDIUM)
-        .text_color(rgb(0xd4_dae4))
+        .text_color(theme::TEXT)
         .child(title)
 }
 
@@ -585,8 +588,12 @@ fn segmented_group(focused: bool) -> gpui::Div {
         .p(px(2.0))
         .rounded_md()
         .border_1()
-        .border_color(rgb(if focused { 0x4a_8fcf } else { 0x30_3642 }))
-        .bg(rgb(0x13_171f))
+        .border_color(if focused {
+            theme::ACCENT
+        } else {
+            theme::OUTLINE
+        })
+        .bg(theme::FIELD)
 }
 
 fn segmented_option(
@@ -601,9 +608,13 @@ fn segmented_option(
         .rounded_sm()
         .text_xs()
         .cursor_pointer()
-        .text_color(rgb(if selected { 0xff_ffff } else { 0xb5_becc }))
-        .when(selected, |el| el.bg(rgb(0x24_527c)))
-        .when(!selected, |el| el.hover(|el| el.bg(rgb(0x22_2834))))
+        .text_color(if selected {
+            theme::ON_FILL
+        } else {
+            theme::TEXT_SOFT
+        })
+        .when(selected, |el| el.bg(theme::ACCENT_FILL))
+        .when(!selected, |el| el.hover(|el| el.bg(theme::HOVER)))
         .child(label)
 }
 
@@ -622,26 +633,28 @@ fn size_stepper(
         .p(px(2.0))
         .rounded_md()
         .border_1()
-        .border_color(rgb(if focused { 0x4a_8fcf } else { 0x30_3642 }))
-        .bg(rgb(0x13_171f))
+        .border_color(if focused {
+            theme::ACCENT
+        } else {
+            theme::OUTLINE
+        })
+        .bg(theme::FIELD)
         .child(
             div()
                 .id((id, 0_usize))
                 .px_2()
                 .py_1()
                 .rounded_sm()
-                .text_xs()
                 .cursor_pointer()
-                .text_color(rgb(0xd4_dae4))
-                .hover(|el| el.bg(rgb(0x22_2834)))
-                .child("−")
+                .hover(|el| el.bg(theme::HOVER))
+                .child(icon(Icon::Minus, 12.0, theme::TEXT_SECONDARY))
                 .on_click(on_minus),
         )
         .child(
             div()
                 .px_2()
                 .text_xs()
-                .text_color(rgb(0xff_ffff))
+                .text_color(theme::ON_FILL)
                 .child(format!("{size} px")),
         )
         .child(
@@ -650,11 +663,9 @@ fn size_stepper(
                 .px_2()
                 .py_1()
                 .rounded_sm()
-                .text_xs()
                 .cursor_pointer()
-                .text_color(rgb(0xd4_dae4))
-                .hover(|el| el.bg(rgb(0x22_2834)))
-                .child("+")
+                .hover(|el| el.bg(theme::HOVER))
+                .child(icon(Icon::Plus, 12.0, theme::TEXT_SECONDARY))
                 .on_click(on_plus),
         )
 }

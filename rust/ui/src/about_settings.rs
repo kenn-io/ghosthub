@@ -1,7 +1,7 @@
-use gpui::{ClipboardItem, Context, FontWeight, KeyDownEvent, div, prelude::*, px, rgb};
+use gpui::{ClipboardItem, Context, FontWeight, KeyDownEvent, div, prelude::*, px};
 use workspace::AppUpdateState;
 
-use super::{RootView, UI_MONOSPACE_FONT};
+use super::{RootView, UI_MONOSPACE_FONT, theme};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum AboutAction {
@@ -27,7 +27,7 @@ pub(super) fn about_actions(update: &AppUpdateState) -> Vec<AboutAction> {
 }
 
 fn info_row(label: &'static str, value: String, monospace: bool) -> gpui::AnyElement {
-    let mut value_el = div().text_sm().text_color(rgb(0xe1_e5ec));
+    let mut value_el = div().text_sm().text_color(theme::TEXT);
     if monospace {
         value_el = value_el.font_family(UI_MONOSPACE_FONT);
     }
@@ -37,7 +37,7 @@ fn info_row(label: &'static str, value: String, monospace: bool) -> gpui::AnyEle
         .justify_between()
         .gap_4()
         .py_1()
-        .child(div().text_sm().text_color(rgb(0x8f_96a3)).child(label))
+        .child(div().text_sm().text_color(theme::TEXT_MUTED).child(label))
         .child(value_el.child(value))
         .into_any_element()
 }
@@ -127,8 +127,8 @@ impl RootView {
             .p_4()
             .rounded_md()
             .border_1()
-            .border_color(rgb(0x2a_2f39))
-            .bg(rgb(0x13_161c))
+            .border_color(theme::LINE)
+            .bg(theme::PANEL)
             .child(info_row("Version", build.version().to_owned(), true))
             .child(info_row(
                 "Channel",
@@ -145,12 +145,14 @@ impl RootView {
         }
 
         let (status_text, status_color) = match &update {
-            AppUpdateState::Idle => (String::new(), 0x8f_96a3),
-            AppUpdateState::Checking => ("Checking for updates…".to_owned(), 0x9b_a4b3),
-            AppUpdateState::UpToDate { channel } => (format!("Up to date ({channel})"), 0x73_c991),
+            AppUpdateState::Idle => (String::new(), theme::TEXT_MUTED),
+            AppUpdateState::Checking => ("Checking for updates…".to_owned(), theme::TEXT_SECONDARY),
+            AppUpdateState::UpToDate { channel } => {
+                (format!("Up to date ({channel})"), theme::SUCCESS)
+            }
             AppUpdateState::UnavailableForPlatform { channel } => (
                 format!("No update package available for this platform ({channel})"),
-                0x9b_a4b3,
+                theme::TEXT_SECONDARY,
             ),
             AppUpdateState::Available(offer) => (
                 format!(
@@ -159,20 +161,21 @@ impl RootView {
                     offer.format().as_str(),
                     format_size(offer.size_bytes())
                 ),
-                0x6e_b5ff,
+                theme::ACCENT,
             ),
             AppUpdateState::Downloading(offer) => (
                 format!("Downloading and verifying {}…", offer.version()),
-                0x9b_a4b3,
+                theme::TEXT_SECONDARY,
             ),
-            AppUpdateState::Downloaded { offer, .. } => {
-                (format!("Verified {} ready", offer.version()), 0x73_c991)
-            }
+            AppUpdateState::Downloaded { offer, .. } => (
+                format!("Verified {} ready", offer.version()),
+                theme::SUCCESS,
+            ),
             AppUpdateState::InstallerLaunched { offer, .. } => (
                 format!("Installer opened for {}", offer.version()),
-                0x73_c991,
+                theme::SUCCESS,
             ),
-            AppUpdateState::Failed { message, .. } => (message.clone(), 0xd0_7070),
+            AppUpdateState::Failed { message, .. } => (message.clone(), theme::DANGER),
         };
 
         let mut check_button = div()
@@ -181,13 +184,13 @@ impl RootView {
             .py_1()
             .rounded_sm()
             .border_1()
-            .border_color(rgb(if !busy && focused_index == Some(0) {
-                0x4a_8fcf
+            .border_color(if !busy && focused_index == Some(0) {
+                theme::ACCENT
             } else {
-                0x3a_404c
-            }))
+                theme::OUTLINE
+            })
             .text_sm()
-            .text_color(rgb(if busy { 0x6f_7785 } else { 0xe1_e5ec }))
+            .text_color(if busy { theme::TEXT_MUTED } else { theme::TEXT })
             .child(if matches!(update, AppUpdateState::Checking) {
                 "Checking…"
             } else {
@@ -196,7 +199,7 @@ impl RootView {
         if !busy {
             check_button = check_button
                 .cursor_pointer()
-                .hover(|style| style.bg(rgb(0x29_2e38)))
+                .hover(|style| style.bg(theme::HOVER))
                 .on_click(cx.listener(|this, _, window, cx| {
                     if let Some(dialog) = &mut this.settings_dialog {
                         dialog.sidebar_focus = Some(super::SettingsPane::About);
@@ -227,16 +230,16 @@ impl RootView {
                         .py_1()
                         .rounded_sm()
                         .border_1()
-                        .border_color(rgb(if focused_index == Some(1) {
-                            0x6e_b5ff
+                        .border_color(if focused_index == Some(1) {
+                            theme::ACCENT
                         } else {
-                            0x1d_5f9a
-                        }))
-                        .bg(rgb(0x1d_5f9a))
+                            theme::OUTLINE
+                        })
+                        .bg(theme::ACCENT_FILL)
                         .text_sm()
-                        .text_color(rgb(0xf0_f4fa))
+                        .text_color(theme::ON_FILL)
                         .cursor_pointer()
-                        .hover(|style| style.bg(rgb(0x25_6fb0)))
+                        .hover(|style| style.bg(theme::ACCENT_FILL_HOVER))
                         .child(install_label)
                         .on_click(cx.listener(|this, _, window, cx| {
                             if let Some(dialog) = &mut this.settings_dialog {
@@ -254,15 +257,15 @@ impl RootView {
                         .py_1()
                         .rounded_sm()
                         .border_1()
-                        .border_color(rgb(if focused_index == Some(2) {
-                            0x4a_8fcf
+                        .border_color(if focused_index == Some(2) {
+                            theme::ACCENT
                         } else {
-                            0x3a_404c
-                        }))
+                            theme::OUTLINE
+                        })
                         .text_sm()
-                        .text_color(rgb(0xc8_cfd9))
+                        .text_color(theme::TEXT_SOFT)
                         .cursor_pointer()
-                        .hover(|style| style.bg(rgb(0x29_2e38)))
+                        .hover(|style| style.bg(theme::HOVER))
                         .child("Open Download")
                         .on_click(cx.listener(move |this, _, window, cx| {
                             if let Some(dialog) = &mut this.settings_dialog {
@@ -283,24 +286,20 @@ impl RootView {
             .p_4()
             .rounded_md()
             .border_1()
-            .border_color(rgb(0x2a_2f39))
-            .bg(rgb(0x13_161c))
+            .border_color(theme::LINE)
+            .bg(theme::PANEL)
             .child(
                 div()
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(0xe1_e5ec))
+                    .text_color(theme::TEXT)
                     .child("Updates"),
             )
             .child(actions);
 
         if !status_text.is_empty() {
-            updates_card = updates_card.child(
-                div()
-                    .text_sm()
-                    .text_color(rgb(status_color))
-                    .child(status_text),
-            );
+            updates_card =
+                updates_card.child(div().text_sm().text_color(status_color).child(status_text));
         }
 
         match &update {
@@ -315,7 +314,7 @@ impl RootView {
                     .child(
                         div()
                             .text_xs()
-                            .text_color(rgb(0x9b_a4b3))
+                            .text_color(theme::TEXT_SECONDARY)
                             .child(instructions),
                     )
                     .child(
@@ -325,20 +324,20 @@ impl RootView {
                             .gap_1()
                             .p_3()
                             .rounded_sm()
-                            .bg(rgb(0x0f_1218))
+                            .bg(theme::FIELD)
                             .border_1()
-                            .border_color(rgb(0x2a_2f39))
+                            .border_color(theme::LINE)
                             .child(
                                 div()
                                     .text_xs()
-                                    .text_color(rgb(0x8f_96a3))
+                                    .text_color(theme::TEXT_MUTED)
                                     .child(format!("Saved to {path}")),
                             )
                             .child(
                                 div()
                                     .text_xs()
                                     .font_family(UI_MONOSPACE_FONT)
-                                    .text_color(rgb(0xe1_e5ec))
+                                    .text_color(theme::TEXT)
                                     .child(command.clone()),
                             ),
                     )
@@ -350,15 +349,15 @@ impl RootView {
                                 .py_1()
                                 .rounded_sm()
                                 .border_1()
-                                .border_color(rgb(if !busy && focused_index == Some(3) {
-                                    0x4a_8fcf
+                                .border_color(if !busy && focused_index == Some(3) {
+                                    theme::ACCENT
                                 } else {
-                                    0x3a_404c
-                                }))
+                                    theme::OUTLINE
+                                })
                                 .text_xs()
-                                .text_color(rgb(0xe1_e5ec))
+                                .text_color(theme::TEXT)
                                 .cursor_pointer()
-                                .hover(|style| style.bg(rgb(0x29_2e38)))
+                                .hover(|style| style.bg(theme::HOVER))
                                 .child("Copy Command")
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     if let Some(dialog) = &mut this.settings_dialog {
@@ -379,7 +378,7 @@ impl RootView {
                     div()
                         .text_xs()
                         .font_family(UI_MONOSPACE_FONT)
-                        .text_color(rgb(0x8f_96a3))
+                        .text_color(theme::TEXT_MUTED)
                         .child(path.clone()),
                 );
             }

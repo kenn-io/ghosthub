@@ -1,9 +1,9 @@
 use std::collections::HashSet;
 
-use gpui::{Context, FontWeight, KeyDownEvent, div, prelude::*, px, rgb};
+use gpui::{Context, FontWeight, KeyDownEvent, div, prelude::*, px};
 use workspace::{AgentHookOverviewPhase, AgentHookStatus, agent_hooks_need_install};
 
-use super::{RootView, SettingsPane, agent_hooks_settings};
+use super::{RootView, SettingsPane, agent_hooks_settings, theme};
 
 /// Focusable controls in the Agents settings pane:
 /// 0: Auto-install agent hooks toggle
@@ -78,8 +78,12 @@ fn toggle_switch(enabled: bool) -> gpui::Div {
         .justify_end()
         .when(!enabled, gpui::Styled::justify_start)
         .rounded_full()
-        .bg(rgb(if enabled { 0x2b_72aa } else { 0x3a_404c }))
-        .child(div().size(px(16.0)).rounded_full().bg(rgb(0xf1_f4f8)))
+        .bg(if enabled {
+            theme::ACCENT_FILL
+        } else {
+            theme::CONTROL
+        })
+        .child(div().size(px(16.0)).rounded_full().bg(theme::ON_FILL))
 }
 
 impl RootView {
@@ -268,14 +272,13 @@ impl RootView {
             .py_3()
             .rounded_md()
             .border_1()
-            .border_color(rgb(
+            .border_color(
                 if focused_control == Some(AgentsControl::AutoInstallToggle) {
-                    0x4a_8f_cf
+                    theme::ACCENT
                 } else {
-                    0x2a_2f39
-                },
-            ))
-            .bg(rgb(0x13_161c))
+                    theme::LINE
+                })
+            .bg(theme::PANEL)
             .cursor_pointer()
             .flex()
             .items_center()
@@ -294,7 +297,7 @@ impl RootView {
                             .font_weight(FontWeight::MEDIUM)
                             .child("Install and update agent hooks automatically"),
                     )
-                    .child(div().text_xs().text_color(rgb(0x8f_96_a3)).child(
+                    .child(div().text_xs().text_color(theme::TEXT_MUTED).child(
                         "Edits each agent's user settings on this machine and every connected SSH host.",
                     )),
             )
@@ -315,13 +318,13 @@ impl RootView {
             .p_4()
             .rounded_md()
             .border_1()
-            .border_color(rgb(0x2a_2f39))
-            .bg(rgb(0x13_161c));
+            .border_color(theme::LINE)
+            .bg(theme::PANEL);
         if hosts.is_empty() {
             host_rows = host_rows.child(
                 div()
                     .text_sm()
-                    .text_color(rgb(0x8f_96_a3))
+                    .text_color(theme::TEXT_MUTED)
                     .child("No hosts configured"),
             );
         } else {
@@ -352,12 +355,16 @@ impl RootView {
                         .child(
                             div()
                                 .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(0xe1_e5ec))
+                                .text_color(theme::TEXT)
                                 .child(host.name().to_owned()),
                         )
                         .child(
                             div()
-                                .text_color(rgb(if is_error { 0xd0_7070 } else { 0x8f_96a3 }))
+                                .text_color(if is_error {
+                                    theme::DANGER
+                                } else {
+                                    theme::TEXT_MUTED
+                                })
                                 .child(status_text),
                         ),
                 );
@@ -369,7 +376,7 @@ impl RootView {
                 div()
                     .pt_1()
                     .text_xs()
-                    .text_color(rgb(0x8f_96a3))
+                    .text_color(theme::TEXT_MUTED)
                     .child("Codex: open /hooks once on each host to trust new hooks."),
             );
         }
@@ -384,21 +391,21 @@ impl RootView {
                 .py_1()
                 .rounded_sm()
                 .border_1()
-                .border_color(rgb(if focused_control == Some(AgentsControl::InstallAll) {
-                    0x6e_b5ff
+                .border_color(if focused_control == Some(AgentsControl::InstallAll) {
+                    theme::ACCENT
                 } else {
-                    0x1d_5f9a
-                }))
-                .bg(rgb(0x1d_5f9a))
+                    theme::ACCENT_FILL
+                })
+                .bg(theme::ACCENT_FILL)
                 .text_sm()
-                .text_color(rgb(0xf0_f4fa))
+                .text_color(theme::ON_FILL)
                 .child("Install on Connected Hosts");
             if is_busy {
                 button = button.opacity(0.5);
             } else {
                 button = button
                     .cursor_pointer()
-                    .hover(|style| style.bg(rgb(0x25_6fb0)))
+                    .hover(|style| style.bg(theme::ACCENT_FILL_HOVER))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if let Some(dialog) = &mut this.settings_dialog {
                             dialog.sidebar_focus = None;
@@ -423,20 +430,20 @@ impl RootView {
                 .py_1()
                 .rounded_sm()
                 .border_1()
-                .border_color(rgb(if focused_control == Some(AgentsControl::CheckAgain) {
-                    0x4a_8fcf
+                .border_color(if focused_control == Some(AgentsControl::CheckAgain) {
+                    theme::ACCENT
                 } else {
-                    0x3a_404c
-                }))
+                    theme::OUTLINE
+                })
                 .text_sm()
-                .text_color(rgb(0xe1_e5ec))
+                .text_color(theme::TEXT)
                 .child("Check Again");
             if is_busy {
                 button = button.opacity(0.5);
             } else {
                 button = button
                     .cursor_pointer()
-                    .hover(|style| style.bg(rgb(0x29_2e38)))
+                    .hover(|style| style.bg(theme::HOVER))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if let Some(dialog) = &mut this.settings_dialog {
                             dialog.sidebar_focus = None;
@@ -472,14 +479,13 @@ impl RootView {
             .py_3()
             .rounded_md()
             .border_1()
-            .border_color(rgb(
+            .border_color(
                 if focused_control == Some(AgentsControl::ContinueInterruptedToggle) {
-                    0x4a_8f_cf
+                    theme::ACCENT
                 } else {
-                    0x2a_2f39
-                },
-            ))
-            .bg(rgb(0x13_161c))
+                    theme::LINE
+                })
+            .bg(theme::PANEL)
             .cursor_pointer()
             .flex()
             .items_center()
@@ -498,7 +504,7 @@ impl RootView {
                             .font_weight(FontWeight::MEDIUM)
                             .child("Continue interrupted agents after a restart"),
                     )
-                    .child(div().text_xs().text_color(rgb(0x8f_96_a3)).child(
+                    .child(div().text_xs().text_color(theme::TEXT_MUTED).child(
                         "Agents that were mid-turn get a prompt to check their work and continue. Worktree and directory sessions don't continue. Claude Code needs agent hooks.",
                     )),
             )
@@ -525,7 +531,7 @@ impl RootView {
                 restart_toggle,
             ));
         if let Some(error) = error {
-            form = form.child(div().text_xs().text_color(rgb(0xd0_7070)).child(error));
+            form = form.child(div().text_xs().text_color(theme::DANGER).child(error));
         }
         div()
             .id("settings-agents-editor")
