@@ -176,8 +176,8 @@ struct WorkspaceSelectionTests {
         #expect(normalized.selectedWorktreeID == setup.remoteWorktree.id)
     }
 
-    @Test("fallback selects remaining worktree after selected worktree disappears")
-    func fallbackSelectsRemainingWorktreeAfterSelectedWorktreeDisappears() {
+    @Test("fallback selects the project after the selected worktree disappears")
+    func fallbackSelectsProjectAfterSelectedWorktreeDisappears() {
         let host = HostSummary.localFixture()
         let project = ProjectSummary.fixture(
             for: host,
@@ -211,7 +211,7 @@ struct WorkspaceSelectionTests {
 
         #expect(normalized.selectedHostID == host.id)
         #expect(normalized.selectedProjectID == project.id)
-        #expect(normalized.selectedWorktreeID == remaining.id)
+        #expect(normalized.selectedWorktreeID == nil)
     }
 
     @Test("normalization returns to follow mode when the pinned host is nil")
