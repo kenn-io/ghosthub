@@ -3915,6 +3915,31 @@ impl<R: CommandRunner> LocalHost<R> {
         expected_client: &session::TmuxClientIdentity,
         cancellation: &CancellationToken,
     ) -> Result<Option<SessionIdentity>, HostError> {
+        Ok(self
+            .attached_client_pane(
+                endpoint,
+                expected_runtime,
+                socket_name,
+                expected_client,
+                cancellation,
+            )?
+            .map(|(session, _)| session))
+    }
+
+    /// Read the live tmux session identity and active pane ID currently shown
+    /// by one exact attached client, returning `Ok(None)` when the client or
+    /// server is no longer present.
+    ///
+    /// # Errors
+    /// Returns a classified error when the client probe cannot be trusted.
+    pub fn attached_client_pane(
+        &self,
+        endpoint: &LocalEndpoint,
+        expected_runtime: &LinuxRuntimeIdentity,
+        socket_name: Option<&str>,
+        expected_client: &session::TmuxClientIdentity,
+        cancellation: &CancellationToken,
+    ) -> Result<Option<(SessionIdentity, String)>, HostError> {
         crate::split::validate_client_identity(expected_client)?;
         if let Some(socket) = socket_name {
             require_kwt_socket_name(socket)?;
@@ -3936,7 +3961,7 @@ impl<R: CommandRunner> LocalHost<R> {
         if probe.status != 0 {
             return Ok(None);
         }
-        crate::split::parse_attached_client_session(&probe.stdout, expected_client)
+        crate::split::parse_attached_client_record(&probe.stdout, expected_client)
     }
 
     /// Stage PNG clipboard bytes into `~/.ghosthub/paste-images/` on the local

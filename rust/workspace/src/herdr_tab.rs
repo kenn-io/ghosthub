@@ -137,6 +137,9 @@ pub(crate) struct TabWindow {
     layout: Option<Layout>,
     panes: BTreeMap<String, TabPane>,
     focused: Option<String>,
+    /// The last listing lacked the focused pane. One more listing confirms
+    /// that it closed: a restarting terminal can miss one.
+    focus_missing: bool,
     zoomed: Option<String>,
     term: host::AttachTerm,
     error: Option<String>,
@@ -706,6 +709,7 @@ pub(crate) fn open(
                 layout: None,
                 panes: BTreeMap::new(),
                 focused: None,
+                focus_missing: false,
                 zoomed: None,
                 term,
                 error: None,
@@ -849,8 +853,12 @@ pub(crate) fn tick(scene: &Arc<Scene>) {
                         .cloned()
                     {
                         window.lifecycle = TabLifecycle::Live;
-                        window.apply_tab(scene, &tab, &listing)?;
-                        changed = true;
+                        if window.focus_needs_confirmation(&tab) {
+                            window.refresh_again = true;
+                        } else {
+                            window.apply_tab(scene, &tab, &listing)?;
+                            changed = true;
+                        }
                         if window.refresh_again {
                             window.refresh_again = false;
                             window.start_refresh(scene);
@@ -1014,6 +1022,20 @@ impl TabWindow {
         }
     }
 
+    /// Whether to list again before showing `tab`, because it lacks the
+    /// focused pane for the first time.
+    fn focus_needs_confirmation(&mut self, tab: &Tab) -> bool {
+        let missing = self
+            .focused
+            .as_deref()
+            .is_some_and(|id| !tab.layout.panes().contains(&id));
+        self.focus_missing = missing && !self.focus_missing;
+        self.focus_missing
+    }
+
+    /// Shows the tab. The first view focuses its first pane. Later, when the
+    /// focused pane has closed, no pane takes its place, because the user may
+    /// be typing.
     fn apply_tab(
         &mut self,
         scene: &Scene,
@@ -1028,6 +1050,7 @@ impl TabWindow {
         );
         self.title = row.title;
         self.space_name.clone_from(&tab.space_name);
+        let first_view = !self.has_view;
         self.has_view = true;
         self.layout = Some(tab.layout.clone());
 
@@ -1055,14 +1078,15 @@ impl TabWindow {
         let selected = self
             .focused
             .clone()
-            .filter(|id| self.pane_visible(id))
             .or_else(|| {
                 tab.layout
                     .panes()
                     .into_iter()
+                    .filter(|_| first_view)
                     .map(str::to_owned)
-                    .find(|id| self.pane_visible(id))
-            });
+                    .next()
+            })
+            .filter(|id| self.pane_visible(id));
         if let Some(id) = selected {
             self.focus(scene, &id)?;
         }
@@ -1559,6 +1583,7 @@ pub(crate) fn seed_remote_tab_for_test(
         }),
         panes,
         focused: Some("t1".to_owned()),
+        focus_missing: false,
         zoomed: None,
         term: host::AttachTerm::Xterm256Color,
         error: None,
@@ -1628,6 +1653,7 @@ mod tests {
             }),
             panes,
             focused: None,
+            focus_missing: false,
             zoomed: None,
             term: host::AttachTerm::Xterm256Color,
             error: None,
@@ -1744,6 +1770,81 @@ mod tests {
         );
         drop(state);
         detach(scene);
+    }
+
+    #[test]
+    fn a_closed_focused_pane_leaves_no_pane_focused_after_a_second_listing() {
+        fn tab(panes: &[&str]) -> Tab {
+            let pane = |id: &str| Layout::Pane {
+                block_id: id.to_owned(),
+            };
+            Tab {
+                address: "tab:dev".to_owned(),
+                name: "Dev".to_owned(),
+                space_name: "Work".to_owned(),
+                layout: match panes {
+                    [only] => pane(only),
+                    [first, second] => Layout::Split {
+                        split: Box::new(host::rex::Split {
+                            split_id: "s1".to_owned(),
+                            direction: host::rex::Direction::Horizontal,
+                            ratio: 0.5,
+                            before: pane(first),
+                            after: pane(second),
+                        }),
+                    },
+                    _ => unreachable!("one or two panes"),
+                },
+            }
+        }
+
+        let workspace = test_workspace();
+        let scene = &workspace.scene;
+        let snapshot = host::HostSnapshot::test_fixture_with_herdr_core(
+            "Ubuntu",
+            "boot-1",
+            42,
+            Vec::new(),
+            host::HerdrCoreInventory::Unavailable,
+        );
+        let mut window = test_local_window(
+            scene,
+            snapshot.endpoint().clone(),
+            snapshot.runtime().clone(),
+            None,
+        );
+        window.has_view = false;
+        let listing = Listing::default();
+        let both = tab(&["t1", "t2"]);
+        let without_t2 = tab(&["t1"]);
+
+        window
+            .apply_tab(scene, &both, &listing)
+            .expect("first view");
+        assert_eq!(window.focused.as_deref(), Some("t1"));
+        window.focus(scene, "t2").expect("focus t2");
+
+        // Missing once, then back: focus stays.
+        assert!(window.focus_needs_confirmation(&without_t2));
+        assert!(!window.focus_needs_confirmation(&both));
+        window
+            .apply_tab(scene, &both, &listing)
+            .expect("t2 is back");
+        assert_eq!(window.focused.as_deref(), Some("t2"));
+
+        // Missing twice: it closed, and t1 must not take its keys.
+        assert!(window.focus_needs_confirmation(&without_t2));
+        assert!(!window.focus_needs_confirmation(&without_t2));
+        for _ in 0..2 {
+            window
+                .apply_tab(scene, &without_t2, &listing)
+                .expect("t2 closed");
+            assert_eq!(window.focused, None);
+            assert!(window.focused_input_pane().is_none());
+        }
+
+        window.focus(scene, "t1").expect("the user picks t1");
+        assert!(window.focused_input_pane().is_some());
     }
 
     #[test]

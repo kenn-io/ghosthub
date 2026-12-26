@@ -9,6 +9,7 @@ use super::{
     SessionKind, Workspace, WorkspaceContent, WorkspaceError, WorkspaceEvent, WorkspaceSnapshot,
     lock_live_navigation, scene,
 };
+use crate::pane_split::SplitTarget;
 
 #[derive(Default)]
 pub(crate) struct ImagePasteSlot {
@@ -142,10 +143,17 @@ impl Workspace {
     where
         P: FnOnce() -> Result<Option<Vec<u8>>, String> + Send + 'static,
     {
+        // Without an attached client to ask, the path goes to the active pane.
+        let pane = self.capture_find_target(presentation_id).ok();
         self.paste_tmux_image_with_hooks(
             presentation_id,
             prepare_png,
-            execute_stage,
+            move |target, png_bytes, cancellation| {
+                stage_for_pane(
+                    || active_pane(pane.as_ref()?, cancellation),
+                    || execute_stage(target, png_bytes, cancellation),
+                )
+            },
             deliver_pasted_path_to_worker,
         )
     }
@@ -335,6 +343,57 @@ fn local_image_paste_target_from_request(
         | AttachTarget::Zellij { .. } => Err(WorkspaceError::new(
             "Image paste is available only in tmux sessions.",
         )),
+    }
+}
+
+/// Stage an image and return its path only if the pane that was active before
+/// the upload still is. An upload can take seconds, and tmux types the path
+/// into whichever pane is active when it ends.
+fn stage_for_pane(
+    active_pane: impl Fn() -> Option<(session::SessionIdentity, String)>,
+    stage: impl FnOnce() -> Result<String, String>,
+) -> Result<String, String> {
+    let pasted_into = active_pane();
+    let path = stage()?;
+    if pasted_into.is_some() && active_pane() != pasted_into {
+        return Err("The active pane changed during the upload. Paste the image again.".to_owned());
+    }
+    Ok(path)
+}
+
+fn active_pane(
+    target: &SplitTarget,
+    cancellation: &CancellationToken,
+) -> Option<(session::SessionIdentity, String)> {
+    match target {
+        SplitTarget::LocalTmux {
+            host,
+            endpoint,
+            runtime,
+            socket_name,
+            client,
+            ..
+        } => host
+            .attached_client_pane(
+                endpoint,
+                runtime,
+                socket_name.as_deref(),
+                client,
+                cancellation,
+            )
+            .ok()
+            .flatten(),
+        SplitTarget::RemoteTmux {
+            host,
+            snapshot,
+            socket_name,
+            client,
+            ..
+        } => host
+            .attached_client_pane(snapshot, socket_name.as_deref(), client, cancellation)
+            .ok()
+            .flatten(),
+        SplitTarget::LocalHerdr { .. } | SplitTarget::RemoteHerdr { .. } => None,
     }
 }
 
@@ -796,6 +855,30 @@ mod tests {
             attached_tmux_client: None,
         });
         (workspace, refresh)
+    }
+
+    #[test]
+    fn staged_path_is_returned_only_while_the_same_pane_is_active() {
+        let staged = "/tmp/paste-images/paste-1.png";
+        let paste = |before: Option<&str>, after: Option<&str>| {
+            let active = std::cell::RefCell::new(before.map(str::to_owned));
+            stage_for_pane(
+                || {
+                    let session = session::SessionIdentity::new(500, "$1", 1_700_000_000);
+                    active.borrow().clone().map(|pane| (session, pane))
+                },
+                || {
+                    active.replace(after.map(str::to_owned));
+                    Ok(staged.to_owned())
+                },
+            )
+        };
+
+        assert_eq!(paste(Some("%1"), Some("%1")).as_deref(), Ok(staged));
+        assert!(paste(Some("%1"), Some("%2")).is_err());
+        assert!(paste(Some("%1"), None).is_err());
+        // tmux could not name the first pane, so there is nothing to compare.
+        assert_eq!(paste(None, Some("%2")).as_deref(), Ok(staged));
     }
 
     #[test]

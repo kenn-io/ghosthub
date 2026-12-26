@@ -252,7 +252,10 @@ impl Workspace {
         end_scene_find(&self.scene);
     }
 
-    fn capture_find_target(&self, presentation_id: u64) -> Result<SplitTarget, WorkspaceError> {
+    pub(crate) fn capture_find_target(
+        &self,
+        presentation_id: u64,
+    ) -> Result<SplitTarget, WorkspaceError> {
         let changed = || WorkspaceError::new(TmuxFindError::TARGET_CHANGED.message());
         let content = self
             .scene
