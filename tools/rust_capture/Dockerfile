@@ -45,3 +45,9 @@ RUN set -eux; \
     curl -LsSf "https://astral.sh/uv/$UV_VERSION/install.sh" | \
       env UV_INSTALL_DIR=/usr/local/bin UV_NO_MODIFY_PATH=1 sh; \
     chmod -R a+rX /usr/local/rustup /usr/local/cargo
+
+# A new cache volume copies this directory's mode, so the uid that runs
+# captures can write to it.
+RUN mkdir -m 1777 /cache
+
+USER 1000:1000

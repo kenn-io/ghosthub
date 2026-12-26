@@ -758,7 +758,13 @@ impl RootView {
                     .when(index == selected_index, |el| el.bg(theme::SELECTED))
                     .when(row.reason.is_none(), |el| {
                         el.cursor_pointer()
-                            .hover(|style| style.bg(theme::HOVER))
+                            .hover(move |style| {
+                                style.bg(if index == selected_index {
+                                    theme::SELECTED_HOVER
+                                } else {
+                                    theme::HOVER
+                                })
+                            })
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.choose_sidebar_menu_action(action, window, cx);
                             }))

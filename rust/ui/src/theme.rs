@@ -2,6 +2,12 @@
 //!
 //! Views pick a color by its role, never by value, so a role looks the same
 //! everywhere. Terminal content and theme previews keep their own palettes.
+//!
+//! Surface rule: any element floating independently over arbitrary content
+//! (including light terminal themes such as Clear Light, Novel, or Ocean) must
+//! use an opaque surface (`RAISED`, `HEADER_FOCUSED`, `WARNING_SURFACE`,
+//! `DANGER_SURFACE`). Translucent tints (`HOVER`, `SELECTED`, `CONTROL`,
+//! `*_SOFT`) belong only inside already opaque chrome containers.
 
 use gpui::Rgba;
 
@@ -30,8 +36,14 @@ const RED: u32 = 0xf0_747c;
 pub(crate) const CHROME: Rgba = solid(0x10_1114);
 /// Areas set into a floating surface, such as the Settings pane list.
 pub(crate) const PANEL: Rgba = solid(0x17_181c);
-/// Dialogs, menus, and the palette.
+/// Dialogs, menus, tooltips, drag previews, and the palette.
 pub(crate) const RAISED: Rgba = solid(0x1c_1e23);
+/// Opaque focused pane header above terminal content (safe over light themes).
+pub(crate) const HEADER_FOCUSED: Rgba = solid(0x28_2b32);
+/// Opaque warning banner and unsafe-paste prompt above terminal content.
+pub(crate) const WARNING_SURFACE: Rgba = solid(0x2c_2416);
+/// Opaque error/diagnostic banner above terminal content.
+pub(crate) const DANGER_SURFACE: Rgba = solid(0x2e_191d);
 /// Text inputs and lists sunk into a surface.
 pub(crate) const FIELD: Rgba = solid(0x12_1317);
 /// Dims the window behind a dialog.
@@ -113,4 +125,92 @@ pub(crate) fn mix(from: Rgba, to: Rgba, progress: f32) -> Rgba {
 #[allow(clippy::disallowed_methods)] // The one place content colors enter the UI.
 pub(crate) fn content(value: u32) -> Rgba {
     gpui::rgb(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn composite(fg: Rgba, bg: Rgba) -> Rgba {
+        let inv = 1.0 - fg.a;
+        Rgba {
+            r: fg.r * fg.a + bg.r * inv,
+            g: fg.g * fg.a + bg.g * inv,
+            b: fg.b * fg.a + bg.b * inv,
+            a: 1.0,
+        }
+    }
+
+    fn channel_luminance(c: f32) -> f32 {
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    }
+
+    fn contrast(fg: Rgba, bg: Rgba) -> f32 {
+        let fg = composite(fg, bg);
+        let l1 = 0.2126 * channel_luminance(fg.r)
+            + 0.7152 * channel_luminance(fg.g)
+            + 0.0722 * channel_luminance(fg.b);
+        let l2 = 0.2126 * channel_luminance(bg.r)
+            + 0.7152 * channel_luminance(bg.g)
+            + 0.0722 * channel_luminance(bg.b);
+        let (hi, lo) = if l1 >= l2 { (l1, l2) } else { (l2, l1) };
+        (hi + 0.05) / (lo + 0.05)
+    }
+
+    #[test]
+    fn floating_and_header_surfaces_are_opaque_with_readable_contrast() {
+        for (name, surface) in [
+            ("CHROME", CHROME),
+            ("PANEL", PANEL),
+            ("RAISED", RAISED),
+            ("HEADER_FOCUSED", HEADER_FOCUSED),
+            ("WARNING_SURFACE", WARNING_SURFACE),
+            ("DANGER_SURFACE", DANGER_SURFACE),
+            ("FIELD", FIELD),
+        ] {
+            assert!(
+                (surface.a - 1.0).abs() < f32::EPSILON,
+                "{name} must be opaque so light terminal themes cannot bleed through"
+            );
+        }
+
+        // Minimum 4.5:1 WCAG AA contrast on standalone surfaces, filled buttons,
+        // and selected rows.
+        let selected_raised = composite(SELECTED, RAISED);
+        let selected_chrome = composite(SELECTED, CHROME);
+        for (pair, fg, bg) in [
+            ("TEXT on HEADER_FOCUSED", TEXT, HEADER_FOCUSED),
+            (
+                "TEXT_SECONDARY on HEADER_FOCUSED",
+                TEXT_SECONDARY,
+                HEADER_FOCUSED,
+            ),
+            ("TEXT on WARNING_SURFACE", TEXT, WARNING_SURFACE),
+            ("WARNING on WARNING_SURFACE", WARNING, WARNING_SURFACE),
+            ("TEXT on DANGER_SURFACE", TEXT, DANGER_SURFACE),
+            ("ON_FILL on ACCENT_FILL", ON_FILL, ACCENT_FILL),
+            ("ON_FILL on WARNING_FILL", ON_FILL, WARNING_FILL),
+            ("ON_FILL on DANGER_FILL", ON_FILL, DANGER_FILL),
+            (
+                "TEXT_SECONDARY on selected RAISED",
+                TEXT_SECONDARY,
+                selected_raised,
+            ),
+            (
+                "TEXT_SECONDARY on selected CHROME",
+                TEXT_SECONDARY,
+                selected_chrome,
+            ),
+        ] {
+            let ratio = contrast(fg, bg);
+            assert!(
+                ratio >= 4.5,
+                "{pair} contrast ratio {ratio:.2}:1 must be at least 4.5:1"
+            );
+        }
+    }
 }

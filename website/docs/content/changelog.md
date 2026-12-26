@@ -22,6 +22,12 @@ Windows packages ship.
   server stops being available, its host is removed, or its workspace window
   closes, it now holds the page's local port until the page unloads, so another
   program on your Mac can't take the port and receive your sign-in cookie.
+- When the worktree you are viewing on macOS is removed outside Ghosthub, for
+  example by an agent, the window now shows its project. Before, it opened
+  another worktree of the project and sent it your next keys.
+- Scrolling or resizing the macOS sidebar while a worktree's **Changes** panel
+  is open no longer makes the list resize itself over and over, which could
+  crash Ghosthub.
 
 ## [0.16.0] - 2026-12-23
 
@@ -810,6 +816,13 @@ from source; not yet packaged as public releases).
 
 ### Added
 
+- Ctrl-click OSC 8 links in the Rust app now enforce the shared link policy per
+  session host: remote SSH and WSL sessions open only `http`, `https`, and
+  `mailto` externally, and `file:` links never open local files from another
+  host. File links fetch read-only from the session's host (over the existing
+  SSH lease, local Linux, or the pinned WSL distro namespace) into a private
+  `0700` folder deleted on close, and open in a native GPUI preview window for
+  images (with **Copy Image** / `Ctrl+C`), multi-page PDFs, and UTF-8 text.
 - Complete the remaining Rust Settings panes with live configuration and
   persistence: **Settings → Agents** now shows multi-host agent hook status,
   **Install and update agent hooks automatically**, and **Install on Connected

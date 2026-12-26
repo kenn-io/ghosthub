@@ -114,6 +114,7 @@ pub(crate) struct Runtime {
     pub(crate) scene_sequence: AtomicU64,
     pub(crate) scenes: Mutex<Vec<(SceneId, Weak<Scene>)>>,
     pub(crate) window_state: crate::window_state::WindowState,
+    pub(crate) preview_cache_swept: AtomicBool,
 }
 
 /// Opaque identity of one scene over the shared runtime, minted

@@ -137,7 +137,7 @@ impl RootView {
                 .p_3().rounded_md().border_1().border_color(if patterns_focused { theme::ACCENT } else { theme::OUTLINE })
                 .bg(theme::FIELD).text_sm().font_family(UI_MONOSPACE_FONT).cursor_text()
                 .text_color(if editor.text.is_empty() && !patterns_focused { theme::TEXT_MUTED } else { theme::TEXT })
-                .child(div().when(patterns_focused && editor.selected && !editor.text.is_empty(), |el| el.bg(theme::ACCENT_FILL)).child(display))
+                .child(div().when(patterns_focused && editor.selected && !editor.text.is_empty(), |el| el.bg(theme::ACCENT_FILL).text_color(theme::ON_FILL)).child(display))
                 .on_click(cx.listener(|this, _, window, cx| {
                     if let Some(dialog) = &mut this.settings_dialog { dialog.sidebar_focus = None; dialog.worktrees_editor.clear_focused = false; }
                     window.focus(&this.settings_focus); cx.notify();

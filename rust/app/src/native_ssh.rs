@@ -10,6 +10,7 @@ use workspace::{
 
 mod agent_hooks;
 mod attention;
+mod file_preview;
 mod herdr;
 mod image_paste;
 mod kwt;

@@ -210,6 +210,25 @@ pub(crate) fn snapshot(scene: &Scene) -> Option<RexWindowSnapshot> {
     })
 }
 
+pub(crate) fn preview_source(
+    scene: &Scene,
+    presentation_id: u64,
+) -> Option<(String, String, crate::RuntimeRemoteHost, host::SshLease)> {
+    let state = lock(scene);
+    let w = state.as_ref()?;
+    w.panes
+        .values()
+        .any(|pane| pane.id == presentation_id)
+        .then(|| {
+            (
+                w.selection.host_id().to_owned(),
+                w.selection.endpoint().to_owned(),
+                w.host.clone(),
+                w.snapshot.lease().clone(),
+            )
+        })
+}
+
 pub(crate) fn project_inventory(scene: &Scene, hosts: &mut [crate::HostItem]) {
     let state = lock(scene);
     let Some(w) = state.as_ref() else {

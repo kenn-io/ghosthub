@@ -197,10 +197,9 @@ public extension WorkspaceSelection {
         guard let selectedWorktree = snapshot.worktree(
             id: selectedWorktreeID
         ), !selectedWorktree.isStale else {
-            return normalizedSelectingProjectFallback(
-                in: snapshot,
-                visibility: visibility
-            )
+            // Keep only the project. Selecting a sibling would open its session
+            // and send it the keys the person is typing.
+            return normalized(in: snapshot, visibility: visibility)
         }
         guard !visibility.includes(selectedWorktree) else {
             return normalized(in: snapshot, visibility: visibility)
@@ -239,38 +238,6 @@ public extension WorkspaceSelection {
             visibility: visibility
         )
         return updatedSelection.normalized(in: snapshot, visibility: visibility)
-    }
-
-    private func normalizedSelectingProjectFallback(
-        in snapshot: WorkspaceSnapshot,
-        visibility: WorktreeVisibility
-    ) -> WorkspaceSelection {
-        var updatedSelection = normalized(
-            in: snapshot,
-            visibility: visibility
-        )
-        guard let selectedProjectID,
-              let project = snapshot.project(id: selectedProjectID),
-              !project.isStale
-        else { return updatedSelection }
-
-        let replacement = snapshot.worktrees.first {
-            $0.hostID == project.hostID
-                && $0.projectID == project.id
-                && !$0.isStale
-                && visibility.includes($0)
-        }
-        if let replacement {
-            updatedSelection.select(
-                .worktree(replacement.id),
-                in: snapshot,
-                visibility: visibility
-            )
-        }
-        return updatedSelection.normalized(
-            in: snapshot,
-            visibility: visibility
-        )
     }
 
     private func resolvedConsoleBinding(

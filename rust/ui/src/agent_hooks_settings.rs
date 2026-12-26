@@ -543,6 +543,11 @@ impl RootView {
                     } else {
                         theme::SELECTED
                     })
+                    .text_color(if matches!(action, Action::Install) {
+                        theme::ON_FILL
+                    } else {
+                        theme::TEXT
+                    })
                     .when(
                         self.hooks_focus.is_focused(window) && panel.focus == index,
                         |el| el.border_1().border_color(theme::ACCENT),

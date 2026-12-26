@@ -1,4 +1,5 @@
-# The app draws every color outside the terminal grid from rust/ui/src/theme.rs.
+# Catch raw gpui::rgb and gpui::rgba constructors outside theme::content so
+# chrome colors stay routed through rust/ui/src/theme.rs.
 disallowed-methods = [
   { path = "gpui::rgb", reason = "pick a role from the theme module" },
   { path = "gpui::rgba", reason = "pick a role from the theme module" },

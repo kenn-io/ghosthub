@@ -15,6 +15,7 @@ mod about_settings;
 mod agent_hooks_settings;
 mod agents_settings;
 mod command_palette;
+mod file_preview;
 mod icons;
 mod image_paste;
 mod integrations_settings;
@@ -888,7 +889,7 @@ impl SettingsPane {
             Self::Hosts => Icon::Server,
             Self::Integrations => Icon::Settings,
             #[cfg(windows)]
-            Self::Wsl => Icon::Terminal,
+            Self::Wsl => Icon::Layers,
             Self::About => Icon::Info,
         }
     }
@@ -5086,18 +5087,71 @@ impl RootView {
         cx.stop_propagation();
     }
 
-    fn terminal_link_at(&self, presentation_id: u64, cell: (usize, usize)) -> Option<String> {
-        let snapshot = self.workspace.snapshot();
+    fn terminal_surface_for(
+        snapshot: &workspace::WorkspaceSnapshot,
+        presentation_id: u64,
+    ) -> Option<Arc<SurfaceStore>> {
+        if let Some(rex) = snapshot.rex_window()
+            && let Some(pane) = rex
+                .panes
+                .iter()
+                .find(|pane| pane.presentation_id == presentation_id)
+        {
+            return Some(Arc::clone(&pane.surface));
+        }
         if terminal_presentation_id(snapshot.content()) != Some(presentation_id) {
             return None;
         }
         let WorkspaceContent::Terminal { surface, .. } = snapshot.content() else {
             return None;
         };
+        Some(Arc::clone(surface))
+    }
+
+    fn terminal_link_at(&self, presentation_id: u64, cell: (usize, usize)) -> Option<String> {
+        let snapshot = self.workspace.snapshot();
+        let surface = Self::terminal_surface_for(&snapshot, presentation_id)?;
         surface
             .load()
             .hyperlink_at(cell.0, cell.1)
             .map(str::to_owned)
+    }
+
+    fn activate_terminal_link(
+        &self,
+        presentation_id: u64,
+        target: &str,
+        cell: Option<(usize, usize)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let clicked_cell = cell.and_then(|(column, row)| {
+            let snapshot = self.workspace.snapshot();
+            let surface = Self::terminal_surface_for(&snapshot, presentation_id)?;
+            let size = surface.load().size();
+            Some(workspace::TerminalGridPoint {
+                column,
+                row,
+                columns: size.columns(),
+                rows: size.rows(),
+            })
+        });
+        match self.workspace.route_terminal_link(
+            presentation_id,
+            target,
+            workspace::LinkKind::Osc8,
+            clicked_cell,
+        ) {
+            workspace::TerminalLinkAction::OpenExternally(url) => {
+                if file_preview::external_url_is_valid(&url) {
+                    cx.open_url(&url);
+                }
+            }
+            workspace::TerminalLinkAction::Preview(preview) => {
+                file_preview::open_file_preview_window(preview, window, cx);
+            }
+            workspace::TerminalLinkAction::Refused(_) => {}
+        }
     }
 
     fn on_mouse_down(
@@ -5123,7 +5177,11 @@ impl RootView {
         }
         window.focus(&self.focus);
         if let Some(button) = terminal_mouse_button(event.button) {
-            let cell = self.terminal_cell_at(event.position.x.into(), event.position.y.into());
+            let cell = self.terminal_cell_at_presentation(
+                presentation_id,
+                event.position.x.into(),
+                event.position.y.into(),
+            );
             if button == MouseButton::Left
                 && let Some(cell) = cell
             {
@@ -5156,7 +5214,7 @@ impl RootView {
         &mut self,
         presentation_id: u64,
         event: &MouseUpEvent,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.rex_drag.is_some() {
@@ -5168,14 +5226,18 @@ impl RootView {
             return;
         }
         if let Some(button) = terminal_mouse_button(event.button) {
-            let cell = self.terminal_cell_at(event.position.x.into(), event.position.y.into());
+            let cell = self.terminal_cell_at_presentation(
+                presentation_id,
+                event.position.x.into(),
+                event.position.y.into(),
+            );
             if button == MouseButton::Left && self.links.is_pressed() {
                 let target = cell.and_then(|cell| self.terminal_link_at(presentation_id, cell));
                 if let Some(target) =
                     self.links
                         .release(presentation_id, cell, event.modifiers, target.as_deref())
                 {
-                    cx.open_url(&target);
+                    self.activate_terminal_link(presentation_id, &target, cell, window, cx);
                 }
                 cx.stop_propagation();
                 return;
@@ -5219,7 +5281,11 @@ impl RootView {
             cx.notify();
         }
         let button = event.pressed_button.and_then(terminal_mouse_button);
-        let cell = self.terminal_cell_at(event.position.x.into(), event.position.y.into());
+        let cell = self.terminal_cell_at_presentation(
+            presentation_id,
+            event.position.x.into(),
+            event.position.y.into(),
+        );
         if self.links.observe(
             presentation_id,
             cell,
@@ -5286,6 +5352,38 @@ impl RootView {
             }
         }
         cx.stop_propagation();
+    }
+
+    fn terminal_cell_at_presentation(
+        &self,
+        presentation_id: u64,
+        x: f32,
+        y: f32,
+    ) -> Option<(usize, usize)> {
+        let snapshot = self.workspace.snapshot();
+        if let Some(rex) = snapshot.rex_window()
+            && let Some(pane) = rex
+                .panes
+                .iter()
+                .find(|pane| pane.presentation_id == presentation_id)
+        {
+            let size = pane.surface.load().size();
+            let x_offset = self.navigation_width(&snapshot) + pane.rect.x;
+            let y_offset = APP_TITLEBAR_HEIGHT
+                + rex_window::tab_strip_height(rex)
+                + pane.rect.y
+                + workspace::PANE_HEADER_HEIGHT;
+            return terminal_cell_at_with_offset(
+                x,
+                y,
+                x_offset,
+                y_offset,
+                self.terminal_metrics.cell_width,
+                self.terminal_metrics.line_height,
+                size,
+            );
+        }
+        self.terminal_cell_at(x, y)
     }
 
     fn terminal_cell_at(&self, x: f32, y: f32) -> Option<(usize, usize)> {
@@ -5697,9 +5795,21 @@ impl RootView {
             .links
             .hover
             .filter(|hover| hover.presentation_id == presentation_id);
-        let target = hover
+        let hover_link = hover
             .and_then(|hover| frame.hyperlink_at(hover.cell.0, hover.cell.1))
-            .map(str::to_owned);
+            .and_then(|target| {
+                let host = self.workspace.link_host_for_presentation(presentation_id)?;
+                let action = match model::link_policy::decide(
+                    target,
+                    model::link_policy::LinkKind::Osc8,
+                    host,
+                ) {
+                    model::link_policy::LinkDecision::OpenExternally(_) => "Ctrl+click to open",
+                    model::link_policy::LinkDecision::Preview(_) => "Ctrl+click to preview",
+                    model::link_policy::LinkDecision::Refuse(_) => return None,
+                };
+                Some((target.to_owned(), action))
+            });
         let mut element = div()
             .id(("terminal-surface", presentation_id))
             .when(track_focus, |el| el.track_focus(&self.focus))
@@ -5714,13 +5824,11 @@ impl RootView {
             .line_height(px(self.terminal_metrics.line_height))
             .font_weight(FontWeight::NORMAL)
             .when(
-                target.is_some() && hover.is_some_and(|hover| hover.control),
+                hover_link.is_some() && hover.is_some_and(|hover| hover.control),
                 |element| element.cursor(gpui::CursorStyle::PointingHand),
             )
-            .when_some(target, |element, target| {
-                element.tooltip(move |_, cx| {
-                    sidebar::tooltip(format!("{target}\nCtrl+click to open"), cx)
-                })
+            .when_some(hover_link, |element, (target, action)| {
+                element.tooltip(move |_, cx| sidebar::tooltip(format!("{target}\n{action}"), cx))
             })
             .when(
                 self.terminal_pointer_visibility == TerminalPointerVisibility::Hidden,
@@ -8080,18 +8188,25 @@ impl RootView {
             .find(|host| !host.is_ssh())
         {
             let id = host.id().to_owned();
+            let is_selected = selected == Some(host.id());
             rows = rows.child(
                 div()
                     .id("settings-local-host")
                     .px_3()
                     .py_3()
                     .cursor_pointer()
-                    .bg(if selected == Some(host.id()) {
+                    .bg(if is_selected {
                         theme::SELECTED
                     } else {
                         theme::PANEL
                     })
-                    .hover(|style| style.bg(theme::HOVER))
+                    .hover(move |style| {
+                        style.bg(if is_selected {
+                            theme::SELECTED_HOVER
+                        } else {
+                            theme::HOVER
+                        })
+                    })
                     .child(host.name().to_owned())
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if let Some(dialog) = &mut this.settings_dialog {
@@ -8131,7 +8246,13 @@ impl RootView {
                     } else {
                         theme::PANEL
                     })
-                    .hover(|style| style.bg(theme::HOVER))
+                    .hover(move |style| {
+                        style.bg(if is_selected {
+                            theme::SELECTED_HOVER
+                        } else {
+                            theme::HOVER
+                        })
+                    })
                     .child(
                         div()
                             .text_sm()
@@ -8142,7 +8263,11 @@ impl RootView {
                     .child(
                         div()
                             .text_xs()
-                            .text_color(theme::TEXT_MUTED)
+                            .text_color(if is_selected {
+                                theme::TEXT_SECONDARY
+                            } else {
+                                theme::TEXT_MUTED
+                            })
                             .child(ssh_host_subtitle(host.draft())),
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -8197,6 +8322,8 @@ impl RootView {
                 .cursor_pointer()
                 .text_xs()
                 .bg(theme::ACCENT_FILL)
+                .hover(|style| style.bg(theme::ACCENT_FILL_HOVER))
+                .text_color(theme::ON_FILL)
                 .child("Add Host")
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.add_ssh_host(window, cx);
@@ -8304,6 +8431,8 @@ impl RootView {
                     .rounded_md()
                     .cursor_pointer()
                     .bg(theme::ACCENT_FILL)
+                    .hover(|style| style.bg(theme::ACCENT_FILL_HOVER))
+                    .text_color(theme::ON_FILL)
                     .child("Save Host")
                     .on_click(cx.listener(|this, _, _, cx| this.save_ssh_host(cx))),
             ),
@@ -8410,6 +8539,8 @@ impl RootView {
                                         .rounded_sm()
                                         .cursor_pointer()
                                         .bg(theme::DANGER_FILL)
+                                        .hover(|style| style.bg(theme::DANGER_FILL_HOVER))
+                                        .text_color(theme::ON_FILL)
                                         .child("Remove")
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.remove_ssh_host(cx);
@@ -8711,6 +8842,8 @@ impl RootView {
                                         .rounded_sm()
                                         .cursor_pointer()
                                         .bg(theme::ACCENT_FILL)
+                                        .hover(|style| style.bg(theme::ACCENT_FILL_HOVER))
+                                        .text_color(theme::ON_FILL)
                                         .child(if sensitive { "Continue" } else { "Trust Host" })
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.submit_ssh_prompt(window, cx);
@@ -9011,6 +9144,8 @@ impl RootView {
                                         .py_1()
                                         .rounded_md()
                                         .bg(theme::DANGER_FILL)
+                                        .hover(|style| style.bg(theme::DANGER_FILL_HOVER))
+                                        .text_color(theme::ON_FILL)
                                         .cursor_pointer()
                                         .child("Dismiss Session")
                                         .on_click(cx.listener(|this, _, window, cx| {
@@ -11160,7 +11295,10 @@ impl Render for RootView {
                     .px_3()
                     .py_2()
                     .rounded_md()
-                    .bg(theme::WARNING_SOFT)
+                    .border_1()
+                    .border_color(theme::faded(theme::WARNING, 40))
+                    .bg(theme::WARNING_SURFACE)
+                    .shadow_md()
                     .text_color(theme::WARNING)
                     .child(notice.to_owned()),
             );
@@ -11174,7 +11312,11 @@ impl Render for RootView {
                     .px_3()
                     .py_2()
                     .rounded_md()
-                    .bg(theme::DANGER_SOFT)
+                    .border_1()
+                    .border_color(theme::faded(theme::DANGER, 40))
+                    .bg(theme::DANGER_SURFACE)
+                    .shadow_md()
+                    .text_color(theme::TEXT)
                     .child(diagnostic.clone()),
             );
         }
@@ -11190,9 +11332,14 @@ impl Render for RootView {
                     .flex()
                     .items_center()
                     .justify_between()
+                    .gap_4()
                     .p_4()
                     .rounded_md()
-                    .bg(theme::WARNING_SOFT)
+                    .border_1()
+                    .border_color(theme::faded(theme::WARNING, 45))
+                    .bg(theme::WARNING_SURFACE)
+                    .shadow_lg()
+                    .text_color(theme::TEXT)
                     .child("Paste potentially unsafe text? It may execute commands immediately.")
                     .child(
                         div()
@@ -11203,6 +11350,10 @@ impl Render for RootView {
                                     .id("cancel-paste")
                                     .px_3()
                                     .py_1()
+                                    .rounded_md()
+                                    .bg(theme::CONTROL)
+                                    .hover(|style| style.bg(theme::CONTROL_HOVER))
+                                    .text_color(theme::TEXT)
                                     .cursor_pointer()
                                     .child("Cancel")
                                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -11217,6 +11368,7 @@ impl Render for RootView {
                                     .rounded_md()
                                     .cursor_pointer()
                                     .bg(theme::WARNING_FILL)
+                                    .text_color(theme::ON_FILL)
                                     .child("Paste")
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.resolve_paste(presentation_id, paste_id, true, cx);

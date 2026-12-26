@@ -6,10 +6,10 @@ use std::borrow::Cow;
 use gpui::{AssetSource, Hsla, SharedString, Styled, Svg, px, svg};
 
 macro_rules! icons {
-    ($($name:ident => $file:literal,)+) => {
+    ($($(#[$meta:meta])* $name:ident => $file:literal,)+) => {
         #[derive(Clone, Copy, Debug, Eq, PartialEq)]
         pub(crate) enum Icon {
-            $($name,)+
+            $($(#[$meta])* $name,)+
         }
 
         impl Icon {
@@ -49,6 +49,8 @@ icons! {
     GitBranch => "git-branch",
     Info => "info",
     Keyboard => "keyboard",
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Layers => "layers",
     ListFilter => "list-filter",
     Loader => "loader",
     Maximize2 => "maximize-2",

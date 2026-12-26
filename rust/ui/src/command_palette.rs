@@ -795,7 +795,13 @@ impl RootView {
                     } else {
                         theme::RAISED
                     })
-                    .hover(|style| style.bg(theme::HOVER))
+                    .hover(|style| {
+                        style.bg(if selected {
+                            theme::SELECTED_HOVER
+                        } else {
+                            theme::HOVER
+                        })
+                    })
                     .child(
                         div()
                             .text_sm()

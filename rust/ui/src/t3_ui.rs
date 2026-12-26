@@ -1360,7 +1360,13 @@ impl RootView {
             } else {
                 theme::SELECTED
             })
-            .hover(|style| style.bg(theme::HOVER))
+            .hover(|style| {
+                style.bg(if open {
+                    theme::ACCENT_FILL_HOVER
+                } else {
+                    theme::SELECTED_HOVER
+                })
+            })
             .child("T3")
             .on_click(cx.listener(|this, _, window, cx| {
                 this.toggle_t3_finder(window, cx);
@@ -1669,7 +1675,13 @@ impl RootView {
                     .text_color(theme::TEXT)
                     .cursor_pointer()
                     .when(index == menu.selected_index, |el| el.bg(theme::SELECTED))
-                    .hover(|el| el.bg(theme::HOVER))
+                    .hover(move |el| {
+                        el.bg(if index == menu.selected_index {
+                            theme::SELECTED_HOVER
+                        } else {
+                            theme::HOVER
+                        })
+                    })
                     .child(label)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.execute_t3_row_menu_action(action, window, cx);

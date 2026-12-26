@@ -510,6 +510,11 @@ pub(super) fn worktree_status_cluster(status: &WorktreeRowStatus) -> Option<gpui
 
 fn title_element(row: &SidebarSession) -> gpui::AnyElement {
     let title = row.title();
+    let metadata_color = if row.active() {
+        theme::TEXT_SECONDARY
+    } else {
+        theme::TEXT_MUTED
+    };
     if matches!(row, SidebarSession::HerdrCore { .. })
         && let Some(split) = title.rfind(" / ")
     {
@@ -522,12 +527,7 @@ fn title_element(row: &SidebarSession) -> gpui::AnyElement {
             .items_center()
             .overflow_hidden()
             .text_size(px(13.0))
-            .child(
-                div()
-                    .flex_none()
-                    .text_color(theme::TEXT_MUTED)
-                    .child(prefix),
-            )
+            .child(div().flex_none().text_color(metadata_color).child(prefix))
             .child(
                 div()
                     .min_w_0()
@@ -544,7 +544,7 @@ fn title_element(row: &SidebarSession) -> gpui::AnyElement {
         .truncate()
         .text_size(px(13.0))
         .text_color(if row.is_inactive() {
-            theme::TEXT_MUTED
+            metadata_color
         } else {
             theme::TEXT
         })
@@ -553,6 +553,11 @@ fn title_element(row: &SidebarSession) -> gpui::AnyElement {
 }
 fn content(row: &SidebarSession, preferences: &SidebarPreferences) -> gpui::AnyElement {
     let selection = row.selection();
+    let metadata_color = if row.active() {
+        theme::TEXT_SECONDARY
+    } else {
+        theme::TEXT_MUTED
+    };
     let mut body = div()
         .flex_1()
         .min_w_0()
@@ -567,7 +572,7 @@ fn content(row: &SidebarSession, preferences: &SidebarPreferences) -> gpui::AnyE
         body = body.child(
             div()
                 .text_size(px(10.0))
-                .text_color(theme::TEXT_MUTED)
+                .text_color(metadata_color)
                 .child(detail.clone()),
         );
     } else if let SidebarSession::HerdrCore {
@@ -578,7 +583,7 @@ fn content(row: &SidebarSession, preferences: &SidebarPreferences) -> gpui::AnyE
         body = body.child(
             div()
                 .text_size(px(10.0))
-                .text_color(theme::TEXT_MUTED)
+                .text_color(metadata_color)
                 .child(detail.clone()),
         );
     }
@@ -586,17 +591,17 @@ fn content(row: &SidebarSession, preferences: &SidebarPreferences) -> gpui::AnyE
         body = body.child(
             div()
                 .text_size(px(11.0))
-                .text_color(theme::TEXT_MUTED)
+                .text_color(metadata_color)
                 .child("stopped"),
         );
     }
     if let Some(saved) = row.saved_tmux() {
         let (status, color) = if saved.is_restoring {
-            ("restoring…", theme::TEXT_MUTED)
+            ("restoring…", metadata_color)
         } else if saved.has_interrupted_agents() {
             ("interrupted", theme::WARNING)
         } else {
-            ("saved", theme::TEXT_MUTED)
+            ("saved", metadata_color)
         };
         body = body.child(div().text_size(px(11.0)).text_color(color).child(status));
     }
@@ -606,7 +611,7 @@ fn content(row: &SidebarSession, preferences: &SidebarPreferences) -> gpui::AnyE
         body = body.child(
             div()
                 .text_size(px(11.0))
-                .text_color(theme::TEXT_MUTED)
+                .text_color(metadata_color)
                 .child(operation),
         );
     }
@@ -632,7 +637,10 @@ impl Render for SessionDrag {
             .px_3()
             .py_1()
             .rounded_md()
-            .bg(theme::SELECTED)
+            .border_1()
+            .border_color(theme::OUTLINE)
+            .bg(theme::RAISED)
+            .shadow_md()
             .text_color(theme::TEXT)
             .text_sm()
             .child(self.selection.session().to_owned())
@@ -648,7 +656,10 @@ impl Render for SidebarTooltip {
             .px_2()
             .py_1()
             .rounded_md()
-            .bg(theme::SELECTED)
+            .border_1()
+            .border_color(theme::OUTLINE)
+            .bg(theme::RAISED)
+            .shadow_md()
             .text_color(theme::TEXT)
             .text_xs()
             .child(self.0.clone())

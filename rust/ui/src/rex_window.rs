@@ -892,7 +892,7 @@ impl RootView {
                 .justify_between()
                 .px_2()
                 .bg(if pane.focused {
-                    theme::SELECTED
+                    theme::HEADER_FOCUSED
                 } else {
                     theme::PANEL
                 })
@@ -900,7 +900,7 @@ impl RootView {
                 .text_color(if pane.focused {
                     theme::TEXT
                 } else {
-                    theme::TEXT_MUTED
+                    theme::TEXT_SECONDARY
                 })
                 .child(div().min_w_0().truncate().child(if pane.title.is_empty() {
                     "Terminal".to_owned()
@@ -992,7 +992,9 @@ impl RootView {
                         .flex()
                         .items_center()
                         .justify_center()
+                        .bg(theme::PANEL)
                         .text_sm()
+                        .text_color(theme::TEXT_SECONDARY)
                         .child("Connecting…"),
                 );
             } else if let Some(message) = &pane.error {
@@ -1002,32 +1004,53 @@ impl RootView {
                         .inset_0()
                         .occlude()
                         .flex()
-                        .flex_col()
                         .items_center()
                         .justify_center()
-                        .gap_2()
+                        .p_4()
                         .bg(theme::SCRIM)
                         .on_mouse_down(GpuiMouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .child(div().text_sm().child(message.clone()))
                         .child(
                             div()
-                                .id(("rex-pane-reconnect", presentation))
-                                .px_3()
-                                .py_1()
-                                .rounded_md()
-                                .cursor_pointer()
-                                .bg(theme::ACCENT_FILL)
-                                .text_sm()
-                                .child("Reconnect")
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.diagnostic = this
-                                        .workspace
-                                        .reconnect_rex_pane(presentation)
-                                        .err()
-                                        .map(|e| e.to_string());
-                                    window.focus(&this.focus);
-                                    cx.notify();
-                                })),
+                                .max_w(px(420.0))
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .gap_3()
+                                .px_5()
+                                .py_4()
+                                .rounded_lg()
+                                .border_1()
+                                .border_color(theme::OUTLINE)
+                                .bg(theme::RAISED)
+                                .shadow_lg()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .text_color(theme::TEXT)
+                                        .child(message.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .id(("rex-pane-reconnect", presentation))
+                                        .px_3()
+                                        .py_1()
+                                        .rounded_md()
+                                        .cursor_pointer()
+                                        .bg(theme::ACCENT_FILL)
+                                        .hover(|el| el.bg(theme::ACCENT_FILL_HOVER))
+                                        .text_sm()
+                                        .text_color(theme::ON_FILL)
+                                        .child("Reconnect")
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.diagnostic = this
+                                                .workspace
+                                                .reconnect_rex_pane(presentation)
+                                                .err()
+                                                .map(|e| e.to_string());
+                                            window.focus(&this.focus);
+                                            cx.notify();
+                                        })),
+                                ),
                         ),
                 );
             }
@@ -1146,31 +1169,54 @@ impl RootView {
                 div()
                     .absolute()
                     .inset_0()
+                    .occlude()
                     .flex()
-                    .flex_col()
                     .items_center()
                     .justify_center()
-                    .gap_3()
+                    .p_4()
                     .bg(theme::SCRIM)
-                    .child(message.clone())
                     .child(
                         div()
-                            .id("rex-reconnect")
-                            .px_3()
-                            .py_1()
-                            .rounded_md()
-                            .bg(theme::ACCENT_FILL)
-                            .cursor_pointer()
-                            .child("Reconnect")
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.diagnostic = this
-                                    .workspace
-                                    .switch_session(&selection)
-                                    .err()
-                                    .map(|e| e.to_string());
-                                window.focus(&this.focus);
-                                cx.notify();
-                            })),
+                            .max_w(px(440.0))
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap_3()
+                            .px_5()
+                            .py_4()
+                            .rounded_lg()
+                            .border_1()
+                            .border_color(theme::OUTLINE)
+                            .bg(theme::RAISED)
+                            .shadow_lg()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(theme::TEXT)
+                                    .child(message.clone()),
+                            )
+                            .child(
+                                div()
+                                    .id("rex-reconnect")
+                                    .px_3()
+                                    .py_1()
+                                    .rounded_md()
+                                    .bg(theme::ACCENT_FILL)
+                                    .hover(|el| el.bg(theme::ACCENT_FILL_HOVER))
+                                    .text_sm()
+                                    .text_color(theme::ON_FILL)
+                                    .cursor_pointer()
+                                    .child("Reconnect")
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.diagnostic = this
+                                            .workspace
+                                            .switch_session(&selection)
+                                            .err()
+                                            .map(|e| e.to_string());
+                                        window.focus(&this.focus);
+                                        cx.notify();
+                                    })),
+                            ),
                     ),
             );
         } else if !rex.has_view {
@@ -1181,6 +1227,7 @@ impl RootView {
                     .flex()
                     .items_center()
                     .justify_center()
+                    .bg(theme::CHROME)
                     .text_sm()
                     .text_color(theme::TEXT_SECONDARY)
                     .child(if rex.read_only {
@@ -1199,6 +1246,7 @@ impl RootView {
                     .items_center()
                     .justify_center()
                     .gap_3()
+                    .bg(theme::CHROME)
                     .child(
                         div()
                             .text_base()
@@ -1360,6 +1408,8 @@ impl RootView {
                                             .py_1()
                                             .rounded_md()
                                             .bg(theme::DANGER_FILL)
+                                            .hover(|el| el.bg(theme::DANGER_FILL_HOVER))
+                                            .text_color(theme::ON_FILL)
                                             .cursor_pointer()
                                             .child(button_label)
                                             .on_click(cx.listener(|this, _, window, cx| {
