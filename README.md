@@ -1,56 +1,37 @@
 <p align="center">
-  <a href="https://ghosthub.ai">
-    <img src="Resources/AppIcon/Ghosthub.svg" width="112" alt="Ghosthub app icon">
-  </a>
+  <a href="https://ghosthub.ai"><img src="Resources/AppIcon/Ghosthub.svg" width="160" height="160" alt="Ghosthub app icon"></a>
 </p>
 
 <h1 align="center">Ghosthub</h1>
 
 <p align="center">
-  <strong>A native hub for local and remote multiplexers</strong>
-  <br>
-  Manage tmux, Herdr, Rex, Zellij, and non-terminal multiplexers like T3 Code across your Mac and SSH hosts without touching a local shell.
+  <a href="Package.swift"><img src="https://img.shields.io/badge/Swift-6.2+-F05138?logo=swift&amp;logoColor=white" alt="Swift 6.2+"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-blue.svg" alt="License: Apache 2.0"></a>
+  <a href="https://ghosthub.ai/docs/"><img src="https://img.shields.io/badge/Docs-ghosthub.ai-blue" alt="Docs"></a>
+  <a href="https://discord.gg/fDnmxB8Wkq"><img src="https://img.shields.io/badge/Discord-Join-5865F2?logo=discord&amp;logoColor=white" alt="Discord"></a>
 </p>
 
 <p align="center">
-  <img alt="macOS 15 or newer" src="https://img.shields.io/badge/macOS-15%2B-111111?style=flat-square&logo=apple">
-  <img alt="Apple Silicon" src="https://img.shields.io/badge/Apple%20Silicon-native-111111?style=flat-square">
-  <a href="LICENSE">
-    <img alt="Apache 2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue?style=flat-square">
-  </a>
+  <a href="https://ghosthub.ai/docs/">Documentation</a> ·
+  <a href="https://ghosthub.ai/docs/getting-started/">Setup Guide</a> ·
+  <a href="https://ghosthub.ai/overview/">Visual Overview</a>
 </p>
+
+**A native hub for local and remote multiplexers.**
+
+Ghosthub is a dedicated Mac app for the multiplexer sessions on your Mac and SSH
+hosts, not just a terminal. Alongside tmux, Herdr, Rex, Zellij, and experimental
+Herdr Core terminals, it hosts non-terminal agent multiplexers like
+[T3 Code](https://github.com/pingdotgg/t3code) in native macOS windows. It
+replaces the workflow of juggling sessions across a general-purpose terminal and
+browser tabs: opening a local shell, running `ssh`, listing sessions, and
+reattaching by hand whenever a connection drops. In Ghosthub, you pick a host and
+session in the sidebar and land straight inside it without ever touching a local
+shell.
 
 <p align="center">
-  <a href="https://ghosthub.ai"><strong>Website</strong></a>
-  ·
-  <a href="https://github.com/kenn-io/ghosthub/releases"><strong>Download</strong></a>
-  ·
-  <a href="https://ghosthub.ai/overview/"><strong>Overview</strong></a>
-  ·
-  <a href="https://ghosthub.ai/docs/"><strong>Docs</strong></a>
-  ·
-  <a href="https://ghosthub.ai/docs/changelog/"><strong>Changelog</strong></a>
-  ·
-  <a href="https://discord.gg/nEB7VaAnU9"><strong>Discord</strong></a>
+  <img src="https://raw.githubusercontent.com/kenn-io/ghosthub/refs/heads/website-assets/hero.png?asset=hero" width="960" alt="Ghosthub showing local and remote tmux, Herdr, and Zellij sessions alongside tmux-backed worktrees">
 </p>
-
-<p align="center">
-  <img
-    src="https://raw.githubusercontent.com/kenn-io/ghosthub/refs/heads/website-assets/hero.png?asset=hero"
-    width="960"
-    alt="Ghosthub showing local and remote tmux, Herdr, and Zellij sessions alongside tmux-backed worktrees"
-  >
-</p>
-
-Ghosthub is a dedicated Mac hub for local and remote multiplexers—not just a
-terminal. Alongside tmux, Herdr, Rex, Zellij, and experimental Herdr Core
-terminals, Ghosthub hosts non-terminal agent multiplexers like
-[T3 Code](https://github.com/pingdotgg/t3code) in native macOS windows across
-your Mac and SSH hosts. It replaces the workflow of juggling sessions
-across a general-purpose terminal and browser tabs: opening a local shell,
-running `ssh`, listing sessions, and reattaching by hand whenever a connection
-drops. In Ghosthub, you pick a host and session in the sidebar and land straight
-inside it without ever touching a local shell.
 
 Keep your usual terminal emulator for quick local commands. Ghosthub focuses on
 multiplexer sessions across your Mac and SSH hosts, rendering each attached view
@@ -64,34 +45,40 @@ Ghosthub is production software under active development, with some newer
 features marked experimental in the guides. File bug reports and feature
 requests in [GitHub issues](https://github.com/kenn-io/ghosthub/issues).
 
-## What it does
+## What you can do
 
-- Manage tmux, Herdr, Rex, Zellij, and local or remote T3 Code threads across
-  your Mac and SSH hosts in one labeled sidebar without opening a local shell.
-- Search live and settled T3 Code threads across all reachable hosts with
-  **Command-Shift-T**, create new threads and settle finished ones from the
-  sidebar, open multiple threads side by side in native windows, and forward
-  remote T3 servers automatically over SSH.
-- Open local and remote sessions side by side in native Mac windows and tabs,
+- **Manage your sessions in one sidebar.** Work with tmux, Herdr, Rex, Zellij,
+  and local or remote T3 Code threads across your Mac and SSH hosts, each
+  labeled, without opening a local shell.
+- **Work across T3 Code threads.** Search live and settled threads on all
+  reachable hosts with **Command-Shift-T**, create new threads and settle
+  finished ones from the sidebar, and open several side by side in native
+  windows. Ghosthub forwards remote T3 servers automatically over SSH.
+- **Use native windows and tabs.** Open local and remote sessions side by side,
   and reconnect automatically after ordinary SSH drops.
-- See when coding agents need attention (**Approval**, **Input**, **Done**, or
-  **Working**) and sort waiting sessions to the top.
-- Bring tmux sessions back after a host reboot and resume Claude Code, Codex,
-  and Antigravity CLI (`agy`) conversations inside them.
-- Paste Mac clipboard images with **Command-V** into local or remote tmux
-  sessions, **Command-click** local or remote file paths to preview images,
-  PDFs, and files in a Ghosthub Quick Look window without `scp`, search
-  scrollback with **Command-F**, and preview tmux sessions in the sidebar.
-- Create Git worktrees from branches or pull requests, register plain
-  directories to browse nested folders, inspect changed files, and flag work to
-  come back to.
-- Jump straight to any session, host, project, or action with **Command-Shift-P**.
-- Render attached sessions with libghostty 1.4.0, configured in Ghosthub's own
-  `ghostty.conf` separate from Ghostty.app.
+- **Notice when agents need you.** See which coding agents are at **Approval**,
+  **Input**, **Done**, or **Working**, and sort waiting sessions to the top.
+- **Pick up after a reboot.** Bring tmux sessions back after a host reboot and
+  resume Claude Code, Codex, and Antigravity CLI (`agy`) conversations inside
+  them.
+- **Paste images.** Paste Mac clipboard images with **Command-V** into local or
+  remote tmux sessions.
+- **Preview files without `scp`.** **Command-click** local or remote file paths
+  to preview images, PDFs, and files in a Ghosthub Quick Look window.
+- **Search scrollback.** Find text in a session with **Command-F**.
+- **Preview tmux sessions.** See what a session is showing from the sidebar.
+- **Manage worktrees and directories.** Create Git worktrees from branches or
+  pull requests, register plain directories to browse nested folders, inspect
+  changed files, and flag work to come back to.
+- **Jump anywhere.** Reach any session, host, project, or action with
+  **Command-Shift-P**.
+- **Keep your Ghostty settings separate.** Attached sessions render with
+  libghostty 1.4.0, configured in Ghosthub's own `ghostty.conf` rather than
+  Ghostty.app's.
 
-Take the [visual overview](https://ghosthub.ai/overview/) for a quick tour, or
-read the [public guides](https://ghosthub.ai/docs/) for setup, controls, and
-limits.
+Take the [visual overview](https://ghosthub.ai/overview/) for a quick tour, read
+the [public guides](https://ghosthub.ai/docs/) for setup, controls, and limits,
+or see the [changelog](https://ghosthub.ai/docs/changelog/) for what's new.
 
 ## Install and open a session
 
@@ -103,7 +90,8 @@ brew install kenn-io/tap/ghosthub
 ```
 
 Or download the [latest stable DMG](https://github.com/kenn-io/ghosthub/releases/latest)
-and drag **Ghosthub** into **Applications**.
+and drag **Ghosthub** into **Applications**. Older builds are on the
+[releases page](https://github.com/kenn-io/ghosthub/releases).
 
 Install at least one supported multiplexer on the host where you work: tmux
 3.2+, Herdr 0.8.0+, Rex 1.0+, or Zellij 0.44+. To install tmux on your Mac:
