@@ -956,6 +956,11 @@ impl<R: CommandRunner> LocalHost<R> {
         self.config.socket_directory()
     }
 
+    #[must_use]
+    pub fn tmux_binary(&self) -> &str {
+        &self.config.tmux_binary
+    }
+
     /// Build the Windows remote-host command boundary inside this exact WSL
     /// runtime. Linux OpenSSH owns the persistent master; Windows owns only
     /// the disposable `wsl.exe` relays and terminal client.
@@ -4008,6 +4013,102 @@ impl<R: CommandRunner> LocalHost<R> {
                 ),
             )
         })
+    }
+
+    /// Read one regular file from the local Linux or WSL host into
+    /// `destination` without writing anything on the target host.
+    ///
+    /// # Errors
+    /// Returns a classified [`crate::FilePreviewFailure`] when the file is
+    /// missing, unreadable, oversized, a folder, fails authority or tmux
+    /// identity checks, or cannot be transferred.
+    #[allow(clippy::too_many_arguments)]
+    pub fn fetch_preview_file<W: std::io::Write>(
+        &self,
+        endpoint: &LocalEndpoint,
+        expected_runtime: &LinuxRuntimeIdentity,
+        target: &model::link_policy::FileTarget,
+        working_directory: &crate::PreviewWorkingDirectory,
+        clicked_cell: Option<crate::TerminalGridPoint>,
+        host_name: &str,
+        destination: W,
+        maximum_file_bytes: u64,
+        cancellation: &CancellationToken,
+    ) -> Result<crate::FetchedPreviewFile, crate::FilePreviewFailure> {
+        let fail = |reason: crate::FilePreviewFailureReason| {
+            crate::FilePreviewFailure::new(reason, target.display_path(), host_name)
+        };
+        if cancellation.is_cancelled() {
+            return Err(fail(crate::FilePreviewFailureReason::Cancelled));
+        }
+        self.require_runtime(endpoint, expected_runtime, cancellation)
+            .map_err(|error| {
+                fail(crate::FilePreviewFailureReason::Connection(
+                    error.to_string(),
+                ))
+            })?;
+        let (marker, script) = crate::file_preview::prepare_fetch(
+            target,
+            working_directory,
+            clicked_cell,
+            host_name,
+            maximum_file_bytes,
+        )?;
+        let mut args = pinned_prefix(endpoint);
+        let kwt_home = self
+            .config
+            .kwt_home
+            .as_deref()
+            .map(|path| format!("KWT_HOME={path}"));
+        let extra_environment = kwt_home.as_deref().into_iter().collect::<Vec<_>>();
+        append_tmux_environment(
+            &mut args,
+            None,
+            self.config.tmux_tmpdir.as_deref(),
+            &extra_environment,
+        );
+        args.extend([
+            OsString::from("/bin/sh"),
+            OsString::from("-c"),
+            OsString::from(&script),
+        ]);
+        let mut receiver = crate::PreviewPayloadReceiver::new(
+            &marker,
+            destination,
+            maximum_file_bytes,
+            crate::MAXIMUM_PREAMBLE_BYTES,
+        );
+        let output = self
+            .runner
+            .run_streaming_stdout(
+                self.local_executable.as_os_str(),
+                &args,
+                cancellation,
+                crate::FETCH_TIMEOUT,
+                &mut |chunk| receiver.receive(chunk),
+            )
+            .map_err(|error| {
+                if cancellation.is_cancelled() || error.kind() == std::io::ErrorKind::Interrupted {
+                    fail(crate::FilePreviewFailureReason::Cancelled)
+                } else {
+                    fail(crate::FilePreviewFailureReason::Connection(
+                        classify_runner_error(&error).to_string(),
+                    ))
+                }
+            })?;
+        self.require_runtime(endpoint, expected_runtime, cancellation)
+            .map_err(|error| {
+                fail(crate::FilePreviewFailureReason::Connection(
+                    error.to_string(),
+                ))
+            })?;
+        crate::file_preview::finalize_fetch(
+            target,
+            host_name,
+            maximum_file_bytes,
+            &output,
+            &mut receiver,
+        )
     }
 
     /// Search the active pane of one live local or WSL tmux 3.4+ session, or

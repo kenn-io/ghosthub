@@ -816,6 +816,13 @@ from source; not yet packaged as public releases).
 
 ### Added
 
+- Ctrl-click OSC 8 links in the Rust app now enforce the shared link policy per
+  session host: remote SSH and WSL sessions open only `http`, `https`, and
+  `mailto` externally, and `file:` links never open local files from another
+  host. File links fetch read-only from the session's host (over the existing
+  SSH lease, local Linux, or the pinned WSL distro namespace) into a private
+  `0700` folder deleted on close, and open in a native GPUI preview window for
+  images (with **Copy Image** / `Ctrl+C`), multi-page PDFs, and UTF-8 text.
 - Complete the remaining Rust Settings panes with live configuration and
   persistence: **Settings → Agents** now shows multi-host agent hook status,
   **Install and update agent hooks automatically**, and **Install on Connected

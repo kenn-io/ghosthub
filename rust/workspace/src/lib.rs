@@ -45,16 +45,23 @@ mod agent_attention;
 mod agent_hooks;
 pub use agent_hooks::{AgentHookOverviewPhase, needs_install as agent_hooks_need_install};
 mod ended_session;
+mod file_preview;
 mod integrations;
 pub use integrations::{ExeAccountDraft, ExeAccountStatus};
 mod last_session;
 mod local_settings;
 pub use local_settings::{LocalSettingsDraft, WslSettingsDraft};
 mod window_state;
+pub use file_preview::{TerminalFilePreview, TerminalFilePreviewState, TerminalLinkAction};
+pub use host::{
+    DEFAULT_MAXIMUM_FILE_BYTES, FetchedPreviewFile, FilePreviewFailure, FilePreviewFailureReason,
+    TerminalGridPoint,
+};
 pub use last_session::{
     AttachingSessionRestore, ExpiredSessionRestore, PendingSessionRestore, RestoreExpiryReason,
     RestoreStep,
 };
+pub use model::link_policy::{FileBase, FileTarget, LinkDecision, LinkHost, LinkKind, Refusal};
 pub use window_state::WindowFrame;
 mod font_zoom;
 mod herdr_tab;
@@ -4929,6 +4936,7 @@ impl Workspace {
                     scene_sequence: AtomicU64::new(0),
                     scenes: Mutex::new(Vec::new()),
                     window_state,
+                    preview_cache_swept: AtomicBool::new(false),
                 }),
                 snapshot.content,
                 snapshot.selected_host,
@@ -5133,6 +5141,7 @@ impl Workspace {
                 scene_sequence: AtomicU64::new(0),
                 scenes: Mutex::new(Vec::new()),
                 window_state: window_state::WindowState::disabled(),
+                preview_cache_swept: AtomicBool::new(false),
             },
             selected_host,
         )
@@ -5208,6 +5217,7 @@ impl Workspace {
                     scene_sequence: AtomicU64::new(0),
                     scenes: Mutex::new(Vec::new()),
                     window_state: window_state::WindowState::disabled(),
+                    preview_cache_swept: AtomicBool::new(false),
                 }),
                 WorkspaceContent::Loading,
                 Some("wsl".to_owned()),
