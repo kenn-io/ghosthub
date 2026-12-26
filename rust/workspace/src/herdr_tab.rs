@@ -48,6 +48,9 @@ enum TabLifecycle {
     Live,
     /// One listing omitted the tab; one more confirms it closed.
     MissingOnce,
+    /// One listing omitted the focused pane; one more confirms it closed,
+    /// because a restarting terminal can miss one.
+    FocusMissingOnce,
     Ended,
 }
 
@@ -137,9 +140,6 @@ pub(crate) struct TabWindow {
     layout: Option<Layout>,
     panes: BTreeMap<String, TabPane>,
     focused: Option<String>,
-    /// The last listing lacked the focused pane. One more listing confirms
-    /// that it closed: a restarting terminal can miss one.
-    focus_missing: bool,
     zoomed: Option<String>,
     term: host::AttachTerm,
     error: Option<String>,
@@ -709,7 +709,6 @@ pub(crate) fn open(
                 layout: None,
                 panes: BTreeMap::new(),
                 focused: None,
-                focus_missing: false,
                 zoomed: None,
                 term,
                 error: None,
@@ -852,7 +851,6 @@ pub(crate) fn tick(scene: &Arc<Scene>) {
                         .find(|t| t.address == window.tab_address)
                         .cloned()
                     {
-                        window.lifecycle = TabLifecycle::Live;
                         if window.focus_needs_confirmation(&tab) {
                             window.refresh_again = true;
                         } else {
@@ -1029,8 +1027,13 @@ impl TabWindow {
             .focused
             .as_deref()
             .is_some_and(|id| !tab.layout.panes().contains(&id));
-        self.focus_missing = missing && !self.focus_missing;
-        self.focus_missing
+        let confirm = missing && self.lifecycle != TabLifecycle::FocusMissingOnce;
+        self.lifecycle = if confirm {
+            TabLifecycle::FocusMissingOnce
+        } else {
+            TabLifecycle::Live
+        };
+        confirm
     }
 
     /// Shows the tab. The first view focuses its first pane. Later, when the
@@ -1583,7 +1586,6 @@ pub(crate) fn seed_remote_tab_for_test(
         }),
         panes,
         focused: Some("t1".to_owned()),
-        focus_missing: false,
         zoomed: None,
         term: host::AttachTerm::Xterm256Color,
         error: None,
@@ -1653,7 +1655,6 @@ mod tests {
             }),
             panes,
             focused: None,
-            focus_missing: false,
             zoomed: None,
             term: host::AttachTerm::Xterm256Color,
             error: None,
