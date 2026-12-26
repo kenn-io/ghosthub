@@ -17,7 +17,7 @@ enum KwtWorktreeError: Error, Equatable, LocalizedError {
     case removalPreflightUnavailable(host: String, message: String)
     case sessionStartedAfterConfirmation(session: String)
     case commandFailed(host: String, status: Int32)
-    case removalFailed(host: String, status: Int32)
+    case removalFailed(host: String, status: Int32, message: String? = nil)
     case changeInspectionFailed(
         host: String,
         status: Int32,
@@ -63,8 +63,9 @@ enum KwtWorktreeError: Error, Equatable, LocalizedError {
                 + " updated removal warning and try again."
         case let .commandFailed(host, status):
             return "kwt could not create the worktree on \(host) (status \(status))."
-        case let .removalFailed(host, status):
-            return "kwt could not remove the worktree on \(host) (status \(status))."
+        case let .removalFailed(host, status, message):
+            let summary = "kwt could not remove the worktree on \(host) (status \(status))"
+            return message.map { "\(summary): \($0)" } ?? "\(summary)."
         case let .changeInspectionFailed(
             host,
             status,
@@ -110,11 +111,20 @@ extension KwtWorktreeError: WorktreeChangesRetryClassifying {
     }
 }
 
+/// What must still hold when kwt removes a worktree.
+struct KwtRemovalConditions: Equatable, Sendable {
+    var generation: String
+    /// The worktree's tmux session, which must not be running. Its programs
+    /// would lose their files.
+    var absentSession: WorkspaceTmuxSessionSelection?
+}
+
 /// Executes only kwt's supported worktree lifecycle surfaces. Ghosthub does
 /// not choose a worktree path or launch its own workspace/session
 /// implementation.
 struct KwtWorktreeClient: Sendable {
     private static let jsonMarker = "GHOSTHUB_KWT_JSON\n"
+    private static let removalMarker = "GHOSTHUB_KWT_REMOVE"
     private static let maximumChangeOutputBytes = 16 * 1_024 * 1_024
     typealias LocalRunner = @Sendable (
         _ shell: String, _ command: String
@@ -289,6 +299,7 @@ struct KwtWorktreeClient: Sendable {
     func remove(
         worktreePath: String,
         generation: String,
+        absentSession: WorkspaceTmuxSessionSelection? = nil,
         projectPath: String,
         force: Bool = false,
         expectedRouteIdentity: String? = nil,
@@ -317,6 +328,7 @@ struct KwtWorktreeClient: Sendable {
         let command = Self.removeCommand(
             worktreePath: worktreePath,
             generation: generation,
+            absentSession: absentSession,
             projectPath: projectPath,
             force: force,
             platform: platform,
@@ -331,7 +343,8 @@ struct KwtWorktreeClient: Sendable {
         guard result.status == 0 else {
             throw KwtWorktreeError.removalFailed(
                 host: host.displayName,
-                status: result.status
+                status: result.status,
+                message: Self.removalFailureMessage(result.stdout)
             )
         }
     }
@@ -558,9 +571,24 @@ struct KwtWorktreeClient: Sendable {
             + "exec \"$ghosthub_kwt_path\" branches --json"
     }
 
+    /// kwt's own reason for refusing a removal. The marker skips anything
+    /// the login shell printed first.
+    private static func removalFailureMessage(_ output: String) -> String? {
+        guard let marker = output.range(of: removalMarker) else { return nil }
+        let prefix = "Error: "
+        return output[marker.upperBound...].split(whereSeparator: \.isNewline)
+            .last { $0.hasPrefix(prefix) }
+            .map { String($0.dropFirst(prefix.count)) }
+    }
+
+    /// kwt holds the lock its own session launches take while it checks that
+    /// `absentSession` is not running and removes the worktree, so a session
+    /// that starts after Ghosthub's check stops the removal. kwt's check
+    /// reads POSIX tmux, so a Windows host keeps only the generation check.
     private static func removeCommand(
         worktreePath: String,
         generation: String,
+        absentSession: WorkspaceTmuxSessionSelection?,
         projectPath: String,
         force: Bool,
         platform: SSHHostInfo.Platform,
@@ -583,14 +611,28 @@ struct KwtWorktreeClient: Sendable {
                 managedRelativePath: windowsKwtRelativePath
             )
         }
+        var sessionGuard = ""
+        if let absentSession {
+            sessionGuard = " --if-session-absent --if-session-name "
+                + shellQuotedCommandArgument(absentSession.name)
+                // kwt refuses a directory that is not its own TMUX_TMPDIR.
+                + " --if-session-socket-directory=\"${TMUX_TMPDIR-}\""
+            if let socketName = absentSession.socketName {
+                sessionGuard += " --if-session-socket-name "
+                    + shellQuotedCommandArgument(socketName)
+            }
+        }
         return binaryPrelude
             + "cd -- \(shellQuotedCommandArgument(projectPath)) || exit $?; "
+            + "printf '\(removalMarker)\\n'; "
             + "exec \"$ghosthub_kwt_path\" remove"
             + (force ? " --force" : "")
             + " --if-generation "
             + shellQuotedCommandArgument(generation)
+            + sessionGuard
             + " "
             + shellQuotedCommandArgument(worktreePath)
+            + " 2>&1"
     }
 
     private static func changesCommand(

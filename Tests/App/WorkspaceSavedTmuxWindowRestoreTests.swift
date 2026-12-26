@@ -15,6 +15,9 @@ private final class RebootingHost: Sendable {
     let hasSavedCopy = LockedValue(false)
     let listingFails = LockedValue(false)
     let forgetFails = LockedValue(false)
+    /// A kill ends the session, but the connection drops before tmux
+    /// answers.
+    let killLosesConnection = LockedValue(false)
     /// How many times the server has been started again.
     let generation = LockedValue(0)
     let restoreOutcome: String
@@ -24,7 +27,8 @@ private final class RebootingHost: Sendable {
     /// The restored session ends at once, as when its programs exit.
     let restoredSessionExits: Bool
     /// kwt also lists an older saved copy of the session, from before an
-    /// earlier server loss.
+    /// earlier server loss. It was saved before the running session was
+    /// created, at 1000 seconds.
     let olderCopy = LockedValue(false)
     /// kwt also lists a saved copy of another session, `web`.
     let otherSession = LockedValue(false)
@@ -93,7 +97,8 @@ private final class RebootingHost: Sendable {
                     }
                     if hasSavedCopy.load() {
                         entries
-                            .append(#"{"id": "a1", "session": "api", "saved_at": 2, "# + socket +
+                            .append(#"{"id": "a1", "session": "api", "saved_at": 1500000, "# +
+                                socket +
                                 "}")
                     }
                     if otherSession.load() {
@@ -129,8 +134,6 @@ private final class RebootingHost: Sendable {
     }
 }
 
-private struct SessionGone: Error {}
-
 extension WorkspaceTmuxDiscoveryTests {
     /// Opens `api` in a window.
     @MainActor
@@ -153,9 +156,26 @@ extension WorkspaceTmuxDiscoveryTests {
             savedTmuxSessionRestores: restores,
             // Killing the server's last session stops the server; a second
             // kill finds no session.
-            tmuxSessionKiller: { _, _, _ in
-                guard host.serverRunning.load() else { throw SessionGone() }
+            tmuxSessionKiller: { selection, _, commandHost in
+                guard host.serverRunning.load() else {
+                    throw TmuxSessionKillError.sessionNotRunning(
+                        host: commandHost.displayName, session: selection.name
+                    )
+                }
                 host.reboot()
+                if host.killLosesConnection.load() {
+                    throw TmuxSessionKillError.commandFailed(
+                        host: commandHost.displayName, session: selection.name, status: 255
+                    )
+                }
+            },
+            tmuxSessionIdentityReader: { selection, commandHost in
+                guard host.serverRunning.load() else {
+                    throw TmuxSessionKillError.sessionNotRunning(
+                        host: commandHost.displayName, session: selection.name
+                    )
+                }
+                return TmuxSessionIdentity(serverPID: "101", sessionID: "$1", createdAt: "1000")
             }
         )
         model.startTmuxSessionDiscovery()
@@ -319,6 +339,29 @@ extension WorkspaceTmuxDiscoveryTests {
     }
 
     @MainActor
+    @Test("a window whose session exits does not restore an earlier session of that name")
+    func endedSessionIgnoresEarlierCopy() async throws {
+        let host = RebootingHost()
+        host.olderCopy.withLock { $0 = true }
+        let (model, store, handle) = try await windowOn(host)
+        await waitUntilMainActor { !model.snapshot.hosts[0].savedTmuxSessions.isEmpty }
+
+        // The session's own program exits, so kwt saves no copy of it.
+        host.serverRunning.withLock { $0 = false }
+        store.surface.closeObservers[handle.id]?(false, 1)
+        model.refreshTmuxSessionDiscovery()
+        await waitUntilMainActor {
+            model.activeBorrowedTmuxSessionIsConfirmedEnded
+                && model.activeBorrowedTmuxSavedRestore == nil
+        }
+        model.refreshKwtInventory()
+        try await Task.sleep(for: .milliseconds(300))
+
+        #expect(host.restores.isEmpty)
+        await model.shutdown()
+    }
+
+    @MainActor
     @Test("a restored session that ends before the window attaches waits for Retry Restore")
     func restoredSessionEndsBeforeAttach() async throws {
         let host = RebootingHost(restoredSessionExits: true)
@@ -476,6 +519,39 @@ extension WorkspaceTmuxDiscoveryTests {
         #expect(host.restores.isEmpty)
         await killer.shutdown()
         await watcher.shutdown()
+    }
+
+    @MainActor
+    @Test("a kill that lost its connection still keeps the session from restoring")
+    func killWithoutAnswerIsNotRestored() async throws {
+        let host = RebootingHost()
+        host.killLosesConnection.withLock { $0 = true }
+        let environment = try setupStandardEnvironment()
+        let restores = SavedTmuxSessionRestores()
+        let (model, store, handle) = try await windowOn(
+            host, environment: environment, restores: restores
+        )
+        let request = TmuxSessionKillRequest(
+            session: WorkspaceTmuxSessionSelection(hostID: environment.host.id, name: "api"),
+            confirmedHost: model.snapshot.hosts[0],
+            serverPID: "101", sessionID: "$1", sessionCreatedAt: "1000"
+        )
+
+        await #expect(throws: TmuxSessionKillError.self) {
+            try await model.killTmuxSession(request)
+        }
+        store.surface.closeObservers[handle.id]?(false, 1)
+        model.refreshTmuxSessionDiscovery()
+
+        // The check finds the session gone, so kwt forgets its copy.
+        await waitUntilMainActor {
+            !host.forgets.isEmpty && model.activeBorrowedTmuxSessionIsConfirmedEnded
+        }
+        model.refreshKwtInventory()
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(host.restores.isEmpty)
+        #expect(!restores.isFenced(session: "api", socketName: nil, hostID: environment.host.id))
+        await model.shutdown()
     }
 
     @MainActor

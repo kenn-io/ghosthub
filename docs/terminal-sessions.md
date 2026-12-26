@@ -755,7 +755,12 @@ become restorable:
   same-named session on another server can still be restored. Each kill holds
   its own block, so a duplicate kill that fails does not lift another's. If
   `forget` fails, the block stays until Ghosthub quits and the saved copy stays
-  listed for the person to dismiss.
+  listed for the person to dismiss. A kill whose result is unknown, as when the
+  SSH connection drops first, keeps its block while Ghosthub checks whether the
+  session still runs.
+- A window restores its ended session only from a copy that kwt saved after that
+  session was created. An older copy with the same name belongs to an earlier
+  session and stays listed for the person to restore.
 - Pull-request imports remain the one alternate-socket case: `kwt pr attach`
   validates provenance and creates or repairs the inert protected session on
   each attach and SSH reconnect via the managed kwt path (never falling back to

@@ -328,6 +328,69 @@ struct KwtWorktreeClientTests {
         #expect(recorder.command?.contains("--force") == false)
     }
 
+    @Test("removal asks kwt to refuse while the worktree's session runs", arguments: [
+        (nil, ""),
+        ("kwt", " --if-session-socket-name 'kwt'"),
+    ] as [(String?, String)])
+    func removalRequiresAbsentSession(socketName: String?, socketFlags: String) async throws {
+        let recorder = CommandRecorder()
+        let client = KwtWorktreeClient(
+            localRunner: { shell, command in
+                recorder.record(shell: shell, command: command)
+                return (0, "")
+            },
+            localBinaryPath: "/Applications/Ghost Hub.app/Contents/Helpers/kwt",
+            loginShellProvider: { "/bin/zsh" }
+        )
+
+        try await client.remove(
+            worktreePath: "/worktrees/feature",
+            generation: "0123456789abcdef0123456789abcdef",
+            absentSession: WorkspaceTmuxSessionSelection(
+                hostID: UUID(), name: "kwt widget's feature", socketName: socketName
+            ),
+            projectPath: "/code/widget",
+            on: .local
+        )
+
+        #expect(recorder.command?.contains(
+            "remove --if-generation '0123456789abcdef0123456789abcdef'"
+                + " --if-session-absent"
+                + " --if-session-name \(shellQuotedCommandArgument("kwt widget's feature"))"
+                + " --if-session-socket-directory=\"${TMUX_TMPDIR-}\""
+                + socketFlags + " '/worktrees/feature'"
+        ) == true)
+    }
+
+    @Test("a refused removal shows kwt's reason, not what the login shell printed")
+    func removalFailureReason() async {
+        let client = KwtWorktreeClient(
+            localRunner: { _, _ in
+                (1, """
+                Error: from the login shell
+                GHOSTHUB_KWT_REMOVE
+                Error: tmux session started after confirmation
+
+                """)
+            },
+            localBinaryPath: "/opt/kwt",
+            loginShellProvider: { "/bin/zsh" }
+        )
+
+        await #expect(throws: KwtWorktreeError.removalFailed(
+            host: CommandHost.local.displayName,
+            status: 1,
+            message: "tmux session started after confirmation"
+        )) {
+            try await client.remove(
+                worktreePath: "/worktrees/feature",
+                generation: "0123456789abcdef0123456789abcdef",
+                projectPath: "/code/widget",
+                on: .local
+            )
+        }
+    }
+
     @Test("worktree changes preserve the exact kwt inspection contract")
     func worktreeChanges() async throws {
         let recorder = CommandRecorder()
