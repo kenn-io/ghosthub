@@ -426,3 +426,32 @@ struct WorkspaceWorktreeDisclosurePresentation: Equatable {
         contentIndentLevel = 0
     }
 }
+
+/// Consecutive worktree rows that one lazy stack can hold, or a single row
+/// whose Changes panel is open.
+///
+/// A `LazyVStack` estimates its height from the rows it has built. One tall
+/// row among one-line rows makes that estimate move every time the visible
+/// range changes, which resizes the scroll view's content and moves the range
+/// again. AppKit aborts the app when a window repeats that more times than it
+/// has views, so lazy stacks here hold only rows of the same height.
+struct WorkspaceSidebarRowRun: Identifiable, Equatable {
+    var rows: [WorkspaceSidebarRow]
+    let isExpanded: Bool
+
+    var id: WorkspaceSidebarRow.ID { rows[0].id }
+
+    static func runs(
+        _ rows: [WorkspaceSidebarRow],
+        isExpanded: (WorkspaceSidebarRow) -> Bool
+    ) -> [WorkspaceSidebarRowRun] {
+        rows.reduce(into: []) { runs, row in
+            let expanded = isExpanded(row)
+            if !expanded, let last = runs.last, !last.isExpanded {
+                runs[runs.count - 1].rows.append(row)
+            } else {
+                runs.append(WorkspaceSidebarRowRun(rows: [row], isExpanded: expanded))
+            }
+        }
+    }
+}

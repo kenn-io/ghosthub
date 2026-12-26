@@ -1144,21 +1144,44 @@ struct WorkspaceSidebarView: View {
         }
         if folderExpansion?.wrappedValue ?? isExpanded(projectKey) {
             let groupItems = sidebarDragItems(project.worktreeRows)
-            let rows = ForEach(project.worktreeRows) { row in
-                worktreeButton(row, groupItems: groupItems)
-            }
-            if sessionPreviewMode == .off {
-                LazyVStack(alignment: .leading, spacing: 1) {
-                    rows
-                }
-            } else {
-                // Preview mounts control capture and parking eligibility;
-                // retain them while expanded, including offscreen tiles.
-                VStack(alignment: .leading, spacing: 1) {
-                    rows
+            VStack(alignment: .leading, spacing: 1) {
+                if sessionPreviewMode == .off {
+                    ForEach(WorkspaceSidebarRowRun.runs(
+                        project.worktreeRows,
+                        isExpanded: isWorktreeChangesExpanded
+                    )) { run in
+                        if run.isExpanded {
+                            worktreeButton(
+                                run.rows[0], groupItems: groupItems, isExpanded: true
+                            )
+                        } else {
+                            LazyVStack(alignment: .leading, spacing: 1) {
+                                ForEach(run.rows) { row in
+                                    worktreeButton(
+                                        row, groupItems: groupItems, isExpanded: false
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    // Preview mounts control capture and parking eligibility;
+                    // retain them while expanded, including offscreen tiles.
+                    ForEach(project.worktreeRows) { row in
+                        worktreeButton(
+                            row,
+                            groupItems: groupItems,
+                            isExpanded: isWorktreeChangesExpanded(row)
+                        )
+                    }
                 }
             }
         }
+    }
+
+    private func isWorktreeChangesExpanded(_ row: WorkspaceSidebarRow) -> Bool {
+        guard case let .worktree(id) = row.target else { return false }
+        return worktreeChanges.isExpanded(id)
     }
 
     // MARK: - Header
@@ -2172,19 +2195,25 @@ struct WorkspaceSidebarView: View {
         }
     }
 
+    /// The caller passes `isExpanded` because a row that read it would open its
+    /// panel in the lazy stack before the row moves out, and load twice.
     private func worktreeButton(
         _ row: WorkspaceSidebarRow,
-        groupItems: [WorkspaceSidebarDragItem]
+        groupItems: [WorkspaceSidebarDragItem],
+        isExpanded: Bool
     ) -> some View {
         WorktreeFlagContent(state: worktreeFlagStore.state(for: row.worktreeFlagKey)) { isFlagged in
-            worktreeContent(row, groupItems: groupItems, isFlagged: isFlagged)
+            worktreeContent(
+                row, groupItems: groupItems, isFlagged: isFlagged, isExpanded: isExpanded
+            )
         }
     }
 
     private func worktreeContent(
         _ row: WorkspaceSidebarRow,
         groupItems: [WorkspaceSidebarDragItem],
-        isFlagged: Bool
+        isFlagged: Bool,
+        isExpanded: Bool
     ) -> AnyView {
         guard case let .worktree(worktreeID) = row.target,
               let worktree = snapshot.worktree(id: worktreeID)
@@ -2198,7 +2227,6 @@ struct WorkspaceSidebarView: View {
             activeSelection: activeTmuxSession,
             activeSelectionIsConnected: activeTmuxSessionIsConnected
         )
-        let isExpanded = worktreeChanges.isExpanded(worktreeID)
         let actionGroups = WorktreeMenuAction.groups(
             flagKey: row.worktreeFlagKey,
             isFlagged: isFlagged,
