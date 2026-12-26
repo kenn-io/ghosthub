@@ -528,7 +528,14 @@ fn run_command_streaming_stdout(
     let mut stdout_aborted = false;
     let deadline = Instant::now() + timeout;
     let status = loop {
-        match drain_streaming(&receiver, &mut captured, max_capture_bytes, stdout_sink) {
+        match drain_streaming(
+            &receiver,
+            &mut captured,
+            cancellation,
+            deadline,
+            max_capture_bytes,
+            stdout_sink,
+        ) {
             Ok(true) => {}
             Ok(false) => {
                 terminate_command(&mut child, &mut containment);
@@ -673,10 +680,21 @@ fn discard_streaming_readers(
 fn drain_streaming(
     receiver: &Receiver<ReaderEvent>,
     captured: &mut CapturedOutput,
+    cancellation: &CancellationToken,
+    deadline: Instant,
     max_capture_bytes: usize,
     stdout_sink: &mut dyn FnMut(&[u8]) -> bool,
 ) -> io::Result<bool> {
     loop {
+        if cancellation.is_cancelled() {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "command cancelled",
+            ));
+        }
+        if Instant::now() >= deadline {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "command timed out"));
+        }
         match receiver.try_recv() {
             Ok(event) => {
                 if !capture_streaming_event(captured, event, max_capture_bytes, stdout_sink)? {
@@ -710,7 +728,7 @@ fn finish_streaming_readers(
         }
         match receiver.recv_timeout(Duration::from_millis(10)) {
             Ok(event) => {
-                if aborted {
+                if aborted || cancelled {
                     match event {
                         ReaderEvent::Chunk(_, _) => {}
                         ReaderEvent::Done(OutputStream::Stdout, result) => {
@@ -1304,6 +1322,99 @@ mod tests {
         .expect("abort during final drain must return Ok(false), not BrokenPipe");
         assert!(!completed);
         assert_eq!(sink_calls, 1, "sink must not be called again after abort");
+        assert!(captured.stdout_done);
+        assert!(captured.stderr_done);
+    }
+
+    #[test]
+    fn drain_streaming_stops_on_cancellation_and_deadline_with_queued_chunks() {
+        let (sender, receiver) = sync_channel(8);
+        sender
+            .send(ReaderEvent::Chunk(OutputStream::Stdout, b"first".to_vec()))
+            .expect("send first chunk");
+        sender
+            .send(ReaderEvent::Chunk(OutputStream::Stdout, b"second".to_vec()))
+            .expect("send second chunk");
+
+        let cancellation = CancellationToken::new();
+        let mut captured = CapturedOutput::default();
+        let mut sink_calls = 0_usize;
+        let err = drain_streaming(
+            &receiver,
+            &mut captured,
+            &cancellation,
+            Instant::now() + Duration::from_secs(10),
+            MAX_CAPTURE_BYTES,
+            &mut |_| {
+                sink_calls += 1;
+                cancellation.cancel();
+                true
+            },
+        )
+        .expect_err("cancellation between queued chunks must stop draining");
+        assert_eq!(err.kind(), io::ErrorKind::Interrupted);
+        assert_eq!(
+            sink_calls, 1,
+            "sink must not receive queued chunks after cancellation"
+        );
+
+        let err = drain_streaming(
+            &receiver,
+            &mut captured,
+            &CancellationToken::new(),
+            Instant::now(),
+            MAX_CAPTURE_BYTES,
+            &mut |_| {
+                sink_calls += 1;
+                true
+            },
+        )
+        .expect_err("expired deadline with queued chunks must stop draining");
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        assert_eq!(
+            sink_calls, 1,
+            "sink must not receive queued chunks past deadline"
+        );
+    }
+
+    #[test]
+    fn finish_streaming_readers_stops_calling_sink_after_cancellation() {
+        let (sender, receiver) = sync_channel(8);
+        sender
+            .send(ReaderEvent::Chunk(OutputStream::Stdout, b"first".to_vec()))
+            .expect("send first chunk");
+        sender
+            .send(ReaderEvent::Chunk(OutputStream::Stdout, b"second".to_vec()))
+            .expect("send second chunk");
+        sender
+            .send(ReaderEvent::Done(OutputStream::Stdout, Ok(())))
+            .expect("send stdout done");
+        sender
+            .send(ReaderEvent::Done(OutputStream::Stderr, Ok(())))
+            .expect("send stderr done");
+        drop(sender);
+
+        let cancellation = CancellationToken::new();
+        let mut captured = CapturedOutput::default();
+        let mut sink_calls = 0_usize;
+        let err = finish_streaming_readers(
+            &receiver,
+            &mut captured,
+            &cancellation,
+            Instant::now() + Duration::from_secs(2),
+            MAX_CAPTURE_BYTES,
+            &mut |_| {
+                sink_calls += 1;
+                cancellation.cancel();
+                true
+            },
+        )
+        .expect_err("cancellation during final drain must return Interrupted");
+        assert_eq!(err.kind(), io::ErrorKind::Interrupted);
+        assert_eq!(
+            sink_calls, 1,
+            "sink must not be invoked for remaining chunks after cancellation"
+        );
         assert!(captured.stdout_done);
         assert!(captured.stderr_done);
     }
