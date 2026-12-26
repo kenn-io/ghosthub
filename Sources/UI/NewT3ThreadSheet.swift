@@ -337,6 +337,9 @@ struct NewT3ThreadSheet: View {
                 ? "Enter an existing folder path on \(selectedHostTitle) to register in T3 Code."
                 : "Enter a folder path on \(selectedHostTitle)."
         }
+        if !usesCustomFolder, selectedProject == nil {
+            return "The project is no longer in T3 Code on \(selectedHostTitle)."
+        }
         return nil
     }
 
@@ -383,14 +386,12 @@ struct NewT3ThreadSheet: View {
         if usesCustomFolder {
             return (nil, true)
         }
-        if let currentProjectID,
-           availableProjects.contains(where: { $0.id == currentProjectID }) {
-            return (currentProjectID, false)
+        guard let first = availableProjects.first else {
+            return (nil, true)
         }
-        if let first = availableProjects.first {
-            return (first.id, false)
-        }
-        return (nil, true)
+        // A chosen project that is gone stays chosen, which blocks Create.
+        // Another project must not take its place unnoticed.
+        return (currentProjectID ?? first.id, false)
     }
 
     private func create() {

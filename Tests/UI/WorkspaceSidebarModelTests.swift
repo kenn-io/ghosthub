@@ -1951,15 +1951,15 @@ struct WorkspaceSidebarModelTests {
         #expect(kept.projectID == "proj-a")
         #expect(!kept.usesCustomFolder)
 
-        // Switches to first refreshed project if the previously selected ID disappeared.
-        let replaced = NewT3ThreadSheet.reconciledProjectSelection(
+        // Keeps a project that disappeared, so Create cannot use another one.
+        let removed = NewT3ThreadSheet.reconciledProjectSelection(
             currentProjectID: "proj-a",
             usesCustomFolder: false,
             customFolderPath: "",
             availableProjects: [projectB]
         )
-        #expect(replaced.projectID == "proj-b")
-        #expect(!replaced.usesCustomFolder)
+        #expect(removed.projectID == "proj-a")
+        #expect(!removed.usesCustomFolder)
 
         // Falls back to custom folder if refreshed host has no projects.
         let empty = NewT3ThreadSheet.reconciledProjectSelection(

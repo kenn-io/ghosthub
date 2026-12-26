@@ -817,6 +817,33 @@ struct WorkspaceBackendTerminalTests {
         await model.shutdown()
     }
 
+    @Test("a shortcut to a terminal that has ended says so and keeps the open one")
+    func shortcutToEndedTerminal() async throws {
+        let terminals = ["01", "02"].map {
+            BackendTerminalSummary(kind: .herdrCore, address: "t\($0)", title: "shell \($0)")
+        }
+        let environment = try environment(terminals: terminals)
+        let store = RecordingNativeSessionSurfaceStore()
+        let fake = FakeHost(terminals)
+        let model = try makeTerminalModel(environment, store: store, fake: fake)
+        let first = environment.selection(terminals[0])
+        try await model.openBackendTerminal(first)
+        model.selection.select(
+            .backendTerminal(hostID: first.hostID, kind: first.kind, address: first.address),
+            in: environment.snapshot
+        )
+        model.isFocusedWindow = true
+        // The second terminal ended after the sidebar listed it.
+        fake.terminals.withLock { $0 = [terminals[0]] }
+
+        #expect(model.performApplicationShortcut(.nextSibling))
+        await waitUntilMainActor { model.pendingBackendTerminalShortcutSelection == nil }
+
+        #expect(model.shortcutOpenFailure != nil)
+        #expect(model.activeBackendTerminalSelection == first)
+        await model.shutdown()
+    }
+
     @Test("navigating elsewhere cancels a terminal shortcut that has not opened yet")
     func navigationCancelsShortcut() async throws {
         let terminals = ["01", "02"].map {
@@ -842,9 +869,11 @@ struct WorkspaceBackendTerminalTests {
         try await Task.sleep(for: .milliseconds(100))
 
         #expect(model.pendingBackendTerminalShortcutSelection == nil)
+        #expect(model.shortcutOpenFailure == nil)
         #expect(model.activeBackendTerminalSelection == first)
         await model.shutdown()
     }
+
     @Test("closing a terminal that waits for SSH approval withdraws its request")
     func closeWithdrawsApprovalRequest() async throws {
         let environment = try environment(remote: true)
