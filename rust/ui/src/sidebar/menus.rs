@@ -3,7 +3,9 @@ use super::{
     GpuiMouseButton, HostHeaderAction, HostItem, InteractiveElement, IntoElement, KeyDownEvent,
     NAVIGATION_HEADER_HEIGHT, NewSessionKind, ParentElement, RootView, SettingsPane,
     SidebarRowHeight, SidebarSort, StatefulInteractiveElement, Styled, Window, div,
-    host_header_action, popup_position, px, rgb, session_creation_available, tooltip,
+    host_header_action,
+    icons::{Icon, icon},
+    popup_position, px, session_creation_available, theme, tooltip,
 };
 use workspace::SidebarT3ThreadVisibility;
 
@@ -81,6 +83,8 @@ impl SidebarMenuAction {
 struct SidebarMenuRow {
     action: SidebarMenuAction,
     title: String,
+    /// Whether a row that toggles or picks a setting is on.
+    check: Option<bool>,
     reason: Option<String>,
     separator_before: bool,
 }
@@ -134,10 +138,6 @@ const BACKENDS: [NewSessionKind; 3] = [
     NewSessionKind::Herdr,
 ];
 
-fn checked(title: &str, selected: bool) -> String {
-    format!("{}{title}", if selected { "✓  " } else { "    " })
-}
-
 pub(super) fn options_icon(sort: SidebarSort) -> gpui::Div {
     let sorted = sort != SidebarSort::Manual;
     div()
@@ -147,23 +147,15 @@ pub(super) fn options_icon(sort: SidebarSort) -> gpui::Div {
         .items_center()
         .justify_center()
         .rounded_md()
-        .child(
-            div()
-                .size(px(18.0))
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap(px(2.5))
-                .when(sorted, |el| el.rounded_full().bg(rgb(0x4a_8fcf)))
-                .children([12.0, 8.0, 4.0].map(|width| {
-                    div()
-                        .w(px(width))
-                        .h(px(1.5))
-                        .rounded_full()
-                        .bg(rgb(if sorted { 0xff_ffff } else { 0xad_b8c8 }))
-                })),
-        )
+        .child(icon(
+            Icon::ListFilter,
+            15.0,
+            if sorted {
+                theme::ACCENT
+            } else {
+                theme::TEXT_SECONDARY
+            },
+        ))
 }
 
 fn creation_reason(host: &HostItem, kind: NewSessionKind) -> Option<String> {
@@ -212,8 +204,8 @@ impl RootView {
         options_icon(sort)
             .id("sidebar-options")
             .cursor_pointer()
-            .hover(|style| style.bg(rgb(0x21_2732)))
-            .when(open, |el| el.bg(rgb(0x21_2732)))
+            .hover(|style| style.bg(theme::HOVER))
+            .when(open, |el| el.bg(theme::HOVER))
             .when(!open, |el| {
                 el.tooltip(move |_, cx| tooltip(format!("Sidebar options · {description}"), cx))
             })
@@ -242,9 +234,8 @@ impl RootView {
             .justify_center()
             .rounded_md()
             .cursor_pointer()
-            .text_color(rgb(0xad_b8c8))
-            .child("+")
-            .hover(|style| style.bg(rgb(0x25_2d39)))
+            .child(icon(Icon::Plus, 14.0, theme::TEXT_SECONDARY))
+            .hover(|style| style.bg(theme::HOVER))
             .tooltip(move |_, cx| {
                 tooltip(
                     if t3_only {
@@ -470,15 +461,10 @@ impl RootView {
         let rows = match menu {
             SidebarMenu::Host(id) => {
                 let host = snapshot.hosts().iter().find(|host| host.id() == id)?;
-                let action = host_header_action(host.connection());
-                let title = match action {
-                    HostHeaderAction::Refresh => "Refresh",
-                    HostHeaderAction::Cancel => "Cancel Connection",
-                    _ => action.label(),
-                };
                 vec![SidebarMenuRow {
                     action: SidebarMenuAction::HostPrimary,
-                    title: title.to_owned(),
+                    title: host_header_action(host.connection()).title().to_owned(),
+                    check: None,
                     reason: None,
                     separator_before: false,
                 }]
@@ -492,7 +478,8 @@ impl RootView {
                 .iter()
                 .map(|(value, title)| SidebarMenuRow {
                     action: SidebarMenuAction::SetBackendLabel(*value),
-                    title: checked(title, *value == preferences.backend_label),
+                    title: (*title).to_owned(),
+                    check: Some(*value == preferences.backend_label),
                     reason: None,
                     separator_before: false,
                 })
@@ -501,7 +488,8 @@ impl RootView {
                 .iter()
                 .map(|(value, title)| SidebarMenuRow {
                     action: SidebarMenuAction::SetRowHeight(*value),
-                    title: checked(title, *value == preferences.row_height),
+                    title: (*title).to_owned(),
+                    check: Some(*value == preferences.row_height),
                     reason: None,
                     separator_before: false,
                 })
@@ -512,7 +500,8 @@ impl RootView {
                     .iter()
                     .map(|(value, title)| SidebarMenuRow {
                         action: SidebarMenuAction::SetT3Visibility(*value),
-                        title: checked(title, *value == current),
+                        title: (*title).to_owned(),
+                        check: Some(*value == current),
                         reason: None,
                         separator_before: false,
                     })
@@ -534,7 +523,8 @@ impl RootView {
             .iter()
             .map(|sort| SidebarMenuRow {
                 action: SidebarMenuAction::Sort(*sort),
-                title: checked(sort_title(*sort), *sort == preferences.session_sort),
+                title: sort_title(*sort).to_owned(),
+                check: Some(*sort == preferences.session_sort),
                 reason: None,
                 separator_before: false,
             })
@@ -542,24 +532,28 @@ impl RootView {
         rows.push(SidebarMenuRow {
             action: SidebarMenuAction::OpenBackendLabelSubmenu,
             title: "Backend Label".to_owned(),
+            check: None,
             reason: None,
             separator_before: true,
         });
         rows.push(SidebarMenuRow {
             action: SidebarMenuAction::OpenRowHeightSubmenu,
             title: "Row Height".to_owned(),
+            check: None,
             reason: None,
             separator_before: false,
         });
         rows.push(SidebarMenuRow {
             action: SidebarMenuAction::ToggleHideWorktreeSessions,
-            title: checked("Hide Worktree Sessions", preferences.hide_worktree_sessions),
+            title: "Hide Worktree Sessions".to_owned(),
+            check: Some(preferences.hide_worktree_sessions),
             reason: None,
             separator_before: true,
         });
         rows.push(SidebarMenuRow {
             action: SidebarMenuAction::ToggleHideRootCheckout,
-            title: checked("Hide Root Checkout", preferences.hide_root_checkout),
+            title: "Hide Root Checkout".to_owned(),
+            check: Some(preferences.hide_root_checkout),
             reason: None,
             separator_before: false,
         });
@@ -567,6 +561,7 @@ impl RootView {
             rows.push(SidebarMenuRow {
                 action: SidebarMenuAction::OpenT3ThreadsSubmenu,
                 title: "T3 Code Threads".to_owned(),
+                check: None,
                 reason: None,
                 separator_before: false,
             });
@@ -574,6 +569,7 @@ impl RootView {
         rows.push(SidebarMenuRow {
             action: SidebarMenuAction::OpenSidebarSettings,
             title: "Sidebar Settings…".to_owned(),
+            check: None,
             reason: None,
             separator_before: true,
         });
@@ -589,6 +585,7 @@ impl RootView {
             .map(|kind| SidebarMenuRow {
                 action: SidebarMenuAction::NewSession(*kind),
                 title: format!("New {} session", creation_title(*kind)),
+                check: None,
                 reason: creation_reason(host, *kind),
                 separator_before: false,
             })
@@ -597,6 +594,7 @@ impl RootView {
             rows.push(SidebarMenuRow {
                 action: SidebarMenuAction::NewT3Thread,
                 title: "New T3 Thread…".to_owned(),
+                check: None,
                 reason: None,
                 separator_before: false,
             });
@@ -613,6 +611,7 @@ impl RootView {
         rows.push(SidebarMenuRow {
             action: SidebarMenuAction::AddProject,
             title: "Add Project…".to_owned(),
+            check: None,
             reason,
             separator_before: false,
         });
@@ -621,6 +620,7 @@ impl RootView {
             rows.push(SidebarMenuRow {
                 action: SidebarMenuAction::RestoreSavedTmux,
                 title: super::restore_saved_title(restorable),
+                check: None,
                 reason: None,
                 separator_before: false,
             });
@@ -641,9 +641,9 @@ impl RootView {
         let is_options = matches!(menu, SidebarMenu::Options);
         let heading = match menu {
             SidebarMenu::Options => Some("Sort Sessions By"),
-            SidebarMenu::BackendLabel => Some("‹  Backend Label"),
-            SidebarMenu::RowHeight => Some("‹  Row Height"),
-            SidebarMenu::T3Threads => Some("‹  T3 Code Threads"),
+            SidebarMenu::BackendLabel => Some("Backend Label"),
+            SidebarMenu::RowHeight => Some("Row Height"),
+            SidebarMenu::T3Threads => Some("T3 Code Threads"),
             _ => None,
         };
         let (left, top) = popup_position(
@@ -666,8 +666,8 @@ impl RootView {
             .p_1()
             .rounded_md()
             .border_1()
-            .border_color(rgb(0x36_3c48))
-            .bg(rgb(0x1b_1f27))
+            .border_color(theme::OUTLINE)
+            .bg(theme::RAISED)
             .shadow_lg()
             .on_mouse_down(GpuiMouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
@@ -719,20 +719,25 @@ impl RootView {
                     .flex()
                     .items_center()
                     .text_size(px(11.0))
-                    .text_color(rgb(0x8a_96a8))
+                    .text_color(theme::TEXT_MUTED)
                     .when(!is_options, |el| {
                         el.cursor_pointer()
-                            .hover(|style| style.bg(rgb(0x29_3342)))
+                            .hover(|style| style.bg(theme::HOVER))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.parent_sidebar_menu(window, cx);
                             }))
                     })
+                    .gap_1()
+                    .when(!is_options, |el| {
+                        el.child(icon(Icon::ChevronLeft, 12.0, theme::TEXT_MUTED))
+                    })
                     .child(heading),
             );
         }
+        let checkable = rows.iter().any(|row| row.check.is_some());
         for (index, row) in rows.into_iter().enumerate() {
             if row.separator_before {
-                items = items.child(div().h(px(1.0)).my_1().bg(rgb(0x36_3c48)));
+                items = items.child(div().h(px(1.0)).my_1().bg(theme::LINE));
             }
             let action = row.action;
             let has_submenu = action.has_submenu();
@@ -745,15 +750,21 @@ impl RootView {
                     .flex()
                     .items_center()
                     .text_sm()
-                    .text_color(rgb(if row.reason.is_some() {
-                        0x70_7886
+                    .text_color(if row.reason.is_some() {
+                        theme::TEXT_MUTED
                     } else {
-                        0xd4_dae4
-                    }))
-                    .when(index == selected_index, |el| el.bg(rgb(0x29_3342)))
+                        theme::TEXT
+                    })
+                    .when(index == selected_index, |el| el.bg(theme::SELECTED))
                     .when(row.reason.is_none(), |el| {
                         el.cursor_pointer()
-                            .hover(|style| style.bg(rgb(0x29_3342)))
+                            .hover(move |style| {
+                                style.bg(if index == selected_index {
+                                    theme::SELECTED_HOVER
+                                } else {
+                                    theme::HOVER
+                                })
+                            })
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.choose_sidebar_menu_action(action, window, cx);
                             }))
@@ -761,8 +772,20 @@ impl RootView {
                     .when_some(row.reason, |el, reason| {
                         el.tooltip(move |_, cx| tooltip(reason.clone(), cx))
                     })
+                    .when(checkable, |el| {
+                        el.child(
+                            div()
+                                .w(px(20.0))
+                                .flex_none()
+                                .when(row.check == Some(true), |el| {
+                                    el.child(icon(Icon::Check, 14.0, theme::ACCENT))
+                                }),
+                        )
+                    })
                     .child(div().flex_1().child(row.title))
-                    .when(has_submenu, |el| el.child("›")),
+                    .when(has_submenu, |el| {
+                        el.child(icon(Icon::ChevronRight, 14.0, theme::TEXT_MUTED))
+                    }),
             );
         }
         Some(
@@ -792,6 +815,7 @@ mod tests {
         SidebarMenuRow {
             action,
             title: String::new(),
+            check: None,
             reason: None,
             separator_before: false,
         }

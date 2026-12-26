@@ -1,7 +1,8 @@
 use super::{
     RootView, SETTINGS_FIELD_CHARACTER_LIMIT, UI_MONOSPACE_FONT, dialog_text, is_paste_shortcut,
+    theme,
 };
-use gpui::{Context, FontWeight, KeyDownEvent, div, prelude::*, px, rgb};
+use gpui::{Context, FontWeight, KeyDownEvent, div, prelude::*, px};
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(super) struct Editor {
@@ -133,21 +134,21 @@ impl RootView {
         div().flex_1().min_h_0().p_6().flex().flex_col().gap_3()
             .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("Hidden session patterns"))
             .child(div().id("hidden-session-patterns").min_h(px(140.0)).max_h(px(240.0)).overflow_y_scroll()
-                .p_3().rounded_md().border_1().border_color(rgb(if patterns_focused { 0x4a_8fcf } else { 0x3a_404c }))
-                .bg(rgb(0x0f_1218)).text_sm().font_family(UI_MONOSPACE_FONT).cursor_text()
-                .text_color(rgb(if editor.text.is_empty() && !patterns_focused { 0x72_7986 } else { 0xe1_e5ec }))
-                .child(div().when(patterns_focused && editor.selected && !editor.text.is_empty(), |el| el.bg(rgb(0x24_527c))).child(display))
+                .p_3().rounded_md().border_1().border_color(if patterns_focused { theme::ACCENT } else { theme::OUTLINE })
+                .bg(theme::FIELD).text_sm().font_family(UI_MONOSPACE_FONT).cursor_text()
+                .text_color(if editor.text.is_empty() && !patterns_focused { theme::TEXT_MUTED } else { theme::TEXT })
+                .child(div().when(patterns_focused && editor.selected && !editor.text.is_empty(), |el| el.bg(theme::ACCENT_FILL).text_color(theme::ON_FILL)).child(display))
                 .on_click(cx.listener(|this, _, window, cx| {
                     if let Some(dialog) = &mut this.settings_dialog { dialog.sidebar_focus = None; dialog.worktrees_editor.clear_focused = false; }
                     window.focus(&this.settings_focus); cx.notify();
                 })))
-            .child(div().text_xs().text_color(rgb(0x9b_a4b3))
+            .child(div().text_xs().text_color(theme::TEXT_SECONDARY)
                 .child("One case-sensitive pattern per line. * matches any number of characters; ? matches one."))
-            .child(div().text_xs().text_color(rgb(0x9b_a4b3))
+            .child(div().text_xs().text_color(theme::TEXT_SECONDARY)
                 .child("Matching tmux rows are hidden on every host. Project worktrees and running terminals stay available."))
             .child(div().flex().child(div().id("clear-session-patterns").px_3().py_1().rounded_sm().border_1()
-                .border_color(rgb(if focused && editor.clear_focused { 0x4a_8fcf } else { 0x3a_404c }))
-                .text_sm().child("Clear patterns").cursor_pointer().hover(|el| el.bg(rgb(0x29_2e38)))
+                .border_color(if focused && editor.clear_focused { theme::ACCENT } else { theme::OUTLINE })
+                .text_sm().child("Clear patterns").cursor_pointer().hover(|el| el.bg(theme::HOVER))
                 .on_click(cx.listener(|this, _, window, cx| {
                     if let Some(dialog) = &mut this.settings_dialog {
                         dialog.sidebar_focus = None; dialog.worktrees_editor.clear_focused = true;
@@ -156,7 +157,7 @@ impl RootView {
                     window.focus(&this.settings_focus); this.persist_worktree_patterns(cx);
                 }))))
             .when_some(dialog.error.as_ref(), |element, error| {
-                element.child(div().text_xs().text_color(rgb(0xd0_7070)).child(error.clone()))
+                element.child(div().text_xs().text_color(theme::DANGER).child(error.clone()))
             })
             .into_any_element()
     }

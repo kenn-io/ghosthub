@@ -6,7 +6,7 @@ font (explicit user font choices still take priority).
 
 | Family | Upstream release | Included styles | License |
 | --- | --- | --- | --- |
-| Inter | [4.1](https://github.com/rsms/inter/releases/tag/v4.1) | Regular, SemiBold, Bold | [SIL OFL 1.1](../../../LICENSES/Inter-OFL-1.1.txt) |
+| Inter | [4.1](https://github.com/rsms/inter/releases/tag/v4.1) | Regular, Medium, SemiBold, Bold | [SIL OFL 1.1](../../../LICENSES/Inter-OFL-1.1.txt) |
 | JetBrains Mono | [2.304](https://github.com/JetBrains/JetBrainsMono/releases/tag/v2.304) | Regular, Bold, Italic, Bold Italic | [SIL OFL 1.1](../../../LICENSES/JetBrains-Mono-OFL-1.1.txt) |
 
 Source archive SHA-256 checksums:

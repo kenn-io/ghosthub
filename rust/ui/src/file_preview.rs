@@ -15,12 +15,13 @@ use gpui::{
     App, Bounds, ClipboardItem, Context, FocusHandle, Focusable, FontWeight, ImageFormat,
     IntoElement, KeyDownEvent, MouseButton as GpuiMouseButton, ObjectFit, Render, RenderImage,
     TitlebarOptions, Window, WindowBackgroundAppearance, WindowBounds, WindowControlArea,
-    WindowDecorations, WindowOptions, div, img, prelude::*, px, rgb, size,
+    WindowDecorations, WindowOptions, div, img, prelude::*, px, size,
 };
 use image::{ImageDecoder, ImageReader};
 use workspace::{TerminalFilePreview, TerminalFilePreviewState};
 
-use super::{APP_CHROME_BACKGROUND, APP_CHROME_FOREGROUND, UI_MONOSPACE_FONT, window_control};
+use super::icons::Icon;
+use super::{UI_MONOSPACE_FONT, theme, window_control};
 
 const PREVIEW_WINDOW_WIDTH: f32 = 780.0;
 const PREVIEW_WINDOW_HEIGHT: f32 = 600.0;
@@ -372,10 +373,10 @@ impl Render for FilePreviewWindowView {
                         .px_2()
                         .py_1()
                         .rounded_sm()
-                        .bg(rgb(0x23_2a36))
-                        .hover(|el| el.bg(rgb(0x2f_3949)))
+                        .bg(theme::CONTROL)
+                        .hover(|el| el.bg(theme::CONTROL_HOVER))
                         .text_xs()
-                        .text_color(rgb(0xe5_e9f0))
+                        .text_color(theme::TEXT)
                         .cursor_pointer()
                         .on_mouse_down(GpuiMouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -397,13 +398,13 @@ impl Render for FilePreviewWindowView {
                             .px_2()
                             .py_1()
                             .rounded_sm()
-                            .bg(rgb(0x23_2a36))
+                            .bg(theme::CONTROL)
                             .when(has_prev, |el| {
                                 el.cursor_pointer()
-                                    .hover(|el| el.bg(rgb(0x2f_3949)))
-                                    .text_color(rgb(0xe5_e9f0))
+                                    .hover(|el| el.bg(theme::CONTROL_HOVER))
+                                    .text_color(theme::TEXT)
                             })
-                            .when(!has_prev, |el| el.text_color(rgb(0x5a_6373)))
+                            .when(!has_prev, |el| el.text_color(theme::TEXT_DISABLED))
                             .text_xs()
                             .on_mouse_down(GpuiMouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -411,20 +412,25 @@ impl Render for FilePreviewWindowView {
                             }))
                             .child("Previous"),
                     )
-                    .child(div().text_xs().text_color(rgb(0xa8_b2c3)).child(page_label))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme::TEXT_SECONDARY)
+                            .child(page_label),
+                    )
                     .child(
                         div()
                             .id("preview-pdf-next")
                             .px_2()
                             .py_1()
                             .rounded_sm()
-                            .bg(rgb(0x23_2a36))
+                            .bg(theme::CONTROL)
                             .when(has_next, |el| {
                                 el.cursor_pointer()
-                                    .hover(|el| el.bg(rgb(0x2f_3949)))
-                                    .text_color(rgb(0xe5_e9f0))
+                                    .hover(|el| el.bg(theme::CONTROL_HOVER))
+                                    .text_color(theme::TEXT)
                             })
-                            .when(!has_next, |el| el.text_color(rgb(0x5a_6373)))
+                            .when(!has_next, |el| el.text_color(theme::TEXT_DISABLED))
                             .text_xs()
                             .on_mouse_down(GpuiMouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -444,9 +450,9 @@ impl Render for FilePreviewWindowView {
             .items_center()
             .justify_between()
             .pl_3()
-            .bg(rgb(0x15_1922))
+            .bg(theme::PANEL)
             .border_b_1()
-            .border_color(rgb(0x23_2935))
+            .border_color(theme::LINE)
             .child(
                 div()
                     .flex_1()
@@ -459,14 +465,14 @@ impl Render for FilePreviewWindowView {
                         div()
                             .text_xs()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(0xec_f0f7))
+                            .text_color(theme::TEXT)
                             .truncate()
                             .child(self.title.clone()),
                     )
                     .child(
                         div()
                             .text_size(px(11.0))
-                            .text_color(rgb(0x88_92a4))
+                            .text_color(theme::TEXT_MUTED)
                             .truncate()
                             .child(self.subtitle.clone()),
                     ),
@@ -481,7 +487,7 @@ impl Render for FilePreviewWindowView {
                     .child(actions)
                     .child(window_control(
                         "preview-window-close",
-                        "×",
+                        Icon::X,
                         WindowControlArea::Close,
                     )),
             );
@@ -494,7 +500,7 @@ impl Render for FilePreviewWindowView {
                 .items_center()
                 .justify_center()
                 .text_sm()
-                .text_color(rgb(0x9a_a3b2))
+                .text_color(theme::TEXT_SECONDARY)
                 .child("Loading…")
                 .into_any_element(),
             PreviewState::Error(message) => div()
@@ -508,7 +514,7 @@ impl Render for FilePreviewWindowView {
                     div()
                         .max_w(px(520.0))
                         .text_sm()
-                        .text_color(rgb(0xd8_de_e9))
+                        .text_color(theme::TEXT_SOFT)
                         .child(message.clone()),
                 )
                 .into_any_element(),
@@ -548,7 +554,7 @@ impl Render for FilePreviewWindowView {
                         div()
                             .flex_none()
                             .text_size(px(11.0))
-                            .text_color(rgb(0x7d_8697))
+                            .text_color(theme::TEXT_MUTED)
                             .child(format!("{width} × {height}")),
                     )
                     .into_any_element()
@@ -589,14 +595,14 @@ impl Render for FilePreviewWindowView {
                     .font_family(UI_MONOSPACE_FONT)
                     .text_size(px(12.5))
                     .line_height(px(18.0))
-                    .text_color(rgb(0xe2_e8f0))
+                    .text_color(theme::TEXT)
                     .child(content.clone());
                 if *truncated {
                     container = container.child(
                         div()
                             .mt_3()
                             .text_xs()
-                            .text_color(rgb(0x88_92a4))
+                            .text_color(theme::TEXT_MUTED)
                             .child("Showing first 512 KB."),
                     );
                 }
@@ -610,10 +616,11 @@ impl Render for FilePreviewWindowView {
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(APP_CHROME_BACKGROUND))
+            .when(cfg!(target_os = "linux"), |el| el.font_family("Inter"))
+            .bg(theme::CHROME)
             .border_1()
-            .border_color(rgb(0x2b_3342))
-            .text_color(rgb(APP_CHROME_FOREGROUND))
+            .border_color(theme::OUTLINE)
+            .text_color(theme::TEXT)
             .on_key_down(cx.listener(Self::on_key_down))
             .child(titlebar)
             .child(body)

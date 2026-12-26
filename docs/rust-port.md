@@ -172,6 +172,13 @@ Explicit user font settings still take precedence; select JetBrains Mono under
 **Settings → Appearance** to switch an existing config. Windows keeps its
 native UI font and **Cascadia Mono** terminal default.
 
+Colors outside the terminal grid come from `rust/ui/src/theme.rs`, which names
+each one by role, and icons come from `rust/ui/src/icons.rs`, which embeds
+[Lucide SVGs](https://github.com/kenn-io/ghosthub/blob/main/rust/ui/icons/README.md)
+so they don't depend on installed fonts. Clippy rejects `gpui::rgb` and
+`gpui::rgba` elsewhere; pass colors that terminal content supplies through
+`theme::content`.
+
 #### Headless setup and core checks
 
 On a headless Linux host, install Mesa's software Vulkan driver and DejaVu

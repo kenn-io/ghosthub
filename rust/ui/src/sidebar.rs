@@ -1,4 +1,5 @@
 use super::*;
+use gpui::Rgba;
 use workspace::{BackendLabel, SidebarPreferences, SidebarRowHeight, SidebarSort};
 
 #[derive(Clone)]
@@ -396,12 +397,12 @@ pub(super) fn backend_label(kind: workspace::SessionKind) -> &'static str {
     }
 }
 
-fn backend_tint(kind: workspace::SessionKind) -> u32 {
+fn backend_tint(kind: workspace::SessionKind) -> Rgba {
     match kind {
-        workspace::SessionKind::Tmux => 0x54_c4bd,
-        workspace::SessionKind::Zellij => 0xd9_b552,
-        workspace::SessionKind::HerdrCore | workspace::SessionKind::Herdr => 0x85_a3f2,
-        workspace::SessionKind::Rex => 0xc3_9ff0,
+        workspace::SessionKind::Tmux => theme::BACKEND_TMUX,
+        workspace::SessionKind::Zellij => theme::BACKEND_ZELLIJ,
+        workspace::SessionKind::HerdrCore | workspace::SessionKind::Herdr => theme::BACKEND_HERDR,
+        workspace::SessionKind::Rex => theme::BACKEND_REX,
     }
 }
 
@@ -412,19 +413,19 @@ fn label(kind: workspace::SessionKind, style: BackendLabel) -> gpui::AnyElement 
             .size(px(6.0))
             .flex_none()
             .rounded_full()
-            .bg(rgb(color))
+            .bg(color)
             .into_any_element();
     }
     div()
         .flex_none()
         .text_size(px(10.0))
         .font_family(UI_MONOSPACE_FONT)
-        .text_color(rgb(color))
+        .text_color(color)
         .px(px(5.0))
         .py(px(2.0))
         .rounded(px(4.0))
         .when(style == BackendLabel::Chip, |el| {
-            el.bg(rgba((color << 8) | 0x1f))
+            el.bg(theme::faded(color, 12))
         })
         .child(backend_label(kind))
         .into_any_element()
@@ -432,10 +433,10 @@ fn label(kind: workspace::SessionKind, style: BackendLabel) -> gpui::AnyElement 
 
 pub(super) fn activity_badge(activity: &workspace::AgentActivity) -> gpui::Div {
     let (color, dot_size, dot_color) = match activity.state() {
-        workspace::AgentState::Approval => (0xe8_ad66, 5.0, rgba(0xe8ad_66ff)),
-        workspace::AgentState::Input => (0xc0_9be8, 5.0, rgba(0xc09b_e8ff)),
-        workspace::AgentState::Done => (0x79_c9a3, 4.0, rgba(0x79c9_a3b3)),
-        workspace::AgentState::Working => (0x79_c9a3, 5.0, rgba(0x79c9_a3ff)),
+        workspace::AgentState::Approval => (theme::WARNING, 5.0, theme::WARNING),
+        workspace::AgentState::Input => (theme::INPUT, 5.0, theme::INPUT),
+        workspace::AgentState::Done => (theme::SUCCESS, 4.0, theme::faded(theme::SUCCESS, 70)),
+        workspace::AgentState::Working => (theme::SUCCESS, 5.0, theme::SUCCESS),
     };
     div()
         .flex_none()
@@ -444,7 +445,7 @@ pub(super) fn activity_badge(activity: &workspace::AgentActivity) -> gpui::Div {
         .gap(px(3.0))
         .text_size(px(10.0))
         .font_weight(gpui::FontWeight::SEMIBOLD)
-        .text_color(rgb(color))
+        .text_color(color)
         .child(div().size(px(dot_size)).rounded_full().bg(dot_color))
         .child(activity.title())
 }
@@ -501,7 +502,7 @@ pub(super) fn worktree_status_cluster(status: &WorktreeRowStatus) -> Option<gpui
             .flex_none()
             .text_size(px(10.5))
             .font_family(UI_MONOSPACE_FONT)
-            .text_color(rgb(0x97_a3b5))
+            .text_color(theme::TEXT_SECONDARY)
             .child(pr_label)
             .into_any_element(),
     )
@@ -509,6 +510,11 @@ pub(super) fn worktree_status_cluster(status: &WorktreeRowStatus) -> Option<gpui
 
 fn title_element(row: &SidebarSession) -> gpui::AnyElement {
     let title = row.title();
+    let metadata_color = if row.active() {
+        theme::TEXT_SECONDARY
+    } else {
+        theme::TEXT_MUTED
+    };
     if matches!(row, SidebarSession::HerdrCore { .. })
         && let Some(split) = title.rfind(" / ")
     {
@@ -521,13 +527,13 @@ fn title_element(row: &SidebarSession) -> gpui::AnyElement {
             .items_center()
             .overflow_hidden()
             .text_size(px(13.0))
-            .child(div().flex_none().text_color(rgb(0x84_8c9a)).child(prefix))
+            .child(div().flex_none().text_color(metadata_color).child(prefix))
             .child(
                 div()
                     .min_w_0()
                     .flex_1()
                     .truncate()
-                    .text_color(rgb(0xd4_dae4))
+                    .text_color(theme::TEXT)
                     .child(suffix),
             )
             .into_any_element();
@@ -537,16 +543,21 @@ fn title_element(row: &SidebarSession) -> gpui::AnyElement {
         .flex_1()
         .truncate()
         .text_size(px(13.0))
-        .text_color(rgb(if row.is_inactive() {
-            0x84_8c9a
+        .text_color(if row.is_inactive() {
+            metadata_color
         } else {
-            0xd4_dae4
-        }))
+            theme::TEXT
+        })
         .child(title)
         .into_any_element()
 }
 fn content(row: &SidebarSession, preferences: &SidebarPreferences) -> gpui::AnyElement {
     let selection = row.selection();
+    let metadata_color = if row.active() {
+        theme::TEXT_SECONDARY
+    } else {
+        theme::TEXT_MUTED
+    };
     let mut body = div()
         .flex_1()
         .min_w_0()
@@ -561,7 +572,7 @@ fn content(row: &SidebarSession, preferences: &SidebarPreferences) -> gpui::AnyE
         body = body.child(
             div()
                 .text_size(px(10.0))
-                .text_color(rgb(0x84_8c9a))
+                .text_color(metadata_color)
                 .child(detail.clone()),
         );
     } else if let SidebarSession::HerdrCore {
@@ -572,7 +583,7 @@ fn content(row: &SidebarSession, preferences: &SidebarPreferences) -> gpui::AnyE
         body = body.child(
             div()
                 .text_size(px(10.0))
-                .text_color(rgb(0x84_8c9a))
+                .text_color(metadata_color)
                 .child(detail.clone()),
         );
     }
@@ -580,24 +591,19 @@ fn content(row: &SidebarSession, preferences: &SidebarPreferences) -> gpui::AnyE
         body = body.child(
             div()
                 .text_size(px(11.0))
-                .text_color(rgb(0x84_8c9a))
+                .text_color(metadata_color)
                 .child("stopped"),
         );
     }
     if let Some(saved) = row.saved_tmux() {
         let (status, color) = if saved.is_restoring {
-            ("restoring…", 0x84_8c9a)
+            ("restoring…", metadata_color)
         } else if saved.has_interrupted_agents() {
-            ("interrupted", 0xe8_ad66)
+            ("interrupted", theme::WARNING)
         } else {
-            ("saved", 0x84_8c9a)
+            ("saved", metadata_color)
         };
-        body = body.child(
-            div()
-                .text_size(px(11.0))
-                .text_color(rgb(color))
-                .child(status),
-        );
+        body = body.child(div().text_size(px(11.0)).text_color(color).child(status));
     }
     if let SidebarSession::Herdr(row) = row
         && let Some(operation) = row.inventory.as_ref().and_then(herdr_operation_label)
@@ -605,7 +611,7 @@ fn content(row: &SidebarSession, preferences: &SidebarPreferences) -> gpui::AnyE
         body = body.child(
             div()
                 .text_size(px(11.0))
-                .text_color(rgb(0x84_8c9a))
+                .text_color(metadata_color)
                 .child(operation),
         );
     }
@@ -631,8 +637,11 @@ impl Render for SessionDrag {
             .px_3()
             .py_1()
             .rounded_md()
-            .bg(rgb(0x25_2d3a))
-            .text_color(rgb(0xe1_e5ec))
+            .border_1()
+            .border_color(theme::OUTLINE)
+            .bg(theme::RAISED)
+            .shadow_md()
+            .text_color(theme::TEXT)
             .text_sm()
             .child(self.selection.session().to_owned())
     }
@@ -647,8 +656,11 @@ impl Render for SidebarTooltip {
             .px_2()
             .py_1()
             .rounded_md()
-            .bg(rgb(0x25_2d3a))
-            .text_color(rgb(0xe1_e5ec))
+            .border_1()
+            .border_color(theme::OUTLINE)
+            .bg(theme::RAISED)
+            .shadow_md()
+            .text_color(theme::TEXT)
             .text_xs()
             .child(self.0.clone())
     }
@@ -711,14 +723,19 @@ impl RootView {
             .flex()
             .items_center()
             .rounded(px(5.0))
-            .bg(rgb(if row.active() {
-                0x20_3349
+            .bg(if row.active() {
+                theme::SELECTED
             } else {
-                APP_CHROME_BACKGROUND
-            }))
+                theme::CHROME
+            })
             .when(interactive, |el| {
-                el.cursor_pointer()
-                    .hover(|style| style.bg(rgb(if row.active() { 0x26_3e58 } else { 0x1b_2029 })))
+                el.cursor_pointer().hover(|style| {
+                    style.bg(if row.active() {
+                        theme::SELECTED_HOVER
+                    } else {
+                        theme::HOVER
+                    })
+                })
             })
             .when(!interactive, |el| el.opacity(0.55))
             .tooltip(move |_, cx| tooltip(hint.clone(), cx))
@@ -765,7 +782,7 @@ impl RootView {
                     },
                     |drag, _, _, cx| cx.new(|_| drag.clone()),
                 )
-                .drag_over::<SessionDrag>(|style, _, _, _| style.bg(rgb(0x2b_4563)))
+                .drag_over::<SessionDrag>(|style, _, _, _| style.bg(theme::SELECTED))
                 .on_drop(cx.listener(move |this, drag: &SessionDrag, _, cx| {
                     if drag.selection.host_id() != target.host_id() {
                         return;
