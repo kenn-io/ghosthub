@@ -174,21 +174,23 @@ experimental;
 see [experimental Windows hosts](https://ghosthub.ai/docs/remote-hosts/#experimental-windows-hosts)
 for requirements and limits.
 
-## Development and contributions
-
-Ghosthub does not accept unsolicited pull requests. File bug reports and
-feature requests in [GitHub issues](https://github.com/kenn-io/ghosthub/issues).
-If you want to contribute code, read [CONTRIBUTING.md](CONTRIBUTING.md) and
-contact Kenn Software before starting work. Contributions use the Apache
-License 2.0, with no contributor license agreement.
+## Development
 
 Build instructions, architecture notes, security boundaries, and release steps
 live in [`docs/`](docs/README.md).
+
+## Contributing
+
+We welcome bug reports and feature requests from everyone. To protect our users'
+security, we accept pull requests only from trusted collaborators, so please do
+not send unsolicited ones. See [CONTRIBUTING.md](CONTRIBUTING.md) for how to
+report a problem, request a feature, or become a collaborator.
 
 ## License
 
 Copyright 2026 Kenn Software LLC.
 
 Ghosthub is free and open source software licensed under the
-[Apache License 2.0](LICENSE). Third-party components keep their own licenses;
+[Apache License 2.0](LICENSE). Contributions use the same license, with no
+contributor license agreement. Third-party components keep their own licenses;
 see [the notices](LICENSES/THIRD-PARTY-NOTICES.md).
