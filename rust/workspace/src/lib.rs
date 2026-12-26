@@ -5261,7 +5261,7 @@ impl Workspace {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .as_ref()
-            .map(|settings| {
+            .map_or_default(|settings| {
                 settings
                     .config
                     .ssh_hosts()
@@ -5272,7 +5272,6 @@ impl Workspace {
                     })
                     .collect()
             })
-            .unwrap_or_default()
     }
 
     #[must_use]

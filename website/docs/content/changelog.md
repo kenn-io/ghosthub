@@ -947,6 +947,9 @@ from source; not yet packaged as public releases).
 
 ### Changed
 
+- Upgraded the Rust app to GPUI 0.3.0 (with the wgpu renderer and subpixel text
+  rendering on Linux) and Rust 1.101.0, and wired **Hide mouse while typing** to
+  GPUI's native cursor-hiding mode.
 - The Rust app has a calmer look: one neutral dark palette with a single blue
   accent replaces dozens of near-identical blues and grays, and drawn line icons
   replace text characters that every machine displayed differently. Each Settings

@@ -250,9 +250,8 @@ impl Workspace {
         };
         let mut overview = HashMap::new();
         for (host_id, epoch, phase) in cached {
-            let matches_current = capture(runtime, &host_id)
-                .ok()
-                .is_some_and(|target| target.epoch() == epoch);
+            let matches_current =
+                capture(runtime, &host_id).is_ok_and(|target| target.epoch() == epoch);
             if matches_current {
                 overview.insert(host_id, phase);
             }

@@ -140,7 +140,7 @@ impl RootView {
                 .child(div().when(patterns_focused && editor.selected && !editor.text.is_empty(), |el| el.bg(theme::ACCENT_FILL).text_color(theme::ON_FILL)).child(display))
                 .on_click(cx.listener(|this, _, window, cx| {
                     if let Some(dialog) = &mut this.settings_dialog { dialog.sidebar_focus = None; dialog.worktrees_editor.clear_focused = false; }
-                    window.focus(&this.settings_focus); cx.notify();
+                    window.focus(&this.settings_focus, cx); cx.notify();
                 })))
             .child(div().text_xs().text_color(theme::TEXT_SECONDARY)
                 .child("One case-sensitive pattern per line. * matches any number of characters; ? matches one."))
@@ -154,7 +154,7 @@ impl RootView {
                         dialog.sidebar_focus = None; dialog.worktrees_editor.clear_focused = true;
                         dialog.worktrees_editor.text.clear(); dialog.worktrees_editor.selected = false;
                     }
-                    window.focus(&this.settings_focus); this.persist_worktree_patterns(cx);
+                    window.focus(&this.settings_focus, cx); this.persist_worktree_patterns(cx);
                 }))))
             .when_some(dialog.error.as_ref(), |element, error| {
                 element.child(div().text_xs().text_color(theme::DANGER).child(error.clone()))

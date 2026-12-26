@@ -203,7 +203,7 @@ impl RootView {
                         .child(*title)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.choose_sidebar_setting(field, index, cx);
-                            window.focus(&this.settings_focus);
+                            window.focus(&this.settings_focus, cx);
                         })),
                 );
             }

@@ -848,7 +848,7 @@ impl RootView {
     pub(super) fn toggle_t3_finder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.t3.finder.is_some() {
             self.t3.finder = None;
-            window.focus(&self.focus);
+            window.focus(&self.focus, cx);
             cx.notify();
             return;
         }
@@ -873,7 +873,7 @@ impl RootView {
         finder.pin_selection(&initial_items);
         self.t3.finder = Some(finder);
         self.workspace.refresh_all_t3_hosts_async(true);
-        window.focus(&self.t3_finder_focus);
+        window.focus(&self.t3_finder_focus, cx);
         cx.notify();
     }
 
@@ -930,7 +930,7 @@ impl RootView {
             host.id().to_owned(),
             default_project_id,
         ));
-        window.focus(&self.t3_new_thread_focus);
+        window.focus(&self.t3_new_thread_focus, cx);
         cx.notify();
     }
 
@@ -1564,7 +1564,7 @@ impl RootView {
         self.sidebar_menu = None;
         self.session_action_menu = None;
         self.t3.action_menu = Some((menu, point));
-        window.focus(&self.t3_menu_focus);
+        window.focus(&self.t3_menu_focus, cx);
         cx.notify();
     }
 
@@ -1597,7 +1597,7 @@ impl RootView {
                 );
             }
         }
-        window.focus(&self.focus);
+        window.focus(&self.focus, cx);
         cx.notify();
     }
 
@@ -1635,7 +1635,7 @@ impl RootView {
                 match event.keystroke.key.as_str() {
                     "escape" => {
                         this.t3.action_menu = None;
-                        window.focus(&this.focus);
+                        window.focus(&this.focus, cx);
                     }
                     "up" => {
                         if let Some((menu, _)) = &mut this.t3.action_menu {
@@ -1698,7 +1698,7 @@ impl RootView {
                     GpuiMouseButton::Left,
                     cx.listener(|this, _, window, cx| {
                         this.t3.action_menu = None;
-                        window.focus(&this.focus);
+                        window.focus(&this.focus, cx);
                         cx.notify();
                     }),
                 )
@@ -1968,7 +1968,7 @@ impl RootView {
                     GpuiMouseButton::Left,
                     cx.listener(|this, _, window, cx| {
                         this.t3.finder = None;
-                        window.focus(&this.focus);
+                        window.focus(&this.focus, cx);
                         cx.notify();
                     }),
                 )
@@ -1984,7 +1984,7 @@ impl RootView {
         cx: &mut Context<Self>,
     ) {
         self.t3.finder = None;
-        window.focus(&self.focus);
+        window.focus(&self.focus, cx);
         self.open_t3_thread_summary(&item.host_id, &item.thread, cx);
     }
 
@@ -2006,12 +2006,7 @@ impl RootView {
         let paste = is_paste_shortcut(&event.keystroke)
             .then(|| cx.read_from_clipboard().and_then(|item| item.text()))
             .flatten();
-        let query_before = self
-            .t3
-            .finder
-            .as_ref()
-            .map(|f| f.query.clone())
-            .unwrap_or_default();
+        let query_before = self.t3.finder.as_ref().map_or_default(|f| f.query.clone());
         let items = self.t3.finder.as_ref().map_or_else(Vec::new, |finder| {
             self.workspace
                 .t3_finder_items(&finder.query, &finder.server_hits)
@@ -2021,7 +2016,7 @@ impl RootView {
         match key.as_str() {
             "escape" => {
                 self.t3.finder = None;
-                window.focus(&self.focus);
+                window.focus(&self.focus, cx);
             }
             "up" if count > 0 => {
                 if let Some(finder) = &mut self.t3.finder {
@@ -2178,7 +2173,7 @@ impl RootView {
                                 if let Some(d) = &mut this.t3.new_thread {
                                     d.field = NewThreadField::Host;
                                 }
-                                window.focus(&this.t3_new_thread_focus);
+                                window.focus(&this.t3_new_thread_focus, cx);
                                 cx.notify();
                             })),
                     ),
@@ -2215,7 +2210,7 @@ impl RootView {
                                 if let Some(d) = &mut this.t3.new_thread {
                                     d.field = NewThreadField::Project;
                                 }
-                                window.focus(&this.t3_new_thread_focus);
+                                window.focus(&this.t3_new_thread_focus, cx);
                                 cx.notify();
                             })),
                     ),
@@ -2270,7 +2265,7 @@ impl RootView {
                                 if let Some(d) = &mut this.t3.new_thread {
                                     d.field = NewThreadField::CustomFolder;
                                 }
-                                window.focus(&this.t3_new_thread_focus);
+                                window.focus(&this.t3_new_thread_focus, cx);
                                 cx.notify();
                             })),
                     ),
@@ -2325,7 +2320,7 @@ impl RootView {
                                 if let Some(d) = &mut this.t3.new_thread {
                                     d.field = NewThreadField::Title;
                                 }
-                                window.focus(&this.t3_new_thread_focus);
+                                window.focus(&this.t3_new_thread_focus, cx);
                                 cx.notify();
                             })),
                     ),
@@ -2366,7 +2361,7 @@ impl RootView {
                             .child(if dialog.submitting { "Close" } else { "Cancel" })
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.t3.new_thread = None;
-                                window.focus(&this.focus);
+                                window.focus(&this.focus, cx);
                                 cx.notify();
                             })),
                     )
@@ -2405,7 +2400,7 @@ impl RootView {
                     GpuiMouseButton::Left,
                     cx.listener(|this, _, window, cx| {
                         this.t3.new_thread = None;
-                        window.focus(&this.focus);
+                        window.focus(&this.focus, cx);
                         cx.notify();
                     }),
                 )
@@ -2474,7 +2469,7 @@ impl RootView {
         if self.t3.new_thread.as_ref().is_some_and(|d| d.submitting) {
             if key == "escape" {
                 self.t3.new_thread = None;
-                window.focus(&self.focus);
+                window.focus(&self.focus, cx);
             }
             cx.stop_propagation();
             cx.notify();
@@ -2488,7 +2483,7 @@ impl RootView {
         match key.as_str() {
             "escape" => {
                 self.t3.new_thread = None;
-                window.focus(&self.focus);
+                window.focus(&self.focus, cx);
             }
             "tab" => {
                 if let Some(dialog) = &mut self.t3.new_thread {

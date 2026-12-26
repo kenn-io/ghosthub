@@ -832,13 +832,8 @@ fn local_match_score(
     let project = thread
         .project_name
         .as_deref()
-        .map(str::to_lowercase)
-        .unwrap_or_default();
-    let branch = thread
-        .branch
-        .as_deref()
-        .map(str::to_lowercase)
-        .unwrap_or_default();
+        .map_or_default(str::to_lowercase);
+    let branch = thread.branch.as_deref().map_or_default(str::to_lowercase);
     let host = host_name.to_lowercase();
     let combined = format!("{title} {project} {branch} {host}");
 

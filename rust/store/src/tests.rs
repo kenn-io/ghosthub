@@ -528,7 +528,7 @@ fn shutdown_wakes_a_producer_waiting_for_queue_space() {
     let _queued = store
         .try_enqueue_durable(durable_upsert("queue", "b", "2", 2))
         .unwrap();
-    let mut waiting = Box::pin(store.enqueue_durable(durable_upsert("queue", "c", "3", 3)));
+    let mut waiting = std::pin::pin!(store.enqueue_durable(durable_upsert("queue", "c", "3", 3)));
     assert!(poll_once(waiting.as_mut()).is_pending());
 
     let _ = store.shutdown(Duration::ZERO);
