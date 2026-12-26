@@ -1384,14 +1384,28 @@ final class NativeTmuxSessionCoordinator {
         attachmentID: UUID
     ) {
         imagePasteTasks.removeValue(forKey: handle.id)?.task.cancel()
+        guard let attachment = attachments[handle.id], attachment.id == attachmentID
+        else { return }
+        let paneTarget = paneSplitTarget(
+            handle: handle, attachment: attachment, expectedIdentity: nil
+        )
+        let paneSplitter = paneSplitter
         let taskID = UUID()
         let task = Task { [weak self, weak surface] in
             guard let self, let surface else { return }
+            // An upload can take seconds, and tmux types the path into
+            // whichever pane is active when it ends.
+            async let pastedInto = paneSplitter.clientIdentity(target: paneTarget)
             let result = await imagePaster.paste(
                 image,
                 on: host,
                 connectionArguments: connectionArguments
             )
+            var paneChanged = false
+            if case .success = result, case let .success(pane) = await pastedInto {
+                paneChanged = await paneSplitter.clientIdentity(target: paneTarget)
+                    != .success(pane)
+            }
             guard !Task.isCancelled,
                   imagePasteTasks[handle.id]?.id == taskID,
                   attachments[handle.id]?.id == attachmentID,
@@ -1399,6 +1413,13 @@ final class NativeTmuxSessionCoordinator {
             else { return }
             imagePasteTasks.removeValue(forKey: handle.id)
             switch result {
+            case .success where paneChanged:
+                presentTerminalOperationError(
+                    "The active pane changed during the upload. Paste the image again.",
+                    on: surface,
+                    handle: handle,
+                    attachmentID: attachmentID
+                )
             case let .success(path):
                 guard surface.pasteProgrammaticInput(path) else {
                     presentTerminalOperationError(

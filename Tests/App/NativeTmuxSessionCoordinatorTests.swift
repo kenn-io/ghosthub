@@ -141,6 +141,62 @@ struct NativeTmuxSessionCoordinatorTests {
         await coordinator.shutdown()
     }
 
+    @Test("an image path is not typed into a pane chosen during the upload")
+    func imagePasteStaysWithItsPane() async throws {
+        let store = RecordingNativeSessionSurfaceStore()
+        let pasting = LockedValue(false)
+        let paneQueried = AsyncGate()
+        let uploaded = LockedValue(false)
+        let coordinator = NativeTmuxSessionCoordinator(
+            terminalCoordinator: store,
+            tmuxPathProvider: { successfulTmuxResolution("/usr/bin/tmux") },
+            paneSplitter: supportedPaneSplitter { _, _, command in
+                guard command.contains("GHOSTHUB_TMUX_SPLIT_CLIENT_IDENTITY") else {
+                    return (0, "")
+                }
+                // The user switches from pane %9 to %10 during the upload.
+                if uploaded.load() {
+                    return (0, coordinatorSplitClientOutput.replacingOccurrences(
+                        of: "%9", with: "%10"
+                    ))
+                }
+                // Attaching asks for the pane too; only the paste counts.
+                if pasting.load() {
+                    paneQueried.open()
+                }
+                return (0, coordinatorSplitClientOutput)
+            },
+            imagePaster: TmuxImagePaster(
+                runner: { _, _, _, _, _ in
+                    await paneQueried.wait()
+                    uploaded.store(true)
+                    return AccountCommandOutput(
+                        status: 0,
+                        stdout: "GHOSTHUB_IMAGE_PASTE\t/tmp/paste-images/paste-test.png\n",
+                        stderr: ""
+                    )
+                },
+                fileNameProvider: { "paste-test.png" }
+            )
+        )
+        var ready = false
+        coordinator.onSurfaceReady = { _ in ready = true }
+        let handle = coordinator.attach(
+            hostID: UUID(), name: "agent", host: .local,
+            sessionIdentity: coordinatorSplitIdentity
+        )
+        await waitUntilMainActor { ready }
+        _ = coordinator.surface(handle: handle)
+        let handler = try #require(store.surface.remoteImagePasteHandler)
+
+        pasting.store(true)
+        handler(TerminalClipboardImage(pngData: Data([0x89, 0x50, 0x4E, 0x47])))
+
+        await waitUntilMainActor { store.surface.terminalOperationErrorMessage != nil }
+        #expect(store.surface.programmaticPastes.isEmpty)
+        await coordinator.shutdown()
+    }
+
     @Test("link clicks use the attachment route and the attached client's pane")
     func linkClicksUseAttachmentRoute() async throws {
         let host = CommandHost.ssh(SSHHostInfo(

@@ -38,6 +38,9 @@ Windows packages ship.
 - When a next, previous, or numbered session shortcut on macOS chooses a Herdr
   or Rex session that has ended, Ghosthub now says so. Before, the keyboard went
   back to the previous session without a message.
+- If you switch tmux panes on macOS while a pasted image uploads, Ghosthub no
+  longer types the image's path into the pane you switched to. It asks you to
+  paste again.
 
 ## [0.16.0] - 2026-12-23
 
