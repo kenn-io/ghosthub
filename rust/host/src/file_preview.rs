@@ -377,7 +377,7 @@ pub(crate) fn prepare_fetch(
     let fail = |reason: FilePreviewFailureReason| {
         FilePreviewFailure::new(reason, target.display_path(), host_name)
     };
-    let marker = generate_marker().map_err(&fail)?;
+    let marker = generate_marker().map_err(fail)?;
     let Some(script) = build_fetch_script(
         target,
         working_directory,

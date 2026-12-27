@@ -169,7 +169,7 @@ impl Workspace {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .as_ref()
-            .map(|settings| {
+            .map_or_default(|settings| {
                 settings
                     .config
                     .exe_accounts()
@@ -177,7 +177,6 @@ impl Workspace {
                     .map(ExeAccountDraft::from)
                     .collect()
             })
-            .unwrap_or_default()
     }
 
     /// Live discovery status keyed by each account's `config_key`.
@@ -580,7 +579,7 @@ impl Workspace {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .as_ref()
-            .map(|settings| {
+            .map_or_default(|settings| {
                 settings
                     .config
                     .ssh_hosts()
@@ -594,8 +593,7 @@ impl Workspace {
                         .ok()
                     })
                     .collect()
-            })
-            .unwrap_or_default();
+            });
 
         let mut retired = Vec::new();
         let mut published_hosts = false;
@@ -646,8 +644,7 @@ impl Workspace {
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .discovered_hosts
                     .get(account.config_key())
-                    .map(|entry| entry.host_ids.clone())
-                    .unwrap_or_default();
+                    .map_or_default(|entry| entry.host_ids.clone());
                 let keep_set: BTreeSet<&str> = new_host_ids.iter().map(String::as_str).collect();
                 for old_id in previous_ids {
                     if !keep_set.contains(old_id.as_str())

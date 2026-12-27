@@ -307,7 +307,7 @@ impl RootView {
                     dialog.sidebar_focus = None;
                     dialog.agents_editor.focus = 0;
                 }
-                window.focus(&this.settings_focus);
+                window.focus(&this.settings_focus, cx);
                 this.set_auto_install_agent_hooks(!auto_install, cx);
             }));
 
@@ -412,7 +412,7 @@ impl RootView {
                             dialog.agents_editor.focus = index;
                             dialog.agents_editor.failed_polls.clear();
                         }
-                        window.focus(&this.settings_focus);
+                        window.focus(&this.settings_focus, cx);
                         let result = this.workspace.refresh_all_agent_hooks(true);
                         if let Some(dialog) = &mut this.settings_dialog {
                             dialog.error = result.err().map(|error| error.to_string());
@@ -450,7 +450,7 @@ impl RootView {
                             dialog.agents_editor.focus = index;
                             dialog.agents_editor.failed_polls.clear();
                         }
-                        window.focus(&this.settings_focus);
+                        window.focus(&this.settings_focus, cx);
                         let result = this.workspace.refresh_all_agent_hooks(false);
                         if let Some(dialog) = &mut this.settings_dialog {
                             dialog.error = result.err().map(|error| error.to_string());
@@ -514,7 +514,7 @@ impl RootView {
                     dialog.sidebar_focus = None;
                     dialog.agents_editor.focus = continue_idx;
                 }
-                window.focus(&this.settings_focus);
+                window.focus(&this.settings_focus, cx);
                 this.set_continue_interrupted_agents(!continue_interrupted, cx);
             }))
             .into_any_element();

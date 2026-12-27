@@ -21,6 +21,7 @@ url.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 gpui = { workspace = true, features = ["windows-manifest"] }
+gpui_platform = { workspace = true }
 webview2-com = "=0.39.1"
 windows-core = "=0.62.2"
 windows-sys = { version = "=0.61.2", features = [
@@ -32,6 +33,7 @@ wry = { version = "=0.58.2", default-features = false }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui = { workspace = true, features = ["wayland", "x11"] }
+gpui_platform = { workspace = true, features = ["wayland", "x11"] }
 
 [dev-dependencies]
 ghosthub-workspace = { workspace = true, features = ["test-support"] }

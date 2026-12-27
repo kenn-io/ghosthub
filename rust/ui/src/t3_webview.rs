@@ -436,8 +436,7 @@ impl T3WebViews {
             state
                 .views
                 .get(host_key)
-                .map(|v| v.lifecycle.environment_id.clone())
-                .unwrap_or_default()
+                .map_or_default(|v| v.lifecycle.environment_id.clone())
         } else {
             environment_id.to_owned()
         };

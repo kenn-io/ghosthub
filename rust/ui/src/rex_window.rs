@@ -214,7 +214,7 @@ impl RootView {
             error: None,
         });
         self.diagnostic = None;
-        window.focus(&self.create_focus);
+        window.focus(&self.create_focus, cx);
         cx.notify();
     }
 
@@ -234,7 +234,7 @@ impl RootView {
             error: None,
         });
         self.diagnostic = None;
-        window.focus(&self.create_focus);
+        window.focus(&self.create_focus, cx);
         cx.notify();
     }
 
@@ -247,7 +247,7 @@ impl RootView {
     ) {
         self.rex_tab_menu = None;
         self.rex_close = Some(ClosePrompt::for_window(window_id, name));
-        window.focus(&self.kill_focus);
+        window.focus(&self.kill_focus, cx);
         cx.notify();
     }
 
@@ -289,7 +289,7 @@ impl RootView {
         if let Err(e) = result {
             self.diagnostic = Some(e.to_string());
         }
-        window.focus(&self.focus);
+        window.focus(&self.focus, cx);
         cx.notify();
     }
 
@@ -329,7 +329,7 @@ impl RootView {
                         pane.id.clone(),
                         pane.title.clone(),
                     ));
-                    window.focus(&self.kill_focus);
+                    window.focus(&self.kill_focus, cx);
                 }
                 Ok(())
             }
@@ -344,14 +344,14 @@ impl RootView {
             self.diagnostic = Some(e.to_string());
         }
         if action != PaneAction::Close {
-            window.focus(&self.focus);
+            window.focus(&self.focus, cx);
         }
         cx.notify();
     }
 
     fn cancel_rex_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.rex_rename = None;
-        window.focus(&self.focus);
+        window.focus(&self.focus, cx);
         cx.notify();
     }
 
@@ -370,7 +370,7 @@ impl RootView {
         match result {
             Ok(()) => {
                 self.rex_rename = None;
-                window.focus(&self.focus);
+                window.focus(&self.focus, cx);
             }
             Err(error) => {
                 if let Some(current) = &mut self.rex_rename {
@@ -602,7 +602,7 @@ impl RootView {
                     GpuiMouseButton::Left,
                     cx.listener(|this, _, window, cx| {
                         this.rex_tab_menu = None;
-                        window.focus(&this.focus);
+                        window.focus(&this.focus, cx);
                         cx.notify();
                     }),
                 )
@@ -735,7 +735,7 @@ impl RootView {
                         if let Err(e) = this.workspace.focus_rex_window(&tab_id) {
                             this.diagnostic = Some(e.to_string());
                         }
-                        window.focus(&this.focus);
+                        window.focus(&this.focus, cx);
                         cx.notify();
                     }))
                     .on_mouse_down(
@@ -812,7 +812,7 @@ impl RootView {
                         if let Err(e) = this.workspace.new_rex_window() {
                             this.diagnostic = Some(e.to_string());
                         }
-                        window.focus(&this.focus);
+                        window.focus(&this.focus, cx);
                         cx.notify();
                     })),
             )
@@ -1047,7 +1047,7 @@ impl RootView {
                                                 .reconnect_rex_pane(presentation)
                                                 .err()
                                                 .map(|e| e.to_string());
-                                            window.focus(&this.focus);
+                                            window.focus(&this.focus, cx);
                                             cx.notify();
                                         })),
                                 ),
@@ -1074,7 +1074,7 @@ impl RootView {
                             {
                                 this.diagnostic = Some(e.to_string());
                             }
-                            window.focus(&this.focus);
+                            window.focus(&this.focus, cx);
                             cx.notify();
                         }),
                     )
@@ -1213,7 +1213,7 @@ impl RootView {
                                             .switch_session(&selection)
                                             .err()
                                             .map(|e| e.to_string());
-                                        window.focus(&this.focus);
+                                        window.focus(&this.focus, cx);
                                         cx.notify();
                                     })),
                             ),
@@ -1269,7 +1269,7 @@ impl RootView {
                                 if let Err(e) = this.workspace.new_rex_window() {
                                     this.diagnostic = Some(e.to_string());
                                 }
-                                window.focus(&this.focus);
+                                window.focus(&this.focus, cx);
                                 cx.notify();
                             })),
                     ),
@@ -1332,7 +1332,7 @@ impl RootView {
                                     match event.keystroke.key.as_str() {
                                         "escape" => {
                                             this.rex_close = None;
-                                            window.focus(&this.focus);
+                                            window.focus(&this.focus, cx);
                                         }
                                         "tab" | "left" | "right" => {
                                             if let Some(prompt) = &mut this.rex_close {
@@ -1358,7 +1358,7 @@ impl RootView {
                                                 this.diagnostic =
                                                     result.err().map(|e| e.to_string());
                                             }
-                                            window.focus(&this.focus);
+                                            window.focus(&this.focus, cx);
                                         }
                                         _ => {}
                                     }
@@ -1391,7 +1391,7 @@ impl RootView {
                                             .child("Cancel")
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.rex_close = None;
-                                                window.focus(&this.focus);
+                                                window.focus(&this.focus, cx);
                                                 cx.notify();
                                             })),
                                     )
@@ -1432,7 +1432,7 @@ impl RootView {
                                                     this.diagnostic =
                                                         result.err().map(|e| e.to_string());
                                                 }
-                                                window.focus(&this.focus);
+                                                window.focus(&this.focus, cx);
                                                 cx.notify();
                                             })),
                                     ),

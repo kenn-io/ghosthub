@@ -40,10 +40,20 @@ fn main() {
         prefix.join("lib").display()
     );
     if target.contains("windows") {
+        println!(
+            "cargo:rustc-link-search=native={}",
+            prefix.join("bin").display()
+        );
         println!("cargo:rustc-link-lib=dylib=ghostty-vt");
-        // Test executables live in deps; the app lives one directory above.
+        // Expose bin/ to Cargo's test/run PATH (Rust 1.101+ places test binaries
+        // under target/<profile>/build/<pkg>/<hash>/out), and stage the DLL
+        // beside standalone binaries in the profile directory.
         let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo output"));
-        let profile = out.ancestors().nth(3).expect("Cargo profile directory");
+        let profile = out
+            .ancestors()
+            .find(|ancestor| ancestor.file_name() == Some(std::ffi::OsStr::new("build")))
+            .and_then(std::path::Path::parent)
+            .expect("Cargo profile directory");
         for directory in [
             profile.to_path_buf(),
             profile.join("deps"),

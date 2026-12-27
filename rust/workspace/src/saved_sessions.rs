@@ -1098,8 +1098,7 @@ impl Workspace {
             hosts
                 .iter()
                 .find(|host| host.id() == host_id)
-                .map(|host| host.saved_tmux_sessions.clone())
-                .unwrap_or_default()
+                .map_or_default(|host| host.saved_tmux_sessions.clone())
         };
         // An entry kwt already rebuilt is left out: asking again would find
         // its name in use, and would replace the request that opens it.

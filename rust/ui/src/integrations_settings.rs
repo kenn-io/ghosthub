@@ -626,7 +626,7 @@ impl RootView {
                                                     dialog.integrations_editor.error = None;
                                                 }
                                             }
-                                            window.focus(&this.settings_focus);
+                                            window.focus(&this.settings_focus, cx);
                                             cx.notify();
                                         })),
                                 )
@@ -652,7 +652,7 @@ impl RootView {
                                                 dialog.sidebar_focus = None;
                                                 dialog.integrations_editor.remove_account(index);
                                             }
-                                            window.focus(&this.settings_focus);
+                                            window.focus(&this.settings_focus, cx);
                                             cx.notify();
                                         })),
                                 ),
@@ -679,7 +679,7 @@ impl RootView {
                                     });
                                     dialog.integrations_editor.selected_all = false;
                                 }
-                                window.focus(&this.settings_focus);
+                                window.focus(&this.settings_focus, cx);
                                 cx.notify();
                             }),
                         ))
@@ -700,7 +700,7 @@ impl RootView {
                                     });
                                     dialog.integrations_editor.selected_all = false;
                                 }
-                                window.focus(&this.settings_focus);
+                                window.focus(&this.settings_focus, cx);
                                 cx.notify();
                             }),
                         )),
@@ -722,7 +722,7 @@ impl RootView {
                             });
                             dialog.integrations_editor.selected_all = false;
                         }
-                        window.focus(&this.settings_focus);
+                        window.focus(&this.settings_focus, cx);
                         cx.notify();
                     }),
                 ))
@@ -776,7 +776,7 @@ impl RootView {
                         dialog.sidebar_focus = None;
                         dialog.integrations_editor.focus = Some(FocusTarget::Discover);
                     }
-                    window.focus(&this.settings_focus);
+                    window.focus(&this.settings_focus, cx);
                     this.connect_and_discover_exe_accounts(cx);
                 }));
         } else {
@@ -815,7 +815,7 @@ impl RootView {
                                     dialog.sidebar_focus = None;
                                     dialog.integrations_editor.add_account();
                                 }
-                                window.focus(&this.settings_focus);
+                                window.focus(&this.settings_focus, cx);
                                 cx.notify();
                             })),
                     )
@@ -841,7 +841,7 @@ impl RootView {
                                     dialog.sidebar_focus = None;
                                     dialog.integrations_editor.focus = Some(FocusTarget::Save);
                                 }
-                                window.focus(&this.settings_focus);
+                                window.focus(&this.settings_focus, cx);
                                 this.save_integrations(cx);
                             })),
                     ),

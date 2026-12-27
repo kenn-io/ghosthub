@@ -105,7 +105,7 @@ build, development, target-specific, and transitive GPUI dependencies. A crate
 cannot enter `Cargo.lock` just because its direct license looks fine; its full
 transitive closure must pass.
 
-GPUI 0.2.2's Windows/Linux dependency graph currently requires two exact
+GPUI 0.3.0's Windows/Linux dependency graph currently requires two exact
 MPL-2.0 exceptions: `dwrote` 0.11.5 and `option-ext` 0.2.0. MPL-2.0 is
 compatible with Apache-2.0, and scoping the exception by crate and version
 prevents new copyleft crates from entering unnoticed. Known unmaintained
@@ -147,11 +147,11 @@ the two legacy Swift copies are outside Rust-port scope.
 
 ### Executable bootstrap
 
-The checked-in workspace pins Rust 1.96.1 and GPUI 0.2.2 across
+The checked-in workspace pins Rust 1.101.0 and GPUI 0.3.0 across
 `ghosthub-model`, `ghosthub-ui`, and the `ghosthub-app` entry point (`ghosthub`
 binary). The GPUI window has been built and launched natively on Windows ARM64.
-Linux enables Wayland and X11 and is compiled and tested directly rather than
-inferred from Windows builds.
+Linux enables Wayland and X11 on GPUI's wgpu renderer and is compiled and tested
+directly rather than inferred from Windows builds.
 
 Rust CI lives in `.github/workflows/rust-port.yml`. It runs Windows and Linux
 jobs on pushes and PRs targeting `main` whenever Rust files, the shared
@@ -1094,7 +1094,7 @@ The workspace sets `unsafe_code = "deny"` (changed from `forbid`) and
 
 Every other module keeps the denial, and the architecture test verifies that
 all `ghosthub-*` crates inherit `[lints] workspace = true`. Windows uses
-`windows-sys` 0.61.2 (already pulled in by GPUI 0.2.2) instead of adding
+`windows-sys` 0.61.2 (already pulled in by GPUI 0.3.0) instead of adding
 another version.
 
 #### Forced-termination matrix

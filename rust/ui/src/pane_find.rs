@@ -184,7 +184,7 @@ impl RootView {
         if self.pane_find.open(presentation_id) {
             self.workspace.end_pane_find();
         }
-        window.focus(&self.pane_find_focus);
+        window.focus(&self.pane_find_focus, cx);
         cx.notify();
     }
 
@@ -199,7 +199,7 @@ impl RootView {
 
     fn close_pane_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.dismiss_pane_find();
-        window.focus(&self.focus);
+        window.focus(&self.focus, cx);
         cx.notify();
     }
 
@@ -420,7 +420,7 @@ impl RootView {
                 .on_mouse_down(
                     GpuiMouseButton::Left,
                     cx.listener(|this, _, window, cx| {
-                        window.focus(&this.pane_find_focus);
+                        window.focus(&this.pane_find_focus, cx);
                         cx.stop_propagation();
                     }),
                 )

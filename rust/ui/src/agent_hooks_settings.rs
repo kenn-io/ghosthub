@@ -355,7 +355,7 @@ impl RootView {
         {
             self.host_settings_scroll.scroll_to_bottom();
         }
-        window.focus(&self.hooks_focus);
+        window.focus(&self.hooks_focus, cx);
         cx.notify();
         true
     }
@@ -390,7 +390,7 @@ impl RootView {
                         self.host_settings_scroll
                             .set_offset(gpui::point(px(0.0), px(0.0)));
                     }
-                    window.focus(&self.settings_focus);
+                    window.focus(&self.settings_focus, cx);
                 } else if let Some(id) = &dialog.selected_host_id {
                     dialog.hook_panels.get_mut(id).unwrap().focus =
                         if reverse { focus - 1 } else { focus + 1 };

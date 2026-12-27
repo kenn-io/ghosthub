@@ -588,7 +588,7 @@ impl RootView {
         self.dismiss_pane_find();
         self.rex_tab_menu = None;
         self.palette = Some(Dialog::new(&self.palette_entries()));
-        window.focus(&self.palette_focus);
+        window.focus(&self.palette_focus, cx);
         cx.notify();
     }
 
@@ -606,7 +606,7 @@ impl RootView {
 
     fn close_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.palette = None;
-        window.focus(&self.focus);
+        window.focus(&self.focus, cx);
         cx.notify();
     }
 
@@ -1290,7 +1290,7 @@ mod tests {
             );
             dialog.move_selection(&rows, false);
         }
-        assert!(dialog.chosen(&rows).unwrap().title == rows[0].title);
+        assert_eq!(dialog.chosen(&rows).unwrap().title, rows[0].title);
         for row in rows.iter().rev() {
             dialog.move_selection(&rows, true);
             assert!(

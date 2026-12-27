@@ -8,18 +8,13 @@ all-features = true
 
 [advisories]
 ignore = [
-    { id = "RUSTSEC-2024-0436", reason = "GPUI 0.2.2 transitively pins paste; no maintained compatible upgrade is available." },
-    { id = "RUSTSEC-2025-0052", reason = "GPUI 0.2.2 transitively pins async-std; no maintained compatible upgrade is available." },
-    { id = "RUSTSEC-2026-0441", reason = "GPUI 0.2.2 requires pin-utils through async-std's std feature; no maintained compatible upgrade exists. Remove when GPUI drops async-std." },
-    { id = "RUSTSEC-2025-0134", reason = "GPUI 0.2.2 transitively pins rustls-pemfile; no maintained compatible upgrade is available." },
-    { id = "RUSTSEC-2026-0173", reason = "GPUI 0.2.2 transitively pins proc-macro-error2; no maintained compatible upgrade is available." },
-    { id = "RUSTSEC-2026-0192", reason = "GPUI 0.2.2 transitively pins ttf-parser; no maintained compatible upgrade is available." },
-    { id = "RUSTSEC-2026-0206", reason = "GPUI 0.2.2 transitively pins rustybuzz; no maintained compatible upgrade is available." },
+    { id = "RUSTSEC-2024-0436", reason = "GPUI 0.3.0 transitively pins paste; no maintained compatible upgrade is available." },
+    { id = "RUSTSEC-2026-0192", reason = "GPUI 0.3.0 transitively pins ttf-parser; no maintained compatible upgrade is available." },
     # These standalone crates moved into zbus 6. Remove these exceptions when
-    # GPUI's ashpd/oo7 dependencies migrate from zbus 5 to zbus 6.
-    { id = "RUSTSEC-2026-0370", reason = "GPUI 0.2.2 requires zvariant 5 through oo7 and zbus 5; no maintained compatible upgrade is available." },
-    { id = "RUSTSEC-2026-0371", reason = "GPUI 0.2.2 requires zbus_names 4 through zbus 5; no maintained compatible upgrade is available." },
-    { id = "RUSTSEC-2026-0372", reason = "GPUI 0.2.2 requires zvariant_derive 5 through zvariant 5; no maintained compatible upgrade is available." },
+    # GPUI's transitive dependencies finish migrating from zbus 5 to zbus 6.
+    { id = "RUSTSEC-2026-0370", reason = "GPUI 0.3.0 transitively pulls zvariant 5; no maintained compatible upgrade is available." },
+    { id = "RUSTSEC-2026-0371", reason = "GPUI 0.3.0 transitively pulls zbus_names 4; no maintained compatible upgrade is available." },
+    { id = "RUSTSEC-2026-0372", reason = "GPUI 0.3.0 transitively pulls zvariant_derive 5; no maintained compatible upgrade is available." },
 ]
 
 [licenses]
