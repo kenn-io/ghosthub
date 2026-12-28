@@ -211,18 +211,11 @@ impl T3FinderState {
 
     /// Pins the highlighted thread's identity when results first appear or
     /// after a query change so async server hits overtaking index 0 cannot
-    /// change what Enter opens.
+    /// change what Enter opens. A chosen thread that disappears stays chosen,
+    /// so Enter does nothing until the user picks another.
     fn pin_selection(&mut self, items: &[T3ThreadFinderItem]) {
-        if items.is_empty() {
-            self.selected_key = None;
-            return;
-        }
-        let still_present = self
-            .selected_key
-            .as_ref()
-            .is_some_and(|key| items.iter().any(|item| finder_item_key(item) == *key));
-        if !still_present {
-            self.selected_key = Some(finder_item_key(&items[0]));
+        if self.selected_key.is_none() {
+            self.selected_key = items.first().map(finder_item_key);
         }
     }
 
@@ -235,27 +228,24 @@ impl T3FinderState {
         advanced && self.query.trim().len() >= 2 && self.pending_search_at.is_none()
     }
 
-    fn selected_index(&self, items: &[T3ThreadFinderItem]) -> usize {
-        if items.is_empty() {
-            return 0;
+    /// The chosen row, or `None` when the chosen thread is gone.
+    fn selected_index(&self, items: &[T3ThreadFinderItem]) -> Option<usize> {
+        match &self.selected_key {
+            Some(key) => items.iter().position(|item| finder_item_key(item) == *key),
+            None => (!items.is_empty()).then_some(0),
         }
-        self.selected_key
-            .as_ref()
-            .and_then(|key| items.iter().position(|item| finder_item_key(item) == *key))
-            .unwrap_or(0)
     }
 
     fn move_selection(&mut self, items: &[T3ThreadFinderItem], backwards: bool) {
         let count = items.len();
         if count == 0 {
-            self.selected_key = None;
             return;
         }
-        let current = self.selected_index(items);
-        let next = if backwards {
-            (current + count - 1) % count
-        } else {
-            (current + 1) % count
+        let next = match (self.selected_index(items), backwards) {
+            (Some(current), true) => (current + count - 1) % count,
+            (Some(current), false) => (current + 1) % count,
+            (None, true) => count - 1,
+            (None, false) => 0,
         };
         self.selected_key = Some(finder_item_key(&items[next]));
     }
@@ -1771,7 +1761,7 @@ impl RootView {
                             .child(finder_section_title(item.section)),
                     );
                 }
-                let is_selected = index == selected;
+                let is_selected = Some(index) == selected;
                 let item_clone = item.clone();
                 let mut header = div().flex().items_center().gap_2().child(
                     div()
@@ -2030,7 +2020,8 @@ impl RootView {
             }
             "enter" if !event.is_held => {
                 if let Some(finder) = &self.t3.finder
-                    && let Some(item) = items.get(finder.selected_index(&items))
+                    && let Some(index) = finder.selected_index(&items)
+                    && let Some(item) = items.get(index)
                 {
                     let chosen = item.clone();
                     self.open_finder_item(&chosen, window, cx);
@@ -2773,11 +2764,19 @@ mod tests {
         let mut finder = T3FinderState::default();
         let initial = vec![item_a.clone(), item_b.clone()];
         finder.move_selection(&initial, false);
-        assert_eq!(finder.selected_index(&initial), 1);
+        assert_eq!(finder.selected_index(&initial), Some(1));
 
         // When async results arrive and reorder items, selection stays on thr-b.
-        let reordered = vec![item_b, item_a];
-        assert_eq!(finder.selected_index(&reordered), 0);
+        let reordered = vec![item_b, item_a.clone()];
+        finder.pin_selection(&reordered);
+        assert_eq!(finder.selected_index(&reordered), Some(0));
+
+        // When results drop thr-b, Enter must not open thr-a in its place.
+        let without_b = vec![item_a];
+        finder.pin_selection(&without_b);
+        assert_eq!(finder.selected_index(&without_b), None);
+        finder.move_selection(&without_b, false);
+        assert_eq!(finder.selected_index(&without_b), Some(0));
     }
 
     #[test]
@@ -2813,7 +2812,7 @@ mod tests {
         // Initial local results appear and pin thr-local without needing an arrow key.
         finder.pin_selection(std::slice::from_ref(&local_item));
         let overtaken = vec![server_item, local_item];
-        assert_eq!(finder.selected_index(&overtaken), 1);
+        assert_eq!(finder.selected_index(&overtaken), Some(1));
     }
 
     #[test]
