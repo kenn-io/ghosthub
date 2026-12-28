@@ -8,7 +8,7 @@
   <a href="Package.swift"><img src="https://img.shields.io/badge/Swift-6.2+-F05138?logo=swift&amp;logoColor=white" alt="Swift 6.2+"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-blue.svg" alt="License: Apache 2.0"></a>
   <a href="https://ghosthub.ai/docs/"><img src="https://img.shields.io/badge/Docs-ghosthub.ai-blue" alt="Docs"></a>
-  <a href="https://discord.gg/fDnmxB8Wkq"><img src="https://img.shields.io/badge/Discord-Join-5865F2?logo=discord&amp;logoColor=white" alt="Discord"></a>
+  <a href="https://discord.gg/nEB7VaAnU9"><img src="https://img.shields.io/badge/Discord-Join-5865F2?logo=discord&amp;logoColor=white" alt="Discord"></a>
 </p>
 
 <p align="center">

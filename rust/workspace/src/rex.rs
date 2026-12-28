@@ -1052,8 +1052,7 @@ impl Window {
         self.last_session_view = Some((view.clone(), terminals.clone()));
         view.label
             .as_deref()
-            .map(str::trim)
-            .unwrap_or_default()
+            .map_or_default(str::trim)
             .clone_into(&mut self.raw_label);
         self.title = host::rex::session_title(&self.raw_label, &view.session_id);
         self.detail = host::rex::window_count_detail(view.windows.len());
@@ -1084,12 +1083,7 @@ impl Window {
                     .as_ref()
                     .and_then(|id| terminals.get(id))
                     .map_or("", |t| t.name.as_str());
-                let raw_label = w
-                    .label
-                    .as_deref()
-                    .map(str::trim)
-                    .unwrap_or_default()
-                    .to_owned();
+                let raw_label = w.label.as_deref().map_or_default(str::trim).to_owned();
                 let title = host::rex::window_title(&raw_label, focused_pane);
                 RexWindowTab {
                     id: w.window_id.clone(),
@@ -1173,8 +1167,7 @@ impl Window {
             .ok_or_else(|| error("Rex layout unavailable"))?;
         let ids: BTreeSet<_> = view
             .layout()
-            .map(Layout::panes)
-            .unwrap_or_default()
+            .map_or_default(Layout::panes)
             .into_iter()
             .map(str::to_owned)
             .collect();

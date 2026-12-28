@@ -135,8 +135,7 @@ pub fn parse_inventory(bytes: &[u8]) -> Result<Vec<Session>, String> {
         let raw_label = session
             .label
             .as_deref()
-            .map(str::trim)
-            .unwrap_or_default()
+            .map_or_default(str::trim)
             .to_owned();
         let title = session_title(&raw_label, &session.session_id);
         let detail = window_count_detail(window_ids.len());

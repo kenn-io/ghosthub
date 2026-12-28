@@ -204,7 +204,7 @@ impl RootView {
                     if let Some(dialog) = &mut this.settings_dialog {
                         dialog.sidebar_focus = Some(super::SettingsPane::About);
                     }
-                    window.focus(&this.settings_focus);
+                    window.focus(&this.settings_focus, cx);
                     this.workspace.check_for_updates();
                     cx.notify();
                 }));
@@ -245,7 +245,7 @@ impl RootView {
                             if let Some(dialog) = &mut this.settings_dialog {
                                 dialog.sidebar_focus = Some(super::SettingsPane::About);
                             }
-                            window.focus(&this.settings_focus);
+                            window.focus(&this.settings_focus, cx);
                             this.workspace.download_and_apply_update();
                             cx.notify();
                         })),
@@ -272,7 +272,7 @@ impl RootView {
                                 dialog.sidebar_focus = None;
                                 dialog.about_focus = 2;
                             }
-                            window.focus(&this.settings_focus);
+                            window.focus(&this.settings_focus, cx);
                             cx.open_url(&download_url);
                             cx.notify();
                         })),
@@ -364,7 +364,7 @@ impl RootView {
                                         dialog.sidebar_focus = None;
                                         dialog.about_focus = 3;
                                     }
-                                    window.focus(&this.settings_focus);
+                                    window.focus(&this.settings_focus, cx);
                                     cx.write_to_clipboard(ClipboardItem::new_string(
                                         copied_command.clone(),
                                     ));

@@ -186,7 +186,7 @@ impl RootView {
                             |prefs| prefs.sidebar_visibility = VISIBILITIES[index],
                             cx,
                         );
-                        window.focus(&this.settings_focus);
+                        window.focus(&this.settings_focus, cx);
                     }),
                 ),
             );
@@ -269,7 +269,7 @@ impl RootView {
                         |prefs| prefs.appearance.color_scheme = COLOR_SCHEMES[index],
                         cx,
                     );
-                    window.focus(&this.settings_focus);
+                    window.focus(&this.settings_focus, cx);
                 })),
             );
         }
@@ -292,7 +292,7 @@ impl RootView {
                         |prefs| prefs.appearance.uses_custom_layout_and_typography = custom,
                         cx,
                     );
-                    window.focus(&this.settings_focus);
+                    window.focus(&this.settings_focus, cx);
                 })),
             );
         }
@@ -314,7 +314,7 @@ impl RootView {
                         },
                         cx,
                     );
-                    window.focus(&this.settings_focus);
+                    window.focus(&this.settings_focus, cx);
                 })),
             );
         }
@@ -335,7 +335,7 @@ impl RootView {
                     },
                     cx,
                 );
-                window.focus(&this.settings_focus);
+                window.focus(&this.settings_focus, cx);
             }),
             cx.listener(|this, _, window, cx| {
                 this.update_t3_setting(
@@ -349,7 +349,7 @@ impl RootView {
                     },
                     cx,
                 );
-                window.focus(&this.settings_focus);
+                window.focus(&this.settings_focus, cx);
             }),
         );
 
@@ -369,7 +369,7 @@ impl RootView {
                     },
                     cx,
                 );
-                window.focus(&this.settings_focus);
+                window.focus(&this.settings_focus, cx);
             }),
             cx.listener(|this, _, window, cx| {
                 this.update_t3_setting(
@@ -383,7 +383,7 @@ impl RootView {
                     },
                     cx,
                 );
-                window.focus(&this.settings_focus);
+                window.focus(&this.settings_focus, cx);
             }),
         );
 
@@ -404,7 +404,7 @@ impl RootView {
                         },
                         cx,
                     );
-                    window.focus(&this.settings_focus);
+                    window.focus(&this.settings_focus, cx);
                 })),
             );
         }
@@ -426,7 +426,7 @@ impl RootView {
                         },
                         cx,
                     );
-                    window.focus(&this.settings_focus);
+                    window.focus(&this.settings_focus, cx);
                 })),
             );
         }
@@ -445,7 +445,7 @@ impl RootView {
                             },
                             cx,
                         );
-                        window.focus(&this.settings_focus);
+                        window.focus(&this.settings_focus, cx);
                     })),
             );
         }
@@ -556,7 +556,7 @@ impl RootView {
                                     },
                                     cx,
                                 );
-                                window.focus(&this.settings_focus);
+                                window.focus(&this.settings_focus, cx);
                             })),
                     ),
             )

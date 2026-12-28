@@ -654,14 +654,13 @@ impl T3WatchlistStore {
         let loaded = fs::read(&self.file_path)
             .ok()
             .and_then(|bytes| serde_json::from_slice::<WatchlistEnvelope>(&bytes).ok())
-            .map(|envelope| {
+            .map_or_default(|envelope| {
                 envelope
                     .threads
                     .into_iter()
                     .map(WatchedT3Thread::from)
                     .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
+            });
         state.loaded = true;
         state.threads.clone_from(&loaded);
         *self

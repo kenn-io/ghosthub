@@ -512,8 +512,7 @@ pub(crate) fn project_inventory<'a>(
     let watched = runtime
         .t3
         .watchlist()
-        .map(|store| store.snapshot())
-        .unwrap_or_default();
+        .map_or_default(|store| store.snapshot());
     let visibility = runtime
         .settings
         .lock()
@@ -720,8 +719,7 @@ impl Workspace {
             .runtime
             .t3
             .watchlist()
-            .map(|store| store.snapshot())
-            .unwrap_or_default()
+            .map_or_default(|store| store.snapshot())
     }
 
     /// Adds or updates a watched T3 Code thread in `t3-watchlist.json`.

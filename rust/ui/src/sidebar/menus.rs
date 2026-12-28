@@ -288,7 +288,7 @@ impl RootView {
         };
         self.sidebar_menu = Some((menu, point));
         self.session_action_menu = None;
-        window.focus(&self.sidebar_menu_focus);
+        window.focus(&self.sidebar_menu_focus, cx);
         cx.notify();
     }
 
@@ -314,7 +314,7 @@ impl RootView {
                     | HostHeaderAction::Refresh
                     | HostHeaderAction::Retry => self.connect_host(&host_id, cx),
                 }
-                window.focus(&self.focus);
+                window.focus(&self.focus, cx);
             }
             (SidebarMenu::Options, SidebarMenuAction::OpenBackendLabelSubmenu) => {
                 self.open_sidebar_menu(SidebarMenu::BackendLabel, point, window, cx);
@@ -347,7 +347,7 @@ impl RootView {
                 }) {
                     self.diagnostic = Some(error.to_string());
                 }
-                window.focus(&self.focus);
+                window.focus(&self.focus, cx);
             }
             (SidebarMenu::Options, SidebarMenuAction::ToggleHideWorktreeSessions) => {
                 if let Err(error) = self.workspace.update_sidebar(|preferences| {
@@ -355,7 +355,7 @@ impl RootView {
                 }) {
                     self.diagnostic = Some(error.to_string());
                 }
-                window.focus(&self.focus);
+                window.focus(&self.focus, cx);
             }
             (SidebarMenu::Options, SidebarMenuAction::ToggleHideRootCheckout) => {
                 if let Err(error) = self.workspace.update_sidebar(|preferences| {
@@ -363,7 +363,7 @@ impl RootView {
                 }) {
                     self.diagnostic = Some(error.to_string());
                 }
-                window.focus(&self.focus);
+                window.focus(&self.focus, cx);
             }
             (SidebarMenu::T3Threads, SidebarMenuAction::SetT3Visibility(value)) => {
                 if let Err(error) = self.workspace.update_t3_code_preferences(|prefs| {
@@ -371,7 +371,7 @@ impl RootView {
                 }) {
                     self.diagnostic = Some(error.to_string());
                 }
-                window.focus(&self.focus);
+                window.focus(&self.focus, cx);
             }
             (SidebarMenu::BackendLabel, SidebarMenuAction::SetBackendLabel(value)) => {
                 if let Err(error) = self.workspace.update_sidebar(|preferences| {
@@ -379,7 +379,7 @@ impl RootView {
                 }) {
                     self.diagnostic = Some(error.to_string());
                 }
-                window.focus(&self.focus);
+                window.focus(&self.focus, cx);
             }
             (SidebarMenu::RowHeight, SidebarMenuAction::SetRowHeight(value)) => {
                 if let Err(error) = self.workspace.update_sidebar(|preferences| {
@@ -387,7 +387,7 @@ impl RootView {
                 }) {
                     self.diagnostic = Some(error.to_string());
                 }
-                window.focus(&self.focus);
+                window.focus(&self.focus, cx);
             }
             (SidebarMenu::Create(host_id), SidebarMenuAction::NewSession(kind)) => {
                 let snapshot = self.workspace.snapshot();
@@ -433,7 +433,7 @@ impl RootView {
                     return;
                 }
                 self.restore_saved_tmux_sessions(&host_id, ids, false, cx);
-                window.focus(&self.focus);
+                window.focus(&self.focus, cx);
             }
             _ => return,
         }
@@ -682,7 +682,7 @@ impl RootView {
                 match event.keystroke.key.as_str() {
                     "escape" => {
                         this.sidebar_menu = None;
-                        window.focus(&this.focus);
+                        window.focus(&this.focus, cx);
                     }
                     "up" if current_count > 0 => {
                         let next = (current_index + current_count - 1) % current_count;
@@ -797,7 +797,7 @@ impl RootView {
                     GpuiMouseButton::Left,
                     cx.listener(|this, _, window, cx| {
                         this.sidebar_menu = None;
-                        window.focus(&this.focus);
+                        window.focus(&this.focus, cx);
                         cx.notify();
                     }),
                 )

@@ -346,7 +346,7 @@ impl RootView {
                         dialog.wsl_editor.field = WslField::Distro;
                         dialog.wsl_editor.selected_all = false;
                     }
-                    window.focus(&this.settings_focus);
+                    window.focus(&this.settings_focus, cx);
                     cx.notify();
                 }),
             ))
@@ -364,7 +364,7 @@ impl RootView {
                         dialog.wsl_editor.field = WslField::TmuxBinary;
                         dialog.wsl_editor.selected_all = false;
                     }
-                    window.focus(&this.settings_focus);
+                    window.focus(&this.settings_focus, cx);
                     cx.notify();
                 }),
             ))
@@ -382,7 +382,7 @@ impl RootView {
                         dialog.wsl_editor.field = WslField::SocketDirectory;
                         dialog.wsl_editor.selected_all = false;
                     }
-                    window.focus(&this.settings_focus);
+                    window.focus(&this.settings_focus, cx);
                     cx.notify();
                 }),
             ))
@@ -414,7 +414,7 @@ impl RootView {
                                     dialog.sidebar_focus = None;
                                     dialog.wsl_editor.field = WslField::Save;
                                 }
-                                window.focus(&this.settings_focus);
+                                window.focus(&this.settings_focus, cx);
                                 this.save_wsl_settings(cx);
                             })),
                     )
@@ -440,7 +440,7 @@ impl RootView {
                                     dialog.sidebar_focus = None;
                                     dialog.wsl_editor.field = WslField::Reset;
                                 }
-                                window.focus(&this.settings_focus);
+                                window.focus(&this.settings_focus, cx);
                                 this.reset_wsl_settings(cx);
                             })),
                     ),
@@ -597,7 +597,7 @@ impl RootView {
                         dialog.local_editor.field = LocalField::TmuxBinary;
                         dialog.local_editor.selected_all = false;
                     }
-                    window.focus(&this.settings_focus);
+                    window.focus(&this.settings_focus, cx);
                     cx.notify();
                 }),
             ))
@@ -615,7 +615,7 @@ impl RootView {
                         dialog.local_editor.field = LocalField::SocketDirectory;
                         dialog.local_editor.selected_all = false;
                     }
-                    window.focus(&this.settings_focus);
+                    window.focus(&this.settings_focus, cx);
                     cx.notify();
                 }),
             ))
@@ -643,7 +643,7 @@ impl RootView {
                                 dialog.sidebar_focus = None;
                                 dialog.local_editor.field = LocalField::Save;
                             }
-                            window.focus(&this.settings_focus);
+                            window.focus(&this.settings_focus, cx);
                             this.save_local_host_settings(cx);
                         })),
                 ),
