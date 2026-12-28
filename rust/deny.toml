@@ -15,6 +15,7 @@ ignore = [
     { id = "RUSTSEC-2026-0370", reason = "GPUI 0.3.0 transitively pulls zvariant 5; no maintained compatible upgrade is available." },
     { id = "RUSTSEC-2026-0371", reason = "GPUI 0.3.0 transitively pulls zbus_names 4; no maintained compatible upgrade is available." },
     { id = "RUSTSEC-2026-0372", reason = "GPUI 0.3.0 transitively pulls zvariant_derive 5; no maintained compatible upgrade is available." },
+    { id = "RUSTSEC-2026-0724", reason = "zbus 6 is upgraded to 6.9.0, but GPUI 0.3.0 still transitively pins zbus 5.18.0 via accesskit_unix and ashpd 0.13 with no patched 5.x release; Ghosthub is a desktop client, not a system D-Bus service." },
 ]
 
 [licenses]
