@@ -448,10 +448,13 @@ extension WorkspaceSceneModel {
         herdrShortcutNavigationID = navigationID
         pendingHerdrShortcutSelection = selection
         herdrShortcutNavigationTask = Task { @MainActor [weak self] in
-            try? await self?.openBorrowedHerdrSession(selection)
+            let failure = await Self.openFailure {
+                try await self?.openBorrowedHerdrSession(selection)
+            }
             guard self?.herdrShortcutNavigationID == navigationID else {
                 return
             }
+            self?.shortcutOpenFailure = failure
             self?.pendingHerdrShortcutSelection = nil
             self?.herdrShortcutNavigationTask = nil
             self?.herdrShortcutNavigationID = nil
@@ -469,13 +472,31 @@ extension WorkspaceSceneModel {
         backendTerminalShortcutNavigationID = navigationID
         pendingBackendTerminalShortcutSelection = terminal
         backendTerminalShortcutNavigationTask = Task { @MainActor [weak self] in
-            try? await self?.openBackendTerminal(terminal)
+            let failure = await Self.openFailure {
+                try await self?.openBackendTerminal(terminal)
+            }
             guard self?.backendTerminalShortcutNavigationID == navigationID else {
                 return
             }
+            self?.shortcutOpenFailure = failure
             self?.pendingBackendTerminalShortcutSelection = nil
             self?.backendTerminalShortcutNavigationTask = nil
             self?.backendTerminalShortcutNavigationID = nil
+        }
+    }
+
+    /// The message for a failed open, or nil when it succeeded or a later
+    /// navigation replaced it.
+    private static func openFailure(
+        _ open: @MainActor () async throws -> Void
+    ) async -> String? {
+        do {
+            try await open()
+            return nil
+        } catch is CancellationError {
+            return nil
+        } catch {
+            return error.localizedDescription
         }
     }
 

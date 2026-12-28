@@ -480,6 +480,9 @@ final class WorkspaceSceneModel: ObservableObject {
     var backendTerminalShortcutNavigationTask: Task<Void, Never>?
     var backendTerminalShortcutNavigationID: UUID?
     var pendingBackendTerminalShortcutSelection: WorkspaceBackendTerminalSelection?
+    /// Why the session a keyboard shortcut chose did not open. The window
+    /// shows it, because the keyboard goes back to the previous session.
+    @Published var shortcutOpenFailure: String?
     var activeBorrowedHerdrConnectionState: ConnectionState? {
         guard let activeBorrowedHerdrHandle else { return nil }
         return borrowedHerdrConnectionStates[activeBorrowedHerdrHandle.id]

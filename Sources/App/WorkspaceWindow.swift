@@ -1542,6 +1542,22 @@ struct WorkspaceWindow: View {
             )
         }
         #endif
+        .alert(
+            "Could Not Open Session",
+            isPresented: Binding(
+                get: { sceneModel.shortcutOpenFailure != nil },
+                set: { isPresented in
+                    if !isPresented {
+                        sceneModel.shortcutOpenFailure = nil
+                    }
+                }
+            ),
+            presenting: sceneModel.shortcutOpenFailure
+        ) { _ in
+            Button("OK") {}
+        } message: { message in
+            Text(message)
+        }
         .sheet(isPresented: Binding(
             get: { sceneModel.presentationSSHSession != nil },
             set: { isPresented in

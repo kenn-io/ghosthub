@@ -28,6 +28,19 @@ Windows packages ship.
 - Scrolling or resizing the macOS sidebar while a worktree's **Changes** panel
   is open no longer makes the list resize itself over and over, which could
   crash Ghosthub.
+- The macOS Command Palette, the T3 Code thread finder, and the **New T3
+  Thread** sheet keep the item you chose when their lists refresh. If it is
+  gone, **Return** does nothing. Before, it could open another session or
+  thread, or create a thread in another project.
+- When the focused pane of a Herdr desktop tab closes on macOS, the keyboard no
+  longer moves to another pane while you type. Click the pane you want next. A
+  pane that only restarts keeps the keyboard.
+- When a next, previous, or numbered session shortcut on macOS chooses a Herdr
+  or Rex session that has ended, Ghosthub now says so. Before, the keyboard went
+  back to the previous session without a message.
+- If you switch tmux panes on macOS while a pasted image uploads, Ghosthub no
+  longer types the image's path into the pane you switched to. It asks you to
+  paste again.
 
 ## [0.16.0] - 2026-12-23
 

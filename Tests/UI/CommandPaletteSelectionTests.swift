@@ -3,71 +3,51 @@ import Foundation
 import Testing
 
 struct CommandPaletteSelectionTests {
-    @Test("down arrow from nil selects first item")
-    func downArrowFromNilSelectsFirst() {
-        var index: Int? = nil
-        index = CommandPaletteSelection.moved(
-            from: index, direction: .down, count: 5
-        )
-        #expect(index == 0)
+    private static let ids = ["a", "b", "c"]
+
+    @Test("arrows step through the rows and wrap", arguments: [
+        (nil, CommandPaletteSelection.Direction.down, "a"),
+        ("a", .down, "b"),
+        ("c", .down, "a"),
+        (nil, .up, "c"),
+        ("b", .up, "a"),
+        ("a", .up, "c"),
+    ] as [(String?, CommandPaletteSelection.Direction, String)])
+    func arrows(
+        from selected: String?, direction: CommandPaletteSelection.Direction, expected: String
+    ) {
+        #expect(CommandPaletteSelection.moved(
+            from: selected, direction: direction, in: Self.ids
+        ) == expected)
     }
 
-    @Test("down arrow wraps to first item")
-    func downArrowWraps() {
-        var index: Int? = 4
-        index = CommandPaletteSelection.moved(
-            from: index, direction: .down, count: 5
-        )
-        #expect(index == 0)
+    @Test("an empty list has nothing to select")
+    func emptyList() {
+        #expect(CommandPaletteSelection.moved(from: nil, direction: .down, in: []) == nil)
+        #expect(CommandPaletteSelection.moved(from: "a", direction: .up, in: []) == nil)
+        #expect(CommandPaletteSelection.resolved(selectedID: nil, in: []) == nil)
     }
 
-    @Test("up arrow from nil selects last item")
-    func upArrowFromNilSelectsLast() {
-        var index: Int? = nil
-        index = CommandPaletteSelection.moved(
-            from: index, direction: .up, count: 5
-        )
-        #expect(index == 4)
+    @Test("Return runs the first row until an arrow key selects one")
+    func returnWithoutSelection() {
+        #expect(CommandPaletteSelection.resolved(selectedID: nil, in: Self.ids) == "a")
     }
 
-    @Test("up arrow wraps to last item")
-    func upArrowWraps() {
-        var index: Int? = 0
-        index = CommandPaletteSelection.moved(
-            from: index, direction: .up, count: 5
-        )
-        #expect(index == 4)
+    @Test("Return follows the selected row when a refresh moves it")
+    func selectionMoves() {
+        #expect(CommandPaletteSelection.resolved(
+            selectedID: "b", in: ["new", "a", "b", "c"]
+        ) == "b")
+        #expect(CommandPaletteSelection.moved(
+            from: "b", direction: .down, in: ["new", "a", "b", "c"]
+        ) == "c")
     }
 
-    @Test("movement returns nil for empty list")
-    func movementReturnsNilForEmptyList() {
-        let index = CommandPaletteSelection.moved(
-            from: nil, direction: .down, count: 0
-        )
-        #expect(index == nil)
-    }
-
-    @Test("resolved index returns selected or falls back to first")
-    func resolvedIndexReturnsSelectedOrFirst() {
-        #expect(
-            CommandPaletteSelection.resolved(
-                selectedIndex: 3, count: 5
-            ) == 3
-        )
-        #expect(
-            CommandPaletteSelection.resolved(
-                selectedIndex: nil, count: 5
-            ) == 0
-        )
-        #expect(
-            CommandPaletteSelection.resolved(
-                selectedIndex: nil, count: 0
-            ) == nil
-        )
-        #expect(
-            CommandPaletteSelection.resolved(
-                selectedIndex: 10, count: 5
-            ) == 0
-        )
+    @Test("Return does nothing when a refresh removed the selected row")
+    func selectionRemoved() {
+        #expect(CommandPaletteSelection.resolved(selectedID: "b", in: ["a", "c"]) == nil)
+        #expect(CommandPaletteSelection.moved(
+            from: "b", direction: .down, in: ["a", "c"]
+        ) == "a")
     }
 }

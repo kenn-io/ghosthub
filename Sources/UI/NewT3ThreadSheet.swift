@@ -178,7 +178,7 @@ struct NewT3ThreadSheet: View {
                     Image(systemName: "folder")
                         .foregroundStyle(.secondary)
                         .frame(width: 16)
-                    if activeProjects.isEmpty {
+                    if activeProjects.isEmpty, usesCustomFolder {
                         TextField(
                             "Folder path on \(selectedHostTitle)",
                             text: $customFolderPath
@@ -311,7 +311,7 @@ struct NewT3ThreadSheet: View {
             usesCustomFolder = true
             focusedField = .folderPath
         }
-        return [projectActions, [otherAction]]
+        return projectActions.isEmpty ? [[otherAction]] : [projectActions, [otherAction]]
     }
 
     static func projectMenuLabel(for project: T3ProjectSummary) -> String {
@@ -336,6 +336,9 @@ struct NewT3ThreadSheet: View {
             return activeProjects.isEmpty
                 ? "Enter an existing folder path on \(selectedHostTitle) to register in T3 Code."
                 : "Enter a folder path on \(selectedHostTitle)."
+        }
+        if !usesCustomFolder, selectedProject == nil {
+            return "The project is no longer in T3 Code on \(selectedHostTitle). Choose another project or folder."
         }
         return nil
     }
@@ -383,14 +386,10 @@ struct NewT3ThreadSheet: View {
         if usesCustomFolder {
             return (nil, true)
         }
-        if let currentProjectID,
-           availableProjects.contains(where: { $0.id == currentProjectID }) {
-            return (currentProjectID, false)
-        }
-        if let first = availableProjects.first {
-            return (first.id, false)
-        }
-        return (nil, true)
+        // A chosen project that is gone stays chosen, which blocks Create.
+        // Another project or folder must not take its place unnoticed.
+        let projectID = currentProjectID ?? availableProjects.first?.id
+        return (projectID, projectID == nil)
     }
 
     private func create() {
