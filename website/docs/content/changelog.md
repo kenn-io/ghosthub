@@ -829,6 +829,11 @@ from source; not yet packaged as public releases).
 
 ### Added
 
+- The Rust app now confirms before quitting (`Ctrl+Q`, Command Palette) or
+  closing the last window (such as window-manager close shortcuts or the close
+  button) while keeping secondary windows quick to close. Toggle **Confirm
+  before quitting Ghosthub** under **Settings → Terminal → Quit Behavior**
+  (enabled by default).
 - Ctrl-click OSC 8 links in the Rust app now enforce the shared link policy per
   session host: remote SSH and WSL sessions open only `http`, `https`, and
   `mailto` externally, and `file:` links never open local files from another

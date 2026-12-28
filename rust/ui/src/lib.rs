@@ -414,6 +414,7 @@ pub struct RootView {
     rex_rename: Option<rex_window::RenameDraft>,
     rex_tab_menu: Option<rex_window::TabMenu>,
     saved_tmux_dismiss: Option<PendingSavedTmuxDismiss>,
+    quit_confirmation: QuitConfirmationState,
     /// A session opened from an event, where no window is at hand to size
     /// its terminal. The next render does it.
     resize_after_open: bool,
@@ -467,6 +468,32 @@ struct PendingSavedTmuxDismiss {
     entry_id: String,
     session_name: String,
     confirm_focused: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum QuitConfirmationState {
+    #[default]
+    Idle,
+    Prompting {
+        confirm_focused: bool,
+    },
+    Confirmed,
+}
+
+impl QuitConfirmationState {
+    const fn is_prompting(self) -> bool {
+        matches!(self, Self::Prompting { .. })
+    }
+}
+
+const fn should_confirm_window_close(
+    confirm_before_quitting: bool,
+    is_last_open_window: bool,
+    state: QuitConfirmationState,
+) -> bool {
+    !matches!(state, QuitConfirmationState::Confirmed)
+        && confirm_before_quitting
+        && is_last_open_window
 }
 
 enum SessionRestoreUi {
@@ -932,6 +959,7 @@ enum TerminalField {
     HideMouseWhileTyping,
     CopyOnSelect,
     RemoteClipboardWrite,
+    ConfirmBeforeQuitting,
 }
 
 impl TerminalField {
@@ -946,8 +974,13 @@ impl TerminalField {
             (Self::HideMouseWhileTyping, false) | (Self::RemoteClipboardWrite, true) => {
                 Self::CopyOnSelect
             }
-            (Self::CopyOnSelect, false) | (Self::CursorStyle, true) => Self::RemoteClipboardWrite,
-            (Self::RemoteClipboardWrite, false) | (Self::ShellIntegrationCursor, true) => {
+            (Self::CopyOnSelect, false) | (Self::ConfirmBeforeQuitting, true) => {
+                Self::RemoteClipboardWrite
+            }
+            (Self::RemoteClipboardWrite, false) | (Self::CursorStyle, true) => {
+                Self::ConfirmBeforeQuitting
+            }
+            (Self::ConfirmBeforeQuitting, false) | (Self::ShellIntegrationCursor, true) => {
                 Self::CursorStyle
             }
         }
@@ -1179,7 +1212,7 @@ fn focus_settings_detail(
         }
         SettingsPane::Terminal => {
             dialog.terminal_editor.field = if reverse {
-                TerminalField::RemoteClipboardWrite
+                TerminalField::ConfirmBeforeQuitting
             } else {
                 TerminalField::CursorStyle
             };
@@ -1314,7 +1347,7 @@ fn advance_settings_focus(
             let at_edge = if reverse {
                 dialog.terminal_editor.field == TerminalField::CursorStyle
             } else {
-                dialog.terminal_editor.field == TerminalField::RemoteClipboardWrite
+                dialog.terminal_editor.field == TerminalField::ConfirmBeforeQuitting
             };
             if at_edge {
                 dialog.sidebar_focus = edge;
@@ -2452,6 +2485,7 @@ impl RootView {
             rex_rename: None,
             rex_tab_menu: None,
             saved_tmux_dismiss: None,
+            quit_confirmation: QuitConfirmationState::Idle,
             resize_after_open: false,
             session_restore,
             rex_drag: None,
@@ -3196,6 +3230,10 @@ impl RootView {
             }
             TerminalField::CopyOnSelect if activate => {
                 editor.draft.copy_on_select = !editor.draft.copy_on_select;
+                true
+            }
+            TerminalField::ConfirmBeforeQuitting if activate => {
+                editor.draft.confirm_before_quitting = !editor.draft.confirm_before_quitting;
                 true
             }
             _ => false,
@@ -5156,6 +5194,7 @@ impl RootView {
             && self.rex_close.is_none()
             && self.rex_rename.is_none()
             && self.saved_tmux_dismiss.is_none()
+            && !self.quit_confirmation.is_prompting()
             && let Err(e) = self.workspace.focus_rex_pane(presentation_id)
         {
             if !e.is_stale_input() {
@@ -6131,11 +6170,7 @@ impl RootView {
                 Icon::Square,
                 WindowControlArea::Max,
             ))
-            .child(window_control(
-                "window-close",
-                Icon::X,
-                WindowControlArea::Close,
-            ))
+            .child(window_close_control(cx))
             .on_mouse_down(GpuiMouseButton::Right, |event, window, _| {
                 window.show_window_menu(event.position);
             })
@@ -7927,6 +7962,10 @@ impl RootView {
                             dialog.terminal_editor.draft.copy_on_select =
                                 !dialog.terminal_editor.draft.copy_on_select;
                         }
+                        TerminalField::ConfirmBeforeQuitting => {
+                            dialog.terminal_editor.draft.confirm_before_quitting =
+                                !dialog.terminal_editor.draft.confirm_before_quitting;
+                        }
                         TerminalField::CursorStyle => {}
                     }
                 }
@@ -7960,6 +7999,7 @@ impl RootView {
             .into_any_element()
     }
 
+    #[allow(clippy::too_many_lines)] // Terminal settings pane groups all interactive preferences together.
     fn settings_terminal_editor(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let Some(editor) = self
             .settings_dialog
@@ -8038,6 +8078,17 @@ impl RootView {
                         cx,
                     ))
                     .into_any_element(),
+            ))
+            .child(Self::terminal_settings_section(
+                "Quit Behavior",
+                self.terminal_toggle_row(
+                    "terminal-confirm-before-quitting",
+                    "Confirm before quitting Ghosthub",
+                    "Ask before quitting or closing the last window. Your multiplexer sessions keep running either way.",
+                    TerminalField::ConfirmBeforeQuitting,
+                    editor.draft.confirm_before_quitting,
+                    cx,
+                ),
             ));
         if let Some(error) = &editor.error {
             form = form.child(
@@ -8993,6 +9044,188 @@ impl RootView {
         }
         window.focus(&self.focus, cx);
         cx.notify();
+    }
+
+    fn request_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.workspace.confirm_before_quitting() {
+            self.quit_confirmation = QuitConfirmationState::Confirmed;
+            self.quit(cx);
+            return;
+        }
+        self.open_quit_confirmation(window, cx);
+    }
+
+    fn request_window_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.handle_window_should_close(window, cx) {
+            self.quit_confirmation = QuitConfirmationState::Confirmed;
+            window.remove_window();
+        }
+    }
+
+    fn handle_window_should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if should_confirm_window_close(
+            self.workspace.confirm_before_quitting(),
+            self.workspace.is_last_open_window(),
+            self.quit_confirmation,
+        ) {
+            self.open_quit_confirmation(window, cx);
+            return false;
+        }
+        self.workspace.close_window();
+        true
+    }
+
+    fn open_quit_confirmation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.palette = None;
+        self.sidebar_menu = None;
+        self.session_action_menu = None;
+        self.directory_menu = None;
+        self.rex_tab_menu = None;
+        self.t3.dismiss_modals();
+        if !self.quit_confirmation.is_prompting() {
+            self.quit_confirmation = QuitConfirmationState::Prompting {
+                confirm_focused: false,
+            };
+        }
+        window.focus(&self.kill_focus, cx);
+        cx.notify();
+    }
+
+    fn dismiss_quit_confirmation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.quit_confirmation = QuitConfirmationState::Idle;
+        if self.settings_dialog.is_some() {
+            window.focus(&self.settings_focus, cx);
+        } else {
+            window.focus(&self.focus, cx);
+        }
+        cx.notify();
+    }
+
+    fn confirm_quit(&mut self, cx: &mut Context<Self>) {
+        self.quit_confirmation = QuitConfirmationState::Confirmed;
+        self.quit(cx);
+    }
+
+    #[allow(clippy::too_many_lines)] // Confirmation modal keeps keyboard and button handlers together.
+    fn pending_quit_confirmation_overlay(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        let QuitConfirmationState::Prompting { confirm_focused } = self.quit_confirmation else {
+            return None;
+        };
+        if !self.kill_focus.is_focused(window) {
+            window.focus(&self.kill_focus, cx);
+        }
+        let confirm = confirm_focused;
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .occlude()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(theme::SCRIM)
+                .on_mouse_down(GpuiMouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    div()
+                        .id("quit-confirmation-dialog")
+                        .track_focus(&self.kill_focus)
+                        .w(px(420.0))
+                        .p_5()
+                        .rounded_lg()
+                        .bg(theme::RAISED)
+                        .border_1()
+                        .border_color(theme::OUTLINE)
+                        .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                            if !event.is_held {
+                                match event.keystroke.key.as_str() {
+                                    "escape" => {
+                                        this.dismiss_quit_confirmation(window, cx);
+                                    }
+                                    "tab" | "left" | "right" => {
+                                        if let QuitConfirmationState::Prompting {
+                                            confirm_focused,
+                                        } = &mut this.quit_confirmation
+                                        {
+                                            *confirm_focused = !*confirm_focused;
+                                        }
+                                        cx.notify();
+                                    }
+                                    "enter" | "space" => {
+                                        let confirmed = matches!(
+                                            this.quit_confirmation,
+                                            QuitConfirmationState::Prompting {
+                                                confirm_focused: true
+                                            }
+                                        );
+                                        if confirmed {
+                                            this.confirm_quit(cx);
+                                        } else {
+                                            this.dismiss_quit_confirmation(window, cx);
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            cx.stop_propagation();
+                        }))
+                        .child(div().text_lg().mb_3().child("Quit Ghosthub?"))
+                        .child(div().text_sm().text_color(theme::TEXT_SOFT).child(
+                            "Ghosthub will close its terminal presentations. Your multiplexer sessions will remain running.",
+                        ))
+                        .child(
+                            div()
+                                .flex()
+                                .justify_end()
+                                .gap_3()
+                                .mt_5()
+                                .child(
+                                    div()
+                                        .id("quit-confirmation-cancel")
+                                        .border_1()
+                                        .border_color(if confirm {
+                                            theme::OUTLINE
+                                        } else {
+                                            theme::ACCENT
+                                        })
+                                        .px_3()
+                                        .py_1()
+                                        .rounded_md()
+                                        .bg(theme::CONTROL)
+                                        .cursor_pointer()
+                                        .child("Cancel")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.dismiss_quit_confirmation(window, cx);
+                                        })),
+                                )
+                                .child(
+                                    div()
+                                        .id("quit-confirmation-confirm")
+                                        .border_1()
+                                        .border_color(if confirm {
+                                            theme::DANGER
+                                        } else {
+                                            theme::DANGER_FILL
+                                        })
+                                        .px_3()
+                                        .py_1()
+                                        .rounded_md()
+                                        .bg(theme::DANGER_FILL)
+                                        .hover(|style| style.bg(theme::DANGER_FILL_HOVER))
+                                        .text_color(theme::ON_FILL)
+                                        .cursor_pointer()
+                                        .child("Quit")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.confirm_quit(cx);
+                                        })),
+                                ),
+                        ),
+                )
+                .into_any_element(),
+        )
     }
 
     fn set_continue_interrupted_agents(&mut self, enabled: bool, cx: &mut Context<Self>) {
@@ -11181,7 +11414,7 @@ impl Render for RootView {
                     &self.kwt_trust_focus
                 } else if self.rex_rename.is_some() {
                     &self.create_focus
-                } else if self.rex_close.is_some() {
+                } else if self.rex_close.is_some() || self.quit_confirmation.is_prompting() {
                     &self.kill_focus
                 } else if self.t3.finder.is_some() {
                     &self.t3_finder_focus
@@ -11225,6 +11458,7 @@ impl Render for RootView {
         let kill_overlay = self.pending_session_kill_overlay(window, cx);
         let saved_tmux_dismiss_overlay = self.pending_saved_tmux_dismiss_overlay(window, cx);
         let herdr_lifecycle_overlay = self.pending_herdr_lifecycle_overlay(window, cx);
+        let quit_confirmation_overlay = self.pending_quit_confirmation_overlay(window, cx);
         let mut root = div()
             .id("application-shell")
             .when(
@@ -11265,7 +11499,8 @@ impl Render for RootView {
             .children(t3_action_menu_overlay)
             .children(kill_overlay)
             .children(saved_tmux_dismiss_overlay)
-            .children(herdr_lifecycle_overlay);
+            .children(herdr_lifecycle_overlay)
+            .children(quit_confirmation_overlay);
 
         if let Some(notice) = self.terminal_notice.visible() {
             root = root.child(
@@ -11532,6 +11767,28 @@ fn window_control(id: &'static str, control: Icon, area: WindowControlArea) -> g
             .hover(|style| style.bg(theme::HOVER))
             .into_any_element()
     }
+}
+
+fn window_close_control(cx: &mut Context<RootView>) -> gpui::AnyElement {
+    div()
+        .id("window-close")
+        .group("window-close")
+        .w(px(46.0))
+        .h_full()
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .window_control_area(WindowControlArea::Close)
+        .child(
+            icon(Icon::X, 15.0, theme::TEXT_SECONDARY)
+                .group_hover("window-close", |style| style.text_color(theme::ON_FILL)),
+        )
+        .hover(|style| style.bg(theme::WINDOW_CLOSE))
+        .on_click(cx.listener(|this, _, window, cx| {
+            this.request_window_close(window, cx);
+        }))
+        .into_any_element()
 }
 
 fn paint_run_element(run: PaintRun, cell_width: f32) -> gpui::AnyElement {
@@ -12032,12 +12289,12 @@ fn open_workspace_window(
             ..Default::default()
         },
         move |window, cx| {
-            let closing_workspace = workspace.clone();
-            window.on_window_should_close(cx, move |_, _| {
-                closing_workspace.close_window();
-                true
+            let root = cx.new(|cx| RootView::new(status, workspace, window, cx));
+            let close_root = root.clone();
+            window.on_window_should_close(cx, move |window, cx| {
+                close_root.update(cx, |this, cx| this.handle_window_should_close(window, cx))
             });
-            cx.new(|cx| RootView::new(status, workspace, window, cx))
+            root
         },
     )
     .detach_and_log_err(cx);
@@ -12297,7 +12554,7 @@ impl RootView {
             ShortcutAction::NextSession => self.cycle_session(false, window, cx),
             ShortcutAction::PreviousSession => self.cycle_session(true, window, cx),
             ShortcutAction::NewWindow => self.open_new_window(window, cx),
-            ShortcutAction::Quit => self.quit(cx),
+            ShortcutAction::Quit => self.request_quit(window, cx),
             ShortcutAction::SplitRight
             | ShortcutAction::SplitDown
             | ShortcutAction::Find
@@ -12518,6 +12775,7 @@ mod tests {
             hide_mouse_while_typing: true,
             copy_on_select: false,
             allow_remote_clipboard_write: true,
+            confirm_before_quitting: true,
         };
         let dialog = SettingsDialog::new(
             &[],
@@ -12583,6 +12841,7 @@ mod tests {
             hide_mouse_while_typing: true,
             copy_on_select: false,
             allow_remote_clipboard_write: true,
+            confirm_before_quitting: true,
         };
         let mut dialog =
             SettingsDialog::new(&[], appearance, terminal, vec!["Cascadia Mono".to_owned()]);
@@ -12627,6 +12886,15 @@ mod tests {
         advance_settings_focus(&mut dialog, false, 1, 2);
         assert_eq!(dialog.terminal_editor.field, TerminalField::CopyOnSelect);
         advance_settings_focus(&mut dialog, false, 1, 2);
+        assert_eq!(
+            dialog.terminal_editor.field,
+            TerminalField::RemoteClipboardWrite
+        );
+        advance_settings_focus(&mut dialog, false, 1, 2);
+        assert_eq!(
+            dialog.terminal_editor.field,
+            TerminalField::ConfirmBeforeQuitting
+        );
         advance_settings_focus(&mut dialog, false, 1, 2);
         assert_eq!(dialog.sidebar_focus, Some(SettingsPane::Appearance));
 
@@ -12634,7 +12902,7 @@ mod tests {
         assert_eq!(dialog.sidebar_focus, None);
         assert_eq!(
             dialog.terminal_editor.field,
-            TerminalField::RemoteClipboardWrite
+            TerminalField::ConfirmBeforeQuitting
         );
         dialog.pane = SettingsPane::Keyboard;
         dialog.sidebar_focus = Some(SettingsPane::About);
@@ -12719,6 +12987,7 @@ mod tests {
                 hide_mouse_while_typing: true,
                 copy_on_select: false,
                 allow_remote_clipboard_write: true,
+                confirm_before_quitting: true,
             },
             Vec::new(),
         );
@@ -15837,6 +16106,7 @@ mod tests {
             rex_rename: None,
             rex_tab_menu: None,
             saved_tmux_dismiss: None,
+            quit_confirmation: super::QuitConfirmationState::Idle,
             resize_after_open: false,
             session_restore,
             rex_drag: None,
@@ -15959,5 +16229,37 @@ mod tests {
         );
         after_dismiss.close();
         let _ = std::fs::remove_dir_all(&state_root);
+    }
+
+    #[test]
+    fn window_close_confirms_only_for_last_unconfirmed_window_when_enabled() {
+        use super::QuitConfirmationState;
+        assert!(super::should_confirm_window_close(
+            true,
+            true,
+            QuitConfirmationState::Idle
+        ));
+        assert!(super::should_confirm_window_close(
+            true,
+            true,
+            QuitConfirmationState::Prompting {
+                confirm_focused: false
+            }
+        ));
+        assert!(!super::should_confirm_window_close(
+            true,
+            false,
+            QuitConfirmationState::Idle
+        ));
+        assert!(!super::should_confirm_window_close(
+            false,
+            true,
+            QuitConfirmationState::Idle
+        ));
+        assert!(!super::should_confirm_window_close(
+            true,
+            true,
+            QuitConfirmationState::Confirmed
+        ));
     }
 }

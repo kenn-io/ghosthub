@@ -574,6 +574,7 @@ impl RootView {
             || self.t3.modal_open()
             || !self.ssh_prompts.is_empty()
             || self.saved_tmux_dismiss.is_some()
+            || self.quit_confirmation.is_prompting()
             || terminal_presentation_id(self.workspace.snapshot().content())
                 .and_then(|id| self.workspace.pending_paste_id(id))
                 .is_some()
@@ -665,7 +666,7 @@ impl RootView {
             }
             Action::ToggleSidebar => self.toggle_sidebar(window, cx),
             Action::NewWindow => self.open_new_window(window, cx),
-            Action::Quit => self.quit(cx),
+            Action::Quit => self.request_quit(window, cx),
             Action::SplitPane(direction) => self.trigger_pane_split(*direction, window, cx),
             Action::FindInTerminal => self.open_pane_find(window, cx),
             Action::Rex(presentation, action) => {
