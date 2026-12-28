@@ -24,11 +24,12 @@ use super::{
 const T3_FINDER_SEARCH_DEBOUNCE: Duration = Duration::from_millis(150);
 const T3_PERIODIC_POLL_INTERVAL: Duration = Duration::from_secs(15);
 
-// Only a single pane (or the local browser handoff) supersedes an earlier
-// selection. Each Linux SSH window belongs to the connection that opened it.
+// Only a single embedded pane supersedes an earlier selection. On Linux, each
+// local or SSH WebKitGTK window belongs to the host connection that opened it.
 enum OpenScope {
     Selection(u64),
-    SshWindow {
+    LinuxWindow {
+        is_ssh: bool,
         route: Option<String>,
         connection: Option<u64>,
     },
@@ -128,9 +129,10 @@ impl T3UiState {
 
     fn begin_open(&mut self, host: Option<&HostItem>) -> OpenScope {
         if cfg!(target_os = "linux")
-            && let Some(host) = host.filter(|h| h.is_ssh())
+            && let Some(host) = host
         {
-            return OpenScope::SshWindow {
+            return OpenScope::LinuxWindow {
+                is_ssh: host.is_ssh(),
                 route: host.route_identity().map(str::to_owned),
                 connection: host.connection_generation(),
             };
@@ -145,8 +147,12 @@ impl T3UiState {
         }
         match scope {
             OpenScope::Selection(generation) => *generation == self.latest_open_generation,
-            OpenScope::SshWindow { route, connection } => {
-                host.is_ssh()
+            OpenScope::LinuxWindow {
+                is_ssh,
+                route,
+                connection,
+            } => {
+                host.is_ssh() == *is_ssh
                     && host.route_identity() == route.as_deref()
                     && host.connection_generation() == *connection
             }
@@ -398,12 +404,7 @@ enum T3RowMenuAction {
 
 impl T3ThreadActionMenu {
     fn actions(&self) -> Vec<(T3RowMenuAction, &'static str)> {
-        let mut items = Vec::new();
-        if cfg!(windows) || self.host_id != "local" {
-            items.push((T3RowMenuAction::Open, "Open Thread"));
-        } else {
-            items.push((T3RowMenuAction::Open, "Open in Browser"));
-        }
+        let mut items = vec![(T3RowMenuAction::Open, "Open Thread")];
         if !self.thread.is_settled && !self.thread.environment_id.trim().is_empty() {
             items.push((T3RowMenuAction::Settle, "Settle Thread"));
         }
@@ -764,15 +765,14 @@ impl RootView {
                             self.trigger_host_t3_refresh(&host_id);
                         }
                     }
-                    #[cfg(not(windows))]
+                    #[cfg(target_os = "linux")]
                     {
-                        if host_id == "local" {
-                            self.workspace.retain_t3_browser_lease(*prepared);
-                            cx.open_url(&url);
-                        } else {
-                            #[cfg(target_os = "linux")]
-                            self.open_linux_t3_window(host_id, scope, *prepared, url);
-                        }
+                        self.open_linux_t3_window(host_id, scope, *prepared, url);
+                    }
+                    #[cfg(not(any(windows, target_os = "linux")))]
+                    {
+                        self.workspace.retain_t3_browser_lease(*prepared);
+                        cx.open_url(&url);
                     }
                 }
             }
@@ -1028,8 +1028,8 @@ impl RootView {
             }
         }
         // A new Linux window has no retained view to repair a cached session.
-        // Recheck the tunnel and validate the cookie before handing it off.
-        let verify_session = cfg!(target_os = "linux") && host_id != "local";
+        // Recheck the local proxy or SSH tunnel and validate the cookie first.
+        let verify_session = cfg!(target_os = "linux");
         self.spawn_t3_open(
             host_id,
             environment_id,
@@ -2648,7 +2648,7 @@ mod tests {
     }
 
     #[test]
-    fn row_action_menu_opens_ssh_threads_in_an_app_window() {
+    fn row_action_menu_opens_local_and_ssh_threads_in_app_window() {
         let menu_for = |host_id: &str| T3ThreadActionMenu {
             host_id: host_id.to_owned(),
             host_key: t3_host_key(host_id),
@@ -2657,29 +2657,17 @@ mod tests {
             visibility: SidebarT3ThreadVisibility::WatchedOnly,
             selected_index: 0,
         };
-        let actions = |menu: &T3ThreadActionMenu| -> Vec<T3RowMenuAction> {
-            menu.actions()
-                .into_iter()
-                .map(|(action, _)| action)
-                .collect()
-        };
 
-        assert_eq!(
-            actions(&menu_for("local")),
-            vec![
-                T3RowMenuAction::Open,
-                T3RowMenuAction::Settle,
-                T3RowMenuAction::Unwatch
-            ]
-        );
-        assert_eq!(
-            menu_for("devbox").actions(),
-            vec![
-                (T3RowMenuAction::Open, "Open Thread"),
-                (T3RowMenuAction::Settle, "Settle Thread"),
-                (T3RowMenuAction::Unwatch, "Remove from Sidebar"),
-            ]
-        );
+        for host_id in ["local", "devbox"] {
+            assert_eq!(
+                menu_for(host_id).actions(),
+                vec![
+                    (T3RowMenuAction::Open, "Open Thread"),
+                    (T3RowMenuAction::Settle, "Settle Thread"),
+                    (T3RowMenuAction::Unwatch, "Remove from Sidebar"),
+                ]
+            );
+        }
     }
 
     #[test]
@@ -2930,9 +2918,9 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn ssh_windows_accept_out_of_order_opens_and_late_failures_only_on_the_original_connection() {
+    fn linux_windows_accept_out_of_order_opens_for_local_and_ssh_hosts() {
         let mut ui = T3UiState::default();
-        let host = HostItem::ssh(
+        let ssh = HostItem::ssh(
             "ssh:studio",
             "Studio",
             "studio.example",
@@ -2942,30 +2930,32 @@ mod tests {
         )
         .with_route_identity("route-a")
         .with_connection_generation(4);
-        let first = ui.begin_open(Some(&host));
-        let second = ui.begin_open(Some(&host));
-        assert!(ui.accepts_open(&second, Some(&host)));
-        assert!(ui.accepts_open(&first, Some(&host)));
+        let first = ui.begin_open(Some(&ssh));
+        let second = ui.begin_open(Some(&ssh));
+        assert!(ui.accepts_open(&second, Some(&ssh)));
+        assert!(ui.accepts_open(&first, Some(&ssh)));
 
         // A later selection cannot discard a running viewer's failure.
-        let _third = ui.begin_open(Some(&host));
-        assert!(ui.accepts_open(&first, Some(&host)));
+        let _third = ui.begin_open(Some(&ssh));
+        assert!(ui.accepts_open(&first, Some(&ssh)));
         assert!(!ui.accepts_open(&first, None));
-        assert!(!ui.accepts_open(&first, Some(&host.clone().with_connection_generation(5))));
-        assert!(!ui.accepts_open(&first, Some(&host.with_route_identity("route-b"))));
+        assert!(!ui.accepts_open(&first, Some(&ssh.clone().with_connection_generation(5))));
+        assert!(!ui.accepts_open(&first, Some(&ssh.with_route_identity("route-b"))));
+
+        // Local threads also open in independent Linux windows without cancelling earlier opens.
+        let local = HostItem::wsl("local", None, HostConnectionState::Ready, vec![], None);
+        let local_first = ui.begin_open(Some(&local));
+        let local_second = ui.begin_open(Some(&local));
+        assert!(ui.accepts_open(&local_first, Some(&local)));
+        assert!(ui.accepts_open(&local_second, Some(&local)));
+        assert!(!ui.accepts_open(&local_first, None));
     }
 
+    #[cfg(not(target_os = "linux"))]
     #[test]
     fn only_the_latest_single_view_selection_can_complete() {
         let mut ui = T3UiState::default();
-        let local = HostItem::ssh(
-            "local",
-            "Local",
-            "localhost",
-            HostConnectionState::Ready,
-            vec![],
-            None,
-        );
+        let local = HostItem::wsl("local", None, HostConnectionState::Ready, vec![], None);
         let first = ui.begin_open(Some(&local));
         let second = ui.begin_open(Some(&local));
         assert!(!ui.accepts_open(&first, Some(&local)));
