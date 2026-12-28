@@ -1961,9 +1961,20 @@ struct WorkspaceSidebarModelTests {
         #expect(removed.projectID == "proj-a")
         #expect(!removed.usesCustomFolder)
 
-        // Falls back to custom folder if refreshed host has no projects.
-        let empty = NewT3ThreadSheet.reconciledProjectSelection(
+        // Keeps it as well when no project is left, so Create cannot use a
+        // folder entered before.
+        let emptied = NewT3ThreadSheet.reconciledProjectSelection(
             currentProjectID: "proj-a",
+            usesCustomFolder: false,
+            customFolderPath: "/srv/old",
+            availableProjects: []
+        )
+        #expect(emptied.projectID == "proj-a")
+        #expect(!emptied.usesCustomFolder)
+
+        // Falls back to custom folder if no project was chosen and none exist.
+        let empty = NewT3ThreadSheet.reconciledProjectSelection(
+            currentProjectID: nil,
             usesCustomFolder: false,
             customFolderPath: "",
             availableProjects: []

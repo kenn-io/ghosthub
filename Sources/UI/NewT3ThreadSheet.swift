@@ -386,12 +386,10 @@ struct NewT3ThreadSheet: View {
         if usesCustomFolder {
             return (nil, true)
         }
-        guard let first = availableProjects.first else {
-            return (nil, true)
-        }
         // A chosen project that is gone stays chosen, which blocks Create.
-        // Another project must not take its place unnoticed.
-        return (currentProjectID ?? first.id, false)
+        // Another project or folder must not take its place unnoticed.
+        let projectID = currentProjectID ?? availableProjects.first?.id
+        return (projectID, projectID == nil)
     }
 
     private func create() {
