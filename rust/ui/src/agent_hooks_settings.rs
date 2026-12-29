@@ -729,6 +729,7 @@ mod tests {
                 hide_mouse_while_typing: true,
                 copy_on_select: false,
                 allow_remote_clipboard_write: true,
+                confirm_before_quitting: true,
             },
             Vec::new(),
         );

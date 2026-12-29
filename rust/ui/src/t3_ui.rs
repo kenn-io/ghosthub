@@ -828,6 +828,7 @@ impl RootView {
             || self.renaming_session.is_some()
             || !self.ssh_prompts.is_empty()
             || self.saved_tmux_dismiss.is_some()
+            || self.quit_confirmation.is_prompting()
             || super::terminal_presentation_id(self.workspace.snapshot().content())
                 .and_then(|id| self.workspace.pending_paste_id(id))
                 .is_some()

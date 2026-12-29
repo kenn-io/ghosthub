@@ -60,6 +60,10 @@ impl Controller {
         self.state.as_ref()
     }
 
+    pub(super) const fn is_open(&self) -> bool {
+        self.state.is_some()
+    }
+
     fn state_mut(&mut self) -> Option<&mut State> {
         self.state.as_mut()
     }
@@ -161,6 +165,7 @@ impl RootView {
             || self.palette.is_some()
             || !self.ssh_prompts.is_empty()
             || self.saved_tmux_dismiss.is_some()
+            || self.quit_confirmation.is_prompting()
             || self.workspace.session_kill_confirmation().is_some()
             || self.workspace.herdr_lifecycle_confirmation().is_some()
     }

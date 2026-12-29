@@ -108,6 +108,7 @@ impl RootView {
             || self.rex_close.is_some()
             || self.rex_rename.is_some()
             || self.saved_tmux_dismiss.is_some()
+            || self.quit_confirmation.is_prompting()
             || self.kwt_trust_notice.is_some()
             || self.t3.new_thread.is_some()
         {
@@ -155,7 +156,7 @@ impl RootView {
                 ShortcutAction::NextSession => self.cycle_session(false, window, cx),
                 ShortcutAction::PreviousSession => self.cycle_session(true, window, cx),
                 ShortcutAction::NewWindow => self.open_new_window(window, cx),
-                ShortcutAction::Quit => self.quit(cx),
+                ShortcutAction::Quit => self.request_quit(window, cx),
                 ShortcutAction::SplitRight
                 | ShortcutAction::SplitDown
                 | ShortcutAction::Find

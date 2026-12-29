@@ -665,6 +665,7 @@ struct TerminalFile {
     mouse_hide_while_typing: Option<bool>,
     copy_on_select: Option<bool>,
     clipboard_write: Option<bool>,
+    confirm_before_quitting: Option<bool>,
 }
 
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -819,6 +820,9 @@ impl TryFrom<TerminalFile> for TerminalAppearance {
             allow_remote_clipboard_write: terminal
                 .clipboard_write
                 .unwrap_or(defaults.allow_remote_clipboard_write),
+            confirm_before_quitting: terminal
+                .confirm_before_quitting
+                .unwrap_or(defaults.confirm_before_quitting),
         })
     }
 }
@@ -852,6 +856,7 @@ impl From<&ApplicationConfig> for ConfigFile {
                 mouse_hide_while_typing: Some(config.terminal.hide_mouse_while_typing),
                 copy_on_select: Some(config.terminal.copy_on_select),
                 clipboard_write: Some(config.terminal.allow_remote_clipboard_write),
+                confirm_before_quitting: Some(config.terminal.confirm_before_quitting),
             },
             ssh_hosts: config
                 .ssh_hosts
@@ -1077,6 +1082,7 @@ pub struct TerminalAppearance {
     hide_mouse_while_typing: bool,
     copy_on_select: bool,
     allow_remote_clipboard_write: bool,
+    confirm_before_quitting: bool,
 }
 
 impl TerminalAppearance {
@@ -1111,6 +1117,7 @@ impl TerminalAppearance {
             hide_mouse_while_typing: true,
             copy_on_select: true,
             allow_remote_clipboard_write,
+            confirm_before_quitting: true,
         })
     }
 
@@ -1152,6 +1159,7 @@ impl TerminalAppearance {
             hide_mouse_while_typing: true,
             copy_on_select: true,
             allow_remote_clipboard_write,
+            confirm_before_quitting: true,
         })
     }
 
@@ -1218,6 +1226,17 @@ impl TerminalAppearance {
     }
 
     #[must_use]
+    pub const fn confirm_before_quitting(&self) -> bool {
+        self.confirm_before_quitting
+    }
+
+    #[must_use]
+    pub fn with_confirm_before_quitting(mut self, enabled: bool) -> Self {
+        self.confirm_before_quitting = enabled;
+        self
+    }
+
+    #[must_use]
     pub fn with_terminal_preferences(
         mut self,
         cursor_style: CursorStyle,
@@ -1249,6 +1268,7 @@ impl Default for TerminalAppearance {
             hide_mouse_while_typing: true,
             copy_on_select: true,
             allow_remote_clipboard_write: true,
+            confirm_before_quitting: true,
         }
     }
 }
