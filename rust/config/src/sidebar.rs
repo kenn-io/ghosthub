@@ -14,8 +14,8 @@ pub enum SidebarSort {
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum BackendLabel {
-    #[default]
     Chip,
+    #[default]
     Text,
     Dot,
 }
@@ -44,7 +44,7 @@ impl Default for SidebarPreferences {
     fn default() -> Self {
         Self {
             session_sort: SidebarSort::Manual,
-            backend_label: BackendLabel::Chip,
+            backend_label: BackendLabel::Text,
             row_height: SidebarRowHeight::Regular,
             hide_worktree_sessions: true,
             hide_root_checkout: false,

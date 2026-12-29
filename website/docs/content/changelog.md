@@ -829,6 +829,18 @@ from source; not yet packaged as public releases).
 
 ### Added
 
+- Redesigned the Linux and Windows main window: the title bar now shows the
+  active session and host alongside a **Search** trigger with your live
+  Command Palette shortcut (collapsing gracefully in narrow windows) and
+  tooltips on window controls including a maximized **Restore** icon; the
+  sidebar defaults to quiet gray backend names (preserving explicit **Chip**
+  and **Dot** settings and **Compact** density), swaps the trailing backend
+  label for the row action menu on hover without shifting session names or
+  status pills, strengthens host headers and worktree alignment, and adds an
+  **Add host** footer; the terminal and Rex views sit inside a rounded framed
+  canvas with terminal-colored padding and unified pointer/grid geometry; and
+  empty host states offer **New Session**, **Search Sessions**, **Connect**,
+  **Retry**, or **Add Host** actions.
 - The Rust app now confirms before quitting (`Ctrl+Q`, Command Palette) or
   closing the last window (such as window-manager close shortcuts or the close
   button) while keeping secondary windows quick to close. Toggle **Confirm

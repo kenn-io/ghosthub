@@ -462,41 +462,12 @@ fn finder_section_title(section: T3ThreadFinderSection) -> &'static str {
     section.title()
 }
 
-fn t3_backend_badge(style: BackendLabel) -> gpui::AnyElement {
-    if style == BackendLabel::Dot {
-        return div()
-            .size(px(6.0))
-            .flex_none()
-            .rounded_full()
-            .bg(theme::BACKEND_T3)
-            .into_any_element();
-    }
-    div()
-        .flex_none()
-        .text_size(px(10.0))
-        .font_family(UI_MONOSPACE_FONT)
-        .text_color(theme::BACKEND_T3)
-        .px(px(5.0))
-        .py(px(2.0))
-        .rounded(px(4.0))
-        .when(style == BackendLabel::Chip, |el| {
-            el.bg(theme::faded(theme::BACKEND_T3, 12))
-        })
-        .child("t3")
-        .into_any_element()
+fn t3_backend_badge(style: BackendLabel, active: bool) -> gpui::AnyElement {
+    sidebar::backend_badge("t3", theme::BACKEND_T3, style, active)
 }
 
 fn status_pill(label: &'static str, color: Rgba) -> gpui::Div {
-    div()
-        .flex_none()
-        .flex()
-        .items_center()
-        .gap(px(3.0))
-        .text_size(px(10.0))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(color)
-        .child(div().size(px(5.0)).rounded_full().bg(color))
-        .child(label)
+    sidebar::status_pill(label, color)
 }
 
 fn watched_entry_for_thread(host_key: &str, thread: &T3ThreadSummary) -> WatchedT3Thread {
@@ -1430,17 +1401,45 @@ impl RootView {
                     .min_w_0()
                     .flex()
                     .items_center()
-                    .gap(px(6.0))
-                    .when(sidebar_prefs.backend_label == BackendLabel::Dot, |el| {
-                        el.child(t3_backend_badge(BackendLabel::Dot))
+                    .gap(px(theme::SPACE_2))
+                    .child(if sidebar_prefs.backend_label == BackendLabel::Dot {
+                        div()
+                            .w(px(15.0))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(t3_backend_badge(BackendLabel::Dot, is_active))
+                            .into_any_element()
+                    } else {
+                        icon(
+                            Icon::MessagesSquare,
+                            15.0,
+                            if is_active {
+                                theme::TEXT
+                            } else {
+                                theme::TEXT_MUTED
+                            },
+                        )
+                        .into_any_element()
                     })
                     .child(
                         div()
                             .min_w_0()
                             .flex_1()
                             .truncate()
-                            .text_size(px(13.0))
-                            .text_color(t3_row_title_color(&thread))
+                            .text_size(px(theme::TEXT_BODY))
+                            .line_height(px(theme::TEXT_BODY_LINE_HEIGHT))
+                            .font_weight(if is_active {
+                                FontWeight::MEDIUM
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .text_color(if is_active {
+                                theme::TEXT
+                            } else {
+                                t3_row_title_color(&thread)
+                            })
                             .child(thread.title.clone()),
                     );
 
@@ -1448,7 +1447,17 @@ impl RootView {
                     body = body.child(status_pill(label, color));
                 }
                 if sidebar_prefs.backend_label != BackendLabel::Dot {
-                    body = body.child(t3_backend_badge(sidebar_prefs.backend_label));
+                    body = body.child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .group_hover(gpui::SharedString::from(group.clone()), |style| {
+                                style.opacity(0.0)
+                            })
+                            .child(t3_backend_badge(sidebar_prefs.backend_label, is_active)),
+                    );
                 }
 
                 let mut hint = format!("T3 · {}", thread.title);
@@ -1467,13 +1476,17 @@ impl RootView {
                     .group(gpui::SharedString::from(group.clone()))
                     .relative()
                     .h(px(height))
-                    .px_3()
-                    .mx_1()
-                    .rounded_md()
+                    .px(px(theme::SPACE_2))
+                    .mx(px(6.0))
+                    .rounded(px(theme::RADIUS_SM))
                     .flex()
                     .items_center()
                     .cursor_pointer()
-                    .when(is_active, |style| style.bg(theme::SELECTED))
+                    .when(is_active, |style| {
+                        style
+                            .bg(theme::SELECTED)
+                            .hover(|style| style.bg(theme::SELECTED_HOVER))
+                    })
                     .when(!is_active, |style| {
                         style.hover(|style| style.bg(theme::HOVER))
                     })
@@ -1501,14 +1514,14 @@ impl RootView {
                             cx.stop_propagation();
                         }),
                     )
-                    .child(body.pr(px(14.0)))
+                    .child(body)
                     .child(
                         div()
                             .id(gpui::SharedString::from(format!("t3-menu-{row_id}")))
                             .absolute()
                             .right(px(4.0))
-                            .size(px(20.0))
-                            .rounded_sm()
+                            .size(px(22.0))
+                            .rounded(px(theme::RADIUS_SM))
                             .flex()
                             .items_center()
                             .justify_center()
@@ -1517,7 +1530,7 @@ impl RootView {
                                 style.opacity(1.0)
                             })
                             .hover(|style| style.bg(theme::HOVER))
-                            .child(icon(Icon::Ellipsis, 14.0, theme::TEXT_MUTED))
+                            .child(icon(Icon::Ellipsis, theme::ICON_SM, theme::TEXT_MUTED))
                             .on_click(cx.listener(
                                 move |this, event: &gpui::ClickEvent, window, cx| {
                                     this.open_t3_thread_action_menu(

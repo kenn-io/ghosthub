@@ -382,7 +382,7 @@ fn move_session(
 
 pub(super) fn row_height(preferences: &SidebarPreferences) -> f32 {
     match preferences.row_height {
-        SidebarRowHeight::Regular => 28.0,
+        SidebarRowHeight::Regular => 30.0,
         SidebarRowHeight::Compact => 24.0,
     }
 }
@@ -406,48 +406,72 @@ fn backend_tint(kind: workspace::SessionKind) -> Rgba {
     }
 }
 
-fn label(kind: workspace::SessionKind, style: BackendLabel) -> gpui::AnyElement {
-    let color = backend_tint(kind);
-    if style == BackendLabel::Dot {
-        return div()
+pub(super) fn backend_badge(
+    text: &'static str,
+    tint: Rgba,
+    style: BackendLabel,
+    active: bool,
+) -> gpui::AnyElement {
+    match style {
+        BackendLabel::Dot => div()
             .size(px(6.0))
             .flex_none()
             .rounded_full()
-            .bg(color)
-            .into_any_element();
+            .bg(tint)
+            .into_any_element(),
+        BackendLabel::Text => div()
+            .flex_none()
+            .text_size(px(11.5))
+            .line_height(px(theme::TEXT_CAPTION_LINE_HEIGHT))
+            .text_color(if active {
+                theme::TEXT_SECONDARY
+            } else {
+                theme::TEXT_MUTED
+            })
+            .child(text)
+            .into_any_element(),
+        BackendLabel::Chip => div()
+            .flex_none()
+            .text_size(px(10.5))
+            .font_family(UI_MONOSPACE_FONT)
+            .text_color(tint)
+            .px(px(5.0))
+            .py(px(1.5))
+            .rounded(px(4.0))
+            .bg(theme::faded(tint, 12))
+            .child(text)
+            .into_any_element(),
     }
+}
+
+fn label(kind: workspace::SessionKind, style: BackendLabel, active: bool) -> gpui::AnyElement {
+    backend_badge(backend_label(kind), backend_tint(kind), style, active)
+}
+
+pub(super) fn status_pill(text: &'static str, color: Rgba) -> gpui::Div {
     div()
         .flex_none()
-        .text_size(px(10.0))
-        .font_family(UI_MONOSPACE_FONT)
+        .h(px(18.0))
+        .px(px(6.0))
+        .rounded(px(9.0))
+        .flex()
+        .items_center()
+        .bg(theme::faded(color, 16))
+        .text_size(px(theme::TEXT_CAPTION))
+        .line_height(px(theme::TEXT_CAPTION_LINE_HEIGHT))
+        .font_weight(gpui::FontWeight::MEDIUM)
         .text_color(color)
-        .px(px(5.0))
-        .py(px(2.0))
-        .rounded(px(4.0))
-        .when(style == BackendLabel::Chip, |el| {
-            el.bg(theme::faded(color, 12))
-        })
-        .child(backend_label(kind))
-        .into_any_element()
+        .child(text)
 }
 
 pub(super) fn activity_badge(activity: &workspace::AgentActivity) -> gpui::Div {
-    let (color, dot_size, dot_color) = match activity.state() {
-        workspace::AgentState::Approval => (theme::WARNING, 5.0, theme::WARNING),
-        workspace::AgentState::Input => (theme::INPUT, 5.0, theme::INPUT),
-        workspace::AgentState::Done => (theme::SUCCESS, 4.0, theme::faded(theme::SUCCESS, 70)),
-        workspace::AgentState::Working => (theme::SUCCESS, 5.0, theme::SUCCESS),
+    let color = match activity.state() {
+        workspace::AgentState::Approval => theme::WARNING,
+        workspace::AgentState::Input => theme::INPUT,
+        workspace::AgentState::Done => theme::SUCCESS,
+        workspace::AgentState::Working => theme::ACCENT,
     };
-    div()
-        .flex_none()
-        .flex()
-        .items_center()
-        .gap(px(3.0))
-        .text_size(px(10.0))
-        .font_weight(gpui::FontWeight::SEMIBOLD)
-        .text_color(color)
-        .child(div().size(px(dot_size)).rounded_full().bg(dot_color))
-        .child(activity.title())
+    status_pill(activity.title(), color)
 }
 
 /// Derived pull-request badge state for one worktree row.
@@ -495,14 +519,21 @@ impl WorktreeRowStatus {
     }
 }
 
-pub(super) fn worktree_status_cluster(status: &WorktreeRowStatus) -> Option<gpui::AnyElement> {
+pub(super) fn worktree_status_cluster(
+    status: &WorktreeRowStatus,
+    active: bool,
+) -> Option<gpui::AnyElement> {
     let pr_label = status.pr_label()?;
     Some(
         div()
             .flex_none()
-            .text_size(px(10.5))
-            .font_family(UI_MONOSPACE_FONT)
-            .text_color(theme::TEXT_SECONDARY)
+            .text_size(px(11.5))
+            .line_height(px(theme::TEXT_CAPTION_LINE_HEIGHT))
+            .text_color(if active {
+                theme::TEXT_SECONDARY
+            } else {
+                theme::TEXT_MUTED
+            })
             .child(pr_label)
             .into_any_element(),
     )
@@ -510,10 +541,23 @@ pub(super) fn worktree_status_cluster(status: &WorktreeRowStatus) -> Option<gpui
 
 fn title_element(row: &SidebarSession) -> gpui::AnyElement {
     let title = row.title();
-    let metadata_color = if row.active() {
+    let active = row.active();
+    let metadata_color = if active {
         theme::TEXT_SECONDARY
     } else {
         theme::TEXT_MUTED
+    };
+    let title_color = if row.is_inactive() {
+        metadata_color
+    } else if active {
+        theme::TEXT
+    } else {
+        theme::TEXT_SOFT
+    };
+    let weight = if active {
+        gpui::FontWeight::MEDIUM
+    } else {
+        gpui::FontWeight::NORMAL
     };
     if matches!(row, SidebarSession::HerdrCore { .. })
         && let Some(split) = title.rfind(" / ")
@@ -526,14 +570,16 @@ fn title_element(row: &SidebarSession) -> gpui::AnyElement {
             .flex()
             .items_center()
             .overflow_hidden()
-            .text_size(px(13.0))
+            .text_size(px(theme::TEXT_BODY))
+            .line_height(px(theme::TEXT_BODY_LINE_HEIGHT))
+            .font_weight(weight)
             .child(div().flex_none().text_color(metadata_color).child(prefix))
             .child(
                 div()
                     .min_w_0()
                     .flex_1()
                     .truncate()
-                    .text_color(theme::TEXT)
+                    .text_color(title_color)
                     .child(suffix),
             )
             .into_any_element();
@@ -542,18 +588,27 @@ fn title_element(row: &SidebarSession) -> gpui::AnyElement {
         .min_w_0()
         .flex_1()
         .truncate()
-        .text_size(px(13.0))
-        .text_color(if row.is_inactive() {
-            metadata_color
-        } else {
-            theme::TEXT
-        })
+        .text_size(px(theme::TEXT_BODY))
+        .line_height(px(theme::TEXT_BODY_LINE_HEIGHT))
+        .font_weight(weight)
+        .text_color(title_color)
         .child(title)
         .into_any_element()
 }
+
 fn content(row: &SidebarSession, preferences: &SidebarPreferences) -> gpui::AnyElement {
+    content_with_hover(row, preferences, None)
+}
+
+#[allow(clippy::too_many_lines)] // Keeps session icon, status badges, and hover-swapped label together.
+fn content_with_hover(
+    row: &SidebarSession,
+    preferences: &SidebarPreferences,
+    hover_group: Option<String>,
+) -> gpui::AnyElement {
     let selection = row.selection();
-    let metadata_color = if row.active() {
+    let active = row.active();
+    let metadata_color = if active {
         theme::TEXT_SECONDARY
     } else {
         theme::TEXT_MUTED
@@ -563,15 +618,34 @@ fn content(row: &SidebarSession, preferences: &SidebarPreferences) -> gpui::AnyE
         .min_w_0()
         .flex()
         .items_center()
-        .gap(px(6.0))
-        .when(preferences.backend_label == BackendLabel::Dot, |el| {
-            el.child(label(selection.kind(), BackendLabel::Dot))
+        .gap(px(theme::SPACE_2))
+        .child(if preferences.backend_label == BackendLabel::Dot {
+            div()
+                .w(px(15.0))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(label(selection.kind(), BackendLabel::Dot, active))
+                .into_any_element()
+        } else {
+            icon(
+                Icon::Terminal,
+                15.0,
+                if active {
+                    theme::TEXT
+                } else {
+                    theme::TEXT_MUTED
+                },
+            )
+            .into_any_element()
         })
         .child(title_element(row));
     if let SidebarSession::Rex { detail, .. } = row {
         body = body.child(
             div()
-                .text_size(px(10.0))
+                .flex_none()
+                .text_size(px(theme::TEXT_CAPTION))
                 .text_color(metadata_color)
                 .child(detail.clone()),
         );
@@ -582,7 +656,8 @@ fn content(row: &SidebarSession, preferences: &SidebarPreferences) -> gpui::AnyE
     {
         body = body.child(
             div()
-                .text_size(px(10.0))
+                .flex_none()
+                .text_size(px(theme::TEXT_CAPTION))
                 .text_color(metadata_color)
                 .child(detail.clone()),
         );
@@ -590,7 +665,8 @@ fn content(row: &SidebarSession, preferences: &SidebarPreferences) -> gpui::AnyE
     if row.stopped() {
         body = body.child(
             div()
-                .text_size(px(11.0))
+                .flex_none()
+                .text_size(px(theme::TEXT_CAPTION))
                 .text_color(metadata_color)
                 .child("stopped"),
         );
@@ -603,14 +679,21 @@ fn content(row: &SidebarSession, preferences: &SidebarPreferences) -> gpui::AnyE
         } else {
             ("saved", metadata_color)
         };
-        body = body.child(div().text_size(px(11.0)).text_color(color).child(status));
+        body = body.child(
+            div()
+                .flex_none()
+                .text_size(px(theme::TEXT_CAPTION))
+                .text_color(color)
+                .child(status),
+        );
     }
     if let SidebarSession::Herdr(row) = row
         && let Some(operation) = row.inventory.as_ref().and_then(herdr_operation_label)
     {
         body = body.child(
             div()
-                .text_size(px(11.0))
+                .flex_none()
+                .text_size(px(theme::TEXT_CAPTION))
                 .text_color(metadata_color)
                 .child(operation),
         );
@@ -619,9 +702,17 @@ fn content(row: &SidebarSession, preferences: &SidebarPreferences) -> gpui::AnyE
         body = body.child(activity_badge(activity));
     }
     body.when(preferences.backend_label != BackendLabel::Dot, |el| {
-        el.child(label(selection.kind(), preferences.backend_label))
+        let trailing = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_end()
+            .child(label(selection.kind(), preferences.backend_label, active));
+        el.child(match hover_group {
+            Some(group) => trailing.group_hover(group, |style| style.opacity(0.0)),
+            None => trailing,
+        })
     })
-    .pr(px(14.0))
     .into_any_element()
 }
 
@@ -713,16 +804,17 @@ impl RootView {
             hint.push_str(" · ");
             hint.push_str(&activity.label());
         }
+        let has_actions = !actions.is_empty();
         let mut element = div()
             .id(gpui::SharedString::from(row_id.clone()))
             .group(group.clone())
             .relative()
-            .mx_1()
+            .mx(px(6.0))
             .h(px(row_height(preferences)))
-            .px_2()
+            .px(px(theme::SPACE_2))
             .flex()
             .items_center()
-            .rounded(px(5.0))
+            .rounded(px(theme::RADIUS_SM))
             .bg(if row.active() {
                 theme::SELECTED
             } else {
@@ -739,8 +831,12 @@ impl RootView {
             })
             .when(!interactive, |el| el.opacity(0.55))
             .tooltip(move |_, cx| tooltip(hint.clone(), cx))
-            .child(content(row, preferences));
-        if !actions.is_empty() {
+            .child(content_with_hover(
+                row,
+                preferences,
+                has_actions.then(|| group.clone()),
+            ));
+        if has_actions {
             let action_selection = row.action_selection().clone();
             let context_selection = action_selection.clone();
             let context_actions = actions.clone();
@@ -758,7 +854,7 @@ impl RootView {
                     }),
                 )
                 .child(
-                    div().absolute().right(px(2.0)).child(
+                    div().absolute().right(px(4.0)).child(
                         Self::session_action_menu_button(
                             0,
                             row_id,
@@ -767,9 +863,8 @@ impl RootView {
                             group,
                             cx,
                         )
-                        .w(px(20.0))
-                        .h(px(row_height(preferences)))
-                        .when(row.active(), |el| el.opacity(1.0)),
+                        .w(px(22.0))
+                        .h(px(row_height(preferences) - 4.0)),
                     ),
                 );
         }

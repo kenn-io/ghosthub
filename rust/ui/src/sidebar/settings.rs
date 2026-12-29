@@ -255,98 +255,125 @@ impl RootView {
         let mut preview = div()
             .w(px(272.0))
             .flex_none()
-            .p_2()
+            .py_2()
             .rounded_lg()
             .border_1()
             .border_color(theme::LINE)
             .bg(theme::CHROME)
             .child(
                 div()
-                    .px_2()
+                    .px(px(14.0))
                     .h(px(28.0))
                     .flex()
                     .items_center()
-                    .justify_between()
-                    .text_size(px(11.0))
-                    .text_color(theme::TEXT_MUTED)
-                    .child("Workspaces")
-                    .child(options_icon(preferences.session_sort)),
-            )
-            .child(
-                div()
-                    .px_2()
-                    .h(px(28.0))
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .text_size(px(13.0))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .gap(px(theme::SPACE_2))
+                    .child(icon(Icon::ChevronDown, 12.0, theme::TEXT_MUTED))
                     .child(div().size(px(6.0)).rounded_full().bg(theme::SUCCESS))
-                    .child(div().flex_1().child("Studio"))
-                    .child(div().w(px(28.0)).flex().justify_center().child(icon(
-                        Icon::Plus,
-                        14.0,
-                        theme::TEXT_MUTED,
-                    ))),
+                    .child(
+                        div()
+                            .text_size(px(theme::TEXT_LABEL))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme::TEXT_SECONDARY)
+                            .child("Studio"),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .truncate()
+                            .text_size(px(theme::TEXT_LABEL))
+                            .text_color(theme::TEXT_MUTED)
+                            .child("studio.example"),
+                    )
+                    .child(icon(Icon::Plus, theme::ICON_SM, theme::TEXT_MUTED)),
             );
         for row in sessions(&host, None, &[], preferences) {
             preview = preview.child(
                 div()
-                    .px_2()
+                    .mx(px(6.0))
+                    .px(px(theme::SPACE_2))
                     .h(px(row_height(preferences)))
+                    .rounded(px(theme::RADIUS_SM))
                     .flex()
                     .items_center()
                     .child(content(&row, preferences)),
             );
         }
-        preview = preview
-            .child(
-                div()
-                    .px_2()
-                    .pt_3()
-                    .pb_1()
-                    .text_size(px(11.0))
-                    .text_color(theme::TEXT_MUTED)
-                    .child("Projects"),
-            )
-            .child(
-                div()
-                    .px_2()
-                    .h(px(row_height(preferences)))
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .text_size(px(13.0))
-                    .child(icon(Icon::ChevronDown, 14.0, theme::TEXT_MUTED))
-                    .child("Atlas"),
-            );
+        preview = preview.child(
+            div()
+                .mx(px(6.0))
+                .mt(px(6.0))
+                .px(px(theme::SPACE_2))
+                .h(px(row_height(preferences)))
+                .flex()
+                .items_center()
+                .gap(px(theme::SPACE_2))
+                .child(icon(Icon::Folder, 15.0, theme::TEXT_MUTED))
+                .child(
+                    div()
+                        .text_size(px(theme::TEXT_BODY))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme::TEXT_SOFT)
+                        .child("Atlas"),
+                )
+                .child(icon(Icon::ChevronDown, 13.0, theme::TEXT_MUTED)),
+        );
         for worktree in host.projects()[0]
             .worktrees()
             .iter()
             .filter(|worktree| !(worktree.is_main() && preferences.hide_root_checkout))
         {
             let status = super::WorktreeRowStatus::from_worktree(worktree);
+            let wt_icon = if status.pr_number.is_some() {
+                Icon::GitPullRequest
+            } else {
+                Icon::GitBranch
+            };
             let mut row = div()
-                .pl_5()
-                .pr_2()
+                .mx(px(6.0))
+                .pl(px(23.0))
+                .pr(px(theme::SPACE_2))
                 .h(px(row_height(preferences)))
                 .flex()
                 .items_center()
-                .gap(px(6.0))
+                .gap(px(theme::SPACE_2))
+                .child(icon(wt_icon, 15.0, theme::TEXT_MUTED))
                 .child(
                     div()
                         .min_w_0()
                         .flex_1()
                         .truncate()
-                        .text_size(px(13.0))
+                        .text_size(px(theme::TEXT_BODY))
                         .text_color(theme::TEXT_SOFT)
                         .child(worktree.branch().to_owned()),
                 );
-            if let Some(cluster) = super::worktree_status_cluster(&status) {
+            if let Some(cluster) = super::worktree_status_cluster(&status, false) {
                 row = row.child(cluster);
             }
             preview = preview.child(row);
         }
+        preview = preview.child(
+            div()
+                .mt_2()
+                .pt_2()
+                .px(px(10.0))
+                .border_t_1()
+                .border_color(theme::LINE)
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .text_size(px(theme::TEXT_LABEL))
+                        .text_color(theme::TEXT_MUTED)
+                        .child(icon(Icon::Server, theme::ICON_SM, theme::TEXT_MUTED))
+                        .child("Add host"),
+                )
+                .child(options_icon(preferences.session_sort)),
+        );
         div()
             .w(px(272.0))
             .flex_none()
