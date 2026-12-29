@@ -401,16 +401,15 @@ client-contained failure.
 - **Manual nightly enrollment:** bypasses Sparkle, so the operator must verify
   Gatekeeper acceptance and pin Team ID `2YMZH84KR8` or `F5VF635APT` on the DMG
   (before mounting) and on the app bundle.
-- **Nightly manifest consistency:** nightly eligibility treats missing or
-  incomplete feed signatures as repairable (an operational check, not client
-  authorization). Publication validates against the directly read manifest,
-  uploads a complete draft, revalidates, runs retention, and publishes as
-  latest in one transition so out-of-order workflow retries cannot roll back the
-  channel or expose partial uploads. A compromised hosting path can still deny
-  availability, never forge a valid update.
-- **Operational isolation:** unattended nightly publication is scoped only to
-  `kenn-io/ghosthub-nightly` and cannot alter `kenn-io/ghosthub` releases or the
-  stable appcast. Approval-gated stable signing, both Sparkle private keys,
+- **Nightly feed consistency:** nightly eligibility requires the served appcast
+  to verify with the nightly Sparkle key (an operational check, not client
+  authorization). Publication refuses a build older than the served appcast
+  offers and replaces the appcast only after the DMG is public, so out-of-order
+  workflow retries cannot roll back the channel or offer a missing download. A
+  compromised hosting path can still deny availability, never forge a valid
+  update.
+- **Operational isolation:** unattended nightly publication cannot alter
+  `kenn-io/ghosthub` releases or the stable appcast. Approval-gated stable signing, both Sparkle private keys,
   Apple credentials, and publication credentials are trusted operational
   components; suspected disclosure requires incident response rather than silent
   key rotation.

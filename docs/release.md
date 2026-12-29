@@ -205,10 +205,10 @@ exact DMG on Apple Silicon macOS 26:
 
 ## Nightly channel
 
-Nightlies are opt-in production builds of `main` published to the separate
-public `kenn-io/ghosthub-nightly` repo (never linked from ghosthub.ai or
-Homebrew). They share `com.ghosthub` and `~/.ghosthub/` state (replacing a
-stable install at the same path) while using display name **Ghosthub Nightly**,
+Nightlies are opt-in production builds of `main` published to the preview channel
+on `dl.kenn.sh` (never linked from ghosthub.ai or Homebrew). They share
+`com.ghosthub` and `~/.ghosthub/` state (replacing a stable install at the same
+path) while using display name **Ghosthub Nightly**,
 their own feed URL, and their own Sparkle Ed25519 key. Sparkle nightly dialogs
 format the build date and numeric build number (`CFBundleShortVersionString`
 stays `RELEASE_VERSION`; `CFBundleVersion` stays the commit count). Update
@@ -216,13 +216,16 @@ relaunch window-frame capture runs in the outgoing app (so the first update
 from a pre-capture build cannot restore frames).
 
 External release automation runs nightly on a schedule and exits early when
-`main` already matches the latest published commit. Every published attempt gets
-a unique tag and immutable asset URL:
+`main` already matches the latest published commit. Two fixed addresses always
+serve the latest nightly:
 
 ```text
-nightly-<build>-<run>-<attempt>
-https://github.com/kenn-io/ghosthub-nightly/releases/download/<tag>/<dmg>
+https://dl.kenn.sh/latest/unstable/ghosthub/appcast.xml
+https://dl.kenn.sh/latest/unstable/ghosthub/ghosthub_darwin_arm64.dmg
 ```
+
+The appcast names an immutable copy of the DMG, whose filename ends in the
+build number and source commit.
 
 Nightly notes separate commit hashes from subjects with a regular space so
 Sparkle's Markdown renderer does not collapse tabs.
@@ -230,31 +233,25 @@ Sparkle's Markdown renderer does not collapse tabs.
 ### Check a published nightly
 
 ```sh
-gh release view --repo kenn-io/ghosthub-nightly
+curl --fail https://dl.kenn.sh/latest/unstable/ghosthub/appcast.xml
 ```
 
-Compare the release's source commit with `main` and check `channel.json` and
-`appcast.xml` under the latest release. Never alter stable tags or feeds to fix
-nightly.
+Compare the source commit in the download URL with `main`. Never alter stable
+tags or feeds to fix nightly.
 
-### Publication and retention
+### Publication
 
-Publication verifies artifacts, appcast, and checksums, creates a draft with
-the immutable DMG, its checksum, `SHA256SUMS`, `appcast.xml`, `channel.json`,
-and `Ghosthub_Nightly_latest_macos_arm64.dmg`, revalidates the manifest, runs
-retention (keeping all attempts of the current build plus the 29 highest prior
-builds, ignoring drafts/prereleases/non-nightly tags), and publishes as latest
-in one atomic transition (deleting the draft/tag on earlier failure).
-Eligibility validates both manifest and appcast (treating broken feeds as
-repairable) and fingerprints the prior manifest; publication rejects lower
-builds, conflicting commits, or fingerprint drift so out-of-order retries
-cannot roll the channel back.
+Publication verifies the appcast's Sparkle signature and checks that it offers
+the exact DMG being published. It makes the DMG public first and replaces the
+appcast last. It rejects a lower build or a conflicting commit, so an
+out-of-order retry cannot roll the channel back. Earlier DMGs stay available at
+their immutable URLs. A bad nightly is fixed by publishing a newer one.
 
-Nightly publication credentials are scoped only to `kenn-io/ghosthub-nightly`
-(where GitHub Actions stays disabled) and cannot modify `kenn-io/ghosthub`.
-Because both channels share Kenn Software's Apple Developer ID, this
-publication boundary isolates stable users from unattended nightly credentials,
-with separate Sparkle keys as defense in depth.
+Nightly publication credentials cannot modify `kenn-io/ghosthub` releases or
+the stable appcast. Because both channels share Kenn
+Software's Apple Developer ID, this publication boundary isolates stable users
+from unattended nightly credentials, with separate Sparkle keys as defense in
+depth.
 
 ### Enrolling in and leaving nightly
 
@@ -263,6 +260,9 @@ Before enrolling, quit Ghosthub and back up shared state:
 - `~/.ghosthub/` (or resolved state dir);
 - `~/.config/ghosthub/` (or target selected by `init.toml` / env overrides);
 - `defaults export com.ghosthub Ghosthub-preferences.plist`.
+
+Nightlies released on GitHub update from an address that is being retired. Move
+from one of them to a newer nightly by enrolling again with these steps.
 
 Because manual enrollment bypasses Sparkle, verify Gatekeeper acceptance and
 pin Team ID `2YMZH84KR8` or `F5VF635APT` (during the transition to the company
@@ -298,7 +298,7 @@ verify_team() {
 
 curl --fail --location \
   --output "$nightly_dmg" \
-  https://github.com/kenn-io/ghosthub-nightly/releases/latest/download/Ghosthub_Nightly_latest_macos_arm64.dmg
+  https://dl.kenn.sh/latest/unstable/ghosthub/ghosthub_darwin_arm64.dmg
 codesign --verify --strict --verbose=2 "$nightly_dmg"
 verify_team "$nightly_dmg"
 spctl --assess --type open --context context:primary-signature --verbose=2 \

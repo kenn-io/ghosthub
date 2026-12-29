@@ -317,10 +317,9 @@ time:
 
 - **Stable:** checks the HTTPS appcast attached to the latest GitHub release in
   `kenn-io/ghosthub`.
-- **Nightly:** checks the separate nightly appcast in
-  `kenn-io/ghosthub-nightly`, uses a distinct Sparkle Ed25519 public key, and
-  displays as **Ghosthub Nightly** while sharing the `com.ghosthub` bundle ID
-  and `~/.ghosthub/` state (installing one channel replaces the other; Sparkle
+- **Nightly:** checks the separate nightly appcast on `dl.kenn.sh`, uses a
+  distinct Sparkle Ed25519 public key, and displays as **Ghosthub Nightly**
+  while sharing the `com.ghosthub` bundle ID and `~/.ghosthub/` state (installing one channel replaces the other; Sparkle
   never crosses channels). Dev builds without a packaged feed/key disable the
   update menu item.
 
@@ -343,8 +342,8 @@ disables signed-feed expiration and does not use key rotation), stable-feed
 routing and separate publication authority are what keep unattended nightly
 credentials from reaching stable users, with distinct Sparkle keys as defense in
 depth. Stable and nightly publication use isolated signing environments and
-separate publication credentials, with nightly publication scoped only to
-`kenn-io/ghosthub-nightly`. For first-time manual nightly installs (which bypass
+separate publication credentials. Nightly publication has no access to stable
+releases. For first-time manual nightly installs (which bypass
 Sparkle), operators must verify Gatekeeper acceptance and Kenn Software's Apple
 Team ID on both the DMG and app.
 
