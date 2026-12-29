@@ -1,4 +1,4 @@
-"""Run one SSH thread in a private WebKitGTK window."""
+"""Run one T3 Code thread in a private WebKitGTK window."""
 
 import json
 import os

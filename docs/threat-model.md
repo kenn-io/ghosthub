@@ -128,26 +128,19 @@ profile. Ghosthub restricts loopback requests to the selected server origin
 and reserves retired proxy ports so another listener cannot inherit requests
 from an old view.
 
-Linux opens local threads in the system browser, which pairs independently.
-Ghosthub keeps its own paired cookies in `t3-sessions.json`.
+Linux opens both local and SSH threads in separate, ephemeral WebKitGTK
+contexts instead of handing URLs to a system browser. Ghosthub keeps its own
+paired cookies in `t3-sessions.json` and sends each thread's session through a
+private socket to the viewer.
 
-- **SSH threads on Linux** open in separate, ephemeral WebKitGTK contexts.
-  Ghosthub sends the session through a private socket to the viewer. The
-  viewer derives the allowed host and port from a duplicate of the tunnel's
-  listening socket. Holding that descriptor keeps the port reserved if
-  Ghosthub exits first. The viewer blocks off-origin navigation and popups.
-  Only the selected address and port bypass a proxy bound to a socket that
-  never listens. This also covers subresources and WebSockets, because
-  cookies alone do not distinguish ports. If the runtime is missing, the
-  thread stays on the watchlist and Ghosthub reports the missing dependency.
-- **Known limit: local threads share T3 Code's own browser exposure.** The
-  browser pairs with the local T3 Code server and stores its session cookie for
-  `127.0.0.1`. If another local account lures the user to its own loopback
-  port, the browser sends that cookie, and the account can replay it against
-  the local T3 Code server. That server already listens on loopback for every
-  local account, and T3 Code's own web UI has the same exposure, so Ghosthub
-  does not widen it. Reports that restate this limit are not security release
-  blockers. Per-host embedded views with isolated cookie stores remove it.
+- **Local and SSH threads on Linux** derive the allowed host and port from a
+  duplicate of the local proxy or SSH tunnel listening socket. Holding that
+  descriptor keeps the port reserved if Ghosthub exits first. The viewer blocks
+  off-origin navigation and popups. Only the selected address and port bypass a
+  proxy bound to a socket that never listens. This also covers subresources and
+  WebSockets, because cookies alone do not distinguish ports. If the runtime is
+  missing, the thread stays on the watchlist and Ghosthub reports the missing
+  dependency. Per-host embedded views with isolated cookie stores remove it.
 
 ### Windows WSL host
 

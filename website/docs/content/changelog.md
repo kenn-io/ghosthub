@@ -975,6 +975,10 @@ from source; not yet packaged as public releases).
 
 ### Fixed
 
+- Opening a local T3 Code thread on Linux now uses Ghosthub's private WebKitGTK
+  window with your paired session cookie instead of launching an unauthenticated
+  external browser tab that lands on T3 Code's `/pair` screen for
+  desktop-managed servers.
 - You can now remove a worktree or start another project action while Ghosthub
   refreshes the project list over SSH.
 - If creating a remote session fails partway or SSH drops during it, opening a
