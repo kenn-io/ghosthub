@@ -401,6 +401,7 @@ pub struct RootView {
     host_settings_scroll: gpui::ScrollHandle,
     ssh_prompt_focus: FocusHandle,
     kill_focus: FocusHandle,
+    quit_focus: FocusHandle,
     diagnostic: Option<String>,
     terminal_notice: TransientNotice,
     observed_presentation_id: Option<u64>,
@@ -2472,6 +2473,7 @@ impl RootView {
             host_settings_scroll: gpui::ScrollHandle::new(),
             ssh_prompt_focus: cx.focus_handle(),
             kill_focus: cx.focus_handle(),
+            quit_focus: cx.focus_handle(),
             diagnostic: None,
             terminal_notice: TransientNotice::default(),
             observed_presentation_id: None,
@@ -8991,7 +8993,7 @@ impl RootView {
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
         let confirmation = self.workspace.session_kill_confirmation()?;
-        if !self.kill_focus.is_focused(window) {
+        if !self.quit_confirmation.is_prompting() && !self.kill_focus.is_focused(window) {
             window.focus(&self.kill_focus, cx);
         }
         Some(self.session_kill_overlay(&confirmation, cx))
@@ -9087,17 +9089,51 @@ impl RootView {
                 confirm_focused: false,
             };
         }
-        window.focus(&self.kill_focus, cx);
+        window.focus(&self.quit_focus, cx);
         cx.notify();
+    }
+
+    fn focus_handle_after_quit_dismiss(&self) -> FocusHandle {
+        if !self.ssh_prompts.is_empty() {
+            self.ssh_prompt_focus.clone()
+        } else if self.workspace.herdr_lifecycle_confirmation().is_some()
+            || self.saved_tmux_dismiss.is_some()
+            || self.workspace.session_kill_confirmation().is_some()
+            || self.rex_close.is_some()
+        {
+            self.kill_focus.clone()
+        } else if self.t3.action_menu.is_some() {
+            self.t3_menu_focus.clone()
+        } else if self.t3.new_thread.is_some() {
+            self.t3_new_thread_focus.clone()
+        } else if self.t3.finder.is_some() {
+            self.t3_finder_focus.clone()
+        } else if self.sidebar_menu.is_some() || self.session_action_menu.is_some() {
+            self.sidebar_menu_focus.clone()
+        } else if self.settings_dialog.is_some() {
+            self.settings_focus.clone()
+        } else if self.kwt_trust_notice.is_some() {
+            self.kwt_trust_focus.clone()
+        } else if self.project_dialog.is_some() {
+            self.project_focus.clone()
+        } else if self.rex_rename.is_some()
+            || self.renaming_session.is_some()
+            || self.new_session.is_some()
+        {
+            self.create_focus.clone()
+        } else if self.palette.is_some() {
+            self.palette_focus.clone()
+        } else if self.pane_find.is_open() {
+            self.pane_find_focus.clone()
+        } else {
+            self.focus.clone()
+        }
     }
 
     fn dismiss_quit_confirmation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.quit_confirmation = QuitConfirmationState::Idle;
-        if self.settings_dialog.is_some() {
-            window.focus(&self.settings_focus, cx);
-        } else {
-            window.focus(&self.focus, cx);
-        }
+        let target = self.focus_handle_after_quit_dismiss();
+        window.focus(&target, cx);
         cx.notify();
     }
 
@@ -9115,8 +9151,8 @@ impl RootView {
         let QuitConfirmationState::Prompting { confirm_focused } = self.quit_confirmation else {
             return None;
         };
-        if !self.kill_focus.is_focused(window) {
-            window.focus(&self.kill_focus, cx);
+        if !self.quit_focus.is_focused(window) {
+            window.focus(&self.quit_focus, cx);
         }
         let confirm = confirm_focused;
         Some(
@@ -9132,7 +9168,7 @@ impl RootView {
                 .child(
                     div()
                         .id("quit-confirmation-dialog")
-                        .track_focus(&self.kill_focus)
+                        .track_focus(&self.quit_focus)
                         .w(px(420.0))
                         .p_5()
                         .rounded_lg()
@@ -9172,6 +9208,7 @@ impl RootView {
                             }
                             cx.stop_propagation();
                         }))
+                        .on_key_up(cx.listener(Self::forward_terminal_key_up))
                         .child(div().text_lg().mb_3().child("Quit Ghosthub?"))
                         .child(div().text_sm().text_color(theme::TEXT_SOFT).child(
                             "Ghosthub will close its terminal presentations. Your multiplexer sessions will remain running.",
@@ -9249,7 +9286,7 @@ impl RootView {
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
         let pending = self.saved_tmux_dismiss.as_ref()?;
-        if !self.kill_focus.is_focused(window) {
+        if !self.quit_confirmation.is_prompting() && !self.kill_focus.is_focused(window) {
             window.focus(&self.kill_focus, cx);
         }
         let confirm = pending.confirm_focused;
@@ -9467,7 +9504,7 @@ impl RootView {
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
         let confirmation = self.workspace.herdr_lifecycle_confirmation()?;
-        if !self.kill_focus.is_focused(window) {
+        if !self.quit_confirmation.is_prompting() && !self.kill_focus.is_focused(window) {
             window.focus(&self.kill_focus, cx);
         }
         Some(self.herdr_lifecycle_overlay(&confirmation, cx))
@@ -11429,7 +11466,10 @@ impl Render for RootView {
             );
             self.restore_focus = false;
         }
-        if !self.ssh_prompts.is_empty() && !self.ssh_prompt_focus.is_focused(window) {
+        if !self.quit_confirmation.is_prompting()
+            && !self.ssh_prompts.is_empty()
+            && !self.ssh_prompt_focus.is_focused(window)
+        {
             self.palette = None;
             self.directory_menu = None;
             self.t3.dismiss_modals();
@@ -11499,8 +11539,7 @@ impl Render for RootView {
             .children(t3_action_menu_overlay)
             .children(kill_overlay)
             .children(saved_tmux_dismiss_overlay)
-            .children(herdr_lifecycle_overlay)
-            .children(quit_confirmation_overlay);
+            .children(herdr_lifecycle_overlay);
 
         if let Some(notice) = self.terminal_notice.visible() {
             root = root.child(
@@ -11594,6 +11633,7 @@ impl Render for RootView {
             );
         }
         root.children(ssh_prompt_overlay)
+            .children(quit_confirmation_overlay)
     }
 }
 
@@ -16093,6 +16133,7 @@ mod tests {
             host_settings_scroll: gpui::ScrollHandle::new(),
             ssh_prompt_focus: cx.focus_handle(),
             kill_focus: cx.focus_handle(),
+            quit_focus: cx.focus_handle(),
             diagnostic: None,
             terminal_notice: super::TransientNotice::default(),
             observed_presentation_id: None,
@@ -16261,5 +16302,59 @@ mod tests {
             true,
             QuitConfirmationState::Confirmed
         ));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn quit_dismiss_restores_focus_to_topmost_open_dialog() {
+        gpui_platform::headless().run(move |cx: &mut gpui::App| {
+            use gpui::AppContext as _;
+            let ws = super::Workspace::preview(workspace::WorkspaceSnapshot::shell(
+                workspace::Appearance::default(),
+                Vec::new(),
+            ));
+            let entity = cx.new(|cx| headless_root_view_for_test(ws, cx));
+            entity.update(cx, |view, _cx| {
+                assert_eq!(view.focus_handle_after_quit_dismiss(), view.focus);
+
+                view.new_session = Some(super::NewSessionDraft {
+                    host_id: "local".to_owned(),
+                    endpoint: "Local".to_owned(),
+                    kind: super::NewSessionKind::Tmux,
+                    name: String::new(),
+                });
+                assert_eq!(view.focus_handle_after_quit_dismiss(), view.create_focus);
+
+                view.project_dialog = Some(super::ProjectDialog::Add {
+                    host_id: "local".to_owned(),
+                    endpoint: "Local".to_owned(),
+                    kind: super::AddProjectKind::Project,
+                    path: String::new(),
+                    picked_path: false,
+                    operation_id: None,
+                    submitting: false,
+                    error: None,
+                });
+                assert_eq!(view.focus_handle_after_quit_dismiss(), view.project_focus);
+
+                view.saved_tmux_dismiss = Some(super::PendingSavedTmuxDismiss {
+                    host_id: "local".to_owned(),
+                    host_name: "Local".to_owned(),
+                    entry_id: "entry-1".to_owned(),
+                    session_name: "work".to_owned(),
+                    confirm_focused: false,
+                });
+                assert_eq!(view.focus_handle_after_quit_dismiss(), view.kill_focus);
+
+                view.saved_tmux_dismiss = None;
+                view.project_dialog = None;
+                view.new_session = None;
+                assert_eq!(view.focus_handle_after_quit_dismiss(), view.focus);
+            });
+            cx.spawn(async |cx| {
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
     }
 }

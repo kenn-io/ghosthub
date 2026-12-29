@@ -363,6 +363,7 @@ fn saved_terminal_settings_are_persisted_and_published_without_rebuilding_hosts(
     assert!(!workspace.is_last_open_window());
     assert!(!second_window.is_last_open_window());
     second_window.close_window();
+    drop(second_window);
     assert!(workspace.is_last_open_window());
 
     workspace
@@ -394,6 +395,8 @@ fn saved_terminal_settings_are_persisted_and_published_without_rebuilding_hosts(
     assert!(!reloaded.terminal().copy_on_select());
     assert!(!reloaded.terminal().confirm_before_quitting());
     assert!(!loaded.terminal().allow_remote_clipboard_write());
+    workspace.close();
+    drop(workspace);
     fs::remove_dir_all(root).expect("remove temporary config root");
 }
 

@@ -60,6 +60,10 @@ impl Controller {
         self.state.as_ref()
     }
 
+    pub(super) const fn is_open(&self) -> bool {
+        self.state.is_some()
+    }
+
     fn state_mut(&mut self) -> Option<&mut State> {
         self.state.as_mut()
     }
