@@ -17011,8 +17011,15 @@ mod tests {
         let (origin_x, origin_y) = super::terminal_content_origin(APP_NAVIGATION_WIDTH, None);
         assert!((x - origin_x).abs() < f32::EPSILON);
         assert!((y - origin_y).abs() < f32::EPSILON);
+        // 1280 - 264 (sidebar) - 8 (right inset) - 2 (frame border) - 28 (X padding) = 978
+        // 800 - 42 (title bar) - 8 (bottom inset) - 2 (frame border) - 24 (Y padding) = 724
+        assert!((x - 279.0).abs() < f32::EPSILON);
+        assert!((y - 55.0).abs() < f32::EPSILON);
+        assert!((width - 978.0).abs() < f32::EPSILON);
+        assert!((height - 724.0).abs() < f32::EPSILON);
 
         let (cols, rows) = super::terminal_grid_size(width, height, 8.0, 18.0);
+        assert_eq!((cols, rows), (122, 40));
         let size = GridSize::new(cols, rows).expect("valid framed grid");
         // Padding outside the content rectangle never maps to a cell.
         assert_eq!(
@@ -17023,16 +17030,23 @@ mod tests {
             terminal_cell_at_with_offset(x + 1.0, y - 1.0, x, y, 8.0, 18.0, size),
             None
         );
-        // Top-left and bottom-right cells hit cleanly inside the padded frame.
+        // Top-left and bottom-right cells hit cleanly inside the padded frame,
+        // and pointers in the trailing right/bottom padding map to None.
         assert_eq!(
             terminal_cell_at_with_offset(x + 0.5, y + 0.5, x, y, 8.0, 18.0, size),
             Some((0, 0))
         );
-        let last_x = x + (f32::from(u16::try_from(cols).expect("cols fit u16")) - 0.5) * 8.0;
-        let last_y = y + (f32::from(u16::try_from(rows).expect("rows fit u16")) - 0.5) * 18.0;
         assert_eq!(
-            terminal_cell_at_with_offset(last_x, last_y, x, y, 8.0, 18.0, size),
-            Some((cols - 1, rows - 1))
+            terminal_cell_at_with_offset(x + 121.5 * 8.0, y + 39.5 * 18.0, x, y, 8.0, 18.0, size),
+            Some((121, 39))
+        );
+        assert_eq!(
+            terminal_cell_at_with_offset(x + 122.0 * 8.0, y + 39.5 * 18.0, x, y, 8.0, 18.0, size),
+            None
+        );
+        assert_eq!(
+            terminal_cell_at_with_offset(x + 121.5 * 8.0, y + 40.0 * 18.0, x, y, 8.0, 18.0, size),
+            None
         );
     }
 
