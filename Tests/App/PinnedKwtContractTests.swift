@@ -4,6 +4,7 @@ import GhosthubSettings
 import GhosthubTestSupport
 import GhosthubTmux
 import GhosthubTransport
+import GhosthubUI
 import GhosthubWorkspace
 import Testing
 @testable import GhosthubApp
