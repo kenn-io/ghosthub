@@ -255,6 +255,15 @@ impl Workspace {
         window
     }
 
+    /// Report whether closing this window will exit the application because no
+    /// other live workspace window remains open.
+    #[must_use]
+    pub fn is_last_open_window(&self) -> bool {
+        !crate::runtime::live_scenes(&self.scene.runtime)
+            .iter()
+            .any(|scene| !std::sync::Arc::ptr_eq(scene, &self.scene))
+    }
+
     /// Close this window. A window closed while others stay open is
     /// forgotten; the last one keeps its state, because closing it quits.
     pub fn close_window(&self) {

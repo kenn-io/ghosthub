@@ -57,9 +57,9 @@ rules live in [architecture.md](architecture.md) and
   Windows discovers the native desktop server independently of WSL. When
   there is no native terminal host, the **Local** group only contains T3
   threads. Local and SSH threads open in per-host WebView2 profiles.
-  Linux opens local threads in the system browser and SSH threads in
+  Linux opens local and SSH threads in
   [separate WebKitGTK windows](#linux-t3-code-windows). See the
-  [browser cookie limits](threat-model.md#t3-code-threads-in-a-system-browser-rust-port).
+  [Rust port T3 Code isolation](threat-model.md#t3-code-threads-in-a-system-browser-rust-port).
 
 ### Package availability
 
@@ -283,11 +283,11 @@ server preserves its config; test fixtures start private servers with
 
 #### Linux T3 Code windows
 
-SSH thread viewing uses the system Python at `/usr/bin/python3` with PyGObject,
-GTK 3 and the WebKitGTK 4.1 API. Ghosthub embeds the helper script in the
-executable and starts it in a separate process for each window. The Rust
-binary has no link-time WebKit dependency. Local threads and SSH thread
-management work without these packages.
+Local and SSH thread viewing uses the system Python at `/usr/bin/python3` with
+PyGObject, GTK 3 and the WebKitGTK 4.1 API. Ghosthub embeds the helper script
+in the executable and starts it in a separate process for each window. The Rust
+binary has no link-time WebKit dependency. Thread discovery, search, creation,
+and settling still work without these packages.
 
 On Debian or Ubuntu, run the optional viewer tests with a virtual display.
 They check that Ctrl+R can interrupt a reload, a failed load reports an

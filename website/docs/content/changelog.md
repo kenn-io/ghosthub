@@ -829,6 +829,11 @@ from source; not yet packaged as public releases).
 
 ### Added
 
+- The Rust app now confirms before quitting (`Ctrl+Q`, Command Palette) or
+  closing the last window (such as window-manager close shortcuts or the close
+  button) while keeping secondary windows quick to close. Toggle **Confirm
+  before quitting Ghosthub** under **Settings → Terminal → Quit Behavior**
+  (enabled by default).
 - Ctrl-click OSC 8 links in the Rust app now enforce the shared link policy per
   session host: remote SSH and WSL sessions open only `http`, `https`, and
   `mailto` externally, and `file:` links never open local files from another
@@ -970,6 +975,10 @@ from source; not yet packaged as public releases).
 
 ### Fixed
 
+- Opening a local T3 Code thread on Linux now uses Ghosthub's private WebKitGTK
+  window with your paired session cookie instead of launching an unauthenticated
+  external browser tab that lands on T3 Code's `/pair` screen for
+  desktop-managed servers.
 - You can now remove a worktree or start another project action while Ghosthub
   refreshes the project list over SSH.
 - If creating a remote session fails partway or SSH drops during it, opening a
@@ -982,6 +991,13 @@ from source; not yet packaged as public releases).
 - On Linux, closing a Rex pane or window that has already ended, such as
   when its program exits while the confirmation is open, no longer shows an
   error.
+- When the focused pane of a Herdr desktop tab closes, the keyboard no longer
+  moves to another pane while you type. Click the pane you want next.
+- When a refresh removes the thread you chose in the T3 Code thread finder,
+  **Enter** does nothing instead of opening the first thread in the list.
+- If you switch tmux panes while a pasted image uploads, Ghosthub no longer
+  types the image's path into the pane you switched to. It asks you to paste
+  again.
 - On Linux, Ghosthub now shows **Retry** when a T3 Code check finds that
   the SSH connection has closed. Reconnect and select the watched thread
   to reopen it.

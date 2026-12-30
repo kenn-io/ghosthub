@@ -87,7 +87,9 @@ pub(crate) fn validate_split_identities(
     validate_client_identity(expected_client)
 }
 
-fn parse_attached_client_record(
+/// Find the live session and active pane shown by the exact attached tmux
+/// client, returning `Ok(None)` when the client is not present.
+pub(crate) fn parse_attached_client_record(
     bytes: &[u8],
     expected_client: &TmuxClientIdentity,
 ) -> Result<Option<(SessionIdentity, String)>, HostError> {
@@ -164,15 +166,6 @@ fn parse_attached_client_record(
         ));
     }
     Ok(matched)
-}
-
-/// Find the live session identity currently shown by the exact attached tmux
-/// client, returning `Ok(None)` when the client is not present.
-pub(crate) fn parse_attached_client_session(
-    bytes: &[u8],
-    expected_client: &TmuxClientIdentity,
-) -> Result<Option<SessionIdentity>, HostError> {
-    Ok(parse_attached_client_record(bytes, expected_client)?.map(|(session, _)| session))
 }
 
 /// Find the live active pane ID for the exact attached tmux client, rejecting
@@ -387,27 +380,30 @@ mod tests {
     }
 
     #[test]
-    fn parse_attached_client_session_reports_switched_session_and_missing_client() {
+    fn parse_attached_client_record_reports_switched_session_and_missing_client() {
         let client = TmuxClientIdentity::new(99, 1_700_000_001, "/dev/pts/7");
         let switched_to_b = b"42|100|1700000002|/dev/pts/8|$1|1700000000|%5\n\
 42|99|1700000001|/dev/pts/7|$2|1700000050|%8\n";
         assert_eq!(
-            parse_attached_client_session(switched_to_b, &client).unwrap(),
-            Some(SessionIdentity::new(42, "$2", 1_700_000_050))
+            parse_attached_client_record(switched_to_b, &client).unwrap(),
+            Some((
+                SessionIdentity::new(42, "$2", 1_700_000_050),
+                "%8".to_owned()
+            ))
         );
         let different_client = b"42|100|1700000002|/dev/pts/8|$1|1700000000|%5\n";
         assert_eq!(
-            parse_attached_client_session(different_client, &client).unwrap(),
+            parse_attached_client_record(different_client, &client).unwrap(),
             None
         );
         let wrong_tty = b"42|99|1700000001|/dev/pts/9|$2|1700000050|%8\n";
         assert_eq!(
-            parse_attached_client_session(wrong_tty, &client).unwrap(),
+            parse_attached_client_record(wrong_tty, &client).unwrap(),
             None
         );
         let wrong_created = b"42|99|1700000099|/dev/pts/7|$2|1700000050|%8\n";
         assert_eq!(
-            parse_attached_client_session(wrong_created, &client).unwrap(),
+            parse_attached_client_record(wrong_created, &client).unwrap(),
             None
         );
     }

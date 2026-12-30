@@ -1191,6 +1191,24 @@ impl<R: CommandRunner + Clone> RemoteTmuxHost<R> {
         expected_client: &session::TmuxClientIdentity,
         cancellation: &CancellationToken,
     ) -> Result<Option<SessionIdentity>, RemoteTmuxError> {
+        Ok(self
+            .attached_client_pane(snapshot, socket_name, expected_client, cancellation)?
+            .map(|(session, _)| session))
+    }
+
+    /// Read the live tmux session identity and active pane ID currently shown
+    /// by one exact attached client, returning `Ok(None)` when the client or
+    /// server is no longer present.
+    ///
+    /// # Errors
+    /// Returns a classified error when the client probe cannot be trusted.
+    pub fn attached_client_pane(
+        &self,
+        snapshot: &RemoteTmuxSnapshot,
+        socket_name: Option<&str>,
+        expected_client: &session::TmuxClientIdentity,
+        cancellation: &CancellationToken,
+    ) -> Result<Option<(SessionIdentity, String)>, RemoteTmuxError> {
         crate::split::validate_client_identity(expected_client)
             .map_err(|error| RemoteTmuxError::from_host(&error))?;
         let probe_command = self.kwt_tmux_probe(
@@ -1216,7 +1234,7 @@ impl<R: CommandRunner + Clone> RemoteTmuxHost<R> {
         if probe.status != 0 {
             return Ok(None);
         }
-        crate::split::parse_attached_client_session(&probe.stdout, expected_client)
+        crate::split::parse_attached_client_record(&probe.stdout, expected_client)
             .map_err(|error| RemoteTmuxError::from_host(&error))
     }
 
