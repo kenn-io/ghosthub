@@ -1,4 +1,3 @@
-import base64
 import importlib.util
 import plistlib
 import shutil
@@ -234,7 +233,10 @@ def test_assemble_app_bundle_stages_icon_and_binary(tmp_path):
     assert plist["GhosthubRemoteKwtSourceRevision"] == "def456"
 
 
-def test_release_info_plist_contains_update_configuration(tmp_path):
+@pytest.mark.parametrize("development_version", [None, "0.3.0-72-g3c67741"])
+def test_release_info_plist_contains_update_configuration(
+    tmp_path, development_version
+):
     assemble = load_module()
     source_bin_dir = tmp_path / "bin"
     app_binary = make_executable(source_bin_dir / "Ghosthub")
@@ -272,6 +274,7 @@ def test_release_info_plist_contains_update_configuration(tmp_path):
         kwt_source_revision="abc123",
         remote_kwt_source_revision="def456",
         release_channel=assemble.ReleaseChannel.STABLE,
+        development_version=development_version,
     )
 
     plist = plistlib.loads(
@@ -313,7 +316,7 @@ def test_release_info_plist_contains_update_configuration(tmp_path):
     assert plist["GhosthubKwtVersion"] == "0.1.0"
     assert plist["GhosthubKwtSourceRevision"] == "abc123"
     assert plist["GhosthubReleaseChannel"] == "stable"
-    assert "GhosthubDevelopmentVersion" not in plist
+    assert plist.get("GhosthubDevelopmentVersion") == development_version
     assert plist["SUFeedURL"] == assemble.STABLE_SPARKLE_FEED_URL
     assert plist["SUPublicEDKey"] == assemble.STABLE_SPARKLE_PUBLIC_ED_KEY
     assert plist["SUEnableAutomaticChecks"] is True
@@ -321,160 +324,6 @@ def test_release_info_plist_contains_update_configuration(tmp_path):
     assert plist["SUVerifyUpdateBeforeExtraction"] is True
     assert plist["SURequireSignedFeed"] is True
     assert plist["SUSignedFeedFailureExpirationInterval"] == 0
-
-
-def test_nightly_info_plist_uses_nightly_update_configuration(tmp_path):
-    assemble = load_module()
-    source_bin_dir = tmp_path / "bin"
-    app_binary = make_executable(source_bin_dir / "Ghosthub")
-    app_root = tmp_path / "Ghosthub.app"
-    icon_path = tmp_path / "Ghosthub.icns"
-    icon_path.write_bytes(b"icns")
-    app_license, kwt_binary, kwt_variants_dir, licenses_dir = make_release_inputs(
-        tmp_path,
-        source_bin_dir,
-    )
-    write_bundle(
-        source_bin_dir,
-        "GRDB_GRDB.bundle",
-        {"Info.plist": "grdb"},
-    )
-    nightly_key = base64.b64encode(bytes(range(32))).decode()
-
-    assemble.assemble_app_bundle(
-        source_bin_dir=source_bin_dir,
-        app_binary=app_binary,
-        app_root=app_root,
-        bundle_id="com.ghosthub",
-        display_name="Ghosthub",
-        version="1.2.3",
-        build_version="123",
-        min_macos="26.0",
-        icon_path=icon_path,
-        app_license_path=app_license,
-        kwt_binary=kwt_binary,
-        kwt_variants_dir=kwt_variants_dir,
-        libghostty_share_dir=make_libghostty_share_dir(tmp_path),
-        third_party_licenses_dir=licenses_dir,
-        copyright=COPYRIGHT_NOTICE,
-        kwt_version="test",
-        kwt_source_revision="a" * 40,
-        remote_kwt_source_revision="b" * 40,
-        release_channel=assemble.ReleaseChannel.NIGHTLY,
-        nightly_feed_url=(
-            "https://github.com/kenn-io/ghosthub-nightly/releases/"
-            "latest/download/appcast.xml"
-        ),
-        nightly_public_key=nightly_key,
-        source_revision="c" * 40,
-        build_date="2026-08-13",
-    )
-
-    plist = plistlib.loads(
-        (app_root / "Contents" / "Info.plist").read_bytes()
-    )
-    assert plist["CFBundleIdentifier"] == "com.ghosthub"
-    assert plist["CFBundleDisplayName"] == "Ghosthub Nightly"
-    assert plist["CFBundleName"] == "Ghosthub Nightly"
-    assert plist["CFBundleShortVersionString"] == "1.2.3"
-    assert plist["CFBundleVersion"] == "123"
-    assert plist["GhosthubReleaseChannel"] == "nightly"
-    assert plist["GhosthubSourceRevision"] == "c" * 40
-    assert plist["GhosthubDevelopmentVersion"] == (
-        "Nightly · 2026-08-13 · cccccccc"
-    )
-    assert plist["SUFeedURL"] == (
-        "https://github.com/kenn-io/ghosthub-nightly/releases/"
-        "latest/download/appcast.xml"
-    )
-    assert plist["SUPublicEDKey"] == nightly_key
-
-
-def test_local_stable_metadata_keeps_development_version():
-    assemble = load_module()
-
-    metadata = assemble.resolve_release_metadata(
-        channel=assemble.ReleaseChannel.STABLE,
-        display_name="Ghosthub",
-        development_version="0.3.0-72-g3c67741",
-        nightly_feed_url=None,
-        nightly_public_key=None,
-        source_revision=None,
-        build_date=None,
-    )
-
-    assert metadata.development_version == "0.3.0-72-g3c67741"
-    assert metadata.feed_url == assemble.STABLE_SPARKLE_FEED_URL
-
-
-@pytest.mark.parametrize(
-    ("field", "value"),
-    [
-        ("nightly_feed_url", "http://nightly.example/appcast.xml"),
-        ("nightly_public_key", "not-base64"),
-        ("source_revision", "abc123"),
-        ("build_date", "August 13, 2026"),
-        ("nightly_feed_url", None),
-        ("nightly_public_key", None),
-        ("source_revision", None),
-        ("build_date", None),
-    ],
-)
-def test_nightly_metadata_rejects_invalid_inputs(field, value):
-    assemble = load_module()
-    inputs = {
-        "nightly_feed_url": (
-            "https://github.com/kenn-io/ghosthub-nightly/releases/"
-            "latest/download/appcast.xml"
-        ),
-        "nightly_public_key": base64.b64encode(bytes(range(32))).decode(),
-        "source_revision": "c" * 40,
-        "build_date": "2026-08-13",
-    }
-    inputs[field] = value
-
-    with pytest.raises(ValueError, match=field):
-        assemble.resolve_release_metadata(
-            channel=assemble.ReleaseChannel.NIGHTLY,
-            display_name="Ghosthub",
-            development_version=None,
-            **inputs,
-        )
-
-
-@pytest.mark.parametrize(
-    "channel",
-    [
-        "development",
-        "stable",
-    ],
-)
-@pytest.mark.parametrize(
-    ("field", "value"),
-    [
-        ("nightly_feed_url", "https://nightly.example/appcast.xml"),
-        ("nightly_public_key", base64.b64encode(bytes(range(32))).decode()),
-        ("source_revision", "c" * 40),
-        ("build_date", "2026-08-13"),
-    ],
-)
-def test_non_nightly_metadata_rejects_nightly_inputs(channel, field, value):
-    assemble = load_module()
-    inputs = {
-        "nightly_feed_url": None,
-        "nightly_public_key": None,
-        "source_revision": None,
-        "build_date": None,
-    }
-    inputs[field] = value
-
-    with pytest.raises(ValueError, match=field):
-        assemble.resolve_release_metadata(
-            channel=assemble.ReleaseChannel(channel),
-            display_name="Ghosthub",
-            development_version=None,
-            **inputs,
-        )
 
 
 def test_assemble_app_bundle_replaces_existing_bundle_contents(tmp_path):

@@ -312,23 +312,14 @@ Removing a generation-backed worktree on macOS follows a strict guarded sequence
 
 ### Application updates
 
-Packaged macOS releases embed Sparkle 2 and bind to one update channel at build
-time:
+Packaged macOS releases embed Sparkle 2 and check the HTTPS appcast attached to
+the latest GitHub release in `kenn-io/ghosthub`. Dev builds without a packaged
+feed/key disable the update menu item.
 
-- **Stable:** checks the HTTPS appcast attached to the latest GitHub release in
-  `kenn-io/ghosthub`.
-- **Nightly:** checks the separate nightly appcast in
-  `kenn-io/ghosthub-nightly`, uses a distinct Sparkle Ed25519 public key, and
-  displays as **Ghosthub Nightly** while sharing the `com.ghosthub` bundle ID
-  and `~/.ghosthub/` state (installing one channel replaces the other; Sparkle
-  never crosses channels). Dev builds without a packaged feed/key disable the
-  update menu item.
-
-A manual **Check for Updates…** probes the channel feed (verifying the Sparkle
+A manual **Check for Updates…** probes the feed (verifying the Sparkle
 signature and platform requirements) and cancels any queued older update before
 starting a fresh Sparkle check if a newer compatible build exists; failed
-probes keep the queued offer. Nightly dialogs format the UTC date and build
-number without altering bundle version metadata.
+probes keep the queued offer.
 
 When the user clicks **Install and Relaunch**, Ghosthub writes the relaunch
 manifest and authorizes one updater-driven AppKit termination separate from the
@@ -339,14 +330,8 @@ still use the user's quit-confirmation setting.
 External release automation generates appcasts only after the DMG is Developer
 ID signed, notarized, stapled, and checksummed. Because stock Sparkle accepts
 either a valid Ed25519 chain or a matching Apple signing identity (Ghosthub
-disables signed-feed expiration and does not use key rotation), stable-feed
-routing and separate publication authority are what keep unattended nightly
-credentials from reaching stable users, with distinct Sparkle keys as defense in
-depth. Stable and nightly publication use isolated signing environments and
-separate publication credentials, with nightly publication scoped only to
-`kenn-io/ghosthub-nightly`. For first-time manual nightly installs (which bypass
-Sparkle), operators must verify Gatekeeper acceptance and Kenn Software's Apple
-Team ID on both the DMG and app.
+disables signed-feed expiration and does not use key rotation), both the Sparkle
+key and the Apple identity must stay protected.
 
 ### Anonymous usage telemetry
 
@@ -359,7 +344,7 @@ third-party analytics SDK, automatic lifecycle capture, or swizzling):
   persisted before networking so parallel instances report once and lost
   responses are not retried. The activity day is monotonic.
 - **Payload:** app name, native-app source, About version string (bare `X.Y.Z`
-  only for stable releases; dev/nightly builds report their dev version), and
+  only for stable releases; dev builds report their dev version), and
   build number. Person profiles and GeoIP enrichment are disabled. Repository,
   worktree, host, session, path, command, and terminal data are never sent.
 - **Controls:** on by default in packaged releases; disable in Settings or via

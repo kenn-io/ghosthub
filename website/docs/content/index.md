@@ -21,8 +21,7 @@ For a quick visual tour, start with the
 
 These guides and screenshots track `main`. Features marked **Unreleased** are
 newer than the latest stable download. See
-[release and nightly builds](/docs/getting-started/#release-and-nightly-builds)
-to pick a build.
+[stable releases](/docs/getting-started/#stable-releases).
 
 ## Start here
 

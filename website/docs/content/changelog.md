@@ -51,6 +51,11 @@ Windows packages ship.
   longer types the image's path into the pane you switched to. It asks you to
   paste again.
 
+### Removed
+
+- macOS nightly builds are discontinued. If you run one, install the latest
+  stable release from [ghosthub.ai](https://ghosthub.ai) to keep getting updates.
+
 ## [0.16.0] - 2026-12-23
 
 ### Added

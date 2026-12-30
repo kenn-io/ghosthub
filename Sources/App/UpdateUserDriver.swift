@@ -20,11 +20,10 @@ final class UpdateUserDriver: SPUStandardUserDriver {
 
     init(
         hostBundle: Bundle,
-        delegate: (any SPUStandardUserDriverDelegate)?,
         latestVersion: @escaping () async throws -> String?
     ) {
         self.latestVersion = latestVersion
-        super.init(hostBundle: hostBundle, delegate: delegate)
+        super.init(hostBundle: hostBundle, delegate: nil)
     }
 
     func checkForUpdates() {

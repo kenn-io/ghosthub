@@ -25,10 +25,6 @@ RELEASE_CHANNEL ?= stable
 # Only the release workflow sets this. Other stable bundles carry their git
 # description, which telemetry reports instead of the release version.
 OFFICIAL_RELEASE ?=
-NIGHTLY_SPARKLE_FEED_URL ?=
-NIGHTLY_SPARKLE_PUBLIC_ED_KEY ?=
-NIGHTLY_SOURCE_REVISION ?=
-NIGHTLY_BUILD_DATE ?=
 DEBUG_BUNDLE_ID ?= $(RELEASE_BUNDLE_ID).debug
 RELEASE_VERSION_FILE ?= RELEASE_VERSION
 RELEASE_APP_VERSION ?= $(shell tr -d '[:space:]' < "$(RELEASE_VERSION_FILE)")
@@ -538,14 +534,6 @@ release-app: ensure-kwt ensure-kwt-variants build-release
 	if [[ "$(RELEASE_CHANNEL)" == "stable" && "$(OFFICIAL_RELEASE)" != "1" ]]; then \
 		local_version="$$($(PYTHON) tools/development_version.py --component local)"; \
 		assemble_arguments+=(--development-version "$$local_version"); \
-	fi; \
-	if [[ "$(RELEASE_CHANNEL)" == "nightly" ]]; then \
-		assemble_arguments+=( \
-			--nightly-feed-url "$(NIGHTLY_SPARKLE_FEED_URL)" \
-			--nightly-public-ed-key "$(NIGHTLY_SPARKLE_PUBLIC_ED_KEY)" \
-			--source-revision "$(NIGHTLY_SOURCE_REVISION)" \
-			--build-date "$(NIGHTLY_BUILD_DATE)" \
-		); \
 	fi; \
 	"$${assemble_arguments[@]}" >/dev/null; \
 	release_bin="$$app_root/Contents/MacOS/$(GHOSTHUB_APP)"; \

@@ -165,7 +165,7 @@ window or tab to detach while your shell and programs keep running. Stopped
 Herdr sessions stay visible at the bottom of the list, dimmed and labeled
 **stopped**, so you can restart them with their saved layout later.
 
-## Release and nightly builds
+## Stable releases
 
 The [latest stable release](https://github.com/kenn-io/ghosthub/releases/latest)
 is the standard download. Both the website download button and Homebrew install
@@ -174,12 +174,6 @@ it.
 These guides track `main`. Sections marked **Unreleased** describe changes that
 have not shipped in a stable release yet; the
 [Unreleased changelog](changelog.md#unreleased) lists all of them in one place.
-
-Nightly builds are separate test builds. If you try one, check its notes and
-source commit, since a nightly can lag behind `main`. Installing a nightly
-replaces the stable app and shares the same settings and saved state. Follow the
-enrollment instructions included with the test build before installing it.
-Website downloads and Homebrew stay on the stable channel.
 
 ## Windows and Linux
 

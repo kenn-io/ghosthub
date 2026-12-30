@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Check that a pull request title is a Conventional Commit subject.
 
-PRs squash-merge, so the title becomes the commit subject on main and the
-line nightly release notes show. AGENTS.md lists the allowed types.
+PRs squash-merge, so the title becomes the commit subject on main. AGENTS.md
+lists the allowed types.
 """
 
 from __future__ import annotations
