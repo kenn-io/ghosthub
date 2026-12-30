@@ -30,6 +30,9 @@ private final class RebootingHost: Sendable {
     /// earlier server loss. It was saved before the running session was
     /// created, at 1000 seconds.
     let olderCopy = LockedValue(false)
+    /// When the older copy was saved, in milliseconds. A value after 1000
+    /// seconds makes it a copy of the running session.
+    let olderCopySavedAt = LockedValue(500_000)
     /// kwt also lists a saved copy of another session, `web`.
     let otherSession = LockedValue(false)
     /// When set, a restore creates the session, then waits for this before
@@ -92,9 +95,11 @@ private final class RebootingHost: Sendable {
                     let socket = #""socket": {"path": "/tmp/tmux-501/default", "name": "default"}"#
                     if olderCopy.load() {
                         entries
-                            .append(#"{"id": "a0", "session": "api", "saved_at": 500000, "# +
-                                socket +
-                                "}")
+                            .append(
+                                #"{"id": "a0", "session": "api", "saved_at": \#(olderCopySavedAt.load()), "# +
+                                    socket +
+                                    "}"
+                            )
                     }
                     if hasSavedCopy.load() {
                         entries
@@ -327,6 +332,7 @@ extension WorkspaceTmuxDiscoveryTests {
     func restoresTheNewestCopy() async throws {
         let host = RebootingHost()
         host.olderCopy.withLock { $0 = true }
+        host.olderCopySavedAt.withLock { $0 = 1_200_000 }
         let (model, store, handle) = try await windowOn(host)
         await waitUntilMainActor { !model.snapshot.hosts[0].savedTmuxSessions.isEmpty }
 
@@ -389,6 +395,7 @@ extension WorkspaceTmuxDiscoveryTests {
     func failedListingKeepsCachedCopyUnused() async throws {
         let host = RebootingHost(restoreOutcome: "failed")
         host.olderCopy.withLock { $0 = true }
+        host.olderCopySavedAt.withLock { $0 = 1_200_000 }
         host.otherSession.withLock { $0 = true }
         let (model, store, handle) = try await windowOn(host)
         await waitUntilMainActor { model.snapshot.hosts[0].savedTmuxSessions.count == 2 }
