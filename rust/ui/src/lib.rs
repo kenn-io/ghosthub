@@ -59,8 +59,17 @@ use workspace::{
 pub const WINDOW_TITLE: &str = "Ghosthub";
 const APP_NAVIGATION_WIDTH: f32 = 264.0;
 const APP_TITLEBAR_HEIGHT: f32 = 42.0;
-const TITLEBAR_KEYCAPS_MIN_WIDTH: f32 = 780.0;
-const TITLEBAR_SEARCH_LABEL_MIN_WIDTH: f32 = 580.0;
+const TITLEBAR_LEFT_PADDING: f32 = theme::SPACE_2;
+const TITLEBAR_SIDEBAR_LEFT_WIDTH: f32 = APP_NAVIGATION_WIDTH - theme::SPACE_2;
+const TITLEBAR_COMPACT_BRAND_WIDTH: f32 = 104.0;
+const TITLEBAR_TOGGLE_ONLY_WIDTH: f32 = 28.0;
+const TITLEBAR_SEARCH_ICON_WIDTH: f32 = 28.0;
+const TITLEBAR_SEARCH_LABEL_WIDTH: f32 = 88.0;
+const TITLEBAR_UPDATE_PILL_WIDTH: f32 = 72.0;
+const TITLEBAR_SETTINGS_WIDTH: f32 = 32.0;
+const TITLEBAR_DIVIDER_WIDTH: f32 = 17.0;
+const TITLEBAR_WINDOW_CONTROLS_WIDTH: f32 = 46.0 * 3.0;
+const TITLEBAR_MIN_CENTER_WIDTH: f32 = 120.0;
 /// Outer inset around the framed main workspace canvas.
 const WORKSPACE_FRAME_INSET: f32 = theme::SPACE_2;
 const WORKSPACE_FRAME_BORDER: f32 = 1.0;
@@ -6125,8 +6134,12 @@ impl RootView {
             |binding| format!("Command Palette ({})", binding.display()),
         );
         let window_width = f32::from(window.bounds().size.width);
-        let show_search_keycaps = window_width >= TITLEBAR_KEYCAPS_MIN_WIDTH;
-        let show_search_label = window_width >= TITLEBAR_SEARCH_LABEL_MIN_WIDTH;
+        let has_update = self.workspace.update_state().has_actionable_update();
+        let sidebar_aligned = self.sidebar_visible && snapshot.has_sidebar_hosts();
+        let keycaps_width = palette_binding
+            .as_ref()
+            .map_or(0.0, |chord| keycap_badges_width(&keycap_tokens(chord)));
+        let layout = title_bar_layout(window_width, sidebar_aligned, has_update, keycaps_width);
         let maximized = matches!(window.window_bounds(), gpui::WindowBounds::Maximized(_));
         let context = title_bar_context(snapshot);
         let toggle_tip = toggle_label.clone();
@@ -6158,11 +6171,13 @@ impl RootView {
             );
 
         let left_zone = div()
-            .when(self.sidebar_visible && snapshot.has_sidebar_hosts(), |el| {
-                el.w(px(APP_NAVIGATION_WIDTH - theme::SPACE_2))
+            .when(layout.left == TitleBarLeftMode::AlignedToSidebar, |el| {
+                el.w(px(TITLEBAR_SIDEBAR_LEFT_WIDTH))
             })
             .h_full()
-            .flex_none()
+            .flex_shrink(1.0)
+            .min_w(px(TITLEBAR_TOGGLE_ONLY_WIDTH))
+            .overflow_hidden()
             .flex()
             .items_center()
             .gap(px(theme::SPACE_1))
@@ -6183,7 +6198,9 @@ impl RootView {
                         this.toggle_sidebar(window, cx);
                     })),
             )
-            .child(brand_drag);
+            .when(layout.left != TitleBarLeftMode::ToggleOnly, |el| {
+                el.child(brand_drag)
+            });
 
         let mut center_drag = div()
             .id("window-drag-region")
@@ -6243,7 +6260,13 @@ impl RootView {
             .on_click(cx.listener(|this, _, window, cx| {
                 this.open_command_palette(window, cx);
             }));
-        if show_search_label {
+        if layout.search == TitleBarSearchMode::IconOnly {
+            search_button = search_button.w(px(28.0)).child(icon(
+                Icon::Search,
+                theme::ICON_MD,
+                theme::TEXT_SECONDARY,
+            ));
+        } else {
             search_button = search_button
                 .px(px(theme::SPACE_2))
                 .gap(px(theme::SPACE_2))
@@ -6257,17 +6280,11 @@ impl RootView {
                         .text_color(theme::TEXT_SECONDARY)
                         .child("Search"),
                 )
-                .when(show_search_keycaps, |el| {
+                .when(layout.search == TitleBarSearchMode::FullWithKeycaps, |el| {
                     el.when_some(palette_binding.as_ref(), |el, chord| {
                         el.child(keycap_badges(chord))
                     })
                 });
-        } else {
-            search_button = search_button.w(px(28.0)).child(icon(
-                Icon::Search,
-                theme::ICON_MD,
-                theme::TEXT_SECONDARY,
-            ));
         }
 
         div()
@@ -6276,41 +6293,38 @@ impl RootView {
             .flex_none()
             .flex()
             .items_center()
-            .pl(px(theme::SPACE_2))
+            .pl(px(TITLEBAR_LEFT_PADDING))
             .bg(theme::CHROME)
             .child(left_zone)
             .child(center_drag)
-            .when(
-                self.workspace.update_state().has_actionable_update(),
-                |element| {
-                    element.child(
-                        div()
-                            .id("open-update-notice")
-                            .flex_none()
-                            .h(px(24.0))
-                            .px(px(theme::SPACE_2))
-                            .mr(px(theme::SPACE_2))
-                            .rounded(px(theme::RADIUS_SM))
-                            .flex()
-                            .items_center()
-                            .bg(theme::ACCENT_FILL)
-                            .text_size(px(theme::TEXT_CAPTION))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme::ON_FILL)
-                            .cursor_pointer()
-                            .hover(|style| style.bg(theme::ACCENT_FILL_HOVER))
-                            .child("Update")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_settings(window, cx);
-                                if let Some(dialog) = &mut this.settings_dialog {
-                                    dialog.pane = SettingsPane::About;
-                                    dialog.sidebar_focus = Some(SettingsPane::About);
-                                }
-                                cx.notify();
-                            })),
-                    )
-                },
-            )
+            .when(has_update, |element| {
+                element.child(
+                    div()
+                        .id("open-update-notice")
+                        .flex_none()
+                        .h(px(24.0))
+                        .px(px(theme::SPACE_2))
+                        .mr(px(theme::SPACE_2))
+                        .rounded(px(theme::RADIUS_SM))
+                        .flex()
+                        .items_center()
+                        .bg(theme::ACCENT_FILL)
+                        .text_size(px(theme::TEXT_CAPTION))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme::ON_FILL)
+                        .cursor_pointer()
+                        .hover(|style| style.bg(theme::ACCENT_FILL_HOVER))
+                        .child("Update")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_settings(window, cx);
+                            if let Some(dialog) = &mut this.settings_dialog {
+                                dialog.pane = SettingsPane::About;
+                                dialog.sidebar_focus = Some(SettingsPane::About);
+                            }
+                            cx.notify();
+                        })),
+                )
+            })
             .child(search_button)
             .child(
                 div()
@@ -12387,6 +12401,92 @@ fn title_bar_context(snapshot: &workspace::WorkspaceSnapshot) -> Option<(Icon, S
     Some((Icon::Terminal, session.to_owned(), host_label))
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum TitleBarLeftMode {
+    AlignedToSidebar,
+    CompactBrand,
+    ToggleOnly,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum TitleBarSearchMode {
+    FullWithKeycaps,
+    LabelOnly,
+    IconOnly,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct TitleBarLayout {
+    left: TitleBarLeftMode,
+    search: TitleBarSearchMode,
+}
+
+fn title_bar_layout(
+    window_width: f32,
+    sidebar_aligned: bool,
+    has_update: bool,
+    keycaps_width: f32,
+) -> TitleBarLayout {
+    let fixed_right = TITLEBAR_SETTINGS_WIDTH
+        + TITLEBAR_DIVIDER_WIDTH
+        + TITLEBAR_WINDOW_CONTROLS_WIDTH
+        + if has_update {
+            TITLEBAR_UPDATE_PILL_WIDTH
+        } else {
+            0.0
+        };
+    let left = if sidebar_aligned
+        && window_width
+            >= TITLEBAR_LEFT_PADDING
+                + TITLEBAR_SIDEBAR_LEFT_WIDTH
+                + TITLEBAR_MIN_CENTER_WIDTH
+                + TITLEBAR_SEARCH_ICON_WIDTH
+                + fixed_right
+    {
+        TitleBarLeftMode::AlignedToSidebar
+    } else if window_width
+        >= TITLEBAR_LEFT_PADDING
+            + TITLEBAR_COMPACT_BRAND_WIDTH
+            + TITLEBAR_SEARCH_ICON_WIDTH
+            + fixed_right
+    {
+        TitleBarLeftMode::CompactBrand
+    } else {
+        TitleBarLeftMode::ToggleOnly
+    };
+    let left_width = match left {
+        TitleBarLeftMode::AlignedToSidebar => TITLEBAR_SIDEBAR_LEFT_WIDTH,
+        TitleBarLeftMode::CompactBrand => TITLEBAR_COMPACT_BRAND_WIDTH,
+        TitleBarLeftMode::ToggleOnly => TITLEBAR_TOGGLE_ONLY_WIDTH,
+    };
+    let remaining = window_width - TITLEBAR_LEFT_PADDING - left_width - fixed_right;
+    let search = if keycaps_width > 0.0
+        && remaining >= TITLEBAR_MIN_CENTER_WIDTH + TITLEBAR_SEARCH_LABEL_WIDTH + keycaps_width
+    {
+        TitleBarSearchMode::FullWithKeycaps
+    } else if remaining >= TITLEBAR_MIN_CENTER_WIDTH + TITLEBAR_SEARCH_LABEL_WIDTH {
+        TitleBarSearchMode::LabelOnly
+    } else {
+        TitleBarSearchMode::IconOnly
+    };
+    TitleBarLayout { left, search }
+}
+
+fn keycap_badges_width(tokens: &[String]) -> f32 {
+    if tokens.is_empty() {
+        return 0.0;
+    }
+    let caps: f32 = tokens
+        .iter()
+        .map(|token| {
+            let chars = f32::from(u16::try_from(token.chars().count()).unwrap_or(u16::MAX));
+            (chars * 7.0 + 10.0).max(18.0)
+        })
+        .sum();
+    let gaps = f32::from(u16::try_from(tokens.len().saturating_sub(1)).unwrap_or(u16::MAX)) * 3.0;
+    theme::SPACE_2 + caps + gaps
+}
+
 fn keycap_tokens(chord: &workspace::KeyChord) -> Vec<String> {
     let display = chord.display();
     let mut parts: Vec<String> = display
@@ -17083,6 +17183,63 @@ mod tests {
         assert_eq!(
             super::host_landing_text(&with_herdr_core),
             "Choose a session to open its terminal."
+        );
+    }
+
+    #[test]
+    fn title_bar_layout_keeps_window_controls_visible_at_narrow_widths() {
+        use super::{TitleBarLeftMode, TitleBarSearchMode};
+
+        let keycaps =
+            super::keycap_badges_width(&["Ctrl".to_owned(), "Shift".to_owned(), "P".to_owned()]);
+        for width in [480.0_f32, 600.0, 640.0, 780.0, 900.0, 1280.0] {
+            for sidebar_aligned in [false, true] {
+                for has_update in [false, true] {
+                    let layout =
+                        super::title_bar_layout(width, sidebar_aligned, has_update, keycaps);
+                    let left_w = match layout.left {
+                        TitleBarLeftMode::AlignedToSidebar => super::TITLEBAR_SIDEBAR_LEFT_WIDTH,
+                        TitleBarLeftMode::CompactBrand => super::TITLEBAR_COMPACT_BRAND_WIDTH,
+                        TitleBarLeftMode::ToggleOnly => super::TITLEBAR_TOGGLE_ONLY_WIDTH,
+                    };
+                    let search_w = match layout.search {
+                        TitleBarSearchMode::FullWithKeycaps => {
+                            super::TITLEBAR_SEARCH_LABEL_WIDTH + keycaps
+                        }
+                        TitleBarSearchMode::LabelOnly => super::TITLEBAR_SEARCH_LABEL_WIDTH,
+                        TitleBarSearchMode::IconOnly => super::TITLEBAR_SEARCH_ICON_WIDTH,
+                    };
+                    let update_w = if has_update {
+                        super::TITLEBAR_UPDATE_PILL_WIDTH
+                    } else {
+                        0.0
+                    };
+                    let consumed = super::TITLEBAR_LEFT_PADDING
+                        + left_w
+                        + search_w
+                        + update_w
+                        + super::TITLEBAR_SETTINGS_WIDTH
+                        + super::TITLEBAR_DIVIDER_WIDTH
+                        + super::TITLEBAR_WINDOW_CONTROLS_WIDTH;
+                    assert!(
+                        consumed <= width,
+                        "title bar overflow at width={width}, sidebar={sidebar_aligned}, update={has_update}: consumed={consumed} ({layout:?})"
+                    );
+                }
+            }
+        }
+
+        // Standard desktop width keeps sidebar alignment and full shortcut keycaps.
+        let wide = super::title_bar_layout(1280.0, true, true, keycaps);
+        assert_eq!(wide.left, TitleBarLeftMode::AlignedToSidebar);
+        assert_eq!(wide.search, TitleBarSearchMode::FullWithKeycaps);
+
+        // At 600 px with sidebar and Update notice, left shrinks so window controls stay onscreen.
+        let narrow_with_update = super::title_bar_layout(600.0, true, true, keycaps);
+        assert_eq!(narrow_with_update.left, TitleBarLeftMode::CompactBrand);
+        assert_ne!(
+            narrow_with_update.search,
+            TitleBarSearchMode::FullWithKeycaps
         );
     }
 
