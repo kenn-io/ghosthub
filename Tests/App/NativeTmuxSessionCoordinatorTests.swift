@@ -160,7 +160,6 @@ struct NativeTmuxSessionCoordinatorTests {
                         of: "%9", with: "%10"
                     ))
                 }
-                // Attaching asks for the pane too; only the paste counts.
                 if pasting.load() {
                     paneQueried.open()
                 }
@@ -189,6 +188,11 @@ struct NativeTmuxSessionCoordinatorTests {
         _ = coordinator.surface(handle: handle)
         let handler = try #require(store.surface.remoteImagePasteHandler)
 
+        // Attaching asks for the pane too. Wait for that answer, because a
+        // late one would start the upload before the paste notes its pane.
+        await waitUntilMainActor {
+            coordinator.attachedSessionIdentity(handle) == coordinatorSplitIdentity
+        }
         pasting.store(true)
         handler(TerminalClipboardImage(pngData: Data([0x89, 0x50, 0x4E, 0x47])))
 
