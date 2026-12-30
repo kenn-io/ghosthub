@@ -382,10 +382,11 @@ func makeModel(
         )
     },
     kwtWorktreeRemover: @escaping WorkspaceSceneModel.KwtWorktreeRemover = {
-        worktreePath, generation, projectPath, routeIdentity, host in
+        worktreePath, conditions, projectPath, routeIdentity, host in
         try await KwtWorktreeClient().remove(
             worktreePath: worktreePath,
-            generation: generation,
+            generation: conditions.generation,
+            absentSession: conditions.absentSession,
             projectPath: projectPath,
             expectedRouteIdentity: routeIdentity,
             on: host

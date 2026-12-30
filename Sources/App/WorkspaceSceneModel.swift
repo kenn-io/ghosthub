@@ -66,7 +66,7 @@ final class WorkspaceSceneModel: ObservableObject {
         WorktreeCreateRequest, String, CommandHost
     ) async throws -> Void
     typealias KwtWorktreeRemover = @Sendable (
-        String, String, String, String?, CommandHost
+        String, KwtRemovalConditions, String, String?, CommandHost
     ) async throws -> Void
     typealias KwtWorktreeChangeReader = @Sendable (
         String, String, String, String?, CommandHost
@@ -1444,20 +1444,22 @@ final class WorkspaceSceneModel: ObservableObject {
             )
         },
         kwtWorktreeRemover: @escaping KwtWorktreeRemover = {
-            worktreePath, generation, projectPath, routeIdentity, host in
+            worktreePath, conditions, projectPath, routeIdentity, host in
             try await KwtWorktreeClient().remove(
                 worktreePath: worktreePath,
-                generation: generation,
+                generation: conditions.generation,
+                absentSession: conditions.absentSession,
                 projectPath: projectPath,
                 expectedRouteIdentity: routeIdentity,
                 on: host
             )
         },
         kwtForceWorktreeRemover: @escaping KwtWorktreeRemover = {
-            worktreePath, generation, projectPath, routeIdentity, host in
+            worktreePath, conditions, projectPath, routeIdentity, host in
             try await KwtWorktreeClient().remove(
                 worktreePath: worktreePath,
-                generation: generation,
+                generation: conditions.generation,
+                absentSession: conditions.absentSession,
                 projectPath: projectPath,
                 force: true,
                 expectedRouteIdentity: routeIdentity,
@@ -3695,7 +3697,11 @@ final class WorkspaceSceneModel: ObservableObject {
                         : kwtWorktreeRemover
                     try await remover(
                         worktree.path,
-                        generation,
+                        KwtRemovalConditions(
+                            generation: generation,
+                            absentSession: WorkspaceSidebarModel
+                                .tmuxSessionSelection(for: worktree)
+                        ),
                         project.rootPath,
                         request.routeIdentity,
                         confirmedHost
@@ -6242,7 +6248,7 @@ final class WorkspaceSceneModel: ObservableObject {
             return true
         }
         if let worktreeError = error as? KwtWorktreeError,
-           case .removalFailed(_, 127) = worktreeError {
+           case .removalFailed(_, 127, _) = worktreeError {
             return true
         }
         if let worktreeError = error as? KwtWorktreeError,
@@ -12750,11 +12756,15 @@ final class WorkspaceSceneModel: ObservableObject {
                 confirmedHost
             )
         } catch {
-            restores.lift(
-                session: tmuxSelection.name,
-                socketName: tmuxSelection.socketName,
-                hostID: tmuxSelection.hostID
-            )
+            if Self.killOutcomeIsUnknown(error) {
+                settleUnknownKill(request, on: confirmedHost)
+            } else {
+                restores.lift(
+                    session: tmuxSelection.name,
+                    socketName: tmuxSelection.socketName,
+                    hostID: tmuxSelection.hostID
+                )
+            }
             throw error
         }
         forgetSavedTmuxSession(request, on: confirmedHost)
@@ -17559,15 +17569,20 @@ extension WorkspaceSceneModel {
     // MARK: Restoring a window's ended session
 
     /// The saved copy of a window's plain tmux session on the default
-    /// server, newest first. A live session with its name blocks it.
+    /// server, newest first. A live session with its name blocks it. A copy
+    /// saved before the ended session was created belongs to an earlier
+    /// session of the same name, which the person did not restore.
     private static func savedCopy(
         of selection: WorkspaceTmuxSessionSelection,
+        ended identity: TmuxSessionIdentity?,
         in saved: [SavedTmuxSession]
     ) -> SavedTmuxSession? {
         guard isPlainTmuxSession(selection) else { return nil }
+        // tmux reports seconds, kwt milliseconds.
+        let created = identity.flatMap { Int64($0.createdAt) }.map { $0 * 1000 } ?? 0
         return saved
             .filter {
-                !$0.worktree && !$0.nameTaken
+                !$0.worktree && !$0.nameTaken && $0.savedAt >= created
                     && $0.session == selection.name && $0.tmuxSocketName == nil
             }
             .max { $0.savedAt < $1.savedAt }
@@ -17604,10 +17619,14 @@ extension WorkspaceSceneModel {
             if case .failed = savedTmuxWindowRestores[handleID] {
                 continue
             }
-            guard let copy = Self.savedCopy(of: presentation.selection, in: saved),
-                  !savedTmuxSessionRestores.isFenced(
-                      session: copy.session, socketName: nil, hostID: hostID
-                  )
+            guard let copy = Self.savedCopy(
+                of: presentation.selection,
+                ended: retainedTmuxSessionIdentity(presentation),
+                in: saved
+            ),
+                !savedTmuxSessionRestores.isFenced(
+                    session: copy.session, socketName: nil, hostID: hostID
+                )
             else {
                 savedTmuxWindowRestores[handleID] = nil
                 continue
@@ -17736,6 +17755,52 @@ extension WorkspaceSceneModel {
         try await ensureRemoteKwtForOperation(hostID: hostID)
         defer { refreshSavedTmuxSessions(hostID: hostID) }
         try await kwtSessionClient.dismiss([id], on: host)
+    }
+
+    /// Whether a failed kill may still have ended the session, as when the
+    /// SSH connection drops before tmux's answer arrives.
+    private static func killOutcomeIsUnknown(_ error: any Error) -> Bool {
+        switch error {
+        case TmuxSessionKillError.commandFailed:
+            true
+        case is TmuxSessionKillError, is TmuxBinaryError:
+            false
+        default:
+            true
+        }
+    }
+
+    /// Checks whether a kill that failed ended the session anyway. Until
+    /// that is known, the kill's fence stays, so no window restarts programs
+    /// the person chose to end.
+    private func settleUnknownKill(
+        _ request: TmuxSessionKillRequest,
+        on host: CommandHost
+    ) {
+        let session = request.session
+        let restores = savedTmuxSessionRestores
+        Task { [weak self, tmuxSessionIdentityReader] in
+            do {
+                let running = try await tmuxSessionIdentityReader(session, host)
+                if running == TmuxSessionIdentity(
+                    serverPID: request.serverPID,
+                    sessionID: request.sessionID,
+                    createdAt: request.sessionCreatedAt
+                ) {
+                    restores.lift(
+                        session: session.name,
+                        socketName: session.socketName,
+                        hostID: session.hostID
+                    )
+                    return
+                }
+            } catch TmuxSessionKillError.sessionNotRunning {
+                // The kill took effect.
+            } catch {
+                return
+            }
+            self?.forgetSavedTmuxSession(request, on: host)
+        }
     }
 
     /// A session killed on purpose must not come back as restorable when

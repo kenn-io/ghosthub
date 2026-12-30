@@ -28,6 +28,15 @@ Windows packages ship.
 - Scrolling or resizing the macOS sidebar while a worktree's **Changes** panel
   is open no longer makes the list resize itself over and over, which could
   crash Ghosthub.
+- Removing a worktree on macOS now stops if its tmux session starts while the
+  removal runs, for example when an agent or another window opens it. Before,
+  the session's files could be deleted under it. When kwt refuses a removal, the
+  message now gives its reason.
+- When a tmux session ends on macOS, its window no longer restores an earlier
+  saved session that had the same name. Those stay in the sidebar for you to
+  restore.
+- If the SSH connection drops while you kill a tmux session on macOS, an open
+  window no longer starts that session again from its saved copy.
 - The macOS Command Palette, the T3 Code thread finder, and the **New T3
   Thread** sheet keep the item you chose when their lists refresh. If it is
   gone, **Return** does nothing. Before, it could open another session or

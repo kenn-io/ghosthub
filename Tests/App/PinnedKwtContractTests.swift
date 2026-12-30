@@ -4,6 +4,7 @@ import GhosthubSettings
 import GhosthubTestSupport
 import GhosthubTmux
 import GhosthubTransport
+import GhosthubUI
 import GhosthubWorkspace
 import Testing
 @testable import GhosthubApp
@@ -377,6 +378,86 @@ struct PinnedKwtContractTests {
         case repositoryMismatch
         case liveProtectedSession
         case incompleteLegacyProvenance
+    }
+
+    @Test("exact helper removes a worktree only for its own absent session")
+    func guardedWorktreeRemoval() async throws {
+        guard ProcessInfo.processInfo.environment[
+            "GHOSTHUB_RUN_PINNED_KWT_CONTRACT_TESTS"
+        ] == "1" else { return }
+        let binary = try #require(ProcessInfo.processInfo
+            .environment["GHOSTHUB_KWT_CONTRACT_BINARY"])
+        let fixture = try TempDirectoryFixture(shortPath: true)
+        let kwtHome = try fixture.createSubdirectory("kwt-home")
+        let repository = try fixture.createSubdirectory("removal-widget")
+        // Removal must also accept an account that sets its own directory.
+        let socketDirectory = try fixture.createSubdirectory("tmux")
+        let environment = ["KWT_HOME": kwtHome.path, "TMUX_TMPDIR": socketDirectory.path]
+        let runLoginShell: @Sendable (String, String) -> (
+            status: Int32,
+            stdout: String
+        ) = { shell, command in
+            AccountCommandRunner.runLoginShell(
+                shell: shell, command: command, timeout: 45,
+                environmentOverrides: environment
+            )
+        }
+        defer {
+            _ = AccountCommandRunner.runProcess(
+                executable: binary, arguments: ["daemon", "stop"], timeout: 10,
+                environmentOverrides: environment
+            )
+        }
+
+        try initializeRepository(repository)
+        let registry = KwtProjectRegistryClient(
+            localRunner: { runLoginShell("/bin/zsh", $0) }, localBinaryPath: binary
+        )
+        let inventoryClient = KwtInventoryClient(
+            localRunner: runLoginShell, localBinaryPath: binary,
+            loginShellProvider: { "/bin/zsh" }
+        )
+        let client = KwtWorktreeClient(
+            localRunner: runLoginShell, localBinaryPath: binary,
+            loginShellProvider: { "/bin/zsh" }
+        )
+        _ = try await registry.register(projectPath: repository.path, on: .local)
+        try await client.create(
+            request: WorktreeCreateRequest(
+                projectID: UUID(), branchName: "feature", createsBranch: true
+            ),
+            projectPath: repository.path,
+            on: .local
+        )
+        let project = try #require(
+            try await inventoryClient.load(from: .local).projects.first
+        )
+        let worktree = try #require(project.worktrees.first { !$0.isMain })
+        let generation = try #require(worktree.generation)
+
+        func remove(session: String) async throws {
+            try await client.remove(
+                worktreePath: worktree.path,
+                generation: generation,
+                absentSession: WorkspaceTmuxSessionSelection(
+                    hostID: UUID(), name: session, socketName: worktree.tmuxSocketName
+                ),
+                projectPath: repository.path,
+                on: .local
+            )
+        }
+
+        await #expect {
+            try await remove(session: "another-session")
+        } throws: { error in
+            guard case let KwtWorktreeError.removalFailed(_, _, message) = error
+            else { return false }
+            return message == "worktree tmux session identity changed"
+        }
+        #expect(FileManager.default.fileExists(atPath: worktree.path))
+
+        try await remove(session: worktree.sessionName)
+        #expect(!FileManager.default.fileExists(atPath: worktree.path))
     }
 
     private func initializeRepository(_ repository: URL) throws {
