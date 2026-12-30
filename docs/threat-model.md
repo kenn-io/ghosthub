@@ -383,37 +383,19 @@ on the local machine. Both apps enforce the same rules via
 ### Release distribution
 
 GitHub hosting and download networks are untrusted. Packaged builds require an
-HTTPS appcast signed by the channel's embedded Sparkle Ed25519 public key and
+HTTPS appcast signed by the embedded Sparkle Ed25519 public key and
 verify archives before extraction, with signed-feed expiration disabled so
 tampered feeds or assets fail closed.
 
 Apple Developer ID signing and notarization provide an independent platform
 check, though stock Sparkle accepts either a valid Ed25519 chain or a matching
 Apple identity for key rotation (Ghosthub does not intentionally use rotation).
-Because stable and nightly share Kenn Software's Apple Developer ID identity
-(Team ID `2YMZH84KR8`, transitioning to company Team ID `F5VF635APT`), separate
-Sparkle keys are defense in depth while stable-feed routing and publication
-authority are the primary boundary keeping unattended nightly automation away
-from stable users. Compromise of either a Sparkle private key or an accepted
-Apple Developer ID identity is a release incident rather than a
-client-contained failure.
-
-- **Manual nightly enrollment:** bypasses Sparkle, so the operator must verify
-  Gatekeeper acceptance and pin Team ID `2YMZH84KR8` or `F5VF635APT` on the DMG
-  (before mounting) and on the app bundle.
-- **Nightly manifest consistency:** nightly eligibility treats missing or
-  incomplete feed signatures as repairable (an operational check, not client
-  authorization). Publication validates against the directly read manifest,
-  uploads a complete draft, revalidates, runs retention, and publishes as
-  latest in one transition so out-of-order workflow retries cannot roll back the
-  channel or expose partial uploads. A compromised hosting path can still deny
-  availability, never forge a valid update.
-- **Operational isolation:** unattended nightly publication is scoped only to
-  `kenn-io/ghosthub-nightly` and cannot alter `kenn-io/ghosthub` releases or the
-  stable appcast. Approval-gated stable signing, both Sparkle private keys,
-  Apple credentials, and publication credentials are trusted operational
-  components; suspected disclosure requires incident response rather than silent
-  key rotation.
+Compromise of either the Sparkle private key or an accepted Apple Developer ID
+identity (Team ID `2YMZH84KR8`, transitioning to company Team ID `F5VF635APT`)
+is a release incident rather than a client-contained failure. Approval-gated
+stable signing, the Sparkle private key, Apple credentials, and publication
+credentials are trusted operational components; suspected disclosure requires
+incident response rather than silent key rotation.
 
 #### Windows and Linux preview updater (Rust port)
 
@@ -465,8 +447,7 @@ reliability and correctness bugs rather than security-boundary violations.
 - Compromise of the local Mac, user account, SSH agent, shell startup files,
   config, or locally installed CLI tools.
 - Sandboxing commands the user chooses to run inside a pane.
-- Network, SSH, tmux, or external-provider availability, or nightly update
-  availability after compromise of the nightly repo or delivery path.
+- Network, SSH, tmux, or external-provider availability.
 
 The trusted-peer assumption never waives explicit local capability boundaries:
 a remote pane reading the Mac clipboard via OSC 52, or mutating the wrong

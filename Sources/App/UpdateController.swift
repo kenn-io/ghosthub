@@ -143,7 +143,6 @@ final class UpdateController {
     private let installationDelegate: UpdateInstallationDelegate?
     private let updater: SPUUpdater?
     private let userDriver: UpdateUserDriver?
-    private let versionDisplay: NightlyUpdateVersionDisplay?
     private var didStart = false
 
     init(
@@ -156,19 +155,14 @@ final class UpdateController {
             installationDelegate = nil
             updater = nil
             userDriver = nil
-            versionDisplay = nil
             return
         }
 
         let installationDelegate = UpdateInstallationDelegate()
         self.installationDelegate = installationDelegate
-        let versionDisplay = infoDictionary["GhosthubReleaseChannel"] as? String == "nightly"
-            ? NightlyUpdateVersionDisplay(infoDictionary: infoDictionary) : nil
-        self.versionDisplay = versionDisplay
         let feed = UpdateFeed(configuration: configuration)
         let userDriver = UpdateUserDriver(
             hostBundle: .main,
-            delegate: versionDisplay,
             latestVersion: { try await feed.latestVersion() }
         )
         self.userDriver = userDriver

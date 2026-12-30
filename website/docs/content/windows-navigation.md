@@ -136,9 +136,7 @@ attach.
 
 **Ghosthub → Check for Updates…** checks for a newer compatible build even when
 an earlier update is already queued to install, replacing the queued update if a
-newer one exists and keeping the queued one if the check fails. Nightly update
-prompts include the date and build number so builds with the same version number
-stay easy to tell apart.
+newer one exists and keeping the queued one if the check fails.
 
 ## Rearrange navigation
 

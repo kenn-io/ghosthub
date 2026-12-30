@@ -90,7 +90,7 @@ results previously rebuilt 390 unrelated rows and now rebuild zero. Unchanged
 results rebuild zero rows and take about 2.1 ms, with zero section rebuilds
 (excluding real helper/network I/O and the normal 5-second poll interval).
 
-## Regression checks and nightly acceptance
+## Regression checks and acceptance
 
 Run `make test-activation-gate` and
 `make swift-test SWIFT_TEST_FILTER=WorktreeChanges`.
@@ -115,7 +115,7 @@ excluded.
 
 An earlier report noted crashes with lazy sidebar views, with no verified
 reproducer for this change. Passing focused gates does not prove long-running
-stability; exercise nightly builds across normal multi-window scrolling,
+stability; exercise local release builds across normal multi-window scrolling,
 selection, and group expansion before promoting lazy changes to stable.
 
 ## Terminal input benchmark

@@ -112,9 +112,6 @@ confirm. See [Sessions](https://ghosthub.ai/docs/sessions/).
 This README and the website docs track `main`. Anything newer than the latest
 stable release appears under
 [Unreleased](website/docs/content/changelog.md#unreleased) in the changelog.
-Read about
-[stable and nightly builds](https://ghosthub.ai/docs/getting-started/#release-and-nightly-builds)
-before switching channels.
 
 On macOS, Ghosthub also has experimental support for
 [Herdr desktop terminals and tabs](https://ghosthub.ai/docs/sessions/#herdr-desktop-terminals)
