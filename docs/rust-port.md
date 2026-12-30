@@ -57,9 +57,9 @@ rules live in [architecture.md](architecture.md) and
   Windows discovers the native desktop server independently of WSL. When
   there is no native terminal host, the **Local** group only contains T3
   threads. Local and SSH threads open in per-host WebView2 profiles.
-  Linux opens local threads in the system browser and SSH threads in
+  Linux opens local and SSH threads in
   [separate WebKitGTK windows](#linux-t3-code-windows). See the
-  [browser cookie limits](threat-model.md#t3-code-threads-in-a-system-browser-rust-port).
+  [Rust port T3 Code isolation](threat-model.md#t3-code-threads-in-a-system-browser-rust-port).
 
 ### Package availability
 
@@ -105,7 +105,7 @@ build, development, target-specific, and transitive GPUI dependencies. A crate
 cannot enter `Cargo.lock` just because its direct license looks fine; its full
 transitive closure must pass.
 
-GPUI 0.2.2's Windows/Linux dependency graph currently requires two exact
+GPUI 0.3.0's Windows/Linux dependency graph currently requires two exact
 MPL-2.0 exceptions: `dwrote` 0.11.5 and `option-ext` 0.2.0. MPL-2.0 is
 compatible with Apache-2.0, and scoping the exception by crate and version
 prevents new copyleft crates from entering unnoticed. Known unmaintained
@@ -147,11 +147,11 @@ the two legacy Swift copies are outside Rust-port scope.
 
 ### Executable bootstrap
 
-The checked-in workspace pins Rust 1.96.1 and GPUI 0.2.2 across
+The checked-in workspace pins Rust 1.101.0 and GPUI 0.3.0 across
 `ghosthub-model`, `ghosthub-ui`, and the `ghosthub-app` entry point (`ghosthub`
 binary). The GPUI window has been built and launched natively on Windows ARM64.
-Linux enables Wayland and X11 and is compiled and tested directly rather than
-inferred from Windows builds.
+Linux enables Wayland and X11 on GPUI's wgpu renderer and is compiled and tested
+directly rather than inferred from Windows builds.
 
 Rust CI lives in `.github/workflows/rust-port.yml`. It runs Windows and Linux
 jobs on pushes and PRs targeting `main` whenever Rust files, the shared
@@ -283,11 +283,11 @@ server preserves its config; test fixtures start private servers with
 
 #### Linux T3 Code windows
 
-SSH thread viewing uses the system Python at `/usr/bin/python3` with PyGObject,
-GTK 3 and the WebKitGTK 4.1 API. Ghosthub embeds the helper script in the
-executable and starts it in a separate process for each window. The Rust
-binary has no link-time WebKit dependency. Local threads and SSH thread
-management work without these packages.
+Local and SSH thread viewing uses the system Python at `/usr/bin/python3` with
+PyGObject, GTK 3 and the WebKitGTK 4.1 API. Ghosthub embeds the helper script
+in the executable and starts it in a separate process for each window. The Rust
+binary has no link-time WebKit dependency. Thread discovery, search, creation,
+and settling still work without these packages.
 
 On Debian or Ubuntu, run the optional viewer tests with a virtual display.
 They check that Ctrl+R can interrupt a reload, a failed load reports an
@@ -1094,7 +1094,7 @@ The workspace sets `unsafe_code = "deny"` (changed from `forbid`) and
 
 Every other module keeps the denial, and the architecture test verifies that
 all `ghosthub-*` crates inherit `[lints] workspace = true`. Windows uses
-`windows-sys` 0.61.2 (already pulled in by GPUI 0.2.2) instead of adding
+`windows-sys` 0.61.2 (already pulled in by GPUI 0.3.0) instead of adding
 another version.
 
 #### Forced-termination matrix

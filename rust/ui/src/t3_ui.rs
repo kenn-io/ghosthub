@@ -24,11 +24,12 @@ use super::{
 const T3_FINDER_SEARCH_DEBOUNCE: Duration = Duration::from_millis(150);
 const T3_PERIODIC_POLL_INTERVAL: Duration = Duration::from_secs(15);
 
-// Only a single pane (or the local browser handoff) supersedes an earlier
-// selection. Each Linux SSH window belongs to the connection that opened it.
+// Only a single embedded pane supersedes an earlier selection. On Linux, each
+// local or SSH WebKitGTK window belongs to the host connection that opened it.
 enum OpenScope {
     Selection(u64),
-    SshWindow {
+    LinuxWindow {
+        is_ssh: bool,
         route: Option<String>,
         connection: Option<u64>,
     },
@@ -128,9 +129,10 @@ impl T3UiState {
 
     fn begin_open(&mut self, host: Option<&HostItem>) -> OpenScope {
         if cfg!(target_os = "linux")
-            && let Some(host) = host.filter(|h| h.is_ssh())
+            && let Some(host) = host
         {
-            return OpenScope::SshWindow {
+            return OpenScope::LinuxWindow {
+                is_ssh: host.is_ssh(),
                 route: host.route_identity().map(str::to_owned),
                 connection: host.connection_generation(),
             };
@@ -145,8 +147,12 @@ impl T3UiState {
         }
         match scope {
             OpenScope::Selection(generation) => *generation == self.latest_open_generation,
-            OpenScope::SshWindow { route, connection } => {
-                host.is_ssh()
+            OpenScope::LinuxWindow {
+                is_ssh,
+                route,
+                connection,
+            } => {
+                host.is_ssh() == *is_ssh
                     && host.route_identity() == route.as_deref()
                     && host.connection_generation() == *connection
             }
@@ -211,18 +217,11 @@ impl T3FinderState {
 
     /// Pins the highlighted thread's identity when results first appear or
     /// after a query change so async server hits overtaking index 0 cannot
-    /// change what Enter opens.
+    /// change what Enter opens. A chosen thread that disappears stays chosen,
+    /// so Enter does nothing until the user picks another.
     fn pin_selection(&mut self, items: &[T3ThreadFinderItem]) {
-        if items.is_empty() {
-            self.selected_key = None;
-            return;
-        }
-        let still_present = self
-            .selected_key
-            .as_ref()
-            .is_some_and(|key| items.iter().any(|item| finder_item_key(item) == *key));
-        if !still_present {
-            self.selected_key = Some(finder_item_key(&items[0]));
+        if self.selected_key.is_none() {
+            self.selected_key = items.first().map(finder_item_key);
         }
     }
 
@@ -235,27 +234,24 @@ impl T3FinderState {
         advanced && self.query.trim().len() >= 2 && self.pending_search_at.is_none()
     }
 
-    fn selected_index(&self, items: &[T3ThreadFinderItem]) -> usize {
-        if items.is_empty() {
-            return 0;
+    /// The chosen row, or `None` when the chosen thread is gone.
+    fn selected_index(&self, items: &[T3ThreadFinderItem]) -> Option<usize> {
+        match &self.selected_key {
+            Some(key) => items.iter().position(|item| finder_item_key(item) == *key),
+            None => (!items.is_empty()).then_some(0),
         }
-        self.selected_key
-            .as_ref()
-            .and_then(|key| items.iter().position(|item| finder_item_key(item) == *key))
-            .unwrap_or(0)
     }
 
     fn move_selection(&mut self, items: &[T3ThreadFinderItem], backwards: bool) {
         let count = items.len();
         if count == 0 {
-            self.selected_key = None;
             return;
         }
-        let current = self.selected_index(items);
-        let next = if backwards {
-            (current + count - 1) % count
-        } else {
-            (current + 1) % count
+        let next = match (self.selected_index(items), backwards) {
+            (Some(current), true) => (current + count - 1) % count,
+            (Some(current), false) => (current + 1) % count,
+            (None, true) => count - 1,
+            (None, false) => 0,
         };
         self.selected_key = Some(finder_item_key(&items[next]));
     }
@@ -408,12 +404,7 @@ enum T3RowMenuAction {
 
 impl T3ThreadActionMenu {
     fn actions(&self) -> Vec<(T3RowMenuAction, &'static str)> {
-        let mut items = Vec::new();
-        if cfg!(windows) || self.host_id != "local" {
-            items.push((T3RowMenuAction::Open, "Open Thread"));
-        } else {
-            items.push((T3RowMenuAction::Open, "Open in Browser"));
-        }
+        let mut items = vec![(T3RowMenuAction::Open, "Open Thread")];
         if !self.thread.is_settled && !self.thread.environment_id.trim().is_empty() {
             items.push((T3RowMenuAction::Settle, "Settle Thread"));
         }
@@ -774,15 +765,14 @@ impl RootView {
                             self.trigger_host_t3_refresh(&host_id);
                         }
                     }
-                    #[cfg(not(windows))]
+                    #[cfg(target_os = "linux")]
                     {
-                        if host_id == "local" {
-                            self.workspace.retain_t3_browser_lease(*prepared);
-                            cx.open_url(&url);
-                        } else {
-                            #[cfg(target_os = "linux")]
-                            self.open_linux_t3_window(host_id, scope, *prepared, url);
-                        }
+                        self.open_linux_t3_window(host_id, scope, *prepared, url);
+                    }
+                    #[cfg(not(any(windows, target_os = "linux")))]
+                    {
+                        self.workspace.retain_t3_browser_lease(*prepared);
+                        cx.open_url(&url);
                     }
                 }
             }
@@ -838,6 +828,7 @@ impl RootView {
             || self.renaming_session.is_some()
             || !self.ssh_prompts.is_empty()
             || self.saved_tmux_dismiss.is_some()
+            || self.quit_confirmation.is_prompting()
             || super::terminal_presentation_id(self.workspace.snapshot().content())
                 .and_then(|id| self.workspace.pending_paste_id(id))
                 .is_some()
@@ -848,7 +839,7 @@ impl RootView {
     pub(super) fn toggle_t3_finder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.t3.finder.is_some() {
             self.t3.finder = None;
-            window.focus(&self.focus);
+            window.focus(&self.focus, cx);
             cx.notify();
             return;
         }
@@ -873,7 +864,7 @@ impl RootView {
         finder.pin_selection(&initial_items);
         self.t3.finder = Some(finder);
         self.workspace.refresh_all_t3_hosts_async(true);
-        window.focus(&self.t3_finder_focus);
+        window.focus(&self.t3_finder_focus, cx);
         cx.notify();
     }
 
@@ -930,7 +921,7 @@ impl RootView {
             host.id().to_owned(),
             default_project_id,
         ));
-        window.focus(&self.t3_new_thread_focus);
+        window.focus(&self.t3_new_thread_focus, cx);
         cx.notify();
     }
 
@@ -1038,8 +1029,8 @@ impl RootView {
             }
         }
         // A new Linux window has no retained view to repair a cached session.
-        // Recheck the tunnel and validate the cookie before handing it off.
-        let verify_session = cfg!(target_os = "linux") && host_id != "local";
+        // Recheck the local proxy or SSH tunnel and validate the cookie first.
+        let verify_session = cfg!(target_os = "linux");
         self.spawn_t3_open(
             host_id,
             environment_id,
@@ -1564,7 +1555,7 @@ impl RootView {
         self.sidebar_menu = None;
         self.session_action_menu = None;
         self.t3.action_menu = Some((menu, point));
-        window.focus(&self.t3_menu_focus);
+        window.focus(&self.t3_menu_focus, cx);
         cx.notify();
     }
 
@@ -1597,7 +1588,7 @@ impl RootView {
                 );
             }
         }
-        window.focus(&self.focus);
+        window.focus(&self.focus, cx);
         cx.notify();
     }
 
@@ -1635,7 +1626,7 @@ impl RootView {
                 match event.keystroke.key.as_str() {
                     "escape" => {
                         this.t3.action_menu = None;
-                        window.focus(&this.focus);
+                        window.focus(&this.focus, cx);
                     }
                     "up" => {
                         if let Some((menu, _)) = &mut this.t3.action_menu {
@@ -1698,7 +1689,7 @@ impl RootView {
                     GpuiMouseButton::Left,
                     cx.listener(|this, _, window, cx| {
                         this.t3.action_menu = None;
-                        window.focus(&this.focus);
+                        window.focus(&this.focus, cx);
                         cx.notify();
                     }),
                 )
@@ -1771,7 +1762,7 @@ impl RootView {
                             .child(finder_section_title(item.section)),
                     );
                 }
-                let is_selected = index == selected;
+                let is_selected = Some(index) == selected;
                 let item_clone = item.clone();
                 let mut header = div().flex().items_center().gap_2().child(
                     div()
@@ -1968,7 +1959,7 @@ impl RootView {
                     GpuiMouseButton::Left,
                     cx.listener(|this, _, window, cx| {
                         this.t3.finder = None;
-                        window.focus(&this.focus);
+                        window.focus(&this.focus, cx);
                         cx.notify();
                     }),
                 )
@@ -1984,7 +1975,7 @@ impl RootView {
         cx: &mut Context<Self>,
     ) {
         self.t3.finder = None;
-        window.focus(&self.focus);
+        window.focus(&self.focus, cx);
         self.open_t3_thread_summary(&item.host_id, &item.thread, cx);
     }
 
@@ -2006,12 +1997,7 @@ impl RootView {
         let paste = is_paste_shortcut(&event.keystroke)
             .then(|| cx.read_from_clipboard().and_then(|item| item.text()))
             .flatten();
-        let query_before = self
-            .t3
-            .finder
-            .as_ref()
-            .map(|f| f.query.clone())
-            .unwrap_or_default();
+        let query_before = self.t3.finder.as_ref().map_or_default(|f| f.query.clone());
         let items = self.t3.finder.as_ref().map_or_else(Vec::new, |finder| {
             self.workspace
                 .t3_finder_items(&finder.query, &finder.server_hits)
@@ -2021,7 +2007,7 @@ impl RootView {
         match key.as_str() {
             "escape" => {
                 self.t3.finder = None;
-                window.focus(&self.focus);
+                window.focus(&self.focus, cx);
             }
             "up" if count > 0 => {
                 if let Some(finder) = &mut self.t3.finder {
@@ -2035,7 +2021,8 @@ impl RootView {
             }
             "enter" if !event.is_held => {
                 if let Some(finder) = &self.t3.finder
-                    && let Some(item) = items.get(finder.selected_index(&items))
+                    && let Some(index) = finder.selected_index(&items)
+                    && let Some(item) = items.get(index)
                 {
                     let chosen = item.clone();
                     self.open_finder_item(&chosen, window, cx);
@@ -2178,7 +2165,7 @@ impl RootView {
                                 if let Some(d) = &mut this.t3.new_thread {
                                     d.field = NewThreadField::Host;
                                 }
-                                window.focus(&this.t3_new_thread_focus);
+                                window.focus(&this.t3_new_thread_focus, cx);
                                 cx.notify();
                             })),
                     ),
@@ -2215,7 +2202,7 @@ impl RootView {
                                 if let Some(d) = &mut this.t3.new_thread {
                                     d.field = NewThreadField::Project;
                                 }
-                                window.focus(&this.t3_new_thread_focus);
+                                window.focus(&this.t3_new_thread_focus, cx);
                                 cx.notify();
                             })),
                     ),
@@ -2270,7 +2257,7 @@ impl RootView {
                                 if let Some(d) = &mut this.t3.new_thread {
                                     d.field = NewThreadField::CustomFolder;
                                 }
-                                window.focus(&this.t3_new_thread_focus);
+                                window.focus(&this.t3_new_thread_focus, cx);
                                 cx.notify();
                             })),
                     ),
@@ -2325,7 +2312,7 @@ impl RootView {
                                 if let Some(d) = &mut this.t3.new_thread {
                                     d.field = NewThreadField::Title;
                                 }
-                                window.focus(&this.t3_new_thread_focus);
+                                window.focus(&this.t3_new_thread_focus, cx);
                                 cx.notify();
                             })),
                     ),
@@ -2366,7 +2353,7 @@ impl RootView {
                             .child(if dialog.submitting { "Close" } else { "Cancel" })
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.t3.new_thread = None;
-                                window.focus(&this.focus);
+                                window.focus(&this.focus, cx);
                                 cx.notify();
                             })),
                     )
@@ -2405,7 +2392,7 @@ impl RootView {
                     GpuiMouseButton::Left,
                     cx.listener(|this, _, window, cx| {
                         this.t3.new_thread = None;
-                        window.focus(&this.focus);
+                        window.focus(&this.focus, cx);
                         cx.notify();
                     }),
                 )
@@ -2474,7 +2461,7 @@ impl RootView {
         if self.t3.new_thread.as_ref().is_some_and(|d| d.submitting) {
             if key == "escape" {
                 self.t3.new_thread = None;
-                window.focus(&self.focus);
+                window.focus(&self.focus, cx);
             }
             cx.stop_propagation();
             cx.notify();
@@ -2488,7 +2475,7 @@ impl RootView {
         match key.as_str() {
             "escape" => {
                 self.t3.new_thread = None;
-                window.focus(&self.focus);
+                window.focus(&self.focus, cx);
             }
             "tab" => {
                 if let Some(dialog) = &mut self.t3.new_thread {
@@ -2662,7 +2649,7 @@ mod tests {
     }
 
     #[test]
-    fn row_action_menu_opens_ssh_threads_in_an_app_window() {
+    fn row_action_menu_opens_local_and_ssh_threads_in_app_window() {
         let menu_for = |host_id: &str| T3ThreadActionMenu {
             host_id: host_id.to_owned(),
             host_key: t3_host_key(host_id),
@@ -2671,29 +2658,17 @@ mod tests {
             visibility: SidebarT3ThreadVisibility::WatchedOnly,
             selected_index: 0,
         };
-        let actions = |menu: &T3ThreadActionMenu| -> Vec<T3RowMenuAction> {
-            menu.actions()
-                .into_iter()
-                .map(|(action, _)| action)
-                .collect()
-        };
 
-        assert_eq!(
-            actions(&menu_for("local")),
-            vec![
-                T3RowMenuAction::Open,
-                T3RowMenuAction::Settle,
-                T3RowMenuAction::Unwatch
-            ]
-        );
-        assert_eq!(
-            menu_for("devbox").actions(),
-            vec![
-                (T3RowMenuAction::Open, "Open Thread"),
-                (T3RowMenuAction::Settle, "Settle Thread"),
-                (T3RowMenuAction::Unwatch, "Remove from Sidebar"),
-            ]
-        );
+        for host_id in ["local", "devbox"] {
+            assert_eq!(
+                menu_for(host_id).actions(),
+                vec![
+                    (T3RowMenuAction::Open, "Open Thread"),
+                    (T3RowMenuAction::Settle, "Settle Thread"),
+                    (T3RowMenuAction::Unwatch, "Remove from Sidebar"),
+                ]
+            );
+        }
     }
 
     #[test]
@@ -2778,11 +2753,19 @@ mod tests {
         let mut finder = T3FinderState::default();
         let initial = vec![item_a.clone(), item_b.clone()];
         finder.move_selection(&initial, false);
-        assert_eq!(finder.selected_index(&initial), 1);
+        assert_eq!(finder.selected_index(&initial), Some(1));
 
         // When async results arrive and reorder items, selection stays on thr-b.
-        let reordered = vec![item_b, item_a];
-        assert_eq!(finder.selected_index(&reordered), 0);
+        let reordered = vec![item_b, item_a.clone()];
+        finder.pin_selection(&reordered);
+        assert_eq!(finder.selected_index(&reordered), Some(0));
+
+        // When results drop thr-b, Enter must not open thr-a in its place.
+        let without_b = vec![item_a];
+        finder.pin_selection(&without_b);
+        assert_eq!(finder.selected_index(&without_b), None);
+        finder.move_selection(&without_b, false);
+        assert_eq!(finder.selected_index(&without_b), Some(0));
     }
 
     #[test]
@@ -2818,7 +2801,7 @@ mod tests {
         // Initial local results appear and pin thr-local without needing an arrow key.
         finder.pin_selection(std::slice::from_ref(&local_item));
         let overtaken = vec![server_item, local_item];
-        assert_eq!(finder.selected_index(&overtaken), 1);
+        assert_eq!(finder.selected_index(&overtaken), Some(1));
     }
 
     #[test]
@@ -2936,9 +2919,9 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn ssh_windows_accept_out_of_order_opens_and_late_failures_only_on_the_original_connection() {
+    fn linux_windows_accept_out_of_order_opens_for_local_and_ssh_hosts() {
         let mut ui = T3UiState::default();
-        let host = HostItem::ssh(
+        let ssh = HostItem::ssh(
             "ssh:studio",
             "Studio",
             "studio.example",
@@ -2948,30 +2931,32 @@ mod tests {
         )
         .with_route_identity("route-a")
         .with_connection_generation(4);
-        let first = ui.begin_open(Some(&host));
-        let second = ui.begin_open(Some(&host));
-        assert!(ui.accepts_open(&second, Some(&host)));
-        assert!(ui.accepts_open(&first, Some(&host)));
+        let first = ui.begin_open(Some(&ssh));
+        let second = ui.begin_open(Some(&ssh));
+        assert!(ui.accepts_open(&second, Some(&ssh)));
+        assert!(ui.accepts_open(&first, Some(&ssh)));
 
         // A later selection cannot discard a running viewer's failure.
-        let _third = ui.begin_open(Some(&host));
-        assert!(ui.accepts_open(&first, Some(&host)));
+        let _third = ui.begin_open(Some(&ssh));
+        assert!(ui.accepts_open(&first, Some(&ssh)));
         assert!(!ui.accepts_open(&first, None));
-        assert!(!ui.accepts_open(&first, Some(&host.clone().with_connection_generation(5))));
-        assert!(!ui.accepts_open(&first, Some(&host.with_route_identity("route-b"))));
+        assert!(!ui.accepts_open(&first, Some(&ssh.clone().with_connection_generation(5))));
+        assert!(!ui.accepts_open(&first, Some(&ssh.with_route_identity("route-b"))));
+
+        // Local threads also open in independent Linux windows without cancelling earlier opens.
+        let local = HostItem::wsl("local", None, HostConnectionState::Ready, vec![], None);
+        let local_first = ui.begin_open(Some(&local));
+        let local_second = ui.begin_open(Some(&local));
+        assert!(ui.accepts_open(&local_first, Some(&local)));
+        assert!(ui.accepts_open(&local_second, Some(&local)));
+        assert!(!ui.accepts_open(&local_first, None));
     }
 
+    #[cfg(not(target_os = "linux"))]
     #[test]
     fn only_the_latest_single_view_selection_can_complete() {
         let mut ui = T3UiState::default();
-        let local = HostItem::ssh(
-            "local",
-            "Local",
-            "localhost",
-            HostConnectionState::Ready,
-            vec![],
-            None,
-        );
+        let local = HostItem::wsl("local", None, HostConnectionState::Ready, vec![], None);
         let first = ui.begin_open(Some(&local));
         let second = ui.begin_open(Some(&local));
         assert!(!ui.accepts_open(&first, Some(&local)));

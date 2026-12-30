@@ -92,7 +92,8 @@ private final class RebootingHost: Sendable {
                     let socket = #""socket": {"path": "/tmp/tmux-501/default", "name": "default"}"#
                     if olderCopy.load() {
                         entries
-                            .append(#"{"id": "a0", "session": "api", "saved_at": 1, "# + socket +
+                            .append(#"{"id": "a0", "session": "api", "saved_at": 500000, "# +
+                                socket +
                                 "}")
                     }
                     if hasSavedCopy.load() {
@@ -524,7 +525,8 @@ extension WorkspaceTmuxDiscoveryTests {
     @MainActor
     @Test("a kill that lost its connection still keeps the session from restoring")
     func killWithoutAnswerIsNotRestored() async throws {
-        let host = RebootingHost()
+        let forgetGate = DispatchSemaphore(value: 0)
+        let host = RebootingHost(forgetGate: forgetGate)
         host.killLosesConnection.withLock { $0 = true }
         let environment = try setupStandardEnvironment()
         let restores = SavedTmuxSessionRestores()
@@ -543,9 +545,19 @@ extension WorkspaceTmuxDiscoveryTests {
         store.surface.closeObservers[handle.id]?(false, 1)
         model.refreshTmuxSessionDiscovery()
 
-        // The check finds the session gone, so kwt forgets its copy.
+        // The check finds the session gone, so kwt forgets its copy. Until
+        // it has, the copy is listed and only the block keeps it stopped.
         await waitUntilMainActor {
             !host.forgets.isEmpty && model.activeBorrowedTmuxSessionIsConfirmedEnded
+                && model.activeBorrowedTmuxSavedRestore == nil
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(host.restores.isEmpty)
+        #expect(restores.isFenced(session: "api", socketName: nil, hostID: environment.host.id))
+
+        forgetGate.signal()
+        await waitUntilMainActor {
+            !restores.isFenced(session: "api", socketName: nil, hostID: environment.host.id)
         }
         model.refreshKwtInventory()
         try await Task.sleep(for: .milliseconds(300))

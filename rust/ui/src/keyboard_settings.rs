@@ -17,12 +17,19 @@ impl Editor {
     }
 }
 
+const HOST_OS: gpui::OperatingSystem = if cfg!(windows) {
+    gpui::OperatingSystem::Windows
+} else {
+    gpui::OperatingSystem::Linux
+};
+
 fn bindings(preferences: &KeyboardPreferences) -> Vec<(ShortcutAction, gpui::KeybindingKeystroke)> {
     let mut bindings: Vec<_> = ShortcutAction::ALL
         .into_iter()
         .filter_map(|action| {
             let chord = preferences.binding(action)?.gpui_value();
-            let key = gpui::Keystroke::parse(&chord).expect("validated shortcut syntax");
+            let key =
+                gpui::Keystroke::parse_with_os(&chord, HOST_OS).expect("validated shortcut syntax");
             Some((action, gpui::KeybindingKeystroke::from_keystroke(key)))
         })
         .collect();
@@ -101,6 +108,7 @@ impl RootView {
             || self.rex_close.is_some()
             || self.rex_rename.is_some()
             || self.saved_tmux_dismiss.is_some()
+            || self.quit_confirmation.is_prompting()
             || self.kwt_trust_notice.is_some()
             || self.t3.new_thread.is_some()
         {
@@ -148,7 +156,7 @@ impl RootView {
                 ShortcutAction::NextSession => self.cycle_session(false, window, cx),
                 ShortcutAction::PreviousSession => self.cycle_session(true, window, cx),
                 ShortcutAction::NewWindow => self.open_new_window(window, cx),
-                ShortcutAction::Quit => self.quit(cx),
+                ShortcutAction::Quit => self.request_quit(window, cx),
                 ShortcutAction::SplitRight
                 | ShortcutAction::SplitDown
                 | ShortcutAction::Find
@@ -298,7 +306,7 @@ impl RootView {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         let dialog = this.settings_dialog.as_mut().unwrap();
                         dialog.sidebar_focus = None;
-                        window.focus(&this.settings_focus);
+                        window.focus(&this.settings_focus, cx);
                         this.activate_keyboard_control(index, cx);
                     }))
                     .child(label),
@@ -392,7 +400,7 @@ mod tests {
     use super::*;
 
     fn matches(preferences: &KeyboardPreferences, value: &str) -> Option<ShortcutAction> {
-        let key = gpui::Keystroke::parse(value).unwrap();
+        let key = gpui::Keystroke::parse_with_os(value, HOST_OS).unwrap();
         bindings(preferences)
             .iter()
             .find_map(|(action, binding)| key.should_match(binding).then_some(*action))

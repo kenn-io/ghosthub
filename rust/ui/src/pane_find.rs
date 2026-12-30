@@ -60,6 +60,10 @@ impl Controller {
         self.state.as_ref()
     }
 
+    pub(super) const fn is_open(&self) -> bool {
+        self.state.is_some()
+    }
+
     fn state_mut(&mut self) -> Option<&mut State> {
         self.state.as_mut()
     }
@@ -161,6 +165,7 @@ impl RootView {
             || self.palette.is_some()
             || !self.ssh_prompts.is_empty()
             || self.saved_tmux_dismiss.is_some()
+            || self.quit_confirmation.is_prompting()
             || self.workspace.session_kill_confirmation().is_some()
             || self.workspace.herdr_lifecycle_confirmation().is_some()
     }
@@ -184,7 +189,7 @@ impl RootView {
         if self.pane_find.open(presentation_id) {
             self.workspace.end_pane_find();
         }
-        window.focus(&self.pane_find_focus);
+        window.focus(&self.pane_find_focus, cx);
         cx.notify();
     }
 
@@ -199,7 +204,7 @@ impl RootView {
 
     fn close_pane_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.dismiss_pane_find();
-        window.focus(&self.focus);
+        window.focus(&self.focus, cx);
         cx.notify();
     }
 
@@ -420,7 +425,7 @@ impl RootView {
                 .on_mouse_down(
                     GpuiMouseButton::Left,
                     cx.listener(|this, _, window, cx| {
-                        window.focus(&this.pane_find_focus);
+                        window.focus(&this.pane_find_focus, cx);
                         cx.stop_propagation();
                     }),
                 )

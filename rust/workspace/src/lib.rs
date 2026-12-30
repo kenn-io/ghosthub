@@ -228,6 +228,7 @@ pub struct Appearance {
     hide_mouse_while_typing: bool,
     copy_on_select: bool,
     allow_remote_clipboard_write: bool,
+    confirm_before_quitting: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -238,6 +239,7 @@ pub struct TerminalSettingsDraft {
     pub hide_mouse_while_typing: bool,
     pub copy_on_select: bool,
     pub allow_remote_clipboard_write: bool,
+    pub confirm_before_quitting: bool,
 }
 
 impl From<&TerminalAppearance> for TerminalSettingsDraft {
@@ -248,6 +250,7 @@ impl From<&TerminalAppearance> for TerminalSettingsDraft {
             hide_mouse_while_typing: value.hide_mouse_while_typing(),
             copy_on_select: value.copy_on_select(),
             allow_remote_clipboard_write: value.allow_remote_clipboard_write(),
+            confirm_before_quitting: value.confirm_before_quitting(),
         }
     }
 }
@@ -260,6 +263,7 @@ impl From<&Appearance> for TerminalSettingsDraft {
             hide_mouse_while_typing: value.hide_mouse_while_typing(),
             copy_on_select: value.copy_on_select(),
             allow_remote_clipboard_write: value.allow_remote_clipboard_write(),
+            confirm_before_quitting: value.confirm_before_quitting(),
         }
     }
 }
@@ -347,6 +351,11 @@ impl Appearance {
     pub const fn allow_remote_clipboard_write(&self) -> bool {
         self.allow_remote_clipboard_write
     }
+
+    #[must_use]
+    pub const fn confirm_before_quitting(&self) -> bool {
+        self.confirm_before_quitting
+    }
 }
 
 impl From<TerminalAppearance> for Appearance {
@@ -362,6 +371,7 @@ impl From<TerminalAppearance> for Appearance {
             hide_mouse_while_typing: value.hide_mouse_while_typing(),
             copy_on_select: value.copy_on_select(),
             allow_remote_clipboard_write: value.allow_remote_clipboard_write(),
+            confirm_before_quitting: value.confirm_before_quitting(),
         }
     }
 }
@@ -5261,7 +5271,7 @@ impl Workspace {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .as_ref()
-            .map(|settings| {
+            .map_or_default(|settings| {
                 settings
                     .config
                     .ssh_hosts()
@@ -5272,7 +5282,6 @@ impl Workspace {
                     })
                     .collect()
             })
-            .unwrap_or_default()
     }
 
     #[must_use]
@@ -5329,6 +5338,16 @@ impl Workspace {
             .hide_mouse_while_typing()
     }
 
+    #[must_use]
+    pub fn confirm_before_quitting(&self) -> bool {
+        self.scene
+            .runtime
+            .appearance
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .confirm_before_quitting()
+    }
+
     /// Persist terminal interaction settings and publish them to every live
     /// worker.
     ///
@@ -5370,7 +5389,8 @@ impl Workspace {
                     draft.hide_mouse_while_typing,
                 )
                 .with_remote_clipboard_write(draft.allow_remote_clipboard_write)
-                .with_copy_on_select(draft.copy_on_select);
+                .with_copy_on_select(draft.copy_on_select)
+                .with_confirm_before_quitting(draft.confirm_before_quitting);
             let roots = settings.roots.clone();
             settings
                 .config
@@ -5447,7 +5467,8 @@ impl Workspace {
                 settings.config.terminal().allow_shell_integration_cursor(),
                 settings.config.terminal().hide_mouse_while_typing(),
             )
-            .with_copy_on_select(settings.config.terminal().copy_on_select());
+            .with_copy_on_select(settings.config.terminal().copy_on_select())
+            .with_confirm_before_quitting(settings.config.terminal().confirm_before_quitting());
             let roots = settings.roots.clone();
             settings
                 .config

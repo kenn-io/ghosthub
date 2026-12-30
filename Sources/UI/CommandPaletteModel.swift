@@ -78,31 +78,30 @@ public enum CommandPaletteSelection: Sendable {
         case up, down
     }
 
+    /// The ID one step from `selectedID`. Without a selection, or when the
+    /// selected row is gone, the step starts at the matching end.
     public static func moved(
-        from index: Int?,
+        from selectedID: String?,
         direction: Direction,
-        count: Int
-    ) -> Int? {
-        guard count > 0 else { return nil }
+        in ids: [String]
+    ) -> String? {
+        let index = selectedID.flatMap(ids.firstIndex(of:))
         switch direction {
         case .down:
-            guard let i = index else { return 0 }
-            return (i + 1) % count
+            guard let index, index + 1 < ids.count else { return ids.first }
+            return ids[index + 1]
         case .up:
-            guard let i = index else { return count - 1 }
-            return (i - 1 + count) % count
+            guard let index, index > 0 else { return ids.last }
+            return ids[index - 1]
         }
     }
 
-    public static func resolved(
-        selectedIndex: Int?,
-        count: Int
-    ) -> Int? {
-        guard count > 0 else { return nil }
-        guard let i = selectedIndex, i < count else {
-            return 0
-        }
-        return i
+    /// What Return runs: the selected row, or the first one when nothing is
+    /// selected. A selected row that is gone runs nothing, so a refresh
+    /// cannot put another command under the key.
+    public static func resolved(selectedID: String?, in ids: [String]) -> String? {
+        guard let selectedID else { return ids.first }
+        return ids.contains(selectedID) ? selectedID : nil
     }
 }
 

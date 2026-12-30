@@ -21,7 +21,7 @@ resolver = "2"
 edition = "2024"
 license = "Apache-2.0"
 publish = false
-rust-version = "1.96"
+rust-version = "1.101"
 
 [workspace.dependencies]
 arc-swap = "=1.9.2"
@@ -42,7 +42,6 @@ ghosthub-store = { path = "store", version = "=0.0.0" }
 ghosthub-surface = { path = "surface", version = "=0.0.0" }
 ghosthub-terminal = { path = "terminal", version = "=0.0.0" }
 ghosthub-ui = { path = "ui", version = "=0.0.0" }
-ghosthub-web = { path = "web", version = "=0.0.0" }
 getrandom = "=0.3.4"
 hayro = "=0.10.0"
 hex = "=0.4.3"
@@ -64,7 +63,8 @@ hyper-util = { version = "=0.1.20", default-features = false, features = [
     "tokio",
 ] }
 ghosthub-workspace = { path = "workspace", version = "=0.0.0" }
-gpui = { version = "=0.2.2", default-features = false }
+gpui = { version = "=0.3.0", default-features = false }
+gpui_platform = { version = "=0.3.0", default-features = false }
 image = { version = "=0.25.10", default-features = false, features = [
     "bmp",
     "gif",
@@ -73,7 +73,7 @@ image = { version = "=0.25.10", default-features = false, features = [
     "tiff",
     "webp",
 ] }
-libc = "=0.2.189"
+libc = "=0.2.192"
 portable-pty = "=0.9.0"
 rusqlite = { version = "=0.43.0", default-features = false, features = ["bundled"] }
 rustls = { version = "=0.23.46", default-features = false, features = [
@@ -81,7 +81,7 @@ rustls = { version = "=0.23.46", default-features = false, features = [
     "std",
     "tls12",
 ] }
-serde = { version = "=1.0.229", features = ["derive"] }
+serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
 sha2 = "=0.10.9"
 static_assertions = "=1.1.0"
@@ -103,5 +103,8 @@ unsafe_code = "deny"
 unsafe_op_in_unsafe_fn = "deny"
 
 [workspace.lints.clippy]
-all = "warn"
-pedantic = "warn"
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+# Rust 1.101's assert_is_empty prefers `assert_eq!(v, [] as [T; 0])` over
+# `assert!(v.is_empty())` in tests; keep the readable form across test suites.
+assert_is_empty = "allow"

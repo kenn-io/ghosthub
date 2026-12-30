@@ -39,11 +39,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, Application, Bounds, ClipboardItem, Context, FocusHandle, Focusable, FontWeight,
-    IntoElement, KeyDownEvent, KeyUpEvent, MouseButton as GpuiMouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, PathPromptOptions, Render, ScrollWheelEvent, TitlebarOptions,
-    Window, WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowDecorations,
-    WindowOptions, actions, div, font, prelude::*, px, size,
+    App, Bounds, ClipboardItem, Context, FocusHandle, Focusable, FontWeight, IntoElement,
+    KeyDownEvent, KeyUpEvent, MouseButton as GpuiMouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, PathPromptOptions, Render, ScrollEvent, TitlebarOptions, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowDecorations, WindowOptions,
+    actions, div, font, prelude::*, px, size,
 };
 use icons::{Icon, icon};
 use model::PortStatus;
@@ -401,6 +401,7 @@ pub struct RootView {
     host_settings_scroll: gpui::ScrollHandle,
     ssh_prompt_focus: FocusHandle,
     kill_focus: FocusHandle,
+    quit_focus: FocusHandle,
     diagnostic: Option<String>,
     terminal_notice: TransientNotice,
     observed_presentation_id: Option<u64>,
@@ -414,6 +415,7 @@ pub struct RootView {
     rex_rename: Option<rex_window::RenameDraft>,
     rex_tab_menu: Option<rex_window::TabMenu>,
     saved_tmux_dismiss: Option<PendingSavedTmuxDismiss>,
+    quit_confirmation: QuitConfirmationState,
     /// A session opened from an event, where no window is at hand to size
     /// its terminal. The next render does it.
     resize_after_open: bool,
@@ -430,7 +432,6 @@ pub struct RootView {
     keyboard: TerminalKeyboard,
     pointer: TerminalPointer,
     links: terminal_links::TerminalLinks,
-    terminal_pointer_visibility: TerminalPointerVisibility,
     sidebar_visible: bool,
     collapsed_hosts: HashSet<String>,
     sidebar_menu: Option<(SidebarMenu, gpui::Point<gpui::Pixels>)>,
@@ -468,6 +469,32 @@ struct PendingSavedTmuxDismiss {
     entry_id: String,
     session_name: String,
     confirm_focused: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum QuitConfirmationState {
+    #[default]
+    Idle,
+    Prompting {
+        confirm_focused: bool,
+    },
+    Confirmed,
+}
+
+impl QuitConfirmationState {
+    const fn is_prompting(self) -> bool {
+        matches!(self, Self::Prompting { .. })
+    }
+}
+
+const fn should_confirm_window_close(
+    confirm_before_quitting: bool,
+    is_last_open_window: bool,
+    state: QuitConfirmationState,
+) -> bool {
+    !matches!(state, QuitConfirmationState::Confirmed)
+        && confirm_before_quitting
+        && is_last_open_window
 }
 
 enum SessionRestoreUi {
@@ -719,13 +746,6 @@ fn session_restore_panel_copy(
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-enum TerminalPointerVisibility {
-    #[default]
-    Visible,
-    Hidden,
-}
-
 #[derive(Default)]
 struct TransientNotice {
     source: Option<(Option<u64>, String)>,
@@ -940,6 +960,7 @@ enum TerminalField {
     HideMouseWhileTyping,
     CopyOnSelect,
     RemoteClipboardWrite,
+    ConfirmBeforeQuitting,
 }
 
 impl TerminalField {
@@ -954,8 +975,13 @@ impl TerminalField {
             (Self::HideMouseWhileTyping, false) | (Self::RemoteClipboardWrite, true) => {
                 Self::CopyOnSelect
             }
-            (Self::CopyOnSelect, false) | (Self::CursorStyle, true) => Self::RemoteClipboardWrite,
-            (Self::RemoteClipboardWrite, false) | (Self::ShellIntegrationCursor, true) => {
+            (Self::CopyOnSelect, false) | (Self::ConfirmBeforeQuitting, true) => {
+                Self::RemoteClipboardWrite
+            }
+            (Self::RemoteClipboardWrite, false) | (Self::CursorStyle, true) => {
+                Self::ConfirmBeforeQuitting
+            }
+            (Self::ConfirmBeforeQuitting, false) | (Self::ShellIntegrationCursor, true) => {
                 Self::CursorStyle
             }
         }
@@ -1187,7 +1213,7 @@ fn focus_settings_detail(
         }
         SettingsPane::Terminal => {
             dialog.terminal_editor.field = if reverse {
-                TerminalField::RemoteClipboardWrite
+                TerminalField::ConfirmBeforeQuitting
             } else {
                 TerminalField::CursorStyle
             };
@@ -1322,7 +1348,7 @@ fn advance_settings_focus(
             let at_edge = if reverse {
                 dialog.terminal_editor.field == TerminalField::CursorStyle
             } else {
-                dialog.terminal_editor.field == TerminalField::RemoteClipboardWrite
+                dialog.terminal_editor.field == TerminalField::ConfirmBeforeQuitting
             };
             if at_edge {
                 dialog.sidebar_focus = edge;
@@ -2447,6 +2473,7 @@ impl RootView {
             host_settings_scroll: gpui::ScrollHandle::new(),
             ssh_prompt_focus: cx.focus_handle(),
             kill_focus: cx.focus_handle(),
+            quit_focus: cx.focus_handle(),
             diagnostic: None,
             terminal_notice: TransientNotice::default(),
             observed_presentation_id: None,
@@ -2460,6 +2487,7 @@ impl RootView {
             rex_rename: None,
             rex_tab_menu: None,
             saved_tmux_dismiss: None,
+            quit_confirmation: QuitConfirmationState::Idle,
             resize_after_open: false,
             session_restore,
             rex_drag: None,
@@ -2472,7 +2500,6 @@ impl RootView {
             keyboard: TerminalKeyboard::default(),
             pointer: TerminalPointer::default(),
             links: terminal_links::TerminalLinks::default(),
-            terminal_pointer_visibility: TerminalPointerVisibility::Visible,
             sidebar_visible: true,
             collapsed_hosts: HashSet::new(),
             sidebar_menu: None,
@@ -2503,7 +2530,7 @@ impl RootView {
         };
         Self::observe_shortcut_recording(window, cx);
         view.resize_for_window(window);
-        window.focus(&view.focus);
+        window.focus(&view.focus, cx);
         view
     }
 
@@ -2594,7 +2621,7 @@ impl RootView {
             self.diagnostic = Some(error.to_string());
         } else {
             self.diagnostic = None;
-            window.focus(&self.focus);
+            window.focus(&self.focus, cx);
         }
         cx.notify();
     }
@@ -2625,7 +2652,7 @@ impl RootView {
             )
         {
             if matches!(snapshot.content(), WorkspaceContent::Terminal { .. }) {
-                window.focus(&self.focus);
+                window.focus(&self.focus, cx);
             }
             return;
         }
@@ -2647,7 +2674,7 @@ impl RootView {
             self.clear_terminal_input();
             self.paint_cache.clear();
             self.resize_for_window(window);
-            window.focus(&self.focus);
+            window.focus(&self.focus, cx);
         }
         cx.notify();
     }
@@ -2669,7 +2696,7 @@ impl RootView {
             self.clear_terminal_input();
             self.paint_cache.clear();
             self.resize_for_window(window);
-            window.focus(&self.focus);
+            window.focus(&self.focus, cx);
         }
         cx.notify();
     }
@@ -2885,8 +2912,9 @@ impl RootView {
         let font_families = self
             .cached_monospace_fonts
             .as_deref()
-            .map(|discovered| merge_configured_font_family(discovered, &appearance.font_family))
-            .unwrap_or_default();
+            .map_or_default(|discovered| {
+                merge_configured_font_family(discovered, &appearance.font_family)
+            });
         self.settings_dialog = Some(SettingsDialog::new(
             &hosts,
             appearance,
@@ -2923,13 +2951,13 @@ impl RootView {
         self.t3.finder = None;
         self.t3.new_thread = None;
         self.t3.action_menu = None;
-        window.focus(&self.settings_focus);
+        window.focus(&self.settings_focus, cx);
         cx.notify();
     }
 
     fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings_dialog = None;
-        window.focus(&self.focus);
+        window.focus(&self.focus, cx);
         cx.notify();
     }
 
@@ -2948,7 +2976,7 @@ impl RootView {
             dialog.pending_remove = None;
             dialog.error = None;
         }
-        window.focus(&self.settings_focus);
+        window.focus(&self.settings_focus, cx);
         cx.notify();
     }
 
@@ -2960,7 +2988,7 @@ impl RootView {
             dialog.pending_remove = None;
             dialog.error = None;
         }
-        window.focus(&self.settings_focus);
+        window.focus(&self.settings_focus, cx);
         cx.notify();
     }
 
@@ -3206,6 +3234,10 @@ impl RootView {
                 editor.draft.copy_on_select = !editor.draft.copy_on_select;
                 true
             }
+            TerminalField::ConfirmBeforeQuitting if activate => {
+                editor.draft.confirm_before_quitting = !editor.draft.confirm_before_quitting;
+                true
+            }
             _ => false,
         };
         if changed {
@@ -3247,7 +3279,7 @@ impl RootView {
         if let Some(prompt) = self.ssh_prompts.pop_front() {
             self.workspace.cancel_ssh_prompt(&prompt.request);
         }
-        self.focus_after_ssh_prompt(window);
+        self.focus_after_ssh_prompt(window, cx);
         cx.notify();
     }
 
@@ -3261,19 +3293,22 @@ impl RootView {
             "yes".to_owned()
         };
         prompt.request.respond(Some(response));
-        self.focus_after_ssh_prompt(window);
+        self.focus_after_ssh_prompt(window, cx);
         cx.notify();
     }
 
-    fn focus_after_ssh_prompt(&self, window: &mut Window) {
+    fn focus_after_ssh_prompt(&self, window: &mut Window, cx: &mut Context<Self>) {
         if self.ssh_prompts.is_empty() {
-            window.focus(if self.settings_dialog.is_some() {
-                &self.settings_focus
-            } else {
-                &self.focus
-            });
+            window.focus(
+                if self.settings_dialog.is_some() {
+                    &self.settings_focus
+                } else {
+                    &self.focus
+                },
+                cx,
+            );
         } else {
-            window.focus(&self.ssh_prompt_focus);
+            window.focus(&self.ssh_prompt_focus, cx);
         }
     }
 
@@ -3522,13 +3557,13 @@ impl RootView {
             name: String::new(),
         });
         self.diagnostic = None;
-        window.focus(&self.create_focus);
+        window.focus(&self.create_focus, cx);
         cx.notify();
     }
 
     fn cancel_new_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.new_session = None;
-        window.focus(&self.focus);
+        window.focus(&self.focus, cx);
         cx.notify();
     }
 
@@ -3552,7 +3587,7 @@ impl RootView {
             error: None,
         });
         self.diagnostic = None;
-        window.focus(&self.project_focus);
+        window.focus(&self.project_focus, cx);
         cx.notify();
     }
 
@@ -3628,7 +3663,7 @@ impl RootView {
             error: None,
         });
         self.diagnostic = None;
-        window.focus(&self.project_focus);
+        window.focus(&self.project_focus, cx);
         cx.notify();
     }
 
@@ -3672,7 +3707,7 @@ impl RootView {
             error,
         });
         self.diagnostic = None;
-        window.focus(&self.project_focus);
+        window.focus(&self.project_focus, cx);
         cx.notify();
     }
 
@@ -3705,7 +3740,7 @@ impl RootView {
                 error: Some("Refresh KWT inventory before removing this worktree.".to_owned()),
             });
             self.diagnostic = None;
-            window.focus(&self.project_focus);
+            window.focus(&self.project_focus, cx);
             cx.notify();
             return;
         };
@@ -3721,7 +3756,7 @@ impl RootView {
             error,
         });
         self.diagnostic = None;
-        window.focus(&self.project_focus);
+        window.focus(&self.project_focus, cx);
         cx.notify();
     }
 
@@ -3819,7 +3854,7 @@ impl RootView {
             let _cancelled = self.workspace.cancel_kwt_worktree_listing(*operation_id);
         }
         self.project_dialog = None;
-        window.focus(&self.focus);
+        window.focus(&self.focus, cx);
         cx.notify();
     }
 
@@ -4279,7 +4314,7 @@ impl RootView {
                 self.observed_presentation_id = None;
                 self.clear_terminal_input();
                 self.paint_cache.clear();
-                window.focus(&self.focus);
+                window.focus(&self.focus, cx);
             }
             Err(error) => self.diagnostic = Some(error.to_string()),
         }
@@ -4337,7 +4372,7 @@ impl RootView {
             self.workspace.snapshot().content(),
             WorkspaceContent::Terminal { .. }
         ) {
-            window.focus(&self.focus);
+            window.focus(&self.focus, cx);
         }
         cx.notify();
     }
@@ -4351,7 +4386,7 @@ impl RootView {
         if let Err(error) = self.workspace.split_active_pane(direction) {
             self.diagnostic = Some(error.to_string());
         }
-        window.focus(&self.focus);
+        window.focus(&self.focus, cx);
         cx.notify();
     }
 
@@ -4379,13 +4414,13 @@ impl RootView {
         self.clear_terminal_input();
         self.paint_cache.clear();
         self.resize_for_window(window);
-        window.focus(&self.focus);
+        window.focus(&self.focus, cx);
         cx.notify();
     }
 
     fn cancel_session_kill(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.workspace.cancel_session_kill();
-        window.focus(&self.focus);
+        window.focus(&self.focus, cx);
         cx.notify();
     }
 
@@ -4394,7 +4429,7 @@ impl RootView {
             Ok(()) => self.diagnostic = None,
             Err(error) => self.diagnostic = Some(error.to_string()),
         }
-        window.focus(&self.focus);
+        window.focus(&self.focus, cx);
         cx.notify();
     }
 
@@ -4420,7 +4455,7 @@ impl RootView {
             }
             Err(error) => self.diagnostic = Some(error.to_string()),
         }
-        window.focus(&self.focus);
+        window.focus(&self.focus, cx);
         cx.notify();
     }
 
@@ -4444,7 +4479,7 @@ impl RootView {
 
     fn cancel_herdr_lifecycle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.workspace.cancel_herdr_lifecycle();
-        window.focus(&self.focus);
+        window.focus(&self.focus, cx);
         cx.notify();
     }
 
@@ -4453,7 +4488,7 @@ impl RootView {
             Ok(()) => self.diagnostic = None,
             Err(error) => self.diagnostic = Some(error.to_string()),
         }
-        window.focus(&self.focus);
+        window.focus(&self.focus, cx);
         cx.notify();
     }
 
@@ -4942,13 +4977,12 @@ impl RootView {
             && let Some((canonical, input)) =
                 retained_key_event(&self.keyboard, keystroke, InputKeyEvent::Repeat)
         {
-            let accepted = self.send_key_event(
+            let _ = self.send_key_event(
                 presentation_id,
                 input,
                 &canonical.identity,
                 InputKeyEvent::Repeat,
             );
-            self.hide_pointer_after_typing(accepted, cx);
             cx.stop_propagation();
             return;
         }
@@ -4994,23 +5028,21 @@ impl RootView {
             {
                 match paste {
                     image_paste::ClipboardPaste::Text(text) => {
-                        let accepted = self.send_key(presentation_id, KeyInput::paste(text));
-                        self.hide_pointer_after_typing(accepted, cx);
+                        let _ = self.send_key(presentation_id, KeyInput::paste(text));
                     }
                     image_paste::ClipboardPaste::Image(clipboard_image) => {
-                        if self.workspace.snapshot().supports_tmux_image_paste() {
-                            match self
-                                .workspace
-                                .paste_tmux_image_from(presentation_id, move || {
-                                    Ok(image_paste::encode_clipboard_image_as_png(clipboard_image))
-                                }) {
-                                Ok(()) => self.hide_pointer_after_typing(true, cx),
-                                Err(error) if !error.is_stale_input() => {
-                                    self.diagnostic = Some(error.to_string());
-                                    cx.notify();
-                                }
-                                Err(_) => {}
-                            }
+                        if self.workspace.snapshot().supports_tmux_image_paste()
+                            && let Err(error) =
+                                self.workspace
+                                    .paste_tmux_image_from(presentation_id, move || {
+                                        Ok(image_paste::encode_clipboard_image_as_png(
+                                            clipboard_image,
+                                        ))
+                                    })
+                            && !error.is_stale_input()
+                        {
+                            self.diagnostic = Some(error.to_string());
+                            cx.notify();
                         }
                     }
                 }
@@ -5030,8 +5062,7 @@ impl RootView {
                 .input_for(&canonical.identity, event, canonical.modifiers)
         });
         if let Some(input) = input {
-            let accepted = self.send_key_event(presentation_id, input, &canonical.identity, event);
-            self.hide_pointer_after_typing(accepted, cx);
+            let _ = self.send_key_event(presentation_id, input, &canonical.identity, event);
             cx.stop_propagation();
         }
     }
@@ -5165,6 +5196,7 @@ impl RootView {
             && self.rex_close.is_none()
             && self.rex_rename.is_none()
             && self.saved_tmux_dismiss.is_none()
+            && !self.quit_confirmation.is_prompting()
             && let Err(e) = self.workspace.focus_rex_pane(presentation_id)
         {
             if !e.is_stale_input() {
@@ -5175,7 +5207,7 @@ impl RootView {
         if !self.presentation_accepts_input(presentation_id) {
             return;
         }
-        window.focus(&self.focus);
+        window.focus(&self.focus, cx);
         if let Some(button) = terminal_mouse_button(event.button) {
             let cell = self.terminal_cell_at_presentation(
                 presentation_id,
@@ -5276,10 +5308,6 @@ impl RootView {
         if !self.presentation_accepts_input(presentation_id) {
             return;
         }
-        if self.terminal_pointer_visibility == TerminalPointerVisibility::Hidden {
-            self.terminal_pointer_visibility = TerminalPointerVisibility::Visible;
-            cx.notify();
-        }
         let button = event.pressed_button.and_then(terminal_mouse_button);
         let cell = self.terminal_cell_at_presentation(
             presentation_id,
@@ -5313,7 +5341,7 @@ impl RootView {
     fn on_scroll_wheel(
         &mut self,
         presentation_id: u64,
-        event: &ScrollWheelEvent,
+        event: &ScrollEvent,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -5454,16 +5482,6 @@ impl RootView {
             return true;
         }
         false
-    }
-
-    fn hide_pointer_after_typing(&mut self, accepted: bool, cx: &mut Context<Self>) {
-        if accepted
-            && self.workspace.hide_mouse_while_typing()
-            && self.terminal_pointer_visibility == TerminalPointerVisibility::Visible
-        {
-            self.terminal_pointer_visibility = TerminalPointerVisibility::Hidden;
-            cx.notify();
-        }
     }
 
     fn enqueue_input(&mut self, presentation_id: u64, input: PendingUiInput) -> bool {
@@ -5830,10 +5848,6 @@ impl RootView {
             .when_some(hover_link, |element, (target, action)| {
                 element.tooltip(move |_, cx| sidebar::tooltip(format!("{target}\n{action}"), cx))
             })
-            .when(
-                self.terminal_pointer_visibility == TerminalPointerVisibility::Hidden,
-                |element| element.cursor(gpui::CursorStyle::None),
-            )
             .on_key_down(cx.listener(move |this, event, window, cx| {
                 this.on_key_down(presentation_id, event, window, cx);
             }))
@@ -5869,7 +5883,7 @@ impl RootView {
             .on_mouse_move(cx.listener(move |this, event, window, cx| {
                 this.on_mouse_move(presentation_id, event, window, cx);
             }))
-            .on_scroll_wheel(cx.listener(move |this, event, window, cx| {
+            .on_scroll(cx.listener(move |this, event, window, cx| {
                 this.on_scroll_wheel(presentation_id, event, window, cx);
             }))
             .children(rows.into_iter().map(|row| {
@@ -6158,11 +6172,7 @@ impl RootView {
                 Icon::Square,
                 WindowControlArea::Max,
             ))
-            .child(window_control(
-                "window-close",
-                Icon::X,
-                WindowControlArea::Close,
-            ))
+            .child(window_close_control(cx))
             .on_mouse_down(GpuiMouseButton::Right, |event, window, _| {
                 window.show_window_menu(event.position);
             })
@@ -6398,7 +6408,7 @@ impl RootView {
                     })
                     .child(text)
                     .on_click(cx.listener(|this, _, window, cx| {
-                        window.focus(&this.project_focus);
+                        window.focus(&this.project_focus, cx);
                         cx.notify();
                     }))
                     .into_any_element();
@@ -6652,7 +6662,7 @@ impl RootView {
                         })
                         .child(text)
                         .on_click(cx.listener(|this, _, window, cx| {
-                            window.focus(&this.project_focus);
+                            window.focus(&this.project_focus, cx);
                             cx.notify();
                         })),
                 );
@@ -6713,7 +6723,7 @@ impl RootView {
                                         *selected_source = Some(source.clone());
                                         *error = None;
                                     }
-                                    window.focus(&this.project_focus);
+                                    window.focus(&this.project_focus, cx);
                                     cx.notify();
                                 })),
                         );
@@ -6782,7 +6792,7 @@ impl RootView {
                                         *selected_pull_request = Some(id.clone());
                                         *error = None;
                                     }
-                                    window.focus(&this.project_focus);
+                                    window.focus(&this.project_focus, cx);
                                     cx.notify();
                                 })),
                         );
@@ -7056,7 +7066,7 @@ impl RootView {
                                 editor.field = field;
                             }
                         }
-                        window.focus(&this.settings_focus);
+                        window.focus(&this.settings_focus, cx);
                         cx.notify();
                     })),
             )
@@ -7129,7 +7139,7 @@ impl RootView {
                                 editor.error = None;
                             }
                         }
-                        window.focus(&this.settings_focus);
+                        window.focus(&this.settings_focus, cx);
                         cx.notify();
                     })),
             );
@@ -7234,7 +7244,7 @@ impl RootView {
                         editor.error = None;
                     }
                 }
-                window.focus(&this.settings_focus);
+                window.focus(&this.settings_focus, cx);
                 cx.notify();
             }))
             .into_any_element()
@@ -7311,7 +7321,7 @@ impl RootView {
                     dialog.appearance_editor.open_picker = None;
                     dialog.appearance_editor.error = None;
                 }
-                window.focus(&this.settings_focus);
+                window.focus(&this.settings_focus, cx);
                 let draft = this
                     .settings_dialog
                     .as_ref()
@@ -7386,7 +7396,7 @@ impl RootView {
                                 (editor.open_picker != Some(picker)).then_some(picker);
                             editor.error = None;
                         }
-                        window.focus(&this.settings_focus);
+                        window.focus(&this.settings_focus, cx);
                         cx.notify();
                     })),
             )
@@ -7548,7 +7558,7 @@ impl RootView {
                             dialog.appearance_editor.open_picker = None;
                             dialog.appearance_editor.error = None;
                         }
-                        window.focus(&this.settings_focus);
+                        window.focus(&this.settings_focus, cx);
                         cx.notify();
                     })),
             )
@@ -7862,7 +7872,7 @@ impl RootView {
                     dialog.terminal_editor.field = TerminalField::CursorStyle;
                     dialog.terminal_editor.draft.cursor_style = style;
                 }
-                window.focus(&this.settings_focus);
+                window.focus(&this.settings_focus, cx);
                 if let Some(draft) = this
                     .settings_dialog
                     .as_ref()
@@ -7954,10 +7964,14 @@ impl RootView {
                             dialog.terminal_editor.draft.copy_on_select =
                                 !dialog.terminal_editor.draft.copy_on_select;
                         }
+                        TerminalField::ConfirmBeforeQuitting => {
+                            dialog.terminal_editor.draft.confirm_before_quitting =
+                                !dialog.terminal_editor.draft.confirm_before_quitting;
+                        }
                         TerminalField::CursorStyle => {}
                     }
                 }
-                window.focus(&this.settings_focus);
+                window.focus(&this.settings_focus, cx);
                 if let Some(draft) = this
                     .settings_dialog
                     .as_ref()
@@ -7987,6 +8001,7 @@ impl RootView {
             .into_any_element()
     }
 
+    #[allow(clippy::too_many_lines)] // Terminal settings pane groups all interactive preferences together.
     fn settings_terminal_editor(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let Some(editor) = self
             .settings_dialog
@@ -8065,6 +8080,17 @@ impl RootView {
                         cx,
                     ))
                     .into_any_element(),
+            ))
+            .child(Self::terminal_settings_section(
+                "Quit Behavior",
+                self.terminal_toggle_row(
+                    "terminal-confirm-before-quitting",
+                    "Confirm before quitting Ghosthub",
+                    "Ask before quitting or closing the last window. Your multiplexer sessions keep running either way.",
+                    TerminalField::ConfirmBeforeQuitting,
+                    editor.draft.confirm_before_quitting,
+                    cx,
+                ),
             ));
         if let Some(error) = &editor.error {
             form = form.child(
@@ -8138,7 +8164,7 @@ impl RootView {
                             dialog.sidebar_focus = Some(pane);
                             dialog.error = None;
                         }
-                        window.focus(&this.settings_focus);
+                        window.focus(&this.settings_focus, cx);
                         cx.notify();
                     })),
             );
@@ -8308,7 +8334,7 @@ impl RootView {
                             dialog.pending_remove = Some(host.clone());
                             dialog.error = None;
                         }
-                        window.focus(&this.settings_focus);
+                        window.focus(&this.settings_focus, cx);
                         cx.notify();
                     })),
             );
@@ -8772,7 +8798,7 @@ impl RootView {
                     })
                     .child(displayed)
                     .on_click(cx.listener(|this, _, window, cx| {
-                        window.focus(&this.ssh_prompt_focus);
+                        window.focus(&this.ssh_prompt_focus, cx);
                         cx.notify();
                     })),
             );
@@ -8967,8 +8993,8 @@ impl RootView {
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
         let confirmation = self.workspace.session_kill_confirmation()?;
-        if !self.kill_focus.is_focused(window) {
-            window.focus(&self.kill_focus);
+        if !self.quit_confirmation.is_prompting() && !self.kill_focus.is_focused(window) {
+            window.focus(&self.kill_focus, cx);
         }
         Some(self.session_kill_overlay(&confirmation, cx))
     }
@@ -9006,7 +9032,7 @@ impl RootView {
             session_name,
             confirm_focused: false,
         });
-        window.focus(&self.kill_focus);
+        window.focus(&self.kill_focus, cx);
         cx.notify();
     }
 
@@ -9018,8 +9044,225 @@ impl RootView {
                 .err()
                 .map(|error| error.to_string());
         }
-        window.focus(&self.focus);
+        window.focus(&self.focus, cx);
         cx.notify();
+    }
+
+    fn request_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.workspace.confirm_before_quitting() {
+            self.quit_confirmation = QuitConfirmationState::Confirmed;
+            self.quit(cx);
+            return;
+        }
+        self.open_quit_confirmation(window, cx);
+    }
+
+    fn request_window_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.handle_window_should_close(window, cx) {
+            self.quit_confirmation = QuitConfirmationState::Confirmed;
+            window.remove_window();
+        }
+    }
+
+    fn handle_window_should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if should_confirm_window_close(
+            self.workspace.confirm_before_quitting(),
+            self.workspace.is_last_open_window(),
+            self.quit_confirmation,
+        ) {
+            self.open_quit_confirmation(window, cx);
+            return false;
+        }
+        self.workspace.close_window();
+        true
+    }
+
+    fn open_quit_confirmation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.palette = None;
+        self.sidebar_menu = None;
+        self.session_action_menu = None;
+        self.directory_menu = None;
+        self.rex_tab_menu = None;
+        self.t3.dismiss_modals();
+        if !self.quit_confirmation.is_prompting() {
+            self.quit_confirmation = QuitConfirmationState::Prompting {
+                confirm_focused: false,
+            };
+        }
+        window.focus(&self.quit_focus, cx);
+        cx.notify();
+    }
+
+    fn focus_handle_after_quit_dismiss(&self) -> FocusHandle {
+        if !self.ssh_prompts.is_empty() {
+            self.ssh_prompt_focus.clone()
+        } else if self.workspace.herdr_lifecycle_confirmation().is_some()
+            || self.saved_tmux_dismiss.is_some()
+            || self.workspace.session_kill_confirmation().is_some()
+            || self.rex_close.is_some()
+        {
+            self.kill_focus.clone()
+        } else if self.t3.action_menu.is_some() {
+            self.t3_menu_focus.clone()
+        } else if self.t3.new_thread.is_some() {
+            self.t3_new_thread_focus.clone()
+        } else if self.t3.finder.is_some() {
+            self.t3_finder_focus.clone()
+        } else if self.sidebar_menu.is_some() || self.session_action_menu.is_some() {
+            self.sidebar_menu_focus.clone()
+        } else if self.settings_dialog.is_some() {
+            self.settings_focus.clone()
+        } else if self.kwt_trust_notice.is_some() {
+            self.kwt_trust_focus.clone()
+        } else if self.project_dialog.is_some() {
+            self.project_focus.clone()
+        } else if self.rex_rename.is_some()
+            || self.renaming_session.is_some()
+            || self.new_session.is_some()
+        {
+            self.create_focus.clone()
+        } else if self.palette.is_some() {
+            self.palette_focus.clone()
+        } else if self.pane_find.is_open() {
+            self.pane_find_focus.clone()
+        } else {
+            self.focus.clone()
+        }
+    }
+
+    fn dismiss_quit_confirmation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.quit_confirmation = QuitConfirmationState::Idle;
+        let target = self.focus_handle_after_quit_dismiss();
+        window.focus(&target, cx);
+        cx.notify();
+    }
+
+    fn confirm_quit(&mut self, cx: &mut Context<Self>) {
+        self.quit_confirmation = QuitConfirmationState::Confirmed;
+        self.quit(cx);
+    }
+
+    #[allow(clippy::too_many_lines)] // Confirmation modal keeps keyboard and button handlers together.
+    fn pending_quit_confirmation_overlay(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        let QuitConfirmationState::Prompting { confirm_focused } = self.quit_confirmation else {
+            return None;
+        };
+        if !self.quit_focus.is_focused(window) {
+            window.focus(&self.quit_focus, cx);
+        }
+        let confirm = confirm_focused;
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .occlude()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(theme::SCRIM)
+                .on_mouse_down(GpuiMouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    div()
+                        .id("quit-confirmation-dialog")
+                        .track_focus(&self.quit_focus)
+                        .w(px(420.0))
+                        .p_5()
+                        .rounded_lg()
+                        .bg(theme::RAISED)
+                        .border_1()
+                        .border_color(theme::OUTLINE)
+                        .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                            if !event.is_held {
+                                match event.keystroke.key.as_str() {
+                                    "escape" => {
+                                        this.dismiss_quit_confirmation(window, cx);
+                                    }
+                                    "tab" | "left" | "right" => {
+                                        if let QuitConfirmationState::Prompting {
+                                            confirm_focused,
+                                        } = &mut this.quit_confirmation
+                                        {
+                                            *confirm_focused = !*confirm_focused;
+                                        }
+                                        cx.notify();
+                                    }
+                                    "enter" | "space" => {
+                                        let confirmed = matches!(
+                                            this.quit_confirmation,
+                                            QuitConfirmationState::Prompting {
+                                                confirm_focused: true
+                                            }
+                                        );
+                                        if confirmed {
+                                            this.confirm_quit(cx);
+                                        } else {
+                                            this.dismiss_quit_confirmation(window, cx);
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            cx.stop_propagation();
+                        }))
+                        .on_key_up(cx.listener(Self::forward_terminal_key_up))
+                        .child(div().text_lg().mb_3().child("Quit Ghosthub?"))
+                        .child(div().text_sm().text_color(theme::TEXT_SOFT).child(
+                            "Ghosthub will close its terminal presentations. Your multiplexer sessions will remain running.",
+                        ))
+                        .child(
+                            div()
+                                .flex()
+                                .justify_end()
+                                .gap_3()
+                                .mt_5()
+                                .child(
+                                    div()
+                                        .id("quit-confirmation-cancel")
+                                        .border_1()
+                                        .border_color(if confirm {
+                                            theme::OUTLINE
+                                        } else {
+                                            theme::ACCENT
+                                        })
+                                        .px_3()
+                                        .py_1()
+                                        .rounded_md()
+                                        .bg(theme::CONTROL)
+                                        .cursor_pointer()
+                                        .child("Cancel")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.dismiss_quit_confirmation(window, cx);
+                                        })),
+                                )
+                                .child(
+                                    div()
+                                        .id("quit-confirmation-confirm")
+                                        .border_1()
+                                        .border_color(if confirm {
+                                            theme::DANGER
+                                        } else {
+                                            theme::DANGER_FILL
+                                        })
+                                        .px_3()
+                                        .py_1()
+                                        .rounded_md()
+                                        .bg(theme::DANGER_FILL)
+                                        .hover(|style| style.bg(theme::DANGER_FILL_HOVER))
+                                        .text_color(theme::ON_FILL)
+                                        .cursor_pointer()
+                                        .child("Quit")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.confirm_quit(cx);
+                                        })),
+                                ),
+                        ),
+                )
+                .into_any_element(),
+        )
     }
 
     fn set_continue_interrupted_agents(&mut self, enabled: bool, cx: &mut Context<Self>) {
@@ -9043,8 +9286,8 @@ impl RootView {
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
         let pending = self.saved_tmux_dismiss.as_ref()?;
-        if !self.kill_focus.is_focused(window) {
-            window.focus(&self.kill_focus);
+        if !self.quit_confirmation.is_prompting() && !self.kill_focus.is_focused(window) {
+            window.focus(&self.kill_focus, cx);
         }
         let confirm = pending.confirm_focused;
         let title = format!("Dismiss “{}”?", pending.session_name);
@@ -9077,7 +9320,7 @@ impl RootView {
                                 match event.keystroke.key.as_str() {
                                     "escape" => {
                                         this.saved_tmux_dismiss = None;
-                                        window.focus(&this.focus);
+                                        window.focus(&this.focus, cx);
                                     }
                                     "tab" | "left" | "right" => {
                                         if let Some(pending) = &mut this.saved_tmux_dismiss {
@@ -9093,7 +9336,7 @@ impl RootView {
                                             this.confirm_dismiss_saved_tmux(window, cx);
                                         } else {
                                             this.saved_tmux_dismiss = None;
-                                            window.focus(&this.focus);
+                                            window.focus(&this.focus, cx);
                                         }
                                     }
                                     _ => {}
@@ -9127,7 +9370,7 @@ impl RootView {
                                         .child("Cancel")
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.saved_tmux_dismiss = None;
-                                            window.focus(&this.focus);
+                                            window.focus(&this.focus, cx);
                                             cx.notify();
                                         })),
                                 )
@@ -9261,8 +9504,8 @@ impl RootView {
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
         let confirmation = self.workspace.herdr_lifecycle_confirmation()?;
-        if !self.kill_focus.is_focused(window) {
-            window.focus(&self.kill_focus);
+        if !self.quit_confirmation.is_prompting() && !self.kill_focus.is_focused(window) {
+            window.focus(&self.kill_focus, cx);
         }
         Some(self.herdr_lifecycle_overlay(&confirmation, cx))
     }
@@ -9282,7 +9525,7 @@ impl RootView {
             anchor_x: position.x.into(),
             anchor_y: position.y.into(),
         });
-        window.focus(&self.sidebar_menu_focus);
+        window.focus(&self.sidebar_menu_focus, cx);
         cx.stop_propagation();
         cx.notify();
     }
@@ -9318,7 +9561,7 @@ impl RootView {
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {
                     this.session_action_menu = None;
-                    window.focus(&this.focus);
+                    window.focus(&this.focus, cx);
                     cx.notify();
                 }
                 cx.stop_propagation();
@@ -9339,7 +9582,7 @@ impl RootView {
                     GpuiMouseButton::Left,
                     cx.listener(|this, _, window, cx| {
                         this.session_action_menu = None;
-                        window.focus(&this.focus);
+                        window.focus(&this.focus, cx);
                         cx.notify();
                     }),
                 )
@@ -9402,7 +9645,7 @@ impl RootView {
             .child(label)
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.session_action_menu = None;
-                window.focus(&this.focus);
+                window.focus(&this.focus, cx);
                 match &action {
                     SessionRowAction::Detach => this.detach_session(window, cx),
                     SessionRowAction::Rename => this.open_session_rename(&selection, window, cx),
@@ -9520,7 +9763,7 @@ impl RootView {
             )
             .child(input_text)
             .on_click(cx.listener(|this, _, window, cx| {
-                window.focus(&this.create_focus);
+                window.focus(&this.create_focus, cx);
                 cx.notify();
             }))
             .into_any_element()
@@ -11183,43 +11426,54 @@ impl Render for RootView {
                 .is_some_and(rex_window::RenameDraft::is_window)
             {
                 self.rex_rename = None;
-                window.focus(&self.focus);
+                window.focus(&self.focus, cx);
             }
             if self.rex_close.take().is_some() {
-                window.focus(&self.focus);
+                window.focus(&self.focus, cx);
             }
         }
         self.sync_terminal_font(window, snapshot.appearance());
+        cx.set_cursor_hide_mode(if self.workspace.hide_mouse_while_typing() {
+            gpui::CursorHideMode::OnTyping
+        } else {
+            gpui::CursorHideMode::Never
+        });
         #[cfg(windows)]
         self.sync_t3_view(window, cx);
         if std::mem::take(&mut self.resize_after_open) {
             self.resize_for_window(window);
         }
         if self.restore_focus {
-            window.focus(if self.palette.is_some() {
-                &self.palette_focus
-            } else if self.kwt_trust_notice.is_some() {
-                &self.kwt_trust_focus
-            } else if self.rex_rename.is_some() {
-                &self.create_focus
-            } else if self.rex_close.is_some() {
-                &self.kill_focus
-            } else if self.t3.finder.is_some() {
-                &self.t3_finder_focus
-            } else if self.t3.new_thread.is_some() {
-                &self.t3_new_thread_focus
-            } else if self.t3.action_menu.is_some() {
-                &self.t3_menu_focus
-            } else {
-                &self.focus
-            });
+            window.focus(
+                if self.palette.is_some() {
+                    &self.palette_focus
+                } else if self.kwt_trust_notice.is_some() {
+                    &self.kwt_trust_focus
+                } else if self.rex_rename.is_some() {
+                    &self.create_focus
+                } else if self.rex_close.is_some() || self.quit_confirmation.is_prompting() {
+                    &self.kill_focus
+                } else if self.t3.finder.is_some() {
+                    &self.t3_finder_focus
+                } else if self.t3.new_thread.is_some() {
+                    &self.t3_new_thread_focus
+                } else if self.t3.action_menu.is_some() {
+                    &self.t3_menu_focus
+                } else {
+                    &self.focus
+                },
+                cx,
+            );
             self.restore_focus = false;
         }
-        if !self.ssh_prompts.is_empty() && !self.ssh_prompt_focus.is_focused(window) {
+        if !self.quit_confirmation.is_prompting()
+            && !self.ssh_prompts.is_empty()
+            && !self.ssh_prompt_focus.is_focused(window)
+        {
             self.palette = None;
             self.directory_menu = None;
             self.t3.dismiss_modals();
-            window.focus(&self.ssh_prompt_focus);
+            window.focus(&self.ssh_prompt_focus, cx);
         }
         self.synchronize_render_state(&mut snapshot);
         self.directory_browser.sync_hosts(snapshot.hosts());
@@ -11244,6 +11498,7 @@ impl Render for RootView {
         let kill_overlay = self.pending_session_kill_overlay(window, cx);
         let saved_tmux_dismiss_overlay = self.pending_saved_tmux_dismiss_overlay(window, cx);
         let herdr_lifecycle_overlay = self.pending_herdr_lifecycle_overlay(window, cx);
+        let quit_confirmation_overlay = self.pending_quit_confirmation_overlay(window, cx);
         let mut root = div()
             .id("application-shell")
             .when(
@@ -11378,6 +11633,7 @@ impl Render for RootView {
             );
         }
         root.children(ssh_prompt_overlay)
+            .children(quit_confirmation_overlay)
     }
 }
 
@@ -11551,6 +11807,28 @@ fn window_control(id: &'static str, control: Icon, area: WindowControlArea) -> g
             .hover(|style| style.bg(theme::HOVER))
             .into_any_element()
     }
+}
+
+fn window_close_control(cx: &mut Context<RootView>) -> gpui::AnyElement {
+    div()
+        .id("window-close")
+        .group("window-close")
+        .w(px(46.0))
+        .h_full()
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .window_control_area(WindowControlArea::Close)
+        .child(
+            icon(Icon::X, 15.0, theme::TEXT_SECONDARY)
+                .group_hover("window-close", |style| style.text_color(theme::ON_FILL)),
+        )
+        .hover(|style| style.bg(theme::WINDOW_CLOSE))
+        .on_click(cx.listener(|this, _, window, cx| {
+            this.request_window_close(window, cx);
+        }))
+        .into_any_element()
 }
 
 fn paint_run_element(run: PaintRun, cell_width: f32) -> gpui::AnyElement {
@@ -12008,7 +12286,7 @@ pub const fn terminal_wheel_action(completed_steps: i32) -> Option<MouseAction> 
 ///
 /// Panics if GPUI cannot create the application window.
 pub fn run(status: PortStatus, workspace: Workspace) {
-    Application::new()
+    gpui_platform::application()
         .with_assets(icons::Assets)
         .run(move |cx: &mut App| {
             #[cfg(target_os = "linux")]
@@ -12031,10 +12309,6 @@ pub fn run(status: PortStatus, workspace: Workspace) {
 }
 
 /// Open one window over its own scene of the shared workspace.
-///
-/// # Panics
-///
-/// Panics if GPUI cannot create the window.
 fn open_workspace_window(
     status: PortStatus,
     workspace: Workspace,
@@ -12055,15 +12329,15 @@ fn open_workspace_window(
             ..Default::default()
         },
         move |window, cx| {
-            let closing_workspace = workspace.clone();
-            window.on_window_should_close(cx, move |_, _| {
-                closing_workspace.close_window();
-                true
+            let root = cx.new(|cx| RootView::new(status, workspace, window, cx));
+            let close_root = root.clone();
+            window.on_window_should_close(cx, move |window, cx| {
+                close_root.update(cx, |this, cx| this.handle_window_should_close(window, cx))
             });
-            cx.new(|cx| RootView::new(status, workspace, window, cx))
+            root
         },
     )
-    .expect("failed to open the Ghosthub window");
+    .detach_and_log_err(cx);
 }
 
 impl RootView {
@@ -12320,7 +12594,7 @@ impl RootView {
             ShortcutAction::NextSession => self.cycle_session(false, window, cx),
             ShortcutAction::PreviousSession => self.cycle_session(true, window, cx),
             ShortcutAction::NewWindow => self.open_new_window(window, cx),
-            ShortcutAction::Quit => self.quit(cx),
+            ShortcutAction::Quit => self.request_quit(window, cx),
             ShortcutAction::SplitRight
             | ShortcutAction::SplitDown
             | ShortcutAction::Find
@@ -12420,7 +12694,7 @@ mod tests {
     #[test]
     #[ignore = "requires a native Linux display; run make rust-test-fonts-live"]
     fn native_linux_default_terminal_font_is_monospace() {
-        let app = gpui::Application::new();
+        let app = gpui_platform::application();
         let text = app.text_system();
         super::load_linux_fonts(&text);
         let appearance = workspace::Appearance::default();
@@ -12541,6 +12815,7 @@ mod tests {
             hide_mouse_while_typing: true,
             copy_on_select: false,
             allow_remote_clipboard_write: true,
+            confirm_before_quitting: true,
         };
         let dialog = SettingsDialog::new(
             &[],
@@ -12606,6 +12881,7 @@ mod tests {
             hide_mouse_while_typing: true,
             copy_on_select: false,
             allow_remote_clipboard_write: true,
+            confirm_before_quitting: true,
         };
         let mut dialog =
             SettingsDialog::new(&[], appearance, terminal, vec!["Cascadia Mono".to_owned()]);
@@ -12650,6 +12926,15 @@ mod tests {
         advance_settings_focus(&mut dialog, false, 1, 2);
         assert_eq!(dialog.terminal_editor.field, TerminalField::CopyOnSelect);
         advance_settings_focus(&mut dialog, false, 1, 2);
+        assert_eq!(
+            dialog.terminal_editor.field,
+            TerminalField::RemoteClipboardWrite
+        );
+        advance_settings_focus(&mut dialog, false, 1, 2);
+        assert_eq!(
+            dialog.terminal_editor.field,
+            TerminalField::ConfirmBeforeQuitting
+        );
         advance_settings_focus(&mut dialog, false, 1, 2);
         assert_eq!(dialog.sidebar_focus, Some(SettingsPane::Appearance));
 
@@ -12657,7 +12942,7 @@ mod tests {
         assert_eq!(dialog.sidebar_focus, None);
         assert_eq!(
             dialog.terminal_editor.field,
-            TerminalField::RemoteClipboardWrite
+            TerminalField::ConfirmBeforeQuitting
         );
         dialog.pane = SettingsPane::Keyboard;
         dialog.sidebar_focus = Some(SettingsPane::About);
@@ -12742,6 +13027,7 @@ mod tests {
                 hide_mouse_while_typing: true,
                 copy_on_select: false,
                 allow_remote_clipboard_write: true,
+                confirm_before_quitting: true,
             },
             Vec::new(),
         );
@@ -15847,6 +16133,7 @@ mod tests {
             host_settings_scroll: gpui::ScrollHandle::new(),
             ssh_prompt_focus: cx.focus_handle(),
             kill_focus: cx.focus_handle(),
+            quit_focus: cx.focus_handle(),
             diagnostic: None,
             terminal_notice: super::TransientNotice::default(),
             observed_presentation_id: None,
@@ -15860,6 +16147,7 @@ mod tests {
             rex_rename: None,
             rex_tab_menu: None,
             saved_tmux_dismiss: None,
+            quit_confirmation: super::QuitConfirmationState::Idle,
             resize_after_open: false,
             session_restore,
             rex_drag: None,
@@ -15875,7 +16163,6 @@ mod tests {
             keyboard: super::TerminalKeyboard::default(),
             pointer: super::TerminalPointer::default(),
             links: super::terminal_links::TerminalLinks::default(),
-            terminal_pointer_visibility: super::TerminalPointerVisibility::Visible,
             sidebar_visible: true,
             collapsed_hosts: std::collections::HashSet::new(),
             sidebar_menu: None,
@@ -15928,7 +16215,7 @@ mod tests {
         seed.close();
 
         let state_root_for_app = state_root.clone();
-        gpui::Application::headless().run(move |cx: &mut gpui::App| {
+        gpui_platform::headless().run(move |cx: &mut gpui::App| {
             use gpui::AppContext as _;
             let ws = make_workspace(&state_root_for_app);
             let entity = cx.new(|cx| headless_root_view_for_test(ws, cx));
@@ -15971,7 +16258,7 @@ mod tests {
             // Schedule quit on the foreground executor so calloop stops on its
             // first tick after `Application::headless().run` enters the loop.
             cx.spawn(async |cx| {
-                let _ = cx.update(|cx| cx.quit());
+                cx.update(|cx| cx.quit());
             })
             .detach();
         });
@@ -15983,5 +16270,91 @@ mod tests {
         );
         after_dismiss.close();
         let _ = std::fs::remove_dir_all(&state_root);
+    }
+
+    #[test]
+    fn window_close_confirms_only_for_last_unconfirmed_window_when_enabled() {
+        use super::QuitConfirmationState;
+        assert!(super::should_confirm_window_close(
+            true,
+            true,
+            QuitConfirmationState::Idle
+        ));
+        assert!(super::should_confirm_window_close(
+            true,
+            true,
+            QuitConfirmationState::Prompting {
+                confirm_focused: false
+            }
+        ));
+        assert!(!super::should_confirm_window_close(
+            true,
+            false,
+            QuitConfirmationState::Idle
+        ));
+        assert!(!super::should_confirm_window_close(
+            false,
+            true,
+            QuitConfirmationState::Idle
+        ));
+        assert!(!super::should_confirm_window_close(
+            true,
+            true,
+            QuitConfirmationState::Confirmed
+        ));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn quit_dismiss_restores_focus_to_topmost_open_dialog() {
+        gpui_platform::headless().run(move |cx: &mut gpui::App| {
+            use gpui::AppContext as _;
+            let ws = super::Workspace::preview(workspace::WorkspaceSnapshot::shell(
+                workspace::Appearance::default(),
+                Vec::new(),
+            ));
+            let entity = cx.new(|cx| headless_root_view_for_test(ws, cx));
+            entity.update(cx, |view, _cx| {
+                assert_eq!(view.focus_handle_after_quit_dismiss(), view.focus);
+
+                view.new_session = Some(super::NewSessionDraft {
+                    host_id: "local".to_owned(),
+                    endpoint: "Local".to_owned(),
+                    kind: super::NewSessionKind::Tmux,
+                    name: String::new(),
+                });
+                assert_eq!(view.focus_handle_after_quit_dismiss(), view.create_focus);
+
+                view.project_dialog = Some(super::ProjectDialog::Add {
+                    host_id: "local".to_owned(),
+                    endpoint: "Local".to_owned(),
+                    kind: super::AddProjectKind::Project,
+                    path: String::new(),
+                    picked_path: false,
+                    operation_id: None,
+                    submitting: false,
+                    error: None,
+                });
+                assert_eq!(view.focus_handle_after_quit_dismiss(), view.project_focus);
+
+                view.saved_tmux_dismiss = Some(super::PendingSavedTmuxDismiss {
+                    host_id: "local".to_owned(),
+                    host_name: "Local".to_owned(),
+                    entry_id: "entry-1".to_owned(),
+                    session_name: "work".to_owned(),
+                    confirm_focused: false,
+                });
+                assert_eq!(view.focus_handle_after_quit_dismiss(), view.kill_focus);
+
+                view.saved_tmux_dismiss = None;
+                view.project_dialog = None;
+                view.new_session = None;
+                assert_eq!(view.focus_handle_after_quit_dismiss(), view.focus);
+            });
+            cx.spawn(async |cx| {
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
     }
 }

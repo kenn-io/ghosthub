@@ -151,7 +151,7 @@ impl FilePreviewWindowView {
         let title = preview.title().to_owned();
         let subtitle = preview.subtitle().to_owned();
         let focus = cx.focus_handle();
-        window.focus(&focus);
+        window.focus(&focus, cx);
 
         let view = Self {
             title,
@@ -640,7 +640,7 @@ pub(super) fn open_file_preview_window(
         size(px(PREVIEW_WINDOW_WIDTH), px(PREVIEW_WINDOW_HEIGHT)),
         cx,
     );
-    let _ = cx.open_window(
+    cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(TitlebarOptions {
@@ -663,7 +663,8 @@ pub(super) fn open_file_preview_window(
             });
             view
         },
-    );
+    )
+    .detach_and_log_err(cx);
 }
 
 fn load_preview_from_path(path: &Path) -> Result<DecodedPreview, String> {
@@ -870,7 +871,7 @@ fn render_pdf_page(
 }
 
 fn rgba_to_straight_bgra(pixels: &mut [u8]) {
-    for chunk in pixels.chunks_exact_mut(4) {
+    for chunk in pixels.as_chunks_mut::<4>().0 {
         chunk.swap(0, 2);
     }
 }

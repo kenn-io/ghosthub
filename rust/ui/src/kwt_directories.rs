@@ -227,13 +227,13 @@ impl RootView {
             trust_command,
             copied: false,
         });
-        window.focus(&self.kwt_trust_focus);
+        window.focus(&self.kwt_trust_focus, cx);
         cx.notify();
     }
 
     pub(super) fn close_kwt_trust_notice(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.kwt_trust_notice = None;
-        window.focus(&self.focus);
+        window.focus(&self.focus, cx);
         cx.notify();
     }
 
@@ -572,7 +572,7 @@ impl RootView {
             error: None,
         });
         self.diagnostic = None;
-        window.focus(&self.project_focus);
+        window.focus(&self.project_focus, cx);
         cx.notify();
     }
 

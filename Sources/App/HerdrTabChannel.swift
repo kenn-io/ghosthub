@@ -46,6 +46,9 @@ final class HerdrTabChannel: RexControlChannelling {
     /// The last listing lacked the tab. One more listing confirms it is
     /// gone: a terminal replaced between a listing's reads looks absent.
     private var tabMissing = false
+    /// The last listing lacked the focused pane. As for the tab, one more
+    /// listing confirms it.
+    private var focusMissing = false
     private var finished = false
 
     init(tabAddress: String, events: any HerdrCoreEventFollowing, list: @escaping Listing) {
@@ -122,6 +125,19 @@ final class HerdrTabChannel: RexControlChannelling {
                 return
             }
             tabMissing = false
+            if let focused, !tab.root.paneIDs.contains(focused) {
+                guard focusMissing else {
+                    focusMissing = true
+                    refreshAgain = false
+                    refresh()
+                    return
+                }
+                // No other pane takes its place: the user may be typing.
+                self.focused = nil
+            } else if focused == nil, self.tab == nil {
+                focused = tab.root.paneIDs.first
+            }
+            focusMissing = false
             self.listing = listing
             self.tab = tab
         }
@@ -134,11 +150,7 @@ final class HerdrTabChannel: RexControlChannelling {
 
     private func showTab() {
         guard let tab, let listing else { return }
-        let panes = tab.root.paneIDs
-        if focused.map(panes.contains) != true {
-            focused = panes.first
-        }
-        if zoomed.map(panes.contains) != true {
+        if zoomed.map(tab.root.paneIDs.contains) != true {
             zoomed = nil
         }
         revision += 1

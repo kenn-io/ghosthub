@@ -221,6 +221,50 @@ struct HerdrTabChannelTests {
         #expect(!events.stopped)
     }
 
+    @Test("a focused pane missing from one listing keeps focus when the next one has it")
+    func focusedPaneBrieflyMissing() async throws {
+        let listings = Listings([
+            .success(Self.listing(Self.twoPanes)),
+            .success(Self.listing(.pane("t1"), name: "without t2")),
+            .success(Self.listing(Self.twoPanes, name: "back")),
+        ])
+        let (channel, events, recorder) = start(listings)
+        defer { channel.stop() }
+        await waitUntil { !recorder.views.isEmpty }
+        try await channel.send(method: "session.focus_block", params: ["block_id": "t2"])
+
+        events.onChange?()
+        await waitUntil { recorder.views.last?.windows.first?.label == "back" }
+        #expect(!recorder.views.contains { $0.windows.first?.label == "without t2" })
+        #expect(recorder.views.last?.windows.first?.tree?.focusedPaneID == "t2")
+    }
+
+    @Test("closing the focused pane leaves no pane focused until the user picks one")
+    func focusedPaneClosed() async throws {
+        let listings = Listings([
+            .success(Self.listing(Self.twoPanes)),
+            .success(Self.listing(.pane("t1"), name: "closed")),
+        ])
+        let (channel, events, recorder) = start(listings)
+        defer { channel.stop() }
+        await waitUntil { !recorder.views.isEmpty }
+        try await channel.send(method: "session.focus_block", params: ["block_id": "t2"])
+
+        events.onChange?()
+        await waitUntil { recorder.views.last?.windows.first?.label == "closed" }
+        #expect(recorder.views.last?.windows.first?.tree?.focusedPaneID == nil)
+        #expect(listings.count.withLock { $0 } == 3)
+
+        // A later change does not choose one either.
+        let shown = recorder.views.count
+        events.onChange?()
+        await waitUntil { recorder.views.count > shown }
+        #expect(recorder.views.last?.windows.first?.tree?.focusedPaneID == nil)
+
+        try await channel.send(method: "session.focus_block", params: ["block_id": "t1"])
+        #expect(recorder.views.last?.windows.first?.tree?.focusedPaneID == "t1")
+    }
+
     @Test("a failed listing or a stopped event stream is reported once")
     func failures() async {
         let listed = start(Listings([.failure(.unavailable(.herdrCore))]))

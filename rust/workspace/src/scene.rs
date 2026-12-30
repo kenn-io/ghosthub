@@ -4301,8 +4301,7 @@ pub(crate) fn apply_kwt_project_mutation(
                 .projects
                 .iter()
                 .find(|item| item.repository == project.repository() && item.path == project.path())
-                .map(|item| item.worktrees.clone())
-                .unwrap_or_default();
+                .map_or_default(|item| item.worktrees.clone());
             host.projects.retain(|item| {
                 item.repository != project.repository() && item.path != project.path()
             });

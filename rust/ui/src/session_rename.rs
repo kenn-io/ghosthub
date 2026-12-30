@@ -32,7 +32,7 @@ impl RootView {
                     error: None,
                 });
                 self.diagnostic = None;
-                window.focus(&self.create_focus);
+                window.focus(&self.create_focus, cx);
             }
             Err(error) => self.diagnostic = Some(error.to_string()),
         }
@@ -63,7 +63,7 @@ impl RootView {
             .is_some_and(|draft| !draft.submitting)
         {
             self.renaming_session = None;
-            window.focus(&self.focus);
+            window.focus(&self.focus, cx);
             cx.notify();
         }
     }
@@ -231,7 +231,7 @@ impl RootView {
                                         .child(text),
                                 )
                                 .on_click(cx.listener(|this, _, window, cx| {
-                                    window.focus(&this.create_focus);
+                                    window.focus(&this.create_focus, cx);
                                     cx.notify();
                                 })),
                         )

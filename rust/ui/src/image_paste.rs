@@ -79,7 +79,7 @@ pub(crate) fn encode_clipboard_image_as_png(image: ClipboardImage) -> Option<Vec
         ImageFormat::Gif => image::ImageFormat::Gif,
         ImageFormat::Bmp => image::ImageFormat::Bmp,
         ImageFormat::Tiff => image::ImageFormat::Tiff,
-        ImageFormat::Svg => return None,
+        ImageFormat::Svg | ImageFormat::Ico | ImageFormat::Pnm => return None,
     };
 
     let mut reader = image::ImageReader::with_format(Cursor::new(&image.bytes), source_format);

@@ -8,7 +8,8 @@ public struct CommandPaletteView: View {
     @Environment(\.dismiss) private var dismiss
     @FocusState private var isQueryFocused: Bool
     @State private var query = ""
-    @State private var selectedIndex: Int?
+    /// The chosen command's ID. Its row can move when the list refreshes.
+    @State private var selectedID: String?
 
     public init(
         commands: [WorkspaceCommandItem],
@@ -34,27 +35,26 @@ public struct CommandPaletteView: View {
                     .commandPaletteSearchDescriptor()
             )
             .onSubmit {
-                guard let index = CommandPaletteSelection
-                    .resolved(
-                        selectedIndex: selectedIndex,
-                        count: filteredCommands.count
-                    )
+                let commands = filteredCommands
+                guard let id = CommandPaletteSelection.resolved(
+                    selectedID: selectedID, in: commands.map(\.id)
+                ), let command = commands.first(where: { $0.id == id })
                 else { return }
-                select(filteredCommands[index].action)
+                select(command.action)
             }
             .onKeyPress(.downArrow) {
-                selectedIndex = CommandPaletteSelection.moved(
-                    from: selectedIndex,
+                selectedID = CommandPaletteSelection.moved(
+                    from: selectedID,
                     direction: .down,
-                    count: filteredCommands.count
+                    in: filteredCommands.map(\.id)
                 )
                 return .handled
             }
             .onKeyPress(.upArrow) {
-                selectedIndex = CommandPaletteSelection.moved(
-                    from: selectedIndex,
+                selectedID = CommandPaletteSelection.moved(
+                    from: selectedID,
                     direction: .up,
-                    count: filteredCommands.count
+                    in: filteredCommands.map(\.id)
                 )
                 return .handled
             }
@@ -75,10 +75,7 @@ public struct CommandPaletteView: View {
                 )
             } else {
                 ScrollViewReader { proxy in
-                    List(
-                        Array(filteredCommands.enumerated()),
-                        id: \.element.id
-                    ) { offset, command in
+                    List(filteredCommands) { command in
                         Button {
                             select(command.action)
                         } label: {
@@ -86,7 +83,7 @@ public struct CommandPaletteView: View {
                         }
                         .buttonStyle(.plain)
                         .listRowBackground(
-                            selectedIndex == offset
+                            selectedID == command.id
                                 ? Color.accentColor.opacity(0.2)
                                 : Color.clear
                         )
@@ -98,14 +95,10 @@ public struct CommandPaletteView: View {
                         .id(command.id)
                     }
                     .listStyle(.plain)
-                    .onChange(of: selectedIndex) { _, newIndex in
-                        if let newIndex,
-                           newIndex < filteredCommands.count {
+                    .onChange(of: selectedID) { _, newID in
+                        if let newID {
                             withAnimation {
-                                proxy.scrollTo(
-                                    filteredCommands[newIndex].id,
-                                    anchor: .center
-                                )
+                                proxy.scrollTo(newID, anchor: .center)
                             }
                         }
                     }
@@ -118,7 +111,7 @@ public struct CommandPaletteView: View {
             isQueryFocused = true
         }
         .onChange(of: query) {
-            selectedIndex = nil
+            selectedID = nil
         }
     }
 

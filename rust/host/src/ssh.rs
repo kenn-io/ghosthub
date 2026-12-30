@@ -645,10 +645,10 @@ impl SshLeaseResult {
 }
 
 fn require_multiplexed_lease_arguments(arguments: &[String]) -> Result<(), SshError> {
-    let mut pairs = arguments.chunks_exact(2);
+    let (pairs, remainder) = arguments.as_chunks::<2>();
     let mut has_control_path = false;
     let mut has_fail_closed_proxy = false;
-    for pair in &mut pairs {
+    for pair in pairs {
         if !matches!(pair[0].as_str(), "-F" | "-o" | "-S") {
             return Err(SshError::malformed(
                 "SSH lease contains an unsupported OpenSSH argument",
@@ -666,7 +666,7 @@ fn require_multiplexed_lease_arguments(arguments: &[String]) -> Result<(), SshEr
             has_fail_closed_proxy = true;
         }
     }
-    if !pairs.remainder().is_empty() {
+    if !remainder.is_empty() {
         return Err(SshError::malformed(
             "SSH lease contains a destination or incomplete OpenSSH option",
         ));
@@ -759,10 +759,10 @@ impl MasterlessLeaseLocks {
 }
 
 fn require_masterless_lease_arguments(arguments: &[String]) -> Result<(), SshError> {
-    let mut pairs = arguments.chunks_exact(2);
+    let (pairs, remainder) = arguments.as_chunks::<2>();
     let mut locks = MasterlessLeaseLocks::default();
 
-    for pair in &mut pairs {
+    for pair in pairs {
         let (flag, value) = (pair[0].as_str(), pair[1].as_str());
         match flag {
             "-F" => {
@@ -797,7 +797,7 @@ fn require_masterless_lease_arguments(arguments: &[String]) -> Result<(), SshErr
         }
     }
 
-    if !pairs.remainder().is_empty() {
+    if !remainder.is_empty() {
         return Err(SshError::malformed(
             "SSH lease contains a destination or incomplete OpenSSH option",
         ));

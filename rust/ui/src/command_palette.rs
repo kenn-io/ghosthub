@@ -574,6 +574,7 @@ impl RootView {
             || self.t3.modal_open()
             || !self.ssh_prompts.is_empty()
             || self.saved_tmux_dismiss.is_some()
+            || self.quit_confirmation.is_prompting()
             || terminal_presentation_id(self.workspace.snapshot().content())
                 .and_then(|id| self.workspace.pending_paste_id(id))
                 .is_some()
@@ -588,7 +589,7 @@ impl RootView {
         self.dismiss_pane_find();
         self.rex_tab_menu = None;
         self.palette = Some(Dialog::new(&self.palette_entries()));
-        window.focus(&self.palette_focus);
+        window.focus(&self.palette_focus, cx);
         cx.notify();
     }
 
@@ -606,7 +607,7 @@ impl RootView {
 
     fn close_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.palette = None;
-        window.focus(&self.focus);
+        window.focus(&self.focus, cx);
         cx.notify();
     }
 
@@ -665,7 +666,7 @@ impl RootView {
             }
             Action::ToggleSidebar => self.toggle_sidebar(window, cx),
             Action::NewWindow => self.open_new_window(window, cx),
-            Action::Quit => self.quit(cx),
+            Action::Quit => self.request_quit(window, cx),
             Action::SplitPane(direction) => self.trigger_pane_split(*direction, window, cx),
             Action::FindInTerminal => self.open_pane_find(window, cx),
             Action::Rex(presentation, action) => {
@@ -1290,7 +1291,7 @@ mod tests {
             );
             dialog.move_selection(&rows, false);
         }
-        assert!(dialog.chosen(&rows).unwrap().title == rows[0].title);
+        assert_eq!(dialog.chosen(&rows).unwrap().title, rows[0].title);
         for row in rows.iter().rev() {
             dialog.move_selection(&rows, true);
             assert!(

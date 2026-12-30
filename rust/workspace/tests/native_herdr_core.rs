@@ -321,7 +321,10 @@ fn run_e2e_in_child(state_dir: &Path, tmux_dir: &Path) {
         let zoomed = workspace.snapshot();
         let w = zoomed.rex_window().unwrap();
         assert!(w.dividers.is_empty());
-        assert!(w.panes.iter().find(|p| p.id == "t1").unwrap().rect.width == 0.0);
+        assert_eq!(
+            w.panes.iter().find(|p| p.id == "t1").unwrap().rect.width,
+            0.0
+        );
         assert!(w.panes.iter().find(|p| p.id == "t2").unwrap().rect.width > 0.0);
     }
     workspace

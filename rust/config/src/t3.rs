@@ -450,9 +450,7 @@ impl T3DesktopClientSettingsReader {
         desktop_settings_file: Option<&Path>,
     ) -> T3ResolvedAppearancePayload {
         preferences.normalize();
-        let mut patch = desktop_settings_file
-            .map(Self::load_appearance_patch)
-            .unwrap_or_default();
+        let mut patch = desktop_settings_file.map_or_default(Self::load_appearance_patch);
         if preferences.uses_custom_layout_and_typography {
             patch.insert(
                 "chatWidth".to_owned(),

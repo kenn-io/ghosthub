@@ -1,5 +1,5 @@
-//! One ephemeral `WebKitGTK` process per SSH thread window. Loading GTK in a
-//! helper keeps its event loop and optional system libraries out of GPUI.
+//! One ephemeral `WebKitGTK` process per Linux T3 Code thread window. Loading
+//! GTK in a helper keeps its event loop and optional system libraries out of GPUI.
 use std::collections::HashSet;
 use std::io::{self, Write};
 use std::os::fd::OwnedFd;
@@ -40,10 +40,7 @@ impl ThreadWindow {
             .spawn(move || {
                 let appearance = workspace.resolved_t3_appearance_payload("dark");
                 let snapshot = workspace.snapshot();
-                let Some(host) = snapshot
-                    .t3_hosts()
-                    .find(|host| host.id() == id && host.is_ssh())
-                else {
+                let Some(host) = snapshot.t3_hosts().find(|host| host.id() == id) else {
                     return;
                 };
                 let session = prepared.session_cookie;
@@ -90,7 +87,7 @@ fn run(
         .spawn()
         .map_err(|error| match error.kind() {
             io::ErrorKind::NotFound => io::Error::other(
-                "Opening SSH threads requires Python 3 with PyGObject and WebKitGTK 4.1.",
+                "Opening T3 Code threads requires Python 3 with PyGObject and WebKitGTK 4.1.",
             ),
             _ => error,
         })?;
@@ -102,7 +99,7 @@ fn run(
     let status = child.wait()?;
     if status.code() == Some(2) {
         return Err(io::Error::other(
-            "Install PyGObject and WebKitGTK 4.1 to open SSH threads.",
+            "Install PyGObject and WebKitGTK 4.1 to open T3 Code threads.",
         ));
     }
     if !status.success() || sent.is_err() {

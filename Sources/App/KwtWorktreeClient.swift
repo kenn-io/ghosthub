@@ -1,6 +1,7 @@
 import GhosthubTransport
 import Foundation
 import GhosthubTmux
+import GhosthubUI
 import GhosthubWorkspace
 
 enum KwtWorktreeError: Error, Equatable, LocalizedError {

@@ -53,6 +53,11 @@ public struct T3ThreadFinderPopover: View {
             query: query,
             serverHits: serverHits
         )
+        // Pins the first row, so later results cannot put another thread
+        // under Return.
+        if selectedItemID == nil {
+            selectedItemID = items.first?.id
+        }
     }
 
     private var offlineHostNames: [String] {
@@ -130,11 +135,11 @@ public struct T3ThreadFinderPopover: View {
         .onChange(of: catalogs) { _, _ in rerank() }
         .onChange(of: watched) { _, _ in rerank() }
         .onKeyPress(.downArrow) {
-            moveSelection(by: 1, in: items)
+            moveSelection(.down)
             return .handled
         }
         .onKeyPress(.upArrow) {
-            moveSelection(by: -1, in: items)
+            moveSelection(.up)
             return .handled
         }
         .onKeyPress(.escape) {
@@ -400,18 +405,15 @@ public struct T3ThreadFinderPopover: View {
     }
 
     private func resolvedSelectedID(in currentItems: [T3ThreadFinderItem]) -> String? {
-        if let selectedItemID,
-           currentItems.contains(where: { $0.id == selectedItemID }) {
-            return selectedItemID
-        }
-        return currentItems.first?.id
+        CommandPaletteSelection.resolved(
+            selectedID: selectedItemID, in: currentItems.map(\.id)
+        )
     }
 
-    private func moveSelection(by delta: Int, in currentItems: [T3ThreadFinderItem]) {
-        guard !currentItems.isEmpty else { return }
-        let currentIndex = currentItems.firstIndex { $0.id == selectedItemID } ?? 0
-        let nextIndex = (currentIndex + delta + currentItems.count) % currentItems.count
-        selectedItemID = currentItems[nextIndex].id
+    private func moveSelection(_ direction: CommandPaletteSelection.Direction) {
+        selectedItemID = CommandPaletteSelection.moved(
+            from: selectedItemID, direction: direction, in: items.map(\.id)
+        )
     }
 
     private func scheduleServerSearch(for rawQuery: String) {
