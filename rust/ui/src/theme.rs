@@ -95,6 +95,28 @@ pub(crate) const DANGER_FILL_HOVER: Rgba = solid(0xc1_3b43);
 /// The window close button's platform hover color.
 pub(crate) const WINDOW_CLOSE: Rgba = solid(0xc4_2b1c);
 
+// Typography, icon, spacing, and corner-radius scale shared across chrome.
+pub(crate) const TEXT_BODY: f32 = 13.0;
+pub(crate) const TEXT_BODY_LINE_HEIGHT: f32 = 18.0;
+pub(crate) const TEXT_LABEL: f32 = 12.0;
+pub(crate) const TEXT_LABEL_LINE_HEIGHT: f32 = 16.0;
+pub(crate) const TEXT_CAPTION: f32 = 11.0;
+pub(crate) const TEXT_CAPTION_LINE_HEIGHT: f32 = 15.0;
+
+pub(crate) const ICON_SM: f32 = 14.0;
+pub(crate) const ICON_MD: f32 = 16.0;
+
+pub(crate) const SPACE_1: f32 = 4.0;
+pub(crate) const SPACE_2: f32 = 8.0;
+pub(crate) const SPACE_3: f32 = 12.0;
+#[allow(dead_code)] // Shared spacing scale used by upcoming palette and Settings polish.
+pub(crate) const SPACE_4: f32 = 16.0;
+
+pub(crate) const RADIUS_SM: f32 = 6.0;
+pub(crate) const RADIUS_MD: f32 = 8.0;
+#[allow(dead_code)] // Shared popover/dialog radius used by upcoming palette and Settings polish.
+pub(crate) const RADIUS_LG: f32 = 12.0;
+
 // Session backends, matching the macOS sidebar.
 pub(crate) const BACKEND_TMUX: Rgba = solid(0x54_c4bd);
 pub(crate) const BACKEND_ZELLIJ: Rgba = solid(0xd9_b552);

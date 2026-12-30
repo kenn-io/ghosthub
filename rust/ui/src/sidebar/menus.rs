@@ -1,8 +1,7 @@
 use super::{
-    APP_NAVIGATION_WIDTH, APP_TITLEBAR_HEIGHT, BackendLabel, Context, FluentBuilder,
-    GpuiMouseButton, HostHeaderAction, HostItem, InteractiveElement, IntoElement, KeyDownEvent,
-    NAVIGATION_HEADER_HEIGHT, NewSessionKind, ParentElement, RootView, SettingsPane,
-    SidebarRowHeight, SidebarSort, StatefulInteractiveElement, Styled, Window, div,
+    BackendLabel, Context, FluentBuilder, GpuiMouseButton, HostHeaderAction, HostItem,
+    InteractiveElement, IntoElement, KeyDownEvent, NewSessionKind, ParentElement, RootView,
+    SettingsPane, SidebarRowHeight, SidebarSort, StatefulInteractiveElement, Styled, Window, div,
     host_header_action,
     icons::{Icon, icon},
     popup_position, px, session_creation_available, theme, tooltip,
@@ -209,12 +208,8 @@ impl RootView {
             .when(!open, |el| {
                 el.tooltip(move |_, cx| tooltip(format!("Sidebar options · {description}"), cx))
             })
-            .on_click(cx.listener(|this, _, window, cx| {
-                let anchor = gpui::point(
-                    px(APP_NAVIGATION_WIDTH - 8.0),
-                    px(APP_TITLEBAR_HEIGHT + NAVIGATION_HEADER_HEIGHT),
-                );
-                this.open_sidebar_menu(SidebarMenu::Options, anchor, window, cx);
+            .on_click(cx.listener(|this, event: &gpui::ClickEvent, window, cx| {
+                this.open_sidebar_menu(SidebarMenu::Options, event.position(), window, cx);
             }))
             .into_any_element()
     }

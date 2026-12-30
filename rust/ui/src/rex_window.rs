@@ -6,9 +6,9 @@ use gpui::{
 };
 
 use super::{
-    APP_TITLEBAR_HEIGHT, CursorShape, CursorStyle, GpuiMouseButton, RootView, dialog_text,
+    CursorShape, CursorStyle, GpuiMouseButton, RootView, dialog_text,
     icons::{Icon, icon},
-    is_paste_shortcut, popup_position, sidebar, theme,
+    is_paste_shortcut, popup_position, sidebar, theme, workspace_canvas_origin,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1449,20 +1449,17 @@ impl RootView {
         cx: &mut Context<Self>,
     ) {
         let snapshot = self.workspace.snapshot();
-        let offset = self.navigation_width(&snapshot);
+        let (canvas_x, canvas_y) = workspace_canvas_origin(self.navigation_width(&snapshot));
         let tab_strip_offset = snapshot.rex_window().map_or(0.0, tab_strip_height);
         if let Some((divider, ratio)) = &mut self.rex_drag {
             let (position, length) = if divider.direction == workspace::RexDirection::Horizontal {
                 (
-                    f32::from(position.x) - offset - divider.parent.x,
+                    f32::from(position.x) - canvas_x - divider.parent.x,
                     divider.parent.width - 5.0,
                 )
             } else {
                 (
-                    f32::from(position.y)
-                        - APP_TITLEBAR_HEIGHT
-                        - tab_strip_offset
-                        - divider.parent.y,
+                    f32::from(position.y) - canvas_y - tab_strip_offset - divider.parent.y,
                     divider.parent.height - 5.0,
                 )
             };

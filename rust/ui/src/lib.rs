@@ -58,7 +58,24 @@ use workspace::{
 
 pub const WINDOW_TITLE: &str = "Ghosthub";
 const APP_NAVIGATION_WIDTH: f32 = 264.0;
-const APP_TITLEBAR_HEIGHT: f32 = 32.0;
+const APP_TITLEBAR_HEIGHT: f32 = 42.0;
+const TITLEBAR_LEFT_PADDING: f32 = theme::SPACE_2;
+const TITLEBAR_SIDEBAR_LEFT_WIDTH: f32 = APP_NAVIGATION_WIDTH - theme::SPACE_2;
+const TITLEBAR_COMPACT_BRAND_WIDTH: f32 = 104.0;
+const TITLEBAR_TOGGLE_ONLY_WIDTH: f32 = 28.0;
+const TITLEBAR_SEARCH_ICON_WIDTH: f32 = 28.0;
+const TITLEBAR_SEARCH_LABEL_WIDTH: f32 = 88.0;
+const TITLEBAR_UPDATE_PILL_WIDTH: f32 = 72.0;
+const TITLEBAR_SETTINGS_WIDTH: f32 = 32.0;
+const TITLEBAR_DIVIDER_WIDTH: f32 = 17.0;
+const TITLEBAR_WINDOW_CONTROLS_WIDTH: f32 = 46.0 * 3.0;
+const TITLEBAR_MIN_CENTER_WIDTH: f32 = 120.0;
+/// Outer inset around the framed main workspace canvas.
+const WORKSPACE_FRAME_INSET: f32 = theme::SPACE_2;
+const WORKSPACE_FRAME_BORDER: f32 = 1.0;
+/// Inner terminal-colored breathing room around a single-terminal grid.
+const TERMINAL_PAD_X: f32 = 14.0;
+const TERMINAL_PAD_Y: f32 = 12.0;
 const UI_MONOSPACE_FONT: &str = if cfg!(target_os = "linux") {
     "JetBrains Mono"
 } else {
@@ -2980,6 +2997,14 @@ impl RootView {
         cx.notify();
     }
 
+    fn open_add_ssh_host(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings(window, cx);
+        if let Some(dialog) = &mut self.settings_dialog {
+            dialog.pane = SettingsPane::Hosts;
+        }
+        self.add_ssh_host(window, cx);
+    }
+
     fn add_ssh_host(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(dialog) = &mut self.settings_dialog {
             dialog.sidebar_focus = None;
@@ -5396,8 +5421,9 @@ impl RootView {
                 .find(|pane| pane.presentation_id == presentation_id)
         {
             let size = pane.surface.load().size();
-            let x_offset = self.navigation_width(&snapshot) + pane.rect.x;
-            let y_offset = APP_TITLEBAR_HEIGHT
+            let (canvas_x, canvas_y) = workspace_canvas_origin(self.navigation_width(&snapshot));
+            let x_offset = canvas_x + pane.rect.x;
+            let y_offset = canvas_y
                 + rex_window::tab_strip_height(rex)
                 + pane.rect.y
                 + workspace::PANE_HEADER_HEIGHT;
@@ -5713,20 +5739,27 @@ impl RootView {
     fn resize_for_window(&mut self, window: &Window) {
         let bounds = window.bounds();
         let snapshot = self.workspace.snapshot();
-        let width = f32::from(bounds.size.width) - self.navigation_width(&snapshot);
-        let height = f32::from(bounds.size.height) - APP_TITLEBAR_HEIGHT;
-        let (columns, rows) = terminal_grid_size(
-            width,
-            height,
-            self.terminal_metrics.cell_width,
-            self.terminal_metrics.line_height,
+        let navigation_width = self.navigation_width(&snapshot);
+        let (_, _, canvas_width, canvas_height) = workspace_canvas_rect(
+            f32::from(bounds.size.width),
+            f32::from(bounds.size.height),
+            navigation_width,
         );
-        self.rex_dimensions = (width.max(1.0), height.max(1.0));
+        self.rex_dimensions = (canvas_width, canvas_height);
         if snapshot.rex_window().is_some() {
             return;
         }
-        let content_width = width.max(1.0);
-        let content_height = height.max(1.0);
+        let (_, _, content_width, content_height) = single_terminal_content_rect(
+            f32::from(bounds.size.width),
+            f32::from(bounds.size.height),
+            navigation_width,
+        );
+        let (columns, rows) = terminal_grid_size(
+            content_width,
+            content_height,
+            self.terminal_metrics.cell_width,
+            self.terminal_metrics.line_height,
+        );
         let pixel_width = content_width.min(f32::from(u16::MAX)) as u16;
         let pixel_height = content_height.min(f32::from(u16::MAX)) as u16;
         let resize = TerminalResize {
@@ -5796,6 +5829,8 @@ impl RootView {
             .flex()
             .flex_col()
             .overflow_hidden()
+            .px(px(TERMINAL_PAD_X))
+            .py(px(TERMINAL_PAD_Y))
             .bg(theme::content(appearance.background()))
             .child(terminal)
     }
@@ -5910,7 +5945,7 @@ impl RootView {
             return self.application_shell(snapshot, cx);
         }
         match snapshot.content() {
-            WorkspaceContent::Shell => centered("No terminal hosts are available."),
+            WorkspaceContent::Shell => Self::no_hosts_landing_element(cx),
             WorkspaceContent::Loading => centered("Discovering sessions…"),
             WorkspaceContent::Error { message } => div()
                 .size_full()
@@ -5949,14 +5984,26 @@ impl RootView {
                 surface,
                 ..
             } => div()
-                .relative()
                 .size_full()
-                .child(self.terminal_element(*presentation_id, surface, snapshot, cx))
-                .children(self.pane_find_bar(cx))
+                .px(px(WORKSPACE_FRAME_INSET))
+                .pb(px(WORKSPACE_FRAME_INSET))
+                .child(
+                    div()
+                        .relative()
+                        .size_full()
+                        .rounded(px(theme::RADIUS_MD))
+                        .border_1()
+                        .border_color(theme::LINE)
+                        .bg(theme::content(snapshot.appearance().background()))
+                        .overflow_hidden()
+                        .child(self.terminal_element(*presentation_id, surface, snapshot, cx))
+                        .children(self.pane_find_bar(cx)),
+                )
                 .into_any_element(),
         }
     }
 
+    #[allow(clippy::too_many_lines)] // Composes the sidebar and framed workspace canvas together.
     fn application_shell(
         &mut self,
         snapshot: &workspace::WorkspaceSnapshot,
@@ -6021,13 +6068,21 @@ impl RootView {
                 WorkspaceContent::Shell if hosts.is_empty() => centered("Choose a T3 thread."),
                 WorkspaceContent::Shell | WorkspaceContent::Ready { .. } => {
                     self.session_restore_panel(hosts, cx).unwrap_or_else(|| {
-                        selected.map_or_else(
-                            || centered("No terminal hosts are available."),
-                            |host| Self::host_landing_element(host, cx),
-                        )
+                        if let Some(host) = selected {
+                            Self::host_landing_element(host, cx)
+                        } else {
+                            Self::no_hosts_landing_element(cx)
+                        }
                     })
                 }
             }
+        };
+        let has_terminal_surface = snapshot.rex_window().is_some()
+            || matches!(snapshot.content(), WorkspaceContent::Terminal { .. });
+        let frame_bg = if has_terminal_surface {
+            theme::content(snapshot.appearance().background())
+        } else {
+            theme::PANEL
         };
         let mut shell = div().size_full().flex().min_w_0();
         if self.sidebar_visible {
@@ -6036,27 +6091,201 @@ impl RootView {
         shell
             .child(
                 div()
-                    .relative()
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .child(main)
-                    .children(self.pane_find_bar(cx)),
+                    .when(!self.sidebar_visible, |el| el.pl(px(WORKSPACE_FRAME_INSET)))
+                    .pr(px(WORKSPACE_FRAME_INSET))
+                    .pb(px(WORKSPACE_FRAME_INSET))
+                    .child(
+                        div()
+                            .relative()
+                            .size_full()
+                            .rounded(px(theme::RADIUS_MD))
+                            .border_1()
+                            .border_color(theme::LINE)
+                            .bg(frame_bg)
+                            .overflow_hidden()
+                            .child(main)
+                            .children(self.pane_find_bar(cx)),
+                    ),
             )
             .into_any_element()
     }
 
     #[allow(clippy::too_many_lines)] // Keep the native title bar and its controls in one composition.
-    fn title_bar(&self, title: String, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn title_bar(
+        &self,
+        snapshot: &workspace::WorkspaceSnapshot,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let keyboard = self.workspace.configured_keyboard();
         let verb = if self.sidebar_visible { "Hide" } else { "Show" };
-        let toggle_label = self
-            .workspace
-            .configured_keyboard()
+        let toggle_label = keyboard
             .binding(workspace::ShortcutAction::ToggleSidebar)
             .map_or_else(
                 || format!("{verb} sidebar"),
                 |binding| format!("{verb} sidebar ({})", binding.display()),
             );
+        let palette_binding = keyboard.binding(workspace::ShortcutAction::CommandPalette);
+        let palette_tooltip = palette_binding.as_ref().map_or_else(
+            || "Command Palette".to_owned(),
+            |binding| format!("Command Palette ({})", binding.display()),
+        );
+        let window_width = f32::from(window.bounds().size.width);
+        let has_update = self.workspace.update_state().has_actionable_update();
+        let sidebar_aligned = self.sidebar_visible && snapshot.has_sidebar_hosts();
+        let keycaps_width = palette_binding
+            .as_ref()
+            .map_or(0.0, |chord| keycap_badges_width(&keycap_tokens(chord)));
+        let layout = title_bar_layout(window_width, sidebar_aligned, has_update, keycaps_width);
+        let maximized = matches!(window.window_bounds(), gpui::WindowBounds::Maximized(_));
+        let context = title_bar_context(snapshot);
+        let toggle_tip = toggle_label.clone();
+
+        let brand_drag = div()
+            .id("window-brand-drag-region")
+            .h_full()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .window_control_area(WindowControlArea::Drag)
+            .on_mouse_down(GpuiMouseButton::Left, |event, window, _| {
+                if event.click_count == 2 {
+                    window.zoom_window();
+                } else {
+                    window.start_window_move();
+                }
+            })
+            .child(
+                div()
+                    .pl(px(theme::SPACE_1))
+                    .text_size(px(theme::TEXT_BODY))
+                    .line_height(px(theme::TEXT_BODY_LINE_HEIGHT))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme::TEXT)
+                    .truncate()
+                    .child(WINDOW_TITLE),
+            );
+
+        let left_zone = div()
+            .when(layout.left == TitleBarLeftMode::AlignedToSidebar, |el| {
+                el.w(px(TITLEBAR_SIDEBAR_LEFT_WIDTH))
+            })
+            .h_full()
+            .flex_shrink(1.0)
+            .min_w(px(TITLEBAR_TOGGLE_ONLY_WIDTH))
+            .overflow_hidden()
+            .flex()
+            .items_center()
+            .gap(px(theme::SPACE_1))
+            .child(
+                div()
+                    .id("toggle-sidebar")
+                    .size(px(28.0))
+                    .flex_none()
+                    .rounded(px(theme::RADIUS_SM))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme::HOVER))
+                    .tooltip(move |_, cx| sidebar::tooltip(toggle_tip.clone(), cx))
+                    .child(icon(Icon::PanelLeft, theme::ICON_MD, theme::TEXT_SECONDARY))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.toggle_sidebar(window, cx);
+                    })),
+            )
+            .when(layout.left != TitleBarLeftMode::ToggleOnly, |el| {
+                el.child(brand_drag)
+            });
+
+        let mut center_drag = div()
+            .id("window-drag-region")
+            .h_full()
+            .flex_1()
+            .min_w_0()
+            .pl(px(theme::SPACE_1))
+            .pr(px(theme::SPACE_2))
+            .flex()
+            .items_center()
+            .gap(px(theme::SPACE_2))
+            .overflow_hidden()
+            .window_control_area(WindowControlArea::Drag)
+            .on_mouse_down(GpuiMouseButton::Left, |event, window, _| {
+                if event.click_count == 2 {
+                    window.zoom_window();
+                } else {
+                    window.start_window_move();
+                }
+            });
+        if let Some((session_icon, primary, host_label)) = context {
+            center_drag = center_drag
+                .child(icon(session_icon, 15.0, theme::TEXT_SECONDARY))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(theme::TEXT_BODY))
+                        .line_height(px(theme::TEXT_BODY_LINE_HEIGHT))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme::TEXT)
+                        .child(primary),
+                )
+                .when(!host_label.is_empty(), |el| {
+                    el.child(
+                        div()
+                            .flex_none()
+                            .text_size(px(theme::TEXT_BODY))
+                            .line_height(px(theme::TEXT_BODY_LINE_HEIGHT))
+                            .text_color(theme::TEXT_MUTED)
+                            .child(host_label),
+                    )
+                });
+        }
+
+        let mut search_button = div()
+            .id("open-command-palette")
+            .flex_none()
+            .h(px(28.0))
+            .rounded(px(theme::RADIUS_SM))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .hover(|style| style.bg(theme::HOVER).text_color(theme::TEXT))
+            .tooltip(move |_, cx| sidebar::tooltip(palette_tooltip.clone(), cx))
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.open_command_palette(window, cx);
+            }));
+        if layout.search == TitleBarSearchMode::IconOnly {
+            search_button = search_button.w(px(28.0)).child(icon(
+                Icon::Search,
+                theme::ICON_MD,
+                theme::TEXT_SECONDARY,
+            ));
+        } else {
+            search_button = search_button
+                .px(px(theme::SPACE_2))
+                .gap(px(theme::SPACE_2))
+                .border_1()
+                .border_color(theme::LINE)
+                .child(icon(Icon::Search, theme::ICON_SM, theme::TEXT_MUTED))
+                .child(
+                    div()
+                        .text_size(px(theme::TEXT_LABEL))
+                        .line_height(px(theme::TEXT_LABEL_LINE_HEIGHT))
+                        .text_color(theme::TEXT_SECONDARY)
+                        .child("Search"),
+                )
+                .when(layout.search == TitleBarSearchMode::FullWithKeycaps, |el| {
+                    el.when_some(palette_binding.as_ref(), |el, chord| {
+                        el.child(keycap_badges(chord))
+                    })
+                });
+        }
 
         div()
             .h(px(APP_TITLEBAR_HEIGHT))
@@ -6064,103 +6293,64 @@ impl RootView {
             .flex_none()
             .flex()
             .items_center()
+            .pl(px(TITLEBAR_LEFT_PADDING))
             .bg(theme::CHROME)
-            .border_b_1()
-            .border_color(theme::LINE)
-            .child(
-                div()
-                    .id("toggle-sidebar")
-                    .w(px(APP_TITLEBAR_HEIGHT))
-                    .h_full()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .hover(|style| style.bg(theme::HOVER))
-                    .child(icon(Icon::PanelLeft, 16.0, theme::TEXT_SECONDARY))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.toggle_sidebar(window, cx);
-                    })),
-            )
-            .child(
-                div()
-                    .id("window-drag-region")
-                    .h_full()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .window_control_area(WindowControlArea::Drag)
-                    .on_mouse_down(GpuiMouseButton::Left, |_, window, _| {
-                        window.start_window_move();
-                    })
-                    .text_sm()
-                    .text_color(theme::TEXT_SOFT)
-                    .overflow_hidden()
-                    .child(div().truncate().child(title)),
-            )
-            .when(
-                self.workspace.update_state().has_actionable_update(),
-                |element| {
-                    element.child(
-                        div()
-                            .id("open-update-notice")
-                            .flex_none()
-                            .px_2()
-                            .py(px(3.0))
-                            .mx_1()
-                            .rounded_sm()
-                            .bg(theme::ACCENT_FILL)
-                            .text_xs()
-                            .text_color(theme::ON_FILL)
-                            .cursor_pointer()
-                            .hover(|style| style.bg(theme::ACCENT_FILL_HOVER))
-                            .child("Update")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_settings(window, cx);
-                                if let Some(dialog) = &mut this.settings_dialog {
-                                    dialog.pane = SettingsPane::About;
-                                    dialog.sidebar_focus = Some(SettingsPane::About);
-                                }
-                                cx.notify();
-                            })),
-                    )
-                },
-            )
-            .child(
-                div()
-                    .id("open-command-palette")
-                    .flex_none()
-                    .h_full()
-                    .px_3()
-                    .flex()
-                    .items_center()
-                    .text_xs()
-                    .text_color(theme::TEXT_SECONDARY)
-                    .cursor_pointer()
-                    .hover(|style| style.bg(theme::HOVER).text_color(theme::TEXT))
-                    .child("Commands")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.open_command_palette(window, cx);
-                    })),
-            )
+            .child(left_zone)
+            .child(center_drag)
+            .when(has_update, |element| {
+                element.child(
+                    div()
+                        .id("open-update-notice")
+                        .flex_none()
+                        .h(px(24.0))
+                        .px(px(theme::SPACE_2))
+                        .mr(px(theme::SPACE_2))
+                        .rounded(px(theme::RADIUS_SM))
+                        .flex()
+                        .items_center()
+                        .bg(theme::ACCENT_FILL)
+                        .text_size(px(theme::TEXT_CAPTION))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme::ON_FILL)
+                        .cursor_pointer()
+                        .hover(|style| style.bg(theme::ACCENT_FILL_HOVER))
+                        .child("Update")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_settings(window, cx);
+                            if let Some(dialog) = &mut this.settings_dialog {
+                                dialog.pane = SettingsPane::About;
+                                dialog.sidebar_focus = Some(SettingsPane::About);
+                            }
+                            cx.notify();
+                        })),
+                )
+            })
+            .child(search_button)
             .child(
                 div()
                     .id("open-settings")
-                    .w(px(APP_TITLEBAR_HEIGHT))
-                    .h_full()
+                    .ml(px(theme::SPACE_1))
+                    .size(px(28.0))
                     .flex_none()
+                    .rounded(px(theme::RADIUS_SM))
                     .flex()
                     .items_center()
                     .justify_center()
                     .cursor_pointer()
                     .hover(|style| style.bg(theme::HOVER))
-                    .child(icon(Icon::Settings, 16.0, theme::TEXT_SECONDARY))
+                    .tooltip(|_, cx| sidebar::tooltip("Settings".to_owned(), cx))
+                    .child(icon(Icon::Settings, theme::ICON_MD, theme::TEXT_SECONDARY))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.open_settings(window, cx);
                     })),
+            )
+            .child(
+                div()
+                    .w(px(1.0))
+                    .h(px(16.0))
+                    .mx(px(theme::SPACE_2))
+                    .flex_none()
+                    .bg(theme::LINE),
             )
             .child(window_control(
                 "window-minimize",
@@ -6169,7 +6359,7 @@ impl RootView {
             ))
             .child(window_control(
                 "window-maximize",
-                Icon::Square,
+                if maximized { Icon::Copy } else { Icon::Square },
                 WindowControlArea::Max,
             ))
             .child(window_close_control(cx))
@@ -9836,12 +10026,53 @@ impl RootView {
             .id("workspace-tree-scroll")
             .flex_1()
             .min_h_0()
+            .pt(px(theme::SPACE_1))
             .overflow_y_scroll()
             .overflow_x_hidden();
         let local_t3 = snapshot.local_t3_sidebar_host();
         for (host_index, host) in local_t3.into_iter().chain(snapshot.hosts()).enumerate() {
             body = body.child(self.host_tree(host_index, host, snapshot, active.as_ref(), cx));
         }
+
+        let footer = div()
+            .h(px(40.0))
+            .flex_none()
+            .px(px(10.0))
+            .border_t_1()
+            .border_color(theme::LINE)
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(theme::SPACE_1))
+            .child(
+                div()
+                    .id("sidebar-add-host")
+                    .h(px(28.0))
+                    .px(px(6.0))
+                    .rounded(px(theme::RADIUS_SM))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .cursor_pointer()
+                    .text_size(px(theme::TEXT_LABEL))
+                    .line_height(px(theme::TEXT_LABEL_LINE_HEIGHT))
+                    .text_color(theme::TEXT_MUTED)
+                    .hover(|style| style.bg(theme::HOVER).text_color(theme::TEXT))
+                    .tooltip(|_, cx| sidebar::tooltip("Add SSH host".to_owned(), cx))
+                    .child(icon(Icon::Server, 15.0, theme::TEXT_SECONDARY))
+                    .child("Add host")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_add_ssh_host(window, cx);
+                    })),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(theme::SPACE_1))
+                    .children(self.sidebar_t3_button(snapshot, cx))
+                    .child(self.sidebar_options_button(cx)),
+            );
 
         div()
             .w(px(APP_NAVIGATION_WIDTH))
@@ -9850,25 +10081,8 @@ impl RootView {
             .flex()
             .flex_col()
             .bg(theme::CHROME)
-            .border_r_1()
-            .border_color(theme::LINE)
-            .child(
-                div()
-                    .h(px(NAVIGATION_HEADER_HEIGHT))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .px_2()
-                    .border_b_1()
-                    .border_color(theme::LINE)
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme::TEXT_SECONDARY)
-                    .child(div().flex_1().child("Workspaces"))
-                    .children(self.sidebar_t3_button(snapshot, cx))
-                    .child(self.sidebar_options_button(cx)),
-            )
             .child(body)
+            .child(footer)
             .into_any_element()
     }
 
@@ -9971,38 +10185,70 @@ impl RootView {
         };
         let collapse_id = host.id().to_owned();
         let collapsed = self.collapsed_hosts.contains(host.id());
+        let detail =
+            (host.is_ssh() && host.endpoint() != host.name()).then(|| host.endpoint().to_owned());
         let mut host_header = div()
             .id(("host", host_index))
             .group(format!("host-{}", host.id()))
+            .when(host_index > 0, |el| {
+                el.mt(px(theme::SPACE_2))
+                    .pt(px(theme::SPACE_1))
+                    .border_t_1()
+                    .border_color(theme::LINE)
+            })
             .h(px(HOST_ROW_HEIGHT))
             .flex()
             .items_center()
-            .gap_1()
-            .px_2()
-            .border_b_1()
-            .border_color(theme::LINE)
-            .bg(if is_selected {
-                theme::RAISED
-            } else {
-                theme::PANEL
-            })
+            .gap(px(6.0))
+            .pl(px(10.0))
+            .pr(px(6.0))
+            .hover(|style| style.bg(theme::HOVER))
+            .child(icon(
+                if collapsed {
+                    Icon::ChevronRight
+                } else {
+                    Icon::ChevronDown
+                },
+                12.0,
+                theme::TEXT_MUTED,
+            ))
             .child(
                 div()
-                    .size(px(7.0))
+                    .size(px(6.0))
                     .flex_none()
                     .rounded_full()
                     .bg(status_color),
             )
             .child(
                 div()
-                    .min_w_0()
-                    .flex_1()
+                    .flex_none()
+                    .max_w(px(120.0))
                     .truncate()
-                    .text_sm()
+                    .text_size(px(theme::TEXT_LABEL))
+                    .line_height(px(theme::TEXT_LABEL_LINE_HEIGHT))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme::TEXT)
+                    .text_color(if is_selected {
+                        theme::TEXT
+                    } else {
+                        theme::TEXT_SECONDARY
+                    })
                     .child(host.name().to_owned()),
-            );
+            )
+            .when_some(detail, |el, endpoint| {
+                el.child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .truncate()
+                        .text_size(px(theme::TEXT_LABEL))
+                        .line_height(px(theme::TEXT_LABEL_LINE_HEIGHT))
+                        .text_color(theme::TEXT_MUTED)
+                        .child(endpoint),
+                )
+            })
+            .when(!(host.is_ssh() && host.endpoint() != host.name()), |el| {
+                el.child(div().flex_1())
+            });
         let menu_host_id = host.id().to_owned();
         host_header = host_header
             .cursor_pointer()
@@ -10035,17 +10281,17 @@ impl RootView {
                 div()
                     .id((action.element_id(), host_index))
                     .flex_none()
-                    .h(px(24.0))
-                    .min_w(px(24.0))
-                    .px_1()
+                    .h(px(22.0))
+                    .px(px(6.0))
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded_sm()
+                    .rounded(px(theme::RADIUS_SM))
                     .cursor_pointer()
-                    .text_xs()
-                    .text_color(theme::TEXT_MUTED)
-                    .hover(|style| style.bg(theme::HOVER).text_color(theme::TEXT))
+                    .text_size(px(theme::TEXT_CAPTION))
+                    .text_color(theme::TEXT_SECONDARY)
+                    .bg(theme::CONTROL)
+                    .hover(|style| style.bg(theme::CONTROL_HOVER).text_color(theme::TEXT))
                     .child(action.label())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
@@ -10059,30 +10305,6 @@ impl RootView {
             );
         }
         host_header
-            .child(
-                div()
-                    .w(px(20.0))
-                    .h(px(28.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .flex_none()
-                    .cursor_pointer()
-                    .text_color(theme::TEXT_MUTED)
-                    .when(!collapsed, |el| {
-                        el.opacity(0.0)
-                            .group_hover(format!("host-{}", host.id()), |style| style.opacity(1.0))
-                    })
-                    .child(icon(
-                        if collapsed {
-                            Icon::ChevronRight
-                        } else {
-                            Icon::ChevronDown
-                        },
-                        14.0,
-                        theme::TEXT_MUTED,
-                    )),
-            )
             .when(!t3_only || host.t3_available(), |el| {
                 el.child(Self::host_create_button(host, t3_only, cx))
             })
@@ -10158,20 +10380,23 @@ impl RootView {
             let project_for_create = project.clone();
             let host_id = host.id().to_owned();
             let endpoint = host.endpoint().to_owned();
+            let project_group = format!("project-{host_index}-{project_index}");
             let mut row = div()
+                .group(project_group.clone())
+                .mx(px(6.0))
+                .mt(px(4.0))
                 .h(px(sidebar::row_height(preferences)))
+                .px(px(theme::SPACE_2))
+                .rounded(px(theme::RADIUS_SM))
                 .flex()
                 .items_center()
-                .gap_1()
-                .pl(px(SESSION_ROW_INSET))
-                .pr_2()
-                .text_sm()
+                .gap(px(theme::SPACE_2))
+                .text_size(px(theme::TEXT_BODY))
+                .line_height(px(theme::TEXT_BODY_LINE_HEIGHT))
+                .font_weight(FontWeight::MEDIUM)
                 .text_color(theme::TEXT_SOFT)
-                .child(div().w(px(18.0)).flex_none().child(icon(
-                    Icon::ChevronDown,
-                    14.0,
-                    theme::TEXT_MUTED,
-                )))
+                .hover(|style| style.bg(theme::HOVER))
+                .child(icon(Icon::Folder, 15.0, theme::TEXT_MUTED))
                 .child(
                     div()
                         .min_w_0()
@@ -10206,10 +10431,13 @@ impl RootView {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .rounded_sm()
+                        .rounded(px(theme::RADIUS_SM))
                         .cursor_pointer()
+                        .opacity(0.0)
+                        .group_hover(project_group.clone(), |style| style.opacity(1.0))
                         .hover(|style| style.bg(theme::HOVER))
-                        .child(icon(Icon::Plus, 14.0, theme::TEXT_MUTED))
+                        .tooltip(|_, cx| sidebar::tooltip("New worktree".to_owned(), cx))
+                        .child(icon(Icon::Plus, theme::ICON_SM, theme::TEXT_MUTED))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.open_new_worktree(
                                 &create_host_id,
@@ -10230,10 +10458,13 @@ impl RootView {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .rounded_sm()
+                        .rounded(px(theme::RADIUS_SM))
                         .cursor_pointer()
+                        .opacity(0.0)
+                        .group_hover(project_group, |style| style.opacity(1.0))
                         .hover(|style| style.bg(theme::DANGER_SOFT))
-                        .child(icon(Icon::X, 14.0, theme::TEXT_MUTED))
+                        .tooltip(|_, cx| sidebar::tooltip("Remove project".to_owned(), cx))
+                        .child(icon(Icon::X, theme::ICON_SM, theme::TEXT_MUTED))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.open_remove_project(
                                 &host_id,
@@ -10340,7 +10571,7 @@ impl RootView {
         .into_any_element()
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     fn worktree_row(
         host_index: usize,
         project_index: usize,
@@ -10360,21 +10591,31 @@ impl RootView {
         let is_active = presence.is_active();
         let is_live = presence.is_live();
         let row_group = format!("worktree-actions-{host_index}-{project_index}-{worktree_index}");
+        let mut actions = tmux_row_actions(is_active, can_kill);
+        if let Some(target) = remove_target {
+            actions.push(SessionRowAction::RemoveWorktree(Box::new(target)));
+        }
+        let has_actions = !actions.is_empty();
+        let wt_icon = if status.pr_number.is_some() {
+            Icon::GitPullRequest
+        } else {
+            Icon::GitBranch
+        };
         let mut row = div()
             .id((
                 gpui::ElementId::named_usize("worktree-host", host_index),
                 format!("{project_index}-{worktree_index}"),
             ))
             .group(row_group.clone())
-            .ml_1()
-            .mr_1()
+            .relative()
+            .mx(px(6.0))
             .h(px(sidebar::row_height(preferences)))
             .flex()
             .items_center()
-            .gap_1()
-            .pl(px(NESTED_SESSION_ROW_INSET))
-            .pr_2()
-            .rounded_md()
+            .gap(px(theme::SPACE_2))
+            .pl(px(23.0))
+            .pr(px(theme::SPACE_2))
+            .rounded(px(theme::RADIUS_SM))
             .bg(if is_active {
                 theme::SELECTED
             } else {
@@ -10390,9 +10631,9 @@ impl RootView {
                 })
             })
             .when(!can_open, |element| element.opacity(0.55))
-            .child(div().w(px(18.0)).flex_none().child(icon(
-                Icon::GitBranch,
-                14.0,
+            .child(icon(
+                wt_icon,
+                15.0,
                 if is_active {
                     theme::ACCENT
                 } else if is_live {
@@ -10400,13 +10641,19 @@ impl RootView {
                 } else {
                     theme::TEXT_MUTED
                 },
-            )))
+            ))
             .child(
                 div()
                     .min_w_0()
                     .flex_1()
                     .truncate()
-                    .text_size(px(13.0))
+                    .text_size(px(theme::TEXT_BODY))
+                    .line_height(px(theme::TEXT_BODY_LINE_HEIGHT))
+                    .font_weight(if is_active {
+                        FontWeight::MEDIUM
+                    } else {
+                        FontWeight::NORMAL
+                    })
                     .text_color(if is_active {
                         theme::TEXT
                     } else {
@@ -10414,28 +10661,52 @@ impl RootView {
                     })
                     .child(label),
             );
-        if let Some(cluster) = sidebar::worktree_status_cluster(status) {
-            row = row.child(cluster);
-        }
         if let Some(activity) = activity {
             row = row.child(sidebar::activity_badge(activity));
+        }
+        if let Some(cluster) = sidebar::worktree_status_cluster(status, is_active) {
+            row = row.child(if has_actions {
+                div()
+                    .flex_none()
+                    .group_hover(row_group.clone(), |style| style.opacity(0.0))
+                    .child(cluster)
+            } else {
+                div().flex_none().child(cluster)
+            });
         }
         if let Some(hint) = status.tooltip(activity) {
             row = row.tooltip(move |_, cx| sidebar::tooltip(hint.clone(), cx));
         }
-        let mut actions = tmux_row_actions(is_active, can_kill);
-        if let Some(target) = remove_target {
-            actions.push(SessionRowAction::RemoveWorktree(Box::new(target)));
-        }
-        if !actions.is_empty() {
-            row = row.child(Self::session_action_menu_button(
-                host_index,
-                format!("worktree-{project_index}-{worktree_index}"),
-                selection.clone(),
-                actions,
-                row_group,
-                cx,
-            ));
+        if has_actions {
+            let context_selection = selection.clone();
+            let context_actions = actions.clone();
+            row = row
+                .on_mouse_down(
+                    GpuiMouseButton::Right,
+                    cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                        this.open_session_action_menu(
+                            context_selection.clone(),
+                            context_actions.clone(),
+                            event.position,
+                            window,
+                            cx,
+                        );
+                    }),
+                )
+                .child(
+                    div().absolute().right(px(4.0)).child(
+                        Self::session_action_menu_button(
+                            host_index,
+                            format!("worktree-{project_index}-{worktree_index}"),
+                            selection.clone(),
+                            actions,
+                            row_group,
+                            cx,
+                        )
+                        .w(px(22.0))
+                        .h(px(sidebar::row_height(preferences) - 4.0)),
+                    ),
+                );
         }
         row.when(can_open, |element| {
             element.on_click(cx.listener(move |this, _, window, cx| {
@@ -10650,21 +10921,292 @@ impl RootView {
         Some(panel.child(actions).into_any_element())
     }
 
-    fn host_landing_element(host: &HostItem, cx: &mut Context<Self>) -> gpui::AnyElement {
-        if host.connection() == HostConnectionState::Ready {
-            return centered(host_landing_text(host));
-        }
-        Self::host_element(host, cx)
+    fn no_hosts_landing_element(cx: &mut Context<Self>) -> gpui::AnyElement {
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap(px(theme::SPACE_3))
+            .items_center()
+            .justify_center()
+            .px_6()
+            .child(icon(Icon::Server, 24.0, theme::TEXT_MUTED))
+            .child(
+                div()
+                    .text_size(px(theme::TEXT_BODY))
+                    .line_height(px(theme::TEXT_BODY_LINE_HEIGHT))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme::TEXT)
+                    .child("No terminal hosts are available."),
+            )
+            .child(
+                div()
+                    .text_center()
+                    .text_size(px(theme::TEXT_LABEL))
+                    .line_height(px(theme::TEXT_LABEL_LINE_HEIGHT))
+                    .text_color(theme::TEXT_MUTED)
+                    .child("Add an SSH host to connect to remote multiplexers."),
+            )
+            .child(
+                div()
+                    .id("empty-state-add-host")
+                    .mt(px(theme::SPACE_1))
+                    .h(px(30.0))
+                    .px(px(theme::SPACE_3))
+                    .rounded(px(theme::RADIUS_SM))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .bg(theme::ACCENT_FILL)
+                    .hover(|style| style.bg(theme::ACCENT_FILL_HOVER))
+                    .text_size(px(theme::TEXT_LABEL))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme::ON_FILL)
+                    .cursor_pointer()
+                    .child(icon(Icon::Plus, theme::ICON_SM, theme::ON_FILL))
+                    .child("Add Host")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_add_ssh_host(window, cx);
+                    })),
+            )
+            .into_any_element()
     }
 
-    fn host_element(host: &HostItem, cx: &mut Context<Self>) -> gpui::AnyElement {
+    #[allow(clippy::too_many_lines)] // Keep ready/disconnected/unavailable landing actions together.
+    fn host_landing_element(host: &HostItem, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let host_id = host.id().to_owned();
+        let endpoint = host.endpoint().to_owned();
+        let add_host_button = div()
+            .id("landing-add-host")
+            .h(px(30.0))
+            .px(px(theme::SPACE_3))
+            .rounded(px(theme::RADIUS_SM))
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .border_1()
+            .border_color(theme::LINE)
+            .hover(|style| style.bg(theme::HOVER).text_color(theme::TEXT))
+            .text_size(px(theme::TEXT_LABEL))
+            .text_color(theme::TEXT_SECONDARY)
+            .cursor_pointer()
+            .child(icon(Icon::Server, theme::ICON_SM, theme::TEXT_SECONDARY))
+            .child("Add Host")
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.open_add_ssh_host(window, cx);
+            }));
+
         match host.connection() {
-            HostConnectionState::Disconnected
-            | HostConnectionState::Connecting
-            | HostConnectionState::Unavailable => centered(host_status_text(host)),
             HostConnectionState::Ready => {
-                Self::ready_element(host.endpoint(), host.sessions(), Some(host), cx)
+                let empty = host_inventory_empty(host);
+                let headline = if empty {
+                    format!("No sessions on {}", host.name())
+                } else {
+                    host_landing_text(host).to_owned()
+                };
+                let subtitle = if empty {
+                    "Start a new session or add another host."
+                } else {
+                    "Pick a session from the sidebar, or open Command Palette to jump straight in."
+                };
+                let mut actions = div()
+                    .mt(px(theme::SPACE_1))
+                    .flex()
+                    .items_center()
+                    .gap(px(theme::SPACE_2));
+                if let Some(kind) = first_creatable_session_kind(host) {
+                    let create_host_id = host_id.clone();
+                    let create_endpoint = endpoint.clone();
+                    let primary = empty;
+                    actions = actions.child(
+                        div()
+                            .id("landing-new-session")
+                            .h(px(30.0))
+                            .px(px(theme::SPACE_3))
+                            .rounded(px(theme::RADIUS_SM))
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .cursor_pointer()
+                            .text_size(px(theme::TEXT_LABEL))
+                            .font_weight(FontWeight::MEDIUM)
+                            .when(primary, |el| {
+                                el.bg(theme::ACCENT_FILL)
+                                    .hover(|style| style.bg(theme::ACCENT_FILL_HOVER))
+                                    .text_color(theme::ON_FILL)
+                                    .child(icon(Icon::Plus, theme::ICON_SM, theme::ON_FILL))
+                            })
+                            .when(!primary, |el| {
+                                el.bg(theme::CONTROL)
+                                    .hover(|style| style.bg(theme::CONTROL_HOVER))
+                                    .text_color(theme::TEXT)
+                                    .child(icon(Icon::Plus, theme::ICON_SM, theme::TEXT))
+                            })
+                            .child("New Session")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open_new_session(
+                                    &create_host_id,
+                                    &create_endpoint,
+                                    kind,
+                                    window,
+                                    cx,
+                                );
+                            })),
+                    );
+                }
+                if empty {
+                    actions = actions.child(add_host_button);
+                } else {
+                    actions = actions.child(
+                        div()
+                            .id("landing-open-palette")
+                            .h(px(30.0))
+                            .px(px(theme::SPACE_3))
+                            .rounded(px(theme::RADIUS_SM))
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .border_1()
+                            .border_color(theme::LINE)
+                            .hover(|style| style.bg(theme::HOVER).text_color(theme::TEXT))
+                            .text_size(px(theme::TEXT_LABEL))
+                            .text_color(theme::TEXT_SECONDARY)
+                            .cursor_pointer()
+                            .child(icon(Icon::Search, theme::ICON_SM, theme::TEXT_SECONDARY))
+                            .child("Search Sessions")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_command_palette(window, cx);
+                            })),
+                    );
+                }
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(theme::SPACE_2))
+                    .items_center()
+                    .justify_center()
+                    .px_6()
+                    .child(icon(Icon::Terminal, 24.0, theme::TEXT_MUTED))
+                    .child(
+                        div()
+                            .text_size(px(theme::TEXT_BODY))
+                            .line_height(px(theme::TEXT_BODY_LINE_HEIGHT))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme::TEXT)
+                            .child(headline),
+                    )
+                    .child(
+                        div()
+                            .max_w(px(420.0))
+                            .text_center()
+                            .text_size(px(theme::TEXT_LABEL))
+                            .line_height(px(theme::TEXT_LABEL_LINE_HEIGHT))
+                            .text_color(theme::TEXT_MUTED)
+                            .child(subtitle),
+                    )
+                    .child(actions)
+                    .into_any_element()
             }
+            HostConnectionState::Disconnected | HostConnectionState::Unavailable => {
+                let retry = host.connection() == HostConnectionState::Unavailable;
+                let primary_label = if retry { "Retry" } else { "Connect" };
+                let primary_id = if retry {
+                    "landing-retry-host"
+                } else {
+                    "landing-connect-host"
+                };
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(theme::SPACE_2))
+                    .items_center()
+                    .justify_center()
+                    .px_6()
+                    .child(icon(Icon::Server, 24.0, theme::TEXT_MUTED))
+                    .child(
+                        div()
+                            .text_size(px(theme::TEXT_BODY))
+                            .line_height(px(theme::TEXT_BODY_LINE_HEIGHT))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme::TEXT)
+                            .child(host.name().to_owned()),
+                    )
+                    .child(
+                        div()
+                            .max_w(px(440.0))
+                            .text_center()
+                            .text_size(px(theme::TEXT_LABEL))
+                            .line_height(px(theme::TEXT_LABEL_LINE_HEIGHT))
+                            .text_color(theme::TEXT_MUTED)
+                            .child(host_status_text(host)),
+                    )
+                    .child(
+                        div()
+                            .mt(px(theme::SPACE_1))
+                            .flex()
+                            .items_center()
+                            .gap(px(theme::SPACE_2))
+                            .child(
+                                div()
+                                    .id(primary_id)
+                                    .h(px(30.0))
+                                    .px(px(theme::SPACE_3))
+                                    .rounded(px(theme::RADIUS_SM))
+                                    .flex()
+                                    .items_center()
+                                    .bg(theme::ACCENT_FILL)
+                                    .hover(|style| style.bg(theme::ACCENT_FILL_HOVER))
+                                    .text_size(px(theme::TEXT_LABEL))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme::ON_FILL)
+                                    .cursor_pointer()
+                                    .child(primary_label)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.connect_host(&host_id, cx);
+                                    })),
+                            )
+                            .child(add_host_button),
+                    )
+                    .into_any_element()
+            }
+            HostConnectionState::Connecting => div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .gap(px(theme::SPACE_2))
+                .items_center()
+                .justify_center()
+                .px_6()
+                .child(icon(Icon::Loader, 24.0, theme::TEXT_MUTED))
+                .child(
+                    div()
+                        .text_size(px(theme::TEXT_BODY))
+                        .line_height(px(theme::TEXT_BODY_LINE_HEIGHT))
+                        .text_color(theme::TEXT_SOFT)
+                        .child(host_status_text(host)),
+                )
+                .child(
+                    div()
+                        .id("landing-cancel-connect")
+                        .mt(px(theme::SPACE_1))
+                        .h(px(30.0))
+                        .px(px(theme::SPACE_3))
+                        .rounded(px(theme::RADIUS_SM))
+                        .flex()
+                        .items_center()
+                        .bg(theme::CONTROL)
+                        .hover(|style| style.bg(theme::CONTROL_HOVER))
+                        .text_size(px(theme::TEXT_LABEL))
+                        .text_color(theme::TEXT)
+                        .cursor_pointer()
+                        .child("Cancel")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.cancel_host_connection(&host_id, cx);
+                        })),
+                )
+                .into_any_element(),
         }
     }
 
@@ -10959,11 +11501,27 @@ fn session_creation_available(host: &HostItem, kind: NewSessionKind) -> bool {
     }
 }
 
-fn host_landing_text(host: &HostItem) -> &'static str {
-    if host.sessions().is_empty()
+fn first_creatable_session_kind(host: &HostItem) -> Option<NewSessionKind> {
+    [
+        NewSessionKind::Tmux,
+        NewSessionKind::Herdr,
+        NewSessionKind::Zellij,
+    ]
+    .into_iter()
+    .find(|kind| session_creation_available(host, *kind))
+}
+
+fn host_inventory_empty(host: &HostItem) -> bool {
+    host.sessions().is_empty()
         && host.herdr_sessions().is_empty()
+        && host.herdr_core_rows().is_empty()
         && host.zellij_sessions().is_empty()
-    {
+        && host.rex_sessions().is_empty()
+        && host.restorable_saved_tmux_sessions().is_empty()
+}
+
+fn host_landing_text(host: &HostItem) -> &'static str {
+    if host_inventory_empty(host) {
         "No sessions available."
     } else {
         "Choose a session to open its terminal."
@@ -11521,7 +12079,7 @@ impl Render for RootView {
             .on_action(cx.listener(|this, _: &PreviousSession, window, cx| {
                 this.cycle_session(true, window, cx);
             }))
-            .child(self.title_bar(title, cx))
+            .child(self.title_bar(&snapshot, window, cx))
             .child(div().flex_1().min_h_0().w_full().child(content))
             .children(palette_overlay)
             .children(creation_overlay)
@@ -11773,7 +12331,213 @@ fn new_session_validation(
     }
 }
 
+fn title_bar_context(snapshot: &workspace::WorkspaceSnapshot) -> Option<(Icon, String, String)> {
+    if let Some(rex) = snapshot.rex_window() {
+        let host = snapshot
+            .hosts()
+            .iter()
+            .find(|h| h.id() == rex.selection.host_id());
+        let host_label = host.map_or_else(
+            || rex.selection.endpoint().to_owned(),
+            |h| h.name().to_owned(),
+        );
+        let session_title = host
+            .and_then(|h| h.rex_sessions().iter().find(|s| s.id == rex.session_id))
+            .map_or_else(|| rex.selection.session().to_owned(), |s| s.title.clone());
+        return Some((Icon::Terminal, session_title, host_label));
+    }
+    let (host_id, endpoint, session, kind) = match snapshot.content() {
+        WorkspaceContent::Terminal {
+            host_id,
+            endpoint,
+            session,
+            kind,
+            ..
+        }
+        | WorkspaceContent::Attaching {
+            host_id,
+            endpoint,
+            session,
+            kind,
+        } => (host_id.as_str(), endpoint.as_str(), session.as_str(), *kind),
+        _ => return None,
+    };
+    let host = snapshot.hosts().iter().find(|h| h.id() == host_id);
+    let host_label = host.map_or_else(|| endpoint.to_owned(), |h| h.name().to_owned());
+    if kind == workspace::SessionKind::HerdrCore
+        && let Some(row) = host.and_then(|h| {
+            h.herdr_core_rows()
+                .iter()
+                .find(|row| row.address == session)
+        })
+    {
+        return Some((Icon::Terminal, row.title.clone(), host_label));
+    }
+    if let Some(active) = snapshot.active_selection()
+        && let Some(worktree) = host.and_then(|h| {
+            h.projects().iter().find_map(|p| {
+                p.worktrees().iter().find(|wt| {
+                    let selection = SessionSelection::kwt_workspace(
+                        h.id(),
+                        h.endpoint(),
+                        wt.session_name(),
+                        wt.tmux_attach_mode(),
+                        wt.tmux_socket_name().map(str::to_owned),
+                        wt.path(),
+                        wt.generation().map(str::to_owned),
+                    );
+                    kwt_selection_matches_presentation(&selection, active)
+                })
+            })
+        })
+    {
+        let glyph = if worktree.linked_pull_request_number().is_some() {
+            Icon::GitPullRequest
+        } else {
+            Icon::GitBranch
+        };
+        return Some((glyph, worktree.branch().to_owned(), host_label));
+    }
+    Some((Icon::Terminal, session.to_owned(), host_label))
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum TitleBarLeftMode {
+    AlignedToSidebar,
+    CompactBrand,
+    ToggleOnly,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum TitleBarSearchMode {
+    FullWithKeycaps,
+    LabelOnly,
+    IconOnly,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct TitleBarLayout {
+    left: TitleBarLeftMode,
+    search: TitleBarSearchMode,
+}
+
+fn title_bar_layout(
+    window_width: f32,
+    sidebar_aligned: bool,
+    has_update: bool,
+    keycaps_width: f32,
+) -> TitleBarLayout {
+    let fixed_right = TITLEBAR_SETTINGS_WIDTH
+        + TITLEBAR_DIVIDER_WIDTH
+        + TITLEBAR_WINDOW_CONTROLS_WIDTH
+        + if has_update {
+            TITLEBAR_UPDATE_PILL_WIDTH
+        } else {
+            0.0
+        };
+    let left = if sidebar_aligned
+        && window_width
+            >= TITLEBAR_LEFT_PADDING
+                + TITLEBAR_SIDEBAR_LEFT_WIDTH
+                + TITLEBAR_MIN_CENTER_WIDTH
+                + TITLEBAR_SEARCH_ICON_WIDTH
+                + fixed_right
+    {
+        TitleBarLeftMode::AlignedToSidebar
+    } else if window_width
+        >= TITLEBAR_LEFT_PADDING
+            + TITLEBAR_COMPACT_BRAND_WIDTH
+            + TITLEBAR_SEARCH_ICON_WIDTH
+            + fixed_right
+    {
+        TitleBarLeftMode::CompactBrand
+    } else {
+        TitleBarLeftMode::ToggleOnly
+    };
+    let left_width = match left {
+        TitleBarLeftMode::AlignedToSidebar => TITLEBAR_SIDEBAR_LEFT_WIDTH,
+        TitleBarLeftMode::CompactBrand => TITLEBAR_COMPACT_BRAND_WIDTH,
+        TitleBarLeftMode::ToggleOnly => TITLEBAR_TOGGLE_ONLY_WIDTH,
+    };
+    let remaining = window_width - TITLEBAR_LEFT_PADDING - left_width - fixed_right;
+    let search = if keycaps_width > 0.0
+        && remaining >= TITLEBAR_MIN_CENTER_WIDTH + TITLEBAR_SEARCH_LABEL_WIDTH + keycaps_width
+    {
+        TitleBarSearchMode::FullWithKeycaps
+    } else if remaining >= TITLEBAR_MIN_CENTER_WIDTH + TITLEBAR_SEARCH_LABEL_WIDTH {
+        TitleBarSearchMode::LabelOnly
+    } else {
+        TitleBarSearchMode::IconOnly
+    };
+    TitleBarLayout { left, search }
+}
+
+fn keycap_badges_width(tokens: &[String]) -> f32 {
+    if tokens.is_empty() {
+        return 0.0;
+    }
+    let caps: f32 = tokens
+        .iter()
+        .map(|token| {
+            let chars = f32::from(u16::try_from(token.chars().count()).unwrap_or(u16::MAX));
+            (chars * 7.0 + 10.0).max(18.0)
+        })
+        .sum();
+    let gaps = f32::from(u16::try_from(tokens.len().saturating_sub(1)).unwrap_or(u16::MAX)) * 3.0;
+    theme::SPACE_2 + caps + gaps
+}
+
+fn keycap_tokens(chord: &workspace::KeyChord) -> Vec<String> {
+    let display = chord.display();
+    let mut parts: Vec<String> = display
+        .split('+')
+        .filter(|part| !part.is_empty())
+        .map(|part| {
+            if part == "Plus" {
+                "+".to_owned()
+            } else {
+                part.to_owned()
+            }
+        })
+        .collect();
+    if display.ends_with("++") {
+        parts.push("+".to_owned());
+    }
+    parts
+}
+
+fn keycap_badges(chord: &workspace::KeyChord) -> gpui::Div {
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(3.0))
+        .children(keycap_tokens(chord).into_iter().map(|token| {
+            div()
+                .h(px(18.0))
+                .min_w(px(18.0))
+                .px(px(5.0))
+                .rounded(px(4.0))
+                .bg(theme::CONTROL)
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(theme::TEXT_CAPTION))
+                .line_height(px(theme::TEXT_CAPTION_LINE_HEIGHT))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme::TEXT_SECONDARY)
+                .child(token)
+        }))
+}
+
 fn window_control(id: &'static str, control: Icon, area: WindowControlArea) -> gpui::AnyElement {
+    let tip = match area {
+        WindowControlArea::Min => "Minimize",
+        WindowControlArea::Max if control == Icon::Copy => "Restore",
+        WindowControlArea::Max => "Maximize",
+        WindowControlArea::Close => "Close",
+        WindowControlArea::Drag => "",
+    };
     let button = div()
         .id(id)
         .group(id)
@@ -11784,10 +12548,17 @@ fn window_control(id: &'static str, control: Icon, area: WindowControlArea) -> g
         .items_center()
         .justify_center()
         .window_control_area(area)
+        .when(!tip.is_empty(), |el| {
+            el.tooltip(move |_, cx| sidebar::tooltip(tip.to_owned(), cx))
+        })
         .child(
             icon(
                 control,
-                if control == Icon::Square { 12.0 } else { 15.0 },
+                if matches!(control, Icon::Square | Icon::Copy) {
+                    12.0
+                } else {
+                    15.0
+                },
                 theme::TEXT_SECONDARY,
             )
             .group_hover(id, |style| style.text_color(theme::ON_FILL)),
@@ -11820,6 +12591,7 @@ fn window_close_control(cx: &mut Context<RootView>) -> gpui::AnyElement {
         .items_center()
         .justify_center()
         .window_control_area(WindowControlArea::Close)
+        .tooltip(|_, cx| sidebar::tooltip("Close".to_owned(), cx))
         .child(
             icon(Icon::X, 15.0, theme::TEXT_SECONDARY)
                 .group_hover("window-close", |style| style.text_color(theme::ON_FILL)),
@@ -12157,20 +12929,80 @@ pub fn terminal_cell_at(
     terminal_cell_at_with_offset(x, y, 0.0, 0.0, cell_width, line_height, size)
 }
 
+/// Origin (top-left inside the 1 px outer frame border) of the framed main
+/// workspace canvas in window coordinates. Shared by single-terminal layout,
+/// Rex pane layout, pointer hit-testing, and Rex divider drags.
+const fn workspace_canvas_origin(navigation_width: f32) -> (f32, f32) {
+    let left_inset = if navigation_width > 0.0 {
+        0.0
+    } else {
+        WORKSPACE_FRAME_INSET
+    };
+    (
+        navigation_width + left_inset + WORKSPACE_FRAME_BORDER,
+        APP_TITLEBAR_HEIGHT + WORKSPACE_FRAME_BORDER,
+    )
+}
+
+/// Position and inner size (inside the 1 px outer frame border) of the framed
+/// main workspace canvas.
+fn workspace_canvas_rect(
+    window_width: f32,
+    window_height: f32,
+    navigation_width: f32,
+) -> (f32, f32, f32, f32) {
+    let (x, y) = workspace_canvas_origin(navigation_width);
+    let left_inset = if navigation_width > 0.0 {
+        0.0
+    } else {
+        WORKSPACE_FRAME_INSET
+    };
+    let width = (window_width
+        - navigation_width
+        - left_inset
+        - WORKSPACE_FRAME_INSET
+        - 2.0 * WORKSPACE_FRAME_BORDER)
+        .max(1.0);
+    let height = (window_height
+        - APP_TITLEBAR_HEIGHT
+        - WORKSPACE_FRAME_INSET
+        - 2.0 * WORKSPACE_FRAME_BORDER)
+        .max(1.0);
+    (x, y, width, height)
+}
+
+/// Position and usable cell-grid size for a single terminal inside the framed
+/// workspace canvas after subtracting terminal-colored padding.
+fn single_terminal_content_rect(
+    window_width: f32,
+    window_height: f32,
+    navigation_width: f32,
+) -> (f32, f32, f32, f32) {
+    let (canvas_x, canvas_y, canvas_width, canvas_height) =
+        workspace_canvas_rect(window_width, window_height, navigation_width);
+    (
+        canvas_x + TERMINAL_PAD_X,
+        canvas_y + TERMINAL_PAD_Y,
+        (canvas_width - 2.0 * TERMINAL_PAD_X).max(1.0),
+        (canvas_height - 2.0 * TERMINAL_PAD_Y).max(1.0),
+    )
+}
+
 fn terminal_content_origin(
     navigation_width: f32,
     rex: Option<&workspace::RexWindowSnapshot>,
 ) -> (f32, f32) {
-    let tab_strip = rex.map_or(0.0, rex_window::tab_strip_height);
-    let pane_rect = rex
-        .and_then(|w| w.panes.iter().find(|p| p.focused))
-        .map(|p| p.rect);
-    (
-        navigation_width + pane_rect.map_or(0.0, |r| r.x),
-        APP_TITLEBAR_HEIGHT
-            + tab_strip
-            + pane_rect.map_or(0.0, |r| r.y + workspace::PANE_HEADER_HEIGHT),
-    )
+    let (canvas_x, canvas_y) = workspace_canvas_origin(navigation_width);
+    if let Some(rex) = rex {
+        let tab_strip = rex_window::tab_strip_height(rex);
+        let pane_rect = rex.panes.iter().find(|p| p.focused).map(|p| p.rect);
+        (
+            canvas_x + pane_rect.map_or(0.0, |r| r.x),
+            canvas_y + tab_strip + pane_rect.map_or(0.0, |r| r.y + workspace::PANE_HEADER_HEIGHT),
+        )
+    } else {
+        (canvas_x + TERMINAL_PAD_X, canvas_y + TERMINAL_PAD_Y)
+    }
 }
 
 fn terminal_cell_at_with_offset(
@@ -15669,17 +16501,17 @@ mod tests {
             error: None,
         };
         let (x_offset, y_offset) = super::terminal_content_origin(260.0, Some(&rex));
-        let expected_y = APP_TITLEBAR_HEIGHT
-            + workspace::WINDOW_TAB_STRIP_HEIGHT
-            + 40.0
-            + workspace::PANE_HEADER_HEIGHT;
-        assert!((x_offset - 360.0).abs() < f32::EPSILON);
+        let (canvas_x, canvas_y) = super::workspace_canvas_origin(260.0);
+        let expected_x = canvas_x + 100.0;
+        let expected_y =
+            canvas_y + workspace::WINDOW_TAB_STRIP_HEIGHT + 40.0 + workspace::PANE_HEADER_HEIGHT;
+        assert!((x_offset - expected_x).abs() < f32::EPSILON);
         assert!((y_offset - expected_y).abs() < f32::EPSILON);
 
         // Pointer in the pane header / tab strip region maps to None.
         assert_eq!(
             terminal_cell_at_with_offset(
-                364.0,
+                expected_x + 4.0,
                 expected_y - 1.0,
                 x_offset,
                 y_offset,
@@ -15689,10 +16521,10 @@ mod tests {
             ),
             None
         );
-        // First cell (0, 0) starts right below titlebar + tab strip + pane y + pane header.
+        // First cell (0, 0) starts right below titlebar + frame border + tab strip + pane y + pane header.
         assert_eq!(
             terminal_cell_at_with_offset(
-                364.0,
+                expected_x + 4.0,
                 expected_y + 1.0,
                 x_offset,
                 y_offset,
@@ -16270,6 +17102,153 @@ mod tests {
         );
         after_dismiss.close();
         let _ = std::fs::remove_dir_all(&state_root);
+    }
+
+    #[test]
+    fn framed_terminal_geometry_aligns_grid_and_pointer_edges() {
+        let (x, y, width, height) =
+            super::single_terminal_content_rect(1280.0, 800.0, APP_NAVIGATION_WIDTH);
+        let (origin_x, origin_y) = super::terminal_content_origin(APP_NAVIGATION_WIDTH, None);
+        assert!((x - origin_x).abs() < f32::EPSILON);
+        assert!((y - origin_y).abs() < f32::EPSILON);
+        // 1280 - 264 (sidebar) - 8 (right inset) - 2 (frame border) - 28 (X padding) = 978
+        // 800 - 42 (title bar) - 8 (bottom inset) - 2 (frame border) - 24 (Y padding) = 724
+        assert!((x - 279.0).abs() < f32::EPSILON);
+        assert!((y - 55.0).abs() < f32::EPSILON);
+        assert!((width - 978.0).abs() < f32::EPSILON);
+        assert!((height - 724.0).abs() < f32::EPSILON);
+
+        let (cols, rows) = super::terminal_grid_size(width, height, 8.0, 18.0);
+        assert_eq!((cols, rows), (122, 40));
+        let size = GridSize::new(cols, rows).expect("valid framed grid");
+        // Padding outside the content rectangle never maps to a cell.
+        assert_eq!(
+            terminal_cell_at_with_offset(x - 1.0, y + 1.0, x, y, 8.0, 18.0, size),
+            None
+        );
+        assert_eq!(
+            terminal_cell_at_with_offset(x + 1.0, y - 1.0, x, y, 8.0, 18.0, size),
+            None
+        );
+        // Top-left and bottom-right cells hit cleanly inside the padded frame,
+        // and pointers in the trailing right/bottom padding map to None.
+        assert_eq!(
+            terminal_cell_at_with_offset(x + 0.5, y + 0.5, x, y, 8.0, 18.0, size),
+            Some((0, 0))
+        );
+        assert_eq!(
+            terminal_cell_at_with_offset(x + 121.5 * 8.0, y + 39.5 * 18.0, x, y, 8.0, 18.0, size),
+            Some((121, 39))
+        );
+        assert_eq!(
+            terminal_cell_at_with_offset(x + 122.0 * 8.0, y + 39.5 * 18.0, x, y, 8.0, 18.0, size),
+            None
+        );
+        assert_eq!(
+            terminal_cell_at_with_offset(x + 121.5 * 8.0, y + 40.0 * 18.0, x, y, 8.0, 18.0, size),
+            None
+        );
+    }
+
+    #[test]
+    fn host_landing_counts_rex_and_herdr_core_sessions() {
+        let empty = HostItem::ssh(
+            "ssh:box",
+            "Box",
+            "box.example",
+            HostConnectionState::Ready,
+            Vec::new(),
+            None,
+        );
+        assert_eq!(super::host_landing_text(&empty), "No sessions available.");
+
+        let with_rex = empty.clone().with_rex_sessions(vec![workspace::RexSession {
+            id: "session:work".to_owned(),
+            title: "work".to_owned(),
+            raw_label: "work".to_owned(),
+            detail: "1 win".to_owned(),
+            window_ids: vec!["win:1".to_owned()],
+        }]);
+        assert_eq!(
+            super::host_landing_text(&with_rex),
+            "Choose a session to open its terminal."
+        );
+
+        let with_herdr_core = empty.with_herdr_core_rows(vec![workspace::HerdrCoreRow {
+            address: "tab:1".to_owned(),
+            title: "Atlas / shell".to_owned(),
+            detail: None,
+            is_tab: true,
+        }]);
+        assert_eq!(
+            super::host_landing_text(&with_herdr_core),
+            "Choose a session to open its terminal."
+        );
+    }
+
+    #[test]
+    fn title_bar_layout_keeps_window_controls_visible_at_narrow_widths() {
+        use super::{TitleBarLeftMode, TitleBarSearchMode};
+
+        let keycaps =
+            super::keycap_badges_width(&["Ctrl".to_owned(), "Shift".to_owned(), "P".to_owned()]);
+        for width in [480.0_f32, 600.0, 640.0, 780.0, 900.0, 1280.0] {
+            for sidebar_aligned in [false, true] {
+                for has_update in [false, true] {
+                    let layout =
+                        super::title_bar_layout(width, sidebar_aligned, has_update, keycaps);
+                    let left_w = match layout.left {
+                        TitleBarLeftMode::AlignedToSidebar => super::TITLEBAR_SIDEBAR_LEFT_WIDTH,
+                        TitleBarLeftMode::CompactBrand => super::TITLEBAR_COMPACT_BRAND_WIDTH,
+                        TitleBarLeftMode::ToggleOnly => super::TITLEBAR_TOGGLE_ONLY_WIDTH,
+                    };
+                    let search_w = match layout.search {
+                        TitleBarSearchMode::FullWithKeycaps => {
+                            super::TITLEBAR_SEARCH_LABEL_WIDTH + keycaps
+                        }
+                        TitleBarSearchMode::LabelOnly => super::TITLEBAR_SEARCH_LABEL_WIDTH,
+                        TitleBarSearchMode::IconOnly => super::TITLEBAR_SEARCH_ICON_WIDTH,
+                    };
+                    let update_w = if has_update {
+                        super::TITLEBAR_UPDATE_PILL_WIDTH
+                    } else {
+                        0.0
+                    };
+                    let consumed = super::TITLEBAR_LEFT_PADDING
+                        + left_w
+                        + search_w
+                        + update_w
+                        + super::TITLEBAR_SETTINGS_WIDTH
+                        + super::TITLEBAR_DIVIDER_WIDTH
+                        + super::TITLEBAR_WINDOW_CONTROLS_WIDTH;
+                    assert!(
+                        consumed <= width,
+                        "title bar overflow at width={width}, sidebar={sidebar_aligned}, update={has_update}: consumed={consumed} ({layout:?})"
+                    );
+                }
+            }
+        }
+
+        // Standard desktop width keeps sidebar alignment and full shortcut keycaps.
+        let wide = super::title_bar_layout(1280.0, true, true, keycaps);
+        assert_eq!(wide.left, TitleBarLeftMode::AlignedToSidebar);
+        assert_eq!(wide.search, TitleBarSearchMode::FullWithKeycaps);
+
+        // At 600 px with sidebar and Update notice, left shrinks so window controls stay onscreen.
+        let narrow_with_update = super::title_bar_layout(600.0, true, true, keycaps);
+        assert_eq!(narrow_with_update.left, TitleBarLeftMode::CompactBrand);
+        assert_ne!(
+            narrow_with_update.search,
+            TitleBarSearchMode::FullWithKeycaps
+        );
+    }
+
+    #[test]
+    fn keycap_tokens_split_configured_shortcuts_including_plus() {
+        let palette = workspace::KeyChord::parse("ctrl+shift+p").expect("palette chord");
+        assert_eq!(super::keycap_tokens(&palette), vec!["Ctrl", "Shift", "P"]);
+        let plus = workspace::KeyChord::parse("ctrl+plus").expect("plus chord");
+        assert_eq!(super::keycap_tokens(&plus), vec!["Ctrl", "+"]);
     }
 
     #[test]
