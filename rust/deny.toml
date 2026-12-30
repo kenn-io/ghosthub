@@ -15,10 +15,6 @@ ignore = [
     { id = "RUSTSEC-2026-0370", reason = "GPUI 0.3.0 transitively pulls zvariant 5; no maintained compatible upgrade is available." },
     { id = "RUSTSEC-2026-0371", reason = "GPUI 0.3.0 transitively pulls zbus_names 4; no maintained compatible upgrade is available." },
     { id = "RUSTSEC-2026-0372", reason = "GPUI 0.3.0 transitively pulls zvariant_derive 5; no maintained compatible upgrade is available." },
-    # zbus 6 is on 6.9.0 and zbus 5 is on 5.19.1, which backports the fix for
-    # RUSTSEC-2026-0724 (z-galaxy/zbus#2264). Remove this exception once
-    # rustsec/advisory-db#3841 lands or GPUI drops zbus 5.
-    { id = "RUSTSEC-2026-0724", reason = "GPUI 0.3.0 transitively pulls zbus 5; upgraded to 5.19.1 (backported fix) pending rustsec/advisory-db#3841." },
 ]
 
 [licenses]
