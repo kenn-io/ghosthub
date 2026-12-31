@@ -22,11 +22,10 @@ pinned Ghostty revision. If it still fails, check the sections below.
 
 ## Bootstrap fails because `zig` does not match the pinned version
 
-Install the Zig version pinned in `mise.toml` and run bootstrap through mise (a
-newer Zig minor version is not interchangeable):
+Run bootstrap through mise, which installs the Zig version pinned in `mise.toml`
+(a newer Zig minor version is not interchangeable):
 
 ```bash
-mise install zig
 mise run bootstrap-libghostty
 ```
 

@@ -12,15 +12,11 @@ prek = "0.6.1"
 swiftformat = "0.63.1"
 uv = "latest"
 
-# Refuse this repository's tools when mise.lock has no entry for them.
-[tool_config]
-locked = true
-
 [settings]
+# Refuse a tool that mise.lock does not cover.
+locked = true
 lockfile = true
-# Keep the platforms already in mise.lock, whatever a contributor's global
-# config lists.
-lockfile_platforms = []
+lockfile_platforms = ["linux-x64", "linux-arm64", "macos-x64", "macos-arm64", "windows-x64", "windows-arm64"]
 
 [tasks.tool-versions]
 description = "Print the Go and Zig versions that builds use"

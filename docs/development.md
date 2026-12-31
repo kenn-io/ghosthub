@@ -69,7 +69,7 @@ SHA-256. To bump SwiftFormat in one PR:
 
 1. Update `swiftformat` in `mise.toml` to the new release number (such as
    `0.63.1`).
-2. Run `mise lock swiftformat` to record the new download and checksum.
+2. Run `mise lock` to record the new download and checksum.
 3. Run `mise run format` and commit the diff.
 
 ### Tool versions
@@ -78,8 +78,7 @@ SHA-256. To bump SwiftFormat in one PR:
 URL, and checksum for each platform. mise refuses to install a tool that
 `mise.lock` does not cover. A tool that only one job needs, such as
 `cargo-deny`, is listed under that job's task; `mise run <task>` installs it.
-After you change `mise.toml`, run `mise lock` and commit both files. CI runs
-`mise lock --check`.
+After you change `mise.toml`, run `mise lock` and commit both files.
 
 Run Swift tests:
 

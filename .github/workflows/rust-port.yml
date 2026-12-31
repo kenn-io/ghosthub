@@ -80,13 +80,10 @@ jobs:
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install
 
-      # Linux also keeps the pinned Zellij helper. A changed revision is a
-      # different git source, so `cargo install` rebuilds it.
       - name: Restore Rust cache
         uses: step-security/rust-cache@1b3ee6282a8cf15b5a9f6e7dca8f9c522280ff34 # v2.9.3
         with:
           workspaces: rust
-          cache-directories: ${{ runner.os == 'Linux' && '.build/zellij-test' || '' }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2

@@ -207,7 +207,7 @@ ensure-go:
 
 ensure-node:
 	@if ! command -v node >/dev/null; then \
-		printf "Node.js is required for Rust UI JavaScript tests. Install it with 'mise install node' or your package manager.\n" >&2; \
+		printf "Node.js is required for Rust UI JavaScript tests. Install it with 'mise install' or your package manager.\n" >&2; \
 		exit 1; \
 	fi
 
