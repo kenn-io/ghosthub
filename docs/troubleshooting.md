@@ -27,7 +27,7 @@ newer Zig minor version is not interchangeable):
 
 ```bash
 mise install zig
-mise exec -- make bootstrap-libghostty
+mise run bootstrap-libghostty
 ```
 
 ## Bootstrap fails with `missing Metal Toolchain`

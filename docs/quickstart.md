@@ -18,7 +18,7 @@ pins the same Zig version for local builds.
 ## Prerequisites
 
 Run `tools/dev_setup_wizard.sh` when setting up a new Mac or when
-`mise exec -- make bootstrap-libghostty` fails. It walks through every item
+`mise run bootstrap-libghostty` fails. It walks through every item
 below and runs the libghostty bootstrap, skipping steps that are already done.
 It uses mise for builds, sets `DEVELOPER_DIR` only for its own process without
 changing system-wide `xcode-select`, and asks before making any privileged move
@@ -48,12 +48,12 @@ versions from the repository root:
 
 ```bash
 mise install
-mise exec -- go version
-mise exec -- zig version
+mise run tool-versions
 ```
 
-Because `mise install` does not add shims to your shell `PATH`, prefix build
-and test commands with `mise exec --` (the wizard handles this automatically).
+`mise install` does not add these tools to your shell `PATH`. The build and test
+tasks below put them there and run the make target of the same name. `mise tasks`
+lists every task.
 
 Finish Xcode's first-launch setup before bootstrapping:
 
@@ -73,9 +73,9 @@ Xcode or Command Line Tools without changing system-wide `xcode-select`. See
 ## Build and launch
 
 ```bash
-mise exec -- make bootstrap-libghostty
-mise exec -- make build
-mise exec -- make run-app
+mise run bootstrap-libghostty
+mise run build
+mise run run-app
 ```
 
 - `make bootstrap-libghostty` is idempotent and exits immediately if staged
@@ -89,10 +89,10 @@ mise exec -- make run-app
 ## Run checks
 
 ```bash
-mise exec -- make swift-warning-check
-mise exec -- make swift-test
-mise exec -- make python-test
-mise exec -- make docs-build
+mise run swift-warning-check
+mise run swift-test
+mise run python-test
+mise run docs-build
 ```
 
 If you change terminal startup, shell environment, terminal config, libghostty

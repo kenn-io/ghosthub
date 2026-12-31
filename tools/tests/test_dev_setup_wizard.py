@@ -2,11 +2,13 @@
 
 import os
 import subprocess
+import tomllib
 from pathlib import Path
 
 import pytest
 
-WIZARD = Path(__file__).resolve().parents[1] / "dev_setup_wizard.sh"
+REPO_ROOT = Path(__file__).resolve().parents[2]
+WIZARD = REPO_ROOT / "tools/dev_setup_wizard.sh"
 
 
 @pytest.fixture
@@ -22,12 +24,22 @@ def wizard(tmp_path):
             f'[[ "${{FAIL_TOOL:-}}" != "{tool}" ]]\n'
         )
         executable.chmod(0o755)
+    # The mise stub runs the commands that mise.toml gives each task.
+    tasks = tmp_path / "mise-tasks"
+    tasks.mkdir()
+    config = tomllib.loads((REPO_ROOT / "mise.toml").read_text())
+    for name, task in config["tasks"].items():
+        commands = task["run"]
+        if isinstance(commands, str):
+            commands = [commands]
+        (tasks / name).write_text(" && ".join(commands))
     log = tmp_path / "commands"
     env = {
         **os.environ,
         "PATH": "/usr/bin:/bin",
         "APPLICATIONS_FIXTURE": str(apps),
         "TOOLS_FIXTURE": str(tools),
+        "TASKS_FIXTURE": str(tasks),
         "WIZARD_LOG": str(log),
         "DEVELOPER_DIR": "/fixture/CommandLineTools",
     }
@@ -58,10 +70,9 @@ mise() (
   echo "mise $*" >> "$WIZARD_LOG"
   [[ "$PWD" == "$REPO_ROOT" ]] || exit 91
   [[ "$1" == install ]] && exit 0
-  [[ "$1 $2" == 'exec --' ]] || exit 92
-  shift 2
+  [[ "$1" == run && $# == 2 ]] || exit 92
   export PATH="$TOOLS_FIXTURE:$PATH"
-  "$@"
+  source "$TASKS_FIXTURE/$2"
 )
 make() {
   command -v go >/dev/null && command -v zig >/dev/null || return 93
