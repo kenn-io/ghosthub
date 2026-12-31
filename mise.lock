@@ -212,18 +212,6 @@ checksum_source = "mise-versions"
 url = "https://github.com/nicklockwood/SwiftFormat/releases/download/0.63.1/swiftformat.zip"
 url_api = "https://api.github.com/repos/nicklockwood/SwiftFormat/releases/assets/600286051"
 
-[tools.swiftformat."platforms.windows-arm64"]
-checksum = "sha256:385ef1a263ba28685157b98c5536b9c9105e124518f28b7ef8a2bee4b167eaeb"
-checksum_source = "mise-versions"
-url = "https://github.com/nicklockwood/SwiftFormat/releases/download/0.63.1/swiftformat.zip"
-url_api = "https://api.github.com/repos/nicklockwood/SwiftFormat/releases/assets/600286051"
-
-[tools.swiftformat."platforms.windows-x64"]
-checksum = "sha256:385ef1a263ba28685157b98c5536b9c9105e124518f28b7ef8a2bee4b167eaeb"
-checksum_source = "mise-versions"
-url = "https://github.com/nicklockwood/SwiftFormat/releases/download/0.63.1/swiftformat.zip"
-url_api = "https://api.github.com/repos/nicklockwood/SwiftFormat/releases/assets/600286051"
-
 [[tools.uv]]
 version = "0.14.0"
 backend = "aqua:astral-sh/uv"

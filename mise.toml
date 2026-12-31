@@ -9,7 +9,8 @@ zig = "0.17.0"
 go = "latest"
 node = "lts"
 prek = "0.6.1"
-swiftformat = "0.63.1"
+# SwiftFormat ships only an installer for Windows, which mise cannot use.
+swiftformat = { version = "0.63.1", os = ["linux", "macos"] }
 uv = "latest"
 
 [settings]
