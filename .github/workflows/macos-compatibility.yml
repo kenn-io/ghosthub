@@ -67,6 +67,8 @@ jobs:
       - name: Install Zig 0.17.0
         shell: bash
         env:
+          # After an update, change the checksum below too.
+          # renovate: datasource=pypi depName=ziglang
           ZIG_VERSION: 0.17.0
           ZIG_SHA256: b607e9b9234790a008116ae5bdb71c6243b84b9fb42a53a9e70fde41c06c536a
         run: |
