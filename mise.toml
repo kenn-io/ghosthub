@@ -6,11 +6,11 @@ min_version = "2026.11.16"
 # `zig` in Vendor/libghostty-vt.version.json.
 [tools]
 zig = "0.17.0"
-go = "latest"
-node = "lts"
+go = "1.27.5"
+node = "26.15.1"
 prek = "0.6.1"
 swiftformat = "0.63.1"
-uv = "latest"
+uv = "0.14.0"
 
 [settings]
 # Refuse a tool that mise.lock does not cover.
@@ -77,8 +77,8 @@ description = "Run the Rust tests that attach to real Herdr, Zellij, and Rex ser
 run = "make rust-test-herdr-live rust-test-zellij-live rust-test-ssh-live rust-test-rex-live"
 
 [tasks.rust-test-multiplexers-live.tools]
-herdr = { version = "latest", os = ["linux"] }
-zellij = { version = "latest", os = ["linux"] }
+herdr = { version = "0.9.5", os = ["linux"] }
+zellij = { version = "0.46.2", os = ["linux"] }
 # The Linux server build that Rex publishes for each commit.
 "http:rex" = { version = "202b1b3fc0219883112258a8d0f9f95e2d47daa9", url = "https://blob.superlogical.com/download/rex/preview/{% raw %}{{ version }}{% endraw %}/rex-linux-amd64.tar.gz", os = ["linux/x64"] }
 
