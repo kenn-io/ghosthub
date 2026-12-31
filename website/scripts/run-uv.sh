@@ -3,6 +3,8 @@ set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 website_root="$(cd "$script_dir/.." && pwd)"
+# After an update, change the checksums below too.
+# renovate: datasource=github-releases depName=astral-sh/uv
 uv_version="0.13.4"
 
 os_name="$(uname -s)"
