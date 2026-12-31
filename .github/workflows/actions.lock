@@ -12,6 +12,7 @@ workflows:
         - 'actions/setup-go@v7.0.0'
         - 'astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e'
         - 'astral-sh/setup-uv@v10.3.2'
+        - 'jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01'
     '.github/workflows/docs.yml':
         - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
         - 'actions/checkout@v7.0.1'
@@ -26,6 +27,7 @@ workflows:
         - 'actions/setup-go@v7.0.0'
         - 'astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e'
         - 'astral-sh/setup-uv@v10.3.2'
+        - 'jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01'
     '.github/workflows/pr-title.yml':
         - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
         - 'astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e'
@@ -38,6 +40,7 @@ workflows:
         - 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9'
         - 'astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e'
         - 'astral-sh/setup-uv@v10.3.2'
+        - 'jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01'
         - 'kenn-io/actions@6a8b4227ec7ce3c28c6b042b735781b1601211f4'
         - 'step-security/rust-cache@1b3ee6282a8cf15b5a9f6e7dca8f9c522280ff34'
         - 'step-security/rust-cache@v2.9.3'
@@ -55,12 +58,14 @@ workflows:
         - 'actions/checkout@v7.0.1'
         - 'actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1'
         - 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9'
+        - 'jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01'
         - 'kenn-io/actions@1f830eb18483693faa3d1adb719244b812e93b5e'
         - 'step-security/action-setup@8beec6731697ff7a074963eaa56f6d8e02e1c399'
         - 'step-security/action-setup@v6.1.0'
     '.github/workflows/workflow-validation.yml':
         - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
         - 'actions/checkout@v7.0.1'
+        - 'jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01'
 dependencies:
     'actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9':
         ref: 'v6.1.0'
@@ -112,6 +117,11 @@ dependencies:
         commit: 'sha1-07a047e608db84b3d8c06cd9a7c7dcc9c355c18e'
         owner_id: 115962839
         repo_id: 846733598
+    'jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01':
+        ref: 'v5.6.2'
+        commit: 'sha1-409a78585f16b1cb5a75497118d8054c35839b01'
+        owner_id: 216188
+        repo_id: 738284564
     'kenn-io/actions@1f830eb18483693faa3d1adb719244b812e93b5e':
         ref: 'main'
         commit: 'sha1-1f830eb18483693faa3d1adb719244b812e93b5e'

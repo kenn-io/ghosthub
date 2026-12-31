@@ -76,7 +76,7 @@ Makefiles, workflows, tests, and docs must read `RELEASE_VERSION` or use
 `X.Y.Z`.
 
 Pinned release inputs live in `RELEASE_VERSION`, `KWT_REVISION`,
-`KWT_GO_VERSION`, `Vendor/ghostty.version.json`, and `mise.toml`:
+`KWT_GO_VERSION`, `Vendor/ghostty.version.json`, `mise.toml`, and `mise.lock`:
 
 - release version in `RELEASE_VERSION`
 - full `kenn-io/kwt` commit in `KWT_REVISION`
@@ -84,8 +84,8 @@ Pinned release inputs live in `RELEASE_VERSION`, `KWT_REVISION`,
 - Sparkle `2.10.0` (exact SwiftPM dependency)
 - Xcode `26.0.1`
 - libghostty from Ghostty `1.4.0` and Zig `0.17.0` in
-  `Vendor/ghostty.version.json` (plus matching `mise.toml` and
-  `.github/zig.sha256`; PR CI reads both from the PR checkout while running
+  `Vendor/ghostty.version.json` (plus matching `mise.toml` and `mise.lock`;
+  PR CI reads both from the PR checkout while running
   `main`'s `.github/workflows/ci.yml`)
 - SHA-pinned GitHub Actions
 

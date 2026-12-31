@@ -205,9 +205,9 @@ make rust-test-kwt-live
   make bootstrap-libghostty-vt RUST_TARGET=x86_64-pc-windows-msvc
   ```
 
-  CI runs `uv run tools/build_libghostty_vt.py --install-zig` to stage the
-  checksum-pinned Zig compiler under `.build` without modifying the host
-  toolchain.
+  CI runs `uv run tools/build_libghostty_vt.py --install-zig` to stage the Zig
+  compiler recorded in `mise.lock` under `.build` without modifying the host
+  toolchain. The script checks the SHA-256 from `mise.lock`.
 - **Node.js test runtime:** `make rust-test` and `make rust-check` execute the
   embedded T3 Code webview injection scripts in Node's `vm` sandbox. Install
   `node` via `mise install` (`mise.toml`) or your OS package manager (`nodejs`
@@ -321,6 +321,11 @@ GHOSTHUB_TEST_WEBKIT=1 xvfb-run -a uv run --frozen pytest tools/tests/test_t3_li
   sudo apparmor_parser -r /usr/share/apparmor/extra-profiles/bwrap-userns-restrict
   ```
 
+- **All multiplexers (`mise run rust-test-multiplexers-live`):** installs the
+  Linux Herdr, Zellij, and Rex servers that `mise.lock` records, then runs the
+  Herdr, Zellij, SSH, and Rex tests below. CI runs this task. These servers are
+  test-only; Ghosthub never installs or updates them for users.
+
 - **Local Herdr (`make rust-test-herdr-live`):** supply an existing Linux
   binary:
 
@@ -331,25 +336,20 @@ GHOSTHUB_TEST_WEBKIT=1 xvfb-run -a uv run --frozen pytest tools/tests/test_t3_li
   Runs in private process and network namespaces with disposable home, XDG
   config, state, and runtime directories. Covers shell input, detach/close
   survival, restart, confirmed stop/delete, stale confirmation rejection, and
-  silent disappearance when Herdr is removed. CI downloads and verifies Herdr
-  0.9.5 for this test; Ghosthub never installs or updates Herdr for users.
+  silent disappearance when Herdr is removed.
 
-- **Local Zellij (`make bootstrap-zellij-test && make rust-test-zellij-live`):**
+- **Local Zellij (`make rust-test-zellij-live`):**
   runs in private process/network namespaces with a private `/tmp` and
   disposable home and XDG directories. Covers shell input, resize, detach/close
   survival, cancelled kills, confirmed kills across two scenes, exclusion of
   exited sessions, exact selection among multiple sessions, names with spaces
   and quotes, rejected names, and continued tmux use if Zellij disappears.
 
-  CI builds the upstream revision in `ZELLIJ_TEST_REVISION` (in the Makefile)
-  with locked dependencies into `.build/zellij-test` for both local and SSH
-  tests. That revision includes
-  [Zellij's startup-probe fix](https://github.com/zellij-org/zellij/pull/5630)
-  because Zellij 0.45.1 can panic if inventory connects before its first client
-  initializes. This helper is test-only; Ghosthub never installs or updates
-  Zellij for users. To update it, edit `ZELLIJ_TEST_REVISION`, rebuild, and run
-  `make rust-test-zellij-live` and `make rust-test-ssh-live`. Pass
-  `ZELLIJ_BINARY_PATH=/absolute/path/to/zellij` to test another install.
+  The test uses `zellij` from `PATH`; pass
+  `ZELLIJ_BINARY_PATH=/absolute/path/to/zellij` to test another install. Use
+  Zellij 0.46 or later. Zellij 0.45.1 can panic if inventory connects before its
+  first client initializes, which
+  [a later release fixed](https://github.com/zellij-org/zellij/pull/5630).
 
   Because Zellij 0.45.1 treats `--` as starting an initial command rather than
   ending option parsing, Ghosthub passes session names directly to
@@ -1619,9 +1619,9 @@ Rex network listener.
   non-system locations) and verify keyboard routing after pane changes and
   Command Palette navigation in the real GPUI app. Workspace checks drive
   discovery, control, input, split, focus, zoom, divider resize, pane close,
-  detach, and reopen against a real Rex server. Linux CI downloads a fixed
-  public server archive verified by SHA-256 (update both URL and checksum in
-  `rust-port.yml` together); no Rex binary ships with Ghosthub.
+  detach, and reopen against a real Rex server. Linux CI downloads the
+  public server build that `mise.toml` names and checks it against `mise.lock`;
+  no Rex binary ships with Ghosthub.
 
 ## 4. First Vertical Slice and Delivery
 

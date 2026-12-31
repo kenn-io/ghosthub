@@ -56,8 +56,7 @@ KWT_SOURCE_DIR ?= $(abspath .build/kwt-source)
 KWT_BINARY_PATH ?= $(abspath .build/kwt/kwt)
 KWT_VARIANTS_DIR ?= $(abspath .build/kwt/variants)
 HERDR_BINARY_PATH ?= $(shell command -v herdr 2>/dev/null)
-ZELLIJ_TEST_REVISION := 81f56e1aed4e17b822af5cb382a8f524e35f3eae
-ZELLIJ_BINARY_PATH ?= $(abspath .build/zellij-test/bin/zellij)
+ZELLIJ_BINARY_PATH ?= $(shell command -v zellij 2>/dev/null)
 THIRD_PARTY_LICENSES_DIR ?= LICENSES
 RUST_DIR ?= rust
 
@@ -667,17 +666,10 @@ rust-test-herdr-live:
 	cd rust && GHOSTHUB_HERDR_TEST="$(shell realpath -m -- "$(HERDR_BINARY_PATH)")" \
 		$(CARGO) test --locked -p ghosthub-workspace --test native_herdr -- --ignored
 
-.PHONY: bootstrap-zellij-test
-bootstrap-zellij-test:
-	@cd "$(RUST_DIR)" && $(CARGO) install --locked --debug \
-		--git https://github.com/zellij-org/zellij --rev $(ZELLIJ_TEST_REVISION) \
-		--no-default-features --features vendored_curl \
-		--root "$(abspath .build/zellij-test)" zellij
-
 .PHONY: rust-test-zellij-live
 rust-test-zellij-live:
 	@test -n "$(ZELLIJ_BINARY_PATH)" -a -f "$(ZELLIJ_BINARY_PATH)" -a -x "$(ZELLIJ_BINARY_PATH)" || \
-		{ echo "Run make bootstrap-zellij-test or set ZELLIJ_BINARY_PATH to a Linux Zellij executable" >&2; exit 1; }
+		{ echo "Run mise run rust-test-multiplexers-live or set ZELLIJ_BINARY_PATH to a Linux Zellij executable" >&2; exit 1; }
 	cd rust && GHOSTHUB_ZELLIJ_TEST="$(shell realpath -m -- "$(ZELLIJ_BINARY_PATH)")" \
 		$(CARGO) test --locked -p ghosthub-workspace --test native_zellij -- --ignored
 
@@ -689,7 +681,7 @@ rust-test-ssh-controller-live:
 	@cd "$(RUST_DIR)" && $(CARGO) test-ssh-controller-live
 
 .PHONY: rust-test-ssh-live
-REX_BINARY_PATH ?=
+REX_BINARY_PATH ?= $(shell command -v rex 2>/dev/null)
 XDTOOL_BINARY_PATH ?= $(shell command -v xdotool 2>/dev/null)
 .PHONY: rust-test-rex-live
 rust-test-rex-live: export GHOSTHUB_KWT_BUNDLE ?= $(shell realpath -m -- "$(KWT_BINARY_PATH)")
@@ -727,7 +719,7 @@ rust-lint:
 	@cd "$(RUST_DIR)" && $(CARGO) clippy --workspace --all-targets --locked -- -D warnings
 
 rust-deny:
-	@cd "$(RUST_DIR)" && $(CARGO) deny check
+	@mise run rust-deny
 
 rust-check: rust-format-check rust-test rust-lint
 
@@ -742,7 +734,7 @@ docs-serve:
 	@cd docs && $(UV) run --frozen ./zensical-docs.sh serve
 
 site-docs-serve:
-	@cd website && ./scripts/run-uv.sh run --project docs --frozen zensical serve --config-file zensical.toml
+	@cd website && uv run --project docs --frozen zensical serve --config-file zensical.toml
 
 reset-app-state:
 	@set -euo pipefail; \
@@ -784,14 +776,14 @@ install-hooks:
 
 format:
 	@if ! command -v swiftformat >/dev/null 2>&1; then \
-		echo "swiftformat not found. Install the version pinned in mise.toml with 'mise install swiftformat', then run 'mise exec -- make format'." >&2; \
+		echo "swiftformat not found. Run 'mise run format', which installs the locked version." >&2; \
 		exit 1; \
 	fi
 	swiftformat --quiet .
 
 format-check:
 	@if ! command -v swiftformat >/dev/null 2>&1; then \
-		echo "swiftformat not found. Install the version pinned in mise.toml with 'mise install swiftformat', then run 'mise exec -- make format-check'." >&2; \
+		echo "swiftformat not found. Run 'mise run format-check', which installs the locked version." >&2; \
 		exit 1; \
 	fi
 	swiftformat --lint $(if $(SWIFTFORMAT_CACHE),--cache "$(SWIFTFORMAT_CACHE)") .

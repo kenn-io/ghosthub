@@ -20,13 +20,12 @@ pnpm build         # production build to dist/
 pnpm test:browser  # scrollbar layout tests against dist/ (needs Chrome and a build)
 ```
 
-`scripts/run-uv.sh` fetches a checksum-verified `uv` binary into
-`website/.cache/` and rechecks it before every run in local, CI, and deployment
-builds. The changelog lives at `docs/content/changelog.md`. To preview just the
+The docs build runs `uv` from `PATH`. `mise install` at the repository root
+installs the release recorded in `mise.lock`. The changelog lives at `docs/content/changelog.md`. To preview just the
 public docs:
 
 ```sh
-./scripts/run-uv.sh run --project docs --frozen zensical serve --config-file zensical.toml
+uv run --project docs --frozen zensical serve --config-file zensical.toml
 ```
 
 Site-wide constants (repo slug, Discord invite, Homebrew command) live in

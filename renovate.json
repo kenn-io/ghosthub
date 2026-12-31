@@ -47,6 +47,7 @@
         "tools/rust_capture/Dockerfile",
         "tools/ssh_fixture/Dockerfile"
       ],
+      "matchPackageNames": ["ubuntu"],
       "enabled": false
     },
     {
