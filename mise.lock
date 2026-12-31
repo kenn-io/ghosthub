@@ -46,7 +46,7 @@ url_api = "https://api.github.com/repos/EmbarkStudios/cargo-deny/releases/assets
 [[tools.go]]
 version = "1.27.5"
 backend = "core:go"
-specifiers = ["latest"]
+specifiers = ["1.27.5"]
 
 [tools.go."platforms.linux-arm64"]
 checksum = "sha256:6646f0fca41f88090aef3ebbfc2b93a80b33c329f16f8a140302809eea0ebbdb"
@@ -75,7 +75,7 @@ url = "https://dl.google.com/go/go1.27.5.windows-amd64.zip"
 [[tools.herdr]]
 version = "0.9.5"
 backend = "aqua:herdrdev/herdr"
-specifiers = ["latest"]
+specifiers = ["0.9.5"]
 
 [tools.herdr."platforms.linux-arm64"]
 checksum = "sha256:17d7536f2da50859523680ef279dffcac8e4a235f4e46fe8da6c2ec44141897c"
@@ -113,7 +113,7 @@ url = "https://dl.superlogical.com/public/rex-app/stable/Rex-1.0.0-2275.dmg"
 [[tools.node]]
 version = "26.15.1"
 backend = "core:node"
-specifiers = ["lts"]
+specifiers = ["26.15.1"]
 
 [tools.node."platforms.linux-arm64"]
 checksum = "sha256:445cbe20f8dd106dabd470c81bcb0f7758684dac81dc2b68dffcb8af6de927b5"
@@ -215,7 +215,7 @@ url_api = "https://api.github.com/repos/nicklockwood/SwiftFormat/releases/assets
 [[tools.uv]]
 version = "0.14.0"
 backend = "aqua:astral-sh/uv"
-specifiers = ["latest"]
+specifiers = ["0.14.0"]
 
 [tools.uv."platforms.linux-arm64"]
 checksum = "sha256:8c02faed8eca1fba99194a9ee56c4795ff78d894bb28559cc2898257d7a88fef"
@@ -256,7 +256,7 @@ provenance = "github-attestations"
 [[tools.zellij]]
 version = "0.46.2"
 backend = "aqua:zellij-org/zellij"
-specifiers = ["latest"]
+specifiers = ["0.46.2"]
 
 [tools.zellij."platforms.linux-arm64"]
 checksum = "sha256:962af63592b6fe2779fb2a0341ceb34c64957c5eaea04521b58930bf707a29da"
