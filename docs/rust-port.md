@@ -347,9 +347,11 @@ GHOSTHUB_TEST_WEBKIT=1 xvfb-run -a uv run --frozen pytest tools/tests/test_t3_li
 
   The test uses `zellij` from `PATH`; pass
   `ZELLIJ_BINARY_PATH=/absolute/path/to/zellij` to test another install. Use
-  Zellij 0.46 or later. Zellij 0.45.1 can panic if inventory connects before its
-  first client initializes, which
+  Zellij 0.46.1 or later. Zellij 0.45.1 can panic if inventory connects before
+  its first client initializes, which
   [a later release fixed](https://github.com/zellij-org/zellij/pull/5630).
+  Zellij 0.46.0 opens a setup screen over the test's shell and has no option to
+  turn it off.
 
   Because Zellij 0.45.1 treats `--` as starting an initial command rather than
   ending option parsing, Ghosthub passes session names directly to

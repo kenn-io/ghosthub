@@ -82,7 +82,7 @@ run = "make rust-test-herdr-live rust-test-zellij-live rust-test-ssh-live rust-t
 
 [tasks.rust-test-multiplexers-live.tools]
 herdr = { version = "latest", os = ["linux"] }
-zellij = { version = "0.46.0", os = ["linux"] }
+zellij = { version = "latest", os = ["linux"] }
 # The Linux server build that Rex publishes for each commit.
 "http:rex" = { version = "202b1b3fc0219883112258a8d0f9f95e2d47daa9", url = "https://blob.superlogical.com/download/rex/preview/{% raw %}{{ version }}{% endraw %}/rex-linux-amd64.tar.gz", os = ["linux/x64"] }
 

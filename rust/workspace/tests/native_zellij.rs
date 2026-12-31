@@ -164,7 +164,7 @@ fn isolated_fixture() -> Option<Fixture> {
         fs::write(root.join("gitconfig"), "").unwrap();
         fs::write(
             root.join("config/zellij/config.kdl"),
-            "default_shell \"/bin/sh\"\ndefault_layout \"test\"\npane_frames false\nshow_release_notes false\nshow_startup_tips false\n",
+            "default_shell \"/bin/sh\"\ndefault_layout \"test\"\npane_frames false\nshow_release_notes false\nshow_startup_tips false\nshow_setup_screen false\n",
         )
         .unwrap();
         fs::write(
@@ -285,12 +285,18 @@ fn native_zellij_lifecycle() {
     fixture.wait(|| {
         fs::read_dir(fixture.root.join("cache/zellij"))
             .unwrap()
+            .flat_map(|entry| {
+                fs::read_dir(entry.unwrap().path().join("session_info"))
+                    .into_iter()
+                    .flatten()
+            })
             .any(|entry| {
-                entry
-                    .unwrap()
-                    .path()
-                    .join("session_info/review/session-layout.kdl")
-                    .is_file()
+                // Zellij names the directory after a random session ID.
+                let session = entry.unwrap().path();
+                session.join("session-layout.kdl").is_file()
+                    && fs::read_to_string(session.join("session-metadata.kdl")).is_ok_and(
+                        |metadata| metadata.lines().any(|line| line == "name \"review\""),
+                    )
             })
     });
     fixture.workspace.request_session_kill(&selection).unwrap();
