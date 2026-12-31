@@ -105,12 +105,17 @@ impl RootView {
         cx: &mut Context<Self>,
     ) {
         if self.settings_dialog.is_some()
+            || self.palette.is_some()
+            || self.new_session.is_some()
+            || self.renaming_session.is_some()
+            || self.project_dialog.is_some()
+            || !self.ssh_prompts.is_empty()
             || self.rex_close.is_some()
             || self.rex_rename.is_some()
             || self.saved_tmux_dismiss.is_some()
             || self.quit_confirmation.is_prompting()
             || self.kwt_trust_notice.is_some()
-            || self.t3.new_thread.is_some()
+            || self.t3.modal_open()
         {
             return;
         }

@@ -398,14 +398,159 @@ fn append_terminal_split_entries(
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Section {
+    Sessions,
+    Commands,
+}
+
+impl Section {
+    const fn title(self) -> &'static str {
+        match self {
+            Self::Sessions => "Sessions",
+            Self::Commands => "Commands",
+        }
+    }
+}
+
+fn entry_section(action: &Action) -> Section {
+    match action {
+        Action::Session(_)
+        | Action::Worktree(_)
+        | Action::RestartHerdr(_)
+        | Action::OpenT3Thread { .. } => Section::Sessions,
+        _ => Section::Commands,
+    }
+}
+
+fn entry_icon(entry: &Entry) -> Icon {
+    match &entry.action {
+        Action::Worktree(_) => {
+            if entry.subtitle.contains('#') {
+                Icon::GitPullRequest
+            } else {
+                Icon::GitBranch
+            }
+        }
+        Action::OpenT3Thread { .. }
+        | Action::T3ThreadFinder
+        | Action::NewT3Thread(_)
+        | Action::SettleT3Thread { .. }
+        | Action::UnwatchT3Thread { .. } => Icon::MessagesSquare,
+        Action::Host(_) | Action::Connect(_) => Icon::Server,
+        Action::Settings(pane) => match pane {
+            SettingsPane::Appearance => Icon::Palette,
+            SettingsPane::Sidebar => Icon::PanelLeft,
+            SettingsPane::Terminal => Icon::Terminal,
+            SettingsPane::T3Code => Icon::MessagesSquare,
+            SettingsPane::Keyboard => Icon::Keyboard,
+            SettingsPane::Worktrees => Icon::GitBranch,
+            SettingsPane::Agents => Icon::Bot,
+            SettingsPane::Hosts => Icon::Server,
+            SettingsPane::Integrations => Icon::Settings,
+            #[cfg(windows)]
+            SettingsPane::Wsl => Icon::Layers,
+            SettingsPane::About => Icon::Info,
+        },
+        Action::ToggleSidebar => Icon::PanelLeft,
+        Action::NewWindow => Icon::Plus,
+        Action::FindInTerminal => Icon::Search,
+        Action::SplitPane(workspace::PaneSplitDirection::Right)
+        | Action::Rex(_, rex_window::PaneAction::SplitRight) => Icon::SquareSplitHorizontal,
+        Action::SplitPane(workspace::PaneSplitDirection::Down)
+        | Action::Rex(_, rex_window::PaneAction::SplitDown) => Icon::SquareSplitVertical,
+        Action::Rex(_, rex_window::PaneAction::Zoom) => Icon::Maximize2,
+        Action::CheckForUpdates | Action::RestoreSavedTmux { .. } => Icon::RefreshCw,
+        Action::Quit
+        | Action::KillRexSession(_)
+        | Action::DismissSavedTmux { .. }
+        | Action::Rex(_, rex_window::PaneAction::Close)
+        | Action::RexWindow(rex_window::WindowAction::Close) => Icon::X,
+        _ => Icon::Terminal,
+    }
+}
+
+fn shortcut_for_action(
+    action: &Action,
+    keyboard: &workspace::KeyboardPreferences,
+) -> Option<workspace::KeyChord> {
+    let shortcut = match action {
+        Action::ToggleSidebar => workspace::ShortcutAction::ToggleSidebar,
+        Action::NewWindow => workspace::ShortcutAction::NewWindow,
+        Action::Quit => workspace::ShortcutAction::Quit,
+        Action::FindInTerminal => workspace::ShortcutAction::Find,
+        Action::T3ThreadFinder => workspace::ShortcutAction::T3ThreadFinder,
+        Action::SplitPane(workspace::PaneSplitDirection::Right)
+        | Action::Rex(_, rex_window::PaneAction::SplitRight) => {
+            workspace::ShortcutAction::SplitRight
+        }
+        Action::SplitPane(workspace::PaneSplitDirection::Down)
+        | Action::Rex(_, rex_window::PaneAction::SplitDown) => workspace::ShortcutAction::SplitDown,
+        _ => return None,
+    };
+    keyboard.binding(shortcut)
+}
+
 fn matching<'a>(rows: &'a [Entry], query: &str) -> Vec<&'a Entry> {
     let words: Vec<_> = query.split_whitespace().map(str::to_lowercase).collect();
-    rows.iter()
-        .filter(|row| {
-            let text = format!("{} {}", row.title, row.subtitle).to_lowercase();
-            words.iter().all(|word| text.contains(word))
-        })
-        .collect()
+    let mut sessions = Vec::new();
+    let mut commands = Vec::new();
+    for row in rows {
+        let text = format!("{} {}", row.title, row.subtitle).to_lowercase();
+        if words.iter().all(|word| text.contains(word)) {
+            match entry_section(&row.action) {
+                Section::Sessions => sessions.push(row),
+                Section::Commands => commands.push(row),
+            }
+        }
+    }
+    sessions.extend(commands);
+    sessions
+}
+
+/// Maps an index in `matching(rows, query)` to its rendered child index inside
+/// `#palette-results`, accounting for the section headers emitted before the
+/// first session row and before the first command row.
+fn rendered_child_index(matches: &[&Entry], match_index: usize) -> usize {
+    let sessions_count = matches
+        .iter()
+        .take_while(|row| entry_section(&row.action) == Section::Sessions)
+        .count();
+    if match_index < sessions_count {
+        1 + match_index
+    } else {
+        let header_offset = if sessions_count > 0 { 2 } else { 1 };
+        header_offset + match_index
+    }
+}
+
+/// Concise single-line subtitle for display while preserving host and backend
+/// disambiguation whenever duplicate titles appear among visible matches.
+fn display_subtitle(entry: &Entry, duplicate_title: bool) -> String {
+    if duplicate_title {
+        return entry.subtitle.clone();
+    }
+    match &entry.action {
+        Action::Session(selection) | Action::RestartHerdr(selection) => {
+            let parts: Vec<&str> = entry.subtitle.split(" · ").collect();
+            let host = parts.first().copied().unwrap_or(selection.endpoint());
+            if selection.kind() == workspace::SessionKind::Tmux {
+                host.to_owned()
+            } else {
+                format!("{host} · {}", sidebar::backend_label(selection.kind()))
+            }
+        }
+        Action::Worktree(_) => {
+            let parts: Vec<&str> = entry.subtitle.split(" · ").collect();
+            let host = parts.first().copied().unwrap_or_default();
+            if let Some(pr) = parts.iter().find(|part| part.starts_with('#')) {
+                format!("{host}  {pr}")
+            } else {
+                host.to_owned()
+            }
+        }
+        _ => entry.subtitle.clone(),
+    }
 }
 
 // GPUI retains a mouse press by element ID between renders.
@@ -422,18 +567,33 @@ fn result_id(entry: &Entry) -> gpui::ElementId {
 pub(super) struct Dialog {
     query: String,
     selected: Option<gpui::ElementId>,
-    select_all: bool,
     scroll: gpui::ScrollHandle,
+    input: Option<gpui::Entity<text_input::TextInput>>,
+    #[allow(dead_code)] // Retains the TextInput event subscription for the dialog's lifetime.
+    input_subscription: Option<gpui::Subscription>,
 }
 
 impl Dialog {
     fn new(rows: &[Entry]) -> Self {
+        let ordered = matching(rows, "");
         Self {
             query: String::new(),
-            selected: rows.first().map(result_id),
-            select_all: false,
+            selected: ordered.first().copied().map(result_id),
             scroll: gpui::ScrollHandle::new(),
+            input: None,
+            input_subscription: None,
         }
+    }
+
+    fn with_input(
+        rows: &[Entry],
+        input: gpui::Entity<text_input::TextInput>,
+        subscription: gpui::Subscription,
+    ) -> Self {
+        let mut dialog = Self::new(rows);
+        dialog.input = Some(input);
+        dialog.input_subscription = Some(subscription);
+        dialog
     }
 
     fn chosen<'a>(&self, rows: &'a [Entry]) -> Option<&'a Entry> {
@@ -444,7 +604,6 @@ impl Dialog {
 
     fn set_query(&mut self, query: String, rows: &[Entry]) {
         self.query = query;
-        self.select_all = false;
         self.selected = matching(rows, &self.query)
             .first()
             .map(|row| result_id(row));
@@ -467,7 +626,8 @@ impl Dialog {
             }
         });
         self.selected = Some(result_id(matches[index]));
-        self.scroll.scroll_to_item(index);
+        self.scroll
+            .scroll_to_item(rendered_child_index(&matches, index));
     }
 }
 
@@ -588,7 +748,33 @@ impl RootView {
         self.directory_menu = None;
         self.dismiss_pane_find();
         self.rex_tab_menu = None;
-        self.palette = Some(Dialog::new(&self.palette_entries()));
+        let rows = self.palette_entries();
+        let focus_handle = self.palette_focus.clone();
+        let input = cx.new(|_| {
+            text_input::TextInput::with_focus_handle(
+                focus_handle,
+                "",
+                "Search sessions and commands",
+                SETTINGS_FIELD_CHARACTER_LIMIT,
+                false,
+                text_input::TextInputStyle {
+                    font_size: 14.5,
+                    line_height: 20.0,
+                    height: 28.0,
+                    ..Default::default()
+                },
+            )
+        });
+        let subscription =
+            cx.subscribe(&input, |this, _, event: &text_input::TextInputEvent, cx| {
+                let text_input::TextInputEvent::Changed(query) = event;
+                let rows = this.palette_entries();
+                if let Some(dialog) = &mut this.palette {
+                    dialog.set_query(query.clone(), &rows);
+                }
+                cx.notify();
+            });
+        self.palette = Some(Dialog::with_input(&rows, input, subscription));
         window.focus(&self.palette_focus, cx);
         cx.notify();
     }
@@ -716,53 +902,35 @@ impl RootView {
         cx: &mut Context<Self>,
     ) {
         let rows = self.palette_entries();
-        let dialog = self.palette.as_mut().unwrap();
         let key = &event.keystroke;
         match key.key.as_str() {
-            "escape" => self.close_command_palette(window, cx),
+            "escape" => {
+                self.close_command_palette(window, cx);
+                cx.stop_propagation();
+            }
             "enter" if !event.is_held => {
-                let action = dialog.chosen(&rows).map(|row| row.action.clone());
+                let action = self
+                    .palette
+                    .as_ref()
+                    .and_then(|dialog| dialog.chosen(&rows))
+                    .map(|row| row.action.clone());
                 if let Some(action) = action {
                     self.run_palette_action(&action, window, cx);
                 }
+                cx.stop_propagation();
             }
-            "up" | "down" => dialog.move_selection(&rows, key.key == "up"),
-            "a" if key.modifiers.control => dialog.select_all = true,
-            _ => {
-                let mut query = dialog.query.clone();
-                if key.key == "backspace" {
-                    if dialog.select_all {
-                        query.clear();
-                    } else {
-                        query.pop();
-                    }
-                } else if is_paste_shortcut(key) || (key.key == "v" && key.modifiers.control) {
-                    if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                        if dialog.select_all {
-                            query.clear();
-                        }
-                        append_non_control_characters(
-                            &mut query,
-                            &text,
-                            SETTINGS_FIELD_CHARACTER_LIMIT,
-                        );
-                    }
-                } else if let Some(text) = dialog_text(key) {
-                    if dialog.select_all {
-                        query.clear();
-                    }
-                    append_non_control_characters(&mut query, text, SETTINGS_FIELD_CHARACTER_LIMIT);
+            "up" | "down" => {
+                if let Some(dialog) = &mut self.palette {
+                    dialog.move_selection(&rows, key.key == "up");
                 }
-                if query != dialog.query {
-                    dialog.set_query(query, &rows);
-                }
+                cx.stop_propagation();
+                cx.notify();
             }
+            _ => {}
         }
-        cx.stop_propagation();
-        cx.notify();
     }
 
-    #[allow(clippy::too_many_lines)] // Keep the focused search field and its result list together.
+    #[allow(clippy::too_many_lines)] // Keep the focused search field, sections, and footer together.
     pub(super) fn command_palette_overlay(
         &self,
         window: &Window,
@@ -771,24 +939,57 @@ impl RootView {
         let dialog = self.palette.as_ref()?;
         let rows = self.palette_entries();
         let matches = matching(&rows, &dialog.query);
-        let width = (f32::from(window.viewport_size().width) - 32.0).min(560.0);
-        let height = (f32::from(window.viewport_size().height) - 180.0).clamp(48.0, 352.0);
+        let keyboard = self.workspace.configured_keyboard();
+        let viewport = window.viewport_size();
+        let width = (f32::from(viewport.width) - 32.0).clamp(320.0, 600.0);
+        let top = (f32::from(viewport.height) * 0.12).clamp(24.0, 88.0);
+        let height = (f32::from(viewport.height) - top - 140.0).clamp(80.0, 380.0);
+
+        let mut title_counts: HashMap<&str, usize> = HashMap::new();
+        for entry in &matches {
+            *title_counts.entry(entry.title.as_str()).or_insert(0) += 1;
+        }
+
         let mut results = div()
             .id("palette-results")
             .max_h(px(height))
+            .py(px(6.0))
             .overflow_y_scroll()
             .track_scroll(&dialog.scroll);
+
+        let mut current_section: Option<Section> = None;
         for entry in &matches {
+            let section = entry_section(&entry.action);
+            if current_section != Some(section) {
+                current_section = Some(section);
+                results = results.child(
+                    div()
+                        .h(px(28.0))
+                        .px(px(theme::SPACE_4))
+                        .flex()
+                        .items_center()
+                        .text_size(px(11.5))
+                        .line_height(px(theme::TEXT_CAPTION_LINE_HEIGHT))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme::TEXT_MUTED)
+                        .child(section.title()),
+                );
+            }
             let action = entry.action.clone();
             let selected = Some(result_id(entry)).as_ref() == dialog.selected.as_ref();
+            let duplicate = title_counts.get(entry.title.as_str()).copied().unwrap_or(0) > 1;
+            let subtitle = display_subtitle(entry, duplicate);
+            let shortcut = shortcut_for_action(&entry.action, &keyboard);
             results = results.child(
                 div()
                     .id(result_id(entry))
-                    .h(px(44.0))
-                    .px_4()
+                    .mx(px(6.0))
+                    .h(px(34.0))
+                    .px(px(10.0))
+                    .rounded(px(theme::RADIUS_SM))
                     .flex()
-                    .flex_col()
-                    .justify_center()
+                    .items_center()
+                    .gap(px(10.0))
                     .overflow_hidden()
                     .cursor_pointer()
                     .bg(if selected {
@@ -803,20 +1004,44 @@ impl RootView {
                             theme::HOVER
                         })
                     })
+                    .child(icon(
+                        entry_icon(entry),
+                        15.0,
+                        if selected {
+                            theme::TEXT
+                        } else {
+                            theme::TEXT_SECONDARY
+                        },
+                    ))
                     .child(
                         div()
-                            .text_sm()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(theme::TEXT_BODY))
+                            .line_height(px(theme::TEXT_BODY_LINE_HEIGHT))
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(theme::TEXT)
-                            .text_ellipsis()
                             .child(entry.title.clone()),
                     )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme::TEXT_SECONDARY)
-                            .text_ellipsis()
-                            .child(entry.subtitle.clone()),
-                    )
+                    .when(!subtitle.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(12.5))
+                                .line_height(px(theme::TEXT_LABEL_LINE_HEIGHT))
+                                .text_color(if selected {
+                                    theme::TEXT_SECONDARY
+                                } else {
+                                    theme::TEXT_MUTED
+                                })
+                                .child(subtitle),
+                        )
+                    })
+                    .child(div().flex_1())
+                    .when_some(shortcut.as_ref(), |el, chord| {
+                        el.child(keycap_badges(chord))
+                    })
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.run_palette_action(&action, window, cx);
                     })),
@@ -825,86 +1050,72 @@ impl RootView {
         if matches.is_empty() {
             results = results.child(
                 div()
-                    .px_4()
-                    .py_4()
-                    .text_sm()
+                    .px(px(theme::SPACE_4))
+                    .py(px(theme::SPACE_4))
+                    .text_size(px(theme::TEXT_BODY))
                     .text_color(theme::TEXT_SECONDARY)
                     .child("No matching commands"),
             );
         }
+
+        let search_header = div()
+            .h(px(50.0))
+            .px(px(theme::SPACE_4))
+            .flex()
+            .items_center()
+            .gap(px(10.0))
+            .border_b_1()
+            .border_color(theme::LINE)
+            .child(icon(Icon::Search, theme::ICON_MD, theme::TEXT_MUTED))
+            .children(dialog.input.clone());
+
+        let footer = div()
+            .h(px(38.0))
+            .px(px(theme::SPACE_4))
+            .border_t_1()
+            .border_color(theme::LINE)
+            .flex()
+            .items_center()
+            .justify_end()
+            .gap(px(14.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .text_size(px(theme::TEXT_LABEL))
+                    .text_color(theme::TEXT_MUTED)
+                    .child("Open")
+                    .child(components::keycap_icon(Icon::CornerDownLeft)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .text_size(px(theme::TEXT_LABEL))
+                    .text_color(theme::TEXT_MUTED)
+                    .child("Close")
+                    .child(components::keycap("Esc")),
+            );
+
         Some(
-            div()
-                .occlude()
-                .absolute()
-                .inset_0()
-                .size_full()
-                .flex()
-                .items_start()
-                .justify_center()
-                .bg(theme::SCRIM)
+            components::scrim(Some(top))
                 .on_mouse_down(
                     GpuiMouseButton::Left,
                     cx.listener(|this, _, window, cx| this.close_command_palette(window, cx)),
                 )
                 .child(
-                    div()
+                    components::popover(width)
                         .id("command-palette")
                         .occlude()
                         .track_focus(&self.palette_focus)
-                        .mt(px(64.0))
-                        .w(px(width))
-                        .h_auto()
-                        .flex()
-                        .flex_col()
-                        .rounded_lg()
-                        .overflow_hidden()
-                        .border_1()
-                        .border_color(theme::OUTLINE)
-                        .bg(theme::RAISED)
                         .on_mouse_down(GpuiMouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_key_down(cx.listener(Self::on_palette_key_down))
-                        .on_key_up(cx.listener(|this, event, window, cx| {
-                            if let Some(id) =
-                                terminal_presentation_id(this.workspace.snapshot().content())
-                            {
-                                this.on_key_up(id, event, window, cx);
-                            }
-                            cx.stop_propagation();
-                        }))
-                        .child(
-                            div()
-                                .h(px(52.0))
-                                .px_4()
-                                .flex()
-                                .items_center()
-                                .border_b_1()
-                                .border_color(theme::OUTLINE)
-                                .text_size(px(16.0))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .overflow_hidden()
-                                        .text_ellipsis()
-                                        .text_color(if dialog.query.is_empty() {
-                                            theme::TEXT_SECONDARY
-                                        } else {
-                                            theme::TEXT
-                                        })
-                                        .when(dialog.select_all, |el| el.bg(theme::SELECTED))
-                                        .child(if dialog.query.is_empty() {
-                                            "Search commands…".into()
-                                        } else {
-                                            format!("{}▏", dialog.query)
-                                        }),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(theme::TEXT_SECONDARY)
-                                        .child("Esc"),
-                                ),
-                        )
-                        .child(results),
+                        .on_key_up(cx.listener(Self::forward_terminal_key_up))
+                        .child(search_header)
+                        .child(results)
+                        .child(footer),
                 )
                 .into_any_element(),
         )
@@ -1549,5 +1760,76 @@ mod tests {
             row.action,
             Action::RenameRexSession(_) | Action::KillRexSession(_)
         )));
+    }
+
+    #[test]
+    fn rendered_child_index_accounts_for_section_headers() {
+        let session_a = Entry {
+            title: "api".into(),
+            subtitle: "Local · tmux".into(),
+            action: Action::Session(SessionSelection::new("local", "local", "api")),
+        };
+        let session_b = Entry {
+            title: "worker".into(),
+            subtitle: "Local · tmux".into(),
+            action: Action::Session(SessionSelection::new("local", "local", "worker")),
+        };
+        let cmd_a = Entry {
+            title: "Settings".into(),
+            subtitle: "Open settings".into(),
+            action: Action::Settings(SettingsPane::Appearance),
+        };
+        let cmd_b = Entry {
+            title: "New Window".into(),
+            subtitle: "Open another window".into(),
+            action: Action::NewWindow,
+        };
+        let matches = vec![&session_a, &session_b, &cmd_a, &cmd_b];
+
+        // Child 0 is the "Sessions" header; rows are at 1 and 2.
+        assert_eq!(rendered_child_index(&matches, 0), 1);
+        assert_eq!(rendered_child_index(&matches, 1), 2);
+        // Child 3 is the "Commands" header; command rows are at 4 and 5.
+        assert_eq!(rendered_child_index(&matches, 2), 4);
+        assert_eq!(rendered_child_index(&matches, 3), 5);
+    }
+
+    #[test]
+    fn shortcut_for_action_reads_live_configured_bindings() {
+        let default_prefs = workspace::KeyboardPreferences::default();
+        assert_eq!(
+            shortcut_for_action(&Action::NewWindow, &default_prefs),
+            Some(workspace::KeyChord::parse("ctrl+shift+n").expect("valid chord"))
+        );
+        assert_eq!(
+            shortcut_for_action(&Action::Settings(SettingsPane::Appearance), &default_prefs),
+            None
+        );
+        assert_eq!(
+            shortcut_for_action(&Action::FindInTerminal, &default_prefs),
+            Some(workspace::KeyChord::parse("ctrl+shift+f").expect("valid chord"))
+        );
+
+        let mut custom_prefs = default_prefs;
+        custom_prefs
+            .set(workspace::ShortcutAction::NewWindow, Some("alt+n"))
+            .expect("custom shortcut");
+        assert_eq!(
+            shortcut_for_action(&Action::NewWindow, &custom_prefs),
+            Some(workspace::KeyChord::parse("alt+n").expect("valid chord"))
+        );
+    }
+
+    #[test]
+    fn display_subtitle_keeps_disambiguating_metadata_for_duplicate_titles() {
+        let session = Entry {
+            title: "api".into(),
+            subtitle: "Studio · tmux · attached".into(),
+            action: Action::Session(SessionSelection::new("ssh:studio", "studio", "api")),
+        };
+        // Unique title shows the concise host/context prefix.
+        assert_eq!(display_subtitle(&session, false), "Studio");
+        // Duplicate titles preserve full subtitle for host/backend disambiguation.
+        assert_eq!(display_subtitle(&session, true), "Studio · tmux · attached");
     }
 }

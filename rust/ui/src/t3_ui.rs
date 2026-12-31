@@ -15,10 +15,9 @@ use workspace::{
 };
 
 use super::{
-    APP_NAVIGATION_WIDTH, APP_TITLEBAR_HEIGHT, NAVIGATION_HEADER_HEIGHT, RootView,
-    UI_MONOSPACE_FONT, dialog_text,
+    RootView, UI_MONOSPACE_FONT, components,
     icons::{Icon, icon},
-    is_paste_shortcut, popup_position, sidebar, theme,
+    popup_position, sidebar, text_input, theme,
 };
 
 const T3_FINDER_SEARCH_DEBOUNCE: Duration = Duration::from_millis(150);
@@ -75,11 +74,22 @@ enum T3AsyncEvent {
     },
 }
 
+pub(super) struct T3NewThreadInputs {
+    folder_focus: gpui::FocusHandle,
+    folder_input: gpui::Entity<text_input::TextInput>,
+    _folder_sub: gpui::Subscription,
+    title_focus: gpui::FocusHandle,
+    title_input: gpui::Entity<text_input::TextInput>,
+    _title_sub: gpui::Subscription,
+}
+
 pub(super) struct T3UiState {
     tx: Sender<T3AsyncEvent>,
     rx: Receiver<T3AsyncEvent>,
     pub(super) finder: Option<T3FinderState>,
+    pub(super) finder_input: Option<(gpui::Entity<text_input::TextInput>, gpui::Subscription)>,
     pub(super) new_thread: Option<T3NewThreadState>,
+    pub(super) new_thread_inputs: Option<T3NewThreadInputs>,
     pub(super) action_menu: Option<(T3ThreadActionMenu, gpui::Point<gpui::Pixels>)>,
     polled_hosts: HashMap<String, Instant>,
     force_refresh_on_ready: HashSet<String>,
@@ -97,7 +107,9 @@ impl Default for T3UiState {
             tx,
             rx,
             finder: None,
+            finder_input: None,
             new_thread: None,
+            new_thread_inputs: None,
             action_menu: None,
             polled_hosts: HashMap::new(),
             force_refresh_on_ready: HashSet::new(),
@@ -118,7 +130,9 @@ impl T3UiState {
 
     pub(super) fn dismiss_modals(&mut self) {
         self.finder = None;
+        self.finder_input = None;
         self.new_thread = None;
+        self.new_thread_inputs = None;
         self.action_menu = None;
     }
 
@@ -200,6 +214,7 @@ pub(super) struct T3FinderState {
 }
 
 impl T3FinderState {
+    #[cfg(test)]
     fn push_text(&mut self, text: &str) {
         for ch in text.chars().filter(|ch| !ch.is_control()) {
             if self.query.chars().count() >= 120 {
@@ -207,11 +222,6 @@ impl T3FinderState {
             }
             self.query.push(ch);
         }
-        self.selected_key = None;
-    }
-
-    fn backspace(&mut self) {
-        self.query.pop();
         self.selected_key = None;
     }
 
@@ -362,26 +372,6 @@ impl T3NewThreadState {
                 NewThreadField::Host
             }
         };
-    }
-
-    fn active_text_mut(&mut self) -> Option<&mut String> {
-        match self.field {
-            NewThreadField::CustomFolder => Some(&mut self.custom_folder),
-            NewThreadField::Title => Some(&mut self.title),
-            NewThreadField::Host | NewThreadField::Project => None,
-        }
-    }
-
-    fn push_text(&mut self, text: &str) {
-        let Some(buf) = self.active_text_mut() else {
-            return;
-        };
-        for ch in text.chars().filter(|ch| !ch.is_control()) {
-            if buf.chars().count() >= 512 {
-                break;
-            }
-            buf.push(ch);
-        }
     }
 }
 
@@ -810,6 +800,7 @@ impl RootView {
     pub(super) fn toggle_t3_finder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.t3.finder.is_some() {
             self.t3.finder = None;
+            self.t3.finder_input = None;
             window.focus(&self.focus, cx);
             cx.notify();
             return;
@@ -827,13 +818,51 @@ impl RootView {
         self.session_action_menu = None;
         self.t3.action_menu = None;
         self.t3.new_thread = None;
+        self.t3.new_thread_inputs = None;
         let initial_items = self.workspace.t3_finder_items("", &[]);
         let mut finder = T3FinderState {
             observed_discovery_generation: self.workspace.t3_discovery_generation(),
             ..T3FinderState::default()
         };
         finder.pin_selection(&initial_items);
+        let focus = self.t3_finder_focus.clone();
+        let input = cx.new(|_| {
+            text_input::TextInput::with_focus_handle(
+                focus,
+                String::new(),
+                "Search threads by title or message…",
+                256,
+                false,
+                text_input::TextInputStyle::search(),
+            )
+        });
+        let sub = cx.subscribe(&input, |this, _, event, cx| match event {
+            text_input::TextInputEvent::Changed(query) => {
+                let changed = this.t3.finder.as_mut().is_some_and(|finder| {
+                    if finder.query == *query {
+                        false
+                    } else {
+                        finder.query.clone_from(query);
+                        finder.selected_key = None;
+                        true
+                    }
+                });
+                if changed {
+                    this.schedule_t3_finder_search(false);
+                    if let Some(finder) = &this.t3.finder {
+                        let updated_items = this
+                            .workspace
+                            .t3_finder_items(&finder.query, &finder.server_hits);
+                        if let Some(finder) = &mut this.t3.finder {
+                            finder.pin_selection(&updated_items);
+                        }
+                    }
+                    cx.notify();
+                }
+            }
+        });
         self.t3.finder = Some(finder);
+        self.t3.finder_input = Some((input, sub));
         self.workspace.refresh_all_t3_hosts_async(true);
         window.focus(&self.t3_finder_focus, cx);
         cx.notify();
@@ -888,12 +917,81 @@ impl RootView {
         self.session_action_menu = None;
         self.t3.action_menu = None;
         self.t3.finder = None;
+        self.t3.finder_input = None;
+        let folder_focus = cx.focus_handle();
+        let folder_style = text_input::TextInputStyle {
+            font_family: Some(UI_MONOSPACE_FONT.into()),
+            ..text_input::TextInputStyle::field()
+        };
+        let folder_input = cx.new(|_| {
+            text_input::TextInput::with_focus_handle(
+                folder_focus.clone(),
+                String::new(),
+                "/path/to/workspace",
+                1024,
+                false,
+                folder_style,
+            )
+        });
+        let folder_sub = cx.subscribe(&folder_input, |this, _, event, cx| match event {
+            text_input::TextInputEvent::Changed(value) => {
+                if let Some(dialog) = &mut this.t3.new_thread
+                    && !dialog.submitting
+                {
+                    dialog.custom_folder.clone_from(value);
+                    dialog.error = None;
+                    cx.notify();
+                }
+            }
+        });
+        let title_focus = cx.focus_handle();
+        let title_input = cx.new(|_| {
+            text_input::TextInput::with_focus_handle(
+                title_focus.clone(),
+                String::new(),
+                "Optional title",
+                256,
+                false,
+                text_input::TextInputStyle::field(),
+            )
+        });
+        let title_sub = cx.subscribe(&title_input, |this, _, event, cx| match event {
+            text_input::TextInputEvent::Changed(value) => {
+                if let Some(dialog) = &mut this.t3.new_thread
+                    && !dialog.submitting
+                {
+                    dialog.title.clone_from(value);
+                    dialog.error = None;
+                    cx.notify();
+                }
+            }
+        });
         self.t3.new_thread = Some(T3NewThreadState::new(
             host.id().to_owned(),
             default_project_id,
         ));
-        window.focus(&self.t3_new_thread_focus, cx);
+        self.t3.new_thread_inputs = Some(T3NewThreadInputs {
+            folder_focus,
+            folder_input,
+            _folder_sub: folder_sub,
+            title_focus,
+            title_input,
+            _title_sub: title_sub,
+        });
+        self.focus_new_t3_thread_field(window, cx);
         cx.notify();
+    }
+
+    fn focus_new_t3_thread_field(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(dialog) = &self.t3.new_thread else {
+            return;
+        };
+        let target = match (dialog.field, &self.t3.new_thread_inputs) {
+            (NewThreadField::CustomFolder, Some(inputs)) => &inputs.folder_focus,
+            (NewThreadField::Title, Some(inputs)) => &inputs.title_focus,
+            _ => &self.t3_new_thread_focus,
+        };
+        window.focus(target, cx);
     }
 
     pub(super) fn open_t3_thread_summary(
@@ -1621,19 +1719,8 @@ impl RootView {
             200.0,
             8.0 + 30.0 * f32::from(u16::try_from(count).unwrap_or(3)),
         );
-        let mut container = div()
-            .id("t3-thread-action-menu")
+        let mut container = components::menu_surface("t3-thread-action-menu", left, top, 200.0)
             .track_focus(&self.t3_menu_focus)
-            .absolute()
-            .left(px(left))
-            .top(px(top))
-            .w(px(200.0))
-            .p_1()
-            .rounded_md()
-            .border_1()
-            .border_color(theme::OUTLINE)
-            .bg(theme::RAISED)
-            .shadow_lg()
             .on_mouse_down(GpuiMouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                 match event.keystroke.key.as_str() {
@@ -1668,28 +1755,16 @@ impl RootView {
 
         for (index, (action, label)) in actions.into_iter().enumerate() {
             container = container.child(
-                div()
-                    .id(("t3-row-action", index))
-                    .h(px(30.0))
-                    .px_2()
-                    .rounded_sm()
-                    .flex()
-                    .items_center()
-                    .text_sm()
-                    .text_color(theme::TEXT)
-                    .cursor_pointer()
-                    .when(index == menu.selected_index, |el| el.bg(theme::SELECTED))
-                    .hover(move |el| {
-                        el.bg(if index == menu.selected_index {
-                            theme::SELECTED_HOVER
-                        } else {
-                            theme::HOVER
-                        })
-                    })
-                    .child(label)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.execute_t3_row_menu_action(action, window, cx);
-                    })),
+                components::menu_row(
+                    ("t3-row-action", index),
+                    None,
+                    label,
+                    index == menu.selected_index,
+                    false,
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.execute_t3_row_menu_action(action, window, cx);
+                })),
             );
         }
 
@@ -1726,20 +1801,20 @@ impl RootView {
         let any_t3_available = snapshot.t3_hosts().any(HostItem::t3_available);
         let preferred_host_id = snapshot.selected_host().map(str::to_owned);
 
-        let left = (APP_NAVIGATION_WIDTH + 12.0)
-            .min((f32::from(window.bounds().size.width) - 480.0).max(16.0));
-        let top = APP_TITLEBAR_HEIGHT + NAVIGATION_HEADER_HEIGHT + 8.0;
+        let viewport = window.viewport_size();
+        let width = (f32::from(viewport.width) - 32.0).clamp(320.0, 600.0);
+        let top = (f32::from(viewport.height) * 0.12).clamp(24.0, 88.0);
+        let list_height = (f32::from(viewport.height) - top - 160.0).clamp(80.0, 380.0);
 
         let mut list = div()
             .id("t3-finder-results")
             .flex_1()
             .min_h_0()
-            .max_h(px(380.0))
+            .max_h(px(list_height))
             .overflow_y_scroll()
-            .p_2()
+            .py(px(6.0))
             .flex()
-            .flex_col()
-            .gap_1();
+            .flex_col();
 
         if items.is_empty() {
             let empty_text = if finder.searching {
@@ -1753,10 +1828,10 @@ impl RootView {
             };
             list = list.child(
                 div()
-                    .px_3()
-                    .py_4()
+                    .px(px(theme::SPACE_4))
+                    .py(px(theme::SPACE_4))
                     .text_sm()
-                    .text_color(theme::TEXT_MUTED)
+                    .text_color(theme::TEXT_SECONDARY)
                     .child(empty_text),
             );
         } else {
@@ -1766,11 +1841,12 @@ impl RootView {
                     last_section = Some(item.section);
                     list = list.child(
                         div()
-                            .px_2()
-                            .pt_2()
-                            .pb_1()
-                            .text_size(px(10.0))
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .h(px(28.0))
+                            .px(px(theme::SPACE_4))
+                            .flex()
+                            .items_center()
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(theme::TEXT_MUTED)
                             .child(finder_section_title(item.section)),
                     );
@@ -1782,7 +1858,8 @@ impl RootView {
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .text_sm()
+                        .text_size(px(theme::TEXT_BODY))
+                        .font_weight(FontWeight::MEDIUM)
                         .text_color(theme::TEXT)
                         .child(item.thread.title.clone()),
                 );
@@ -1796,7 +1873,7 @@ impl RootView {
                         .py(px(1.0))
                         .rounded(px(4.0))
                         .bg(theme::CONTROL)
-                        .text_size(px(10.0))
+                        .text_size(px(10.5))
                         .text_color(theme::TEXT_SECONDARY)
                         .child(item.host_name.clone()),
                 );
@@ -1816,15 +1893,26 @@ impl RootView {
                 );
                 let mut row = div()
                     .id(gpui::SharedString::from(row_id))
-                    .px_2()
-                    .py_1()
-                    .rounded_md()
+                    .mx(px(6.0))
+                    .px(px(10.0))
+                    .py(px(6.0))
+                    .rounded(px(theme::RADIUS_SM))
                     .flex()
                     .flex_col()
                     .gap(px(2.0))
                     .cursor_pointer()
-                    .when(is_selected, |el| el.bg(theme::SELECTED))
-                    .when(!is_selected, |el| el.hover(|el| el.bg(theme::HOVER)))
+                    .bg(if is_selected {
+                        theme::SELECTED
+                    } else {
+                        theme::RAISED
+                    })
+                    .hover(move |el| {
+                        el.bg(if is_selected {
+                            theme::SELECTED_HOVER
+                        } else {
+                            theme::HOVER
+                        })
+                    })
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.open_finder_item(&item_clone, window, cx);
                     }))
@@ -1834,7 +1922,11 @@ impl RootView {
                         div()
                             .truncate()
                             .text_xs()
-                            .text_color(theme::TEXT_MUTED)
+                            .text_color(if is_selected {
+                                theme::TEXT_SECONDARY
+                            } else {
+                                theme::TEXT_MUTED
+                            })
                             .child(subtitle),
                     );
                 }
@@ -1851,27 +1943,10 @@ impl RootView {
             }
         }
 
-        let query_display = if finder.query.is_empty() {
-            "Search threads by title or message…".to_owned()
-        } else {
-            format!("{}▏", finder.query)
-        };
-
-        let mut panel = div()
+        let mut panel = components::popover(width)
             .id("t3-thread-finder")
+            .occlude()
             .track_focus(&self.t3_finder_focus)
-            .absolute()
-            .left(px(left))
-            .top(px(top))
-            .w(px(460.0))
-            .max_h(px(490.0))
-            .rounded_lg()
-            .border_1()
-            .border_color(theme::OUTLINE)
-            .bg(theme::RAISED)
-            .shadow_lg()
-            .flex()
-            .flex_col()
             .on_mouse_down(GpuiMouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                 this.handle_t3_finder_key(event, window, cx);
@@ -1879,69 +1954,50 @@ impl RootView {
             .on_key_up(cx.listener(Self::forward_terminal_key_up))
             .child(
                 div()
-                    .px_3()
-                    .py_2()
+                    .h(px(50.0))
+                    .px(px(theme::SPACE_4))
                     .border_b_1()
                     .border_color(theme::LINE)
                     .flex()
                     .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .px_2()
-                            .py_1()
-                            .rounded_md()
-                            .border_1()
-                            .border_color(theme::ACCENT)
-                            .bg(theme::FIELD)
-                            .text_sm()
-                            .text_color(if finder.query.is_empty() {
-                                theme::TEXT_MUTED
-                            } else {
-                                theme::TEXT
-                            })
-                            .child(query_display),
+                    .gap(px(10.0))
+                    .child(icon(Icon::Search, theme::ICON_MD, theme::TEXT_MUTED))
+                    .children(
+                        self.t3
+                            .finder_input
+                            .as_ref()
+                            .map(|(input, _)| input.clone()),
                     )
                     .child(
-                        div()
-                            .id("t3-finder-refresh")
-                            .px_2()
-                            .py_1()
-                            .rounded_sm()
-                            .border_1()
-                            .border_color(theme::OUTLINE)
-                            .text_xs()
-                            .text_color(theme::TEXT)
-                            .cursor_pointer()
-                            .hover(|el| el.bg(theme::HOVER))
-                            .child("Refresh")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.workspace.refresh_all_t3_hosts_async(true);
-                                this.schedule_t3_finder_search(true);
-                                cx.notify();
-                            })),
+                        components::button(
+                            "t3-finder-refresh",
+                            "Refresh",
+                            components::ButtonKind::Secondary,
+                            true,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.workspace.refresh_all_t3_hosts_async(true);
+                            this.schedule_t3_finder_search(true);
+                            cx.notify();
+                        })),
                     )
                     .when(any_t3_available, |el| {
                         el.child(
-                            div()
-                                .id("t3-finder-new")
-                                .px_2()
-                                .py_1()
-                                .rounded_sm()
-                                .bg(theme::ACCENT_FILL)
-                                .text_xs()
-                                .text_color(theme::ON_FILL)
-                                .cursor_pointer()
-                                .hover(|el| el.bg(theme::ACCENT_FILL_HOVER))
-                                .child("+ New")
-                                .on_click(cx.listener(move |this, _, window, cx| {
+                            components::button(
+                                "t3-finder-new",
+                                "+ New",
+                                components::ButtonKind::Primary,
+                                true,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| {
                                     this.open_new_t3_thread_dialog(
                                         preferred_host_id.as_deref(),
                                         window,
                                         cx,
                                     );
-                                })),
+                                },
+                            )),
                         )
                     }),
             )
@@ -1950,7 +2006,7 @@ impl RootView {
         if !finder.failed_host_names.is_empty() {
             panel = panel.child(
                 div()
-                    .px_3()
+                    .px(px(theme::SPACE_4))
                     .py_1()
                     .border_t_1()
                     .border_color(theme::LINE)
@@ -1963,15 +2019,45 @@ impl RootView {
             );
         }
 
-        Some(
+        panel = panel.child(
             div()
-                .occlude()
-                .absolute()
-                .inset_0()
+                .h(px(38.0))
+                .px(px(theme::SPACE_4))
+                .border_t_1()
+                .border_color(theme::LINE)
+                .flex()
+                .items_center()
+                .justify_end()
+                .gap(px(14.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .text_size(px(theme::TEXT_LABEL))
+                        .text_color(theme::TEXT_MUTED)
+                        .child("Open")
+                        .child(components::keycap_icon(Icon::CornerDownLeft)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .text_size(px(theme::TEXT_LABEL))
+                        .text_color(theme::TEXT_MUTED)
+                        .child("Close")
+                        .child(components::keycap("Esc")),
+                ),
+        );
+
+        Some(
+            components::scrim(Some(top))
                 .on_mouse_down(
                     GpuiMouseButton::Left,
                     cx.listener(|this, _, window, cx| {
                         this.t3.finder = None;
+                        this.t3.finder_input = None;
                         window.focus(&this.focus, cx);
                         cx.notify();
                     }),
@@ -1988,6 +2074,7 @@ impl RootView {
         cx: &mut Context<Self>,
     ) {
         self.t3.finder = None;
+        self.t3.finder_input = None;
         window.focus(&self.focus, cx);
         self.open_t3_thread_summary(&item.host_id, &item.thread, cx);
     }
@@ -2007,10 +2094,6 @@ impl RootView {
             return;
         }
         let key = event.keystroke.key.to_ascii_lowercase();
-        let paste = is_paste_shortcut(&event.keystroke)
-            .then(|| cx.read_from_clipboard().and_then(|item| item.text()))
-            .flatten();
-        let query_before = self.t3.finder.as_ref().map_or_default(|f| f.query.clone());
         let items = self.t3.finder.as_ref().map_or_else(Vec::new, |finder| {
             self.workspace
                 .t3_finder_items(&finder.query, &finder.server_hits)
@@ -2020,17 +2103,24 @@ impl RootView {
         match key.as_str() {
             "escape" => {
                 self.t3.finder = None;
+                self.t3.finder_input = None;
                 window.focus(&self.focus, cx);
+                cx.stop_propagation();
+                cx.notify();
             }
             "up" if count > 0 => {
                 if let Some(finder) = &mut self.t3.finder {
                     finder.move_selection(&items, true);
                 }
+                cx.stop_propagation();
+                cx.notify();
             }
             "down" if count > 0 => {
                 if let Some(finder) = &mut self.t3.finder {
                     finder.move_selection(&items, false);
                 }
+                cx.stop_propagation();
+                cx.notify();
             }
             "enter" if !event.is_held => {
                 if let Some(finder) = &self.t3.finder
@@ -2040,44 +2130,11 @@ impl RootView {
                     let chosen = item.clone();
                     self.open_finder_item(&chosen, window, cx);
                 }
+                cx.stop_propagation();
+                cx.notify();
             }
-            "backspace" => {
-                if let Some(finder) = &mut self.t3.finder {
-                    finder.backspace();
-                }
-            }
-            _ if is_paste_shortcut(&event.keystroke) => {
-                if !event.is_held
-                    && let Some(text) = paste
-                    && let Some(finder) = &mut self.t3.finder
-                {
-                    finder.push_text(&text);
-                }
-            }
-            _ => {
-                if let Some(text) = dialog_text(&event.keystroke)
-                    && let Some(finder) = &mut self.t3.finder
-                {
-                    finder.push_text(text);
-                }
-            }
+            _ => {}
         }
-
-        if let Some(finder) = &self.t3.finder
-            && finder.query != query_before
-        {
-            self.schedule_t3_finder_search(false);
-            if let Some(finder) = &self.t3.finder {
-                let updated_items = self
-                    .workspace
-                    .t3_finder_items(&finder.query, &finder.server_hits);
-                if let Some(finder) = &mut self.t3.finder {
-                    finder.pin_selection(&updated_items);
-                }
-            }
-        }
-        cx.stop_propagation();
-        cx.notify();
     }
 
     #[allow(clippy::too_many_lines)] // Dialog fields and actions stay in visual order.
@@ -2115,31 +2172,11 @@ impl RootView {
             }
         };
 
-        let mut form = div()
-            .id("t3-new-thread-dialog")
-            .track_focus(&self.t3_new_thread_focus)
-            .w(px(440.0))
-            .p_5()
-            .rounded_lg()
-            .border_1()
-            .border_color(theme::OUTLINE)
-            .bg(theme::RAISED)
-            .shadow_lg()
+        let mut fields = div()
+            .p(px(theme::SPACE_4))
             .flex()
             .flex_col()
             .gap_3()
-            .on_mouse_down(GpuiMouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                this.handle_new_t3_thread_key(event, window, cx);
-            }))
-            .on_key_up(cx.listener(Self::forward_terminal_key_up))
-            .child(
-                div()
-                    .text_base()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme::TEXT)
-                    .child("New T3 Thread"),
-            )
             .child(
                 div()
                     .flex()
@@ -2155,8 +2192,8 @@ impl RootView {
                         div()
                             .id("t3-new-host")
                             .px_3()
-                            .py_2()
-                            .rounded_md()
+                            .h(px(36.0))
+                            .rounded(px(theme::RADIUS_MD))
                             .border_1()
                             .border_color(border_for(NewThreadField::Host))
                             .bg(theme::FIELD)
@@ -2178,7 +2215,7 @@ impl RootView {
                                 if let Some(d) = &mut this.t3.new_thread {
                                     d.field = NewThreadField::Host;
                                 }
-                                window.focus(&this.t3_new_thread_focus, cx);
+                                this.focus_new_t3_thread_field(window, cx);
                                 cx.notify();
                             })),
                     ),
@@ -2198,8 +2235,8 @@ impl RootView {
                         div()
                             .id("t3-new-project")
                             .px_3()
-                            .py_2()
-                            .rounded_md()
+                            .h(px(36.0))
+                            .rounded(px(theme::RADIUS_MD))
                             .border_1()
                             .border_color(border_for(NewThreadField::Project))
                             .bg(theme::FIELD)
@@ -2215,25 +2252,14 @@ impl RootView {
                                 if let Some(d) = &mut this.t3.new_thread {
                                     d.field = NewThreadField::Project;
                                 }
-                                window.focus(&this.t3_new_thread_focus, cx);
+                                this.focus_new_t3_thread_field(window, cx);
                                 cx.notify();
                             })),
                     ),
             );
 
         if dialog.uses_custom_folder() {
-            let folder_display = if dialog.custom_folder.is_empty() {
-                if dialog.field == NewThreadField::CustomFolder {
-                    "▏".to_owned()
-                } else {
-                    "/path/to/workspace".to_owned()
-                }
-            } else if dialog.field == NewThreadField::CustomFolder {
-                format!("{}▏", dialog.custom_folder)
-            } else {
-                dialog.custom_folder.clone()
-            };
-            form = form.child(
+            fields = fields.child(
                 div()
                     .flex()
                     .flex_col()
@@ -2248,163 +2274,143 @@ impl RootView {
                         div()
                             .id("t3-new-folder")
                             .px_3()
-                            .py_2()
-                            .rounded_md()
+                            .h(px(36.0))
+                            .rounded(px(theme::RADIUS_MD))
                             .border_1()
                             .border_color(border_for(NewThreadField::CustomFolder))
                             .bg(theme::FIELD)
-                            .font_family(UI_MONOSPACE_FONT)
-                            .text_sm()
-                            .text_color(
-                                if dialog.custom_folder.is_empty()
-                                    && dialog.field != NewThreadField::CustomFolder
-                                {
-                                    theme::TEXT_MUTED
-                                } else {
-                                    theme::TEXT
-                                },
-                            )
+                            .flex()
+                            .items_center()
                             .cursor_text()
-                            .child(folder_display)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                if let Some(d) = &mut this.t3.new_thread {
-                                    d.field = NewThreadField::CustomFolder;
-                                }
-                                window.focus(&this.t3_new_thread_focus, cx);
-                                cx.notify();
-                            })),
+                            .children(
+                                self.t3
+                                    .new_thread_inputs
+                                    .as_ref()
+                                    .map(|inputs| inputs.folder_input.clone()),
+                            )
+                            .on_mouse_down(
+                                GpuiMouseButton::Left,
+                                cx.listener(|this, _, window, cx| {
+                                    if let Some(d) = &mut this.t3.new_thread {
+                                        d.field = NewThreadField::CustomFolder;
+                                    }
+                                    this.focus_new_t3_thread_field(window, cx);
+                                    cx.notify();
+                                }),
+                            ),
                     ),
             );
         }
 
-        let title_display = if dialog.title.is_empty() {
-            if dialog.field == NewThreadField::Title {
-                "▏".to_owned()
-            } else {
-                "Optional title".to_owned()
-            }
-        } else if dialog.field == NewThreadField::Title {
-            format!("{}▏", dialog.title)
-        } else {
-            dialog.title.clone()
-        };
-
-        form = form
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
+        fields =
+            fields
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme::TEXT_SECONDARY)
+                                .child("Title"),
+                        )
+                        .child(
+                            div()
+                                .id("t3-new-title")
+                                .px_3()
+                                .h(px(36.0))
+                                .rounded(px(theme::RADIUS_MD))
+                                .border_1()
+                                .border_color(border_for(NewThreadField::Title))
+                                .bg(theme::FIELD)
+                                .flex()
+                                .items_center()
+                                .cursor_text()
+                                .children(
+                                    self.t3
+                                        .new_thread_inputs
+                                        .as_ref()
+                                        .map(|inputs| inputs.title_input.clone()),
+                                )
+                                .on_mouse_down(
+                                    GpuiMouseButton::Left,
+                                    cx.listener(|this, _, window, cx| {
+                                        if let Some(d) = &mut this.t3.new_thread {
+                                            d.field = NewThreadField::Title;
+                                        }
+                                        this.focus_new_t3_thread_field(window, cx);
+                                        cx.notify();
+                                    }),
+                                ),
+                        ),
+                )
+                .when(dialog.submitting, |el| {
+                    el.child(div().text_xs().text_color(theme::TEXT_SECONDARY).child(
+                        "Closing this dialog lets thread creation finish in the background.",
+                    ))
+                })
+                .when_some(dialog.error.as_ref(), |el, error| {
+                    el.child(
                         div()
                             .text_xs()
-                            .text_color(theme::TEXT_SECONDARY)
-                            .child("Title"),
+                            .text_color(theme::DANGER)
+                            .child(error.clone()),
                     )
-                    .child(
-                        div()
-                            .id("t3-new-title")
-                            .px_3()
-                            .py_2()
-                            .rounded_md()
-                            .border_1()
-                            .border_color(border_for(NewThreadField::Title))
-                            .bg(theme::FIELD)
-                            .text_sm()
-                            .text_color(
-                                if dialog.title.is_empty() && dialog.field != NewThreadField::Title
-                                {
-                                    theme::TEXT_MUTED
-                                } else {
-                                    theme::TEXT
-                                },
-                            )
-                            .cursor_text()
-                            .child(title_display)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                if let Some(d) = &mut this.t3.new_thread {
-                                    d.field = NewThreadField::Title;
-                                }
-                                window.focus(&this.t3_new_thread_focus, cx);
-                                cx.notify();
-                            })),
-                    ),
-            )
-            .when(dialog.submitting, |el| {
-                el.child(
-                    div().text_xs().text_color(theme::TEXT_SECONDARY).child(
-                        "Closing this dialog lets thread creation finish in the background.",
-                    ),
-                )
-            })
-            .when_some(dialog.error.as_ref(), |el, error| {
-                el.child(
-                    div()
-                        .text_xs()
-                        .text_color(theme::DANGER)
-                        .child(error.clone()),
-                )
-            })
+                });
+
+        let form = components::popover(460.0)
+            .id("t3-new-thread-dialog")
+            .track_focus(&self.t3_new_thread_focus)
+            .on_mouse_down(GpuiMouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                this.handle_new_t3_thread_key(event, window, cx);
+            }))
+            .on_key_up(cx.listener(Self::forward_terminal_key_up))
+            .child(components::dialog_header("New T3 Thread"))
+            .child(fields)
             .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap_2()
-                    .pt_2()
+                components::dialog_footer()
                     .child(
-                        div()
-                            .id("t3-new-cancel")
-                            .px_3()
-                            .py_1()
-                            .rounded_sm()
-                            .border_1()
-                            .border_color(theme::OUTLINE)
-                            .text_sm()
-                            .text_color(theme::TEXT)
-                            .cursor_pointer()
-                            .hover(|el| el.bg(theme::HOVER))
-                            .child(if dialog.submitting { "Close" } else { "Cancel" })
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.t3.new_thread = None;
-                                window.focus(&this.focus, cx);
-                                cx.notify();
-                            })),
+                        components::button(
+                            "t3-new-cancel",
+                            if dialog.submitting { "Close" } else { "Cancel" },
+                            components::ButtonKind::Ghost,
+                            true,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.t3.new_thread = None;
+                            this.t3.new_thread_inputs = None;
+                            window.focus(&this.focus, cx);
+                            cx.notify();
+                        })),
                     )
                     .child(
-                        div()
-                            .id("t3-new-submit")
-                            .px_3()
-                            .py_1()
-                            .rounded_sm()
-                            .bg(theme::ACCENT_FILL)
-                            .text_sm()
-                            .text_color(theme::ON_FILL)
-                            .cursor_pointer()
-                            .hover(|el| el.bg(theme::ACCENT_FILL_HOVER))
-                            .child(if dialog.submitting {
+                        components::button(
+                            "t3-new-submit",
+                            if dialog.submitting {
                                 "Creating…"
                             } else {
                                 "Create Thread"
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            },
+                            components::ButtonKind::Primary,
+                            !dialog.submitting,
+                        )
+                        .when(!dialog.submitting, |el| {
+                            el.on_click(cx.listener(|this, _, _, cx| {
                                 this.submit_new_t3_thread(cx);
-                            })),
+                            }))
+                        }),
                     ),
             );
 
         Some(
-            div()
-                .occlude()
-                .absolute()
-                .inset_0()
-                .bg(theme::SCRIM)
-                .flex()
-                .items_center()
-                .justify_center()
+            components::scrim(None)
                 .on_mouse_down(
                     GpuiMouseButton::Left,
                     cx.listener(|this, _, window, cx| {
                         this.t3.new_thread = None;
+                        this.t3.new_thread_inputs = None;
                         window.focus(&this.focus, cx);
                         cx.notify();
                     }),
@@ -2474,61 +2480,52 @@ impl RootView {
         if self.t3.new_thread.as_ref().is_some_and(|d| d.submitting) {
             if key == "escape" {
                 self.t3.new_thread = None;
+                self.t3.new_thread_inputs = None;
                 window.focus(&self.focus, cx);
             }
             cx.stop_propagation();
             cx.notify();
             return;
         }
-        let paste = is_paste_shortcut(&event.keystroke)
-            .then(|| cx.read_from_clipboard().and_then(|item| item.text()))
-            .flatten();
         let field = self.t3.new_thread.as_ref().map(|d| d.field);
 
         match key.as_str() {
             "escape" => {
                 self.t3.new_thread = None;
+                self.t3.new_thread_inputs = None;
                 window.focus(&self.focus, cx);
+                cx.stop_propagation();
+                cx.notify();
             }
             "tab" => {
                 if let Some(dialog) = &mut self.t3.new_thread {
                     dialog.advance_field(event.keystroke.modifiers.shift);
                 }
+                self.focus_new_t3_thread_field(window, cx);
+                cx.stop_propagation();
+                cx.notify();
             }
             "enter" if !event.is_held => {
                 self.submit_new_t3_thread(cx);
+                cx.stop_propagation();
+                cx.notify();
             }
             "left" | "right" | "space" if field == Some(NewThreadField::Host) => {
                 self.cycle_new_t3_thread_host(key == "left");
+                cx.stop_propagation();
+                cx.notify();
             }
             "left" | "right" | "space" if field == Some(NewThreadField::Project) => {
                 self.cycle_new_t3_thread_project(key == "left");
-            }
-            "backspace" => {
-                if let Some(dialog) = &mut self.t3.new_thread
-                    && let Some(buf) = dialog.active_text_mut()
-                {
-                    buf.pop();
-                }
-            }
-            _ if is_paste_shortcut(&event.keystroke) => {
-                if !event.is_held
-                    && let Some(text) = paste
-                    && let Some(dialog) = &mut self.t3.new_thread
-                {
-                    dialog.push_text(&text);
-                }
+                cx.stop_propagation();
+                cx.notify();
             }
             _ => {
-                if let Some(text) = dialog_text(&event.keystroke)
-                    && let Some(dialog) = &mut self.t3.new_thread
-                {
-                    dialog.push_text(text);
+                if matches!(field, Some(NewThreadField::Host | NewThreadField::Project)) {
+                    cx.stop_propagation();
                 }
             }
         }
-        cx.stop_propagation();
-        cx.notify();
     }
 }
 

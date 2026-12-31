@@ -186,8 +186,36 @@ impl RootView {
         }
         self.sidebar_menu = None;
         self.session_action_menu = None;
+        let already_open = self
+            .pane_find
+            .state()
+            .is_some_and(|state| state.presentation_id == presentation_id);
         if self.pane_find.open(presentation_id) {
             self.workspace.end_pane_find();
+        }
+        if already_open {
+            if let Some((input, _)) = &self.pane_find_input {
+                input.update(cx, text_input::TextInput::select_all);
+            }
+        } else {
+            let focus = self.pane_find_focus.clone();
+            let input = cx.new(|_| {
+                text_input::TextInput::with_focus_handle(
+                    focus,
+                    String::new(),
+                    "Find",
+                    FIND_QUERY_CHARACTER_LIMIT,
+                    false,
+                    text_input::TextInputStyle::compact(),
+                )
+            });
+            let sub = cx.subscribe(&input, |this, _, event, cx| match event {
+                text_input::TextInputEvent::Changed(query) => {
+                    this.update_pane_find_query(query.clone(), cx);
+                    cx.notify();
+                }
+            });
+            self.pane_find_input = Some((input, sub));
         }
         window.focus(&self.pane_find_focus, cx);
         cx.notify();
@@ -197,6 +225,7 @@ impl RootView {
     pub(super) fn dismiss_pane_find(&mut self) -> bool {
         let was_open = self.pane_find.close();
         if was_open {
+            self.pane_find_input = None;
             self.workspace.end_pane_find();
         }
         was_open
@@ -241,6 +270,7 @@ impl RootView {
         // still be in copy mode.
         self.workspace.end_pane_find();
         self.pane_find.close();
+        self.pane_find_input = None;
         self.restore_focus |= !self.dialog_owns_keyboard();
     }
 
@@ -305,10 +335,13 @@ impl RootView {
         let key = &event.keystroke;
         match self.application_shortcut(key) {
             Some(workspace::ShortcutAction::Find) => {
-                if !event.is_held
-                    && let Some(state) = self.pane_find.state_mut()
-                {
-                    state.select_all = !state.query.is_empty();
+                if !event.is_held {
+                    if let Some(state) = self.pane_find.state_mut() {
+                        state.select_all = !state.query.is_empty();
+                    }
+                    if let Some((input, _)) = &self.pane_find_input {
+                        input.update(cx, text_input::TextInput::select_all);
+                    }
                 }
                 cx.stop_propagation();
                 cx.notify();
@@ -322,7 +355,6 @@ impl RootView {
             "escape" if !event.is_held => {
                 self.close_pane_find(window, cx);
                 cx.stop_propagation();
-                return;
             }
             "enter" if !event.is_held => {
                 let direction = if key.modifiers.shift {
@@ -332,50 +364,9 @@ impl RootView {
                 };
                 self.step_pane_find(direction, cx);
                 cx.stop_propagation();
-                return;
             }
-            "a" if key.modifiers.control => {
-                if let Some(state) = self.pane_find.state_mut() {
-                    state.select_all = !state.query.is_empty();
-                }
-            }
-            _ => {
-                let Some(state) = self.pane_find.state() else {
-                    cx.stop_propagation();
-                    return;
-                };
-                let mut query = state.query.clone();
-                let select_all = state.select_all;
-                if key.key == "backspace" {
-                    if select_all {
-                        query.clear();
-                    } else {
-                        query.pop();
-                    }
-                } else if is_paste_shortcut(key) || (key.key == "v" && key.modifiers.control) {
-                    if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                        if select_all {
-                            query.clear();
-                        }
-                        append_non_control_characters(
-                            &mut query,
-                            &text,
-                            FIND_QUERY_CHARACTER_LIMIT,
-                        );
-                    }
-                } else if let Some(text) = dialog_text(key) {
-                    if select_all {
-                        query.clear();
-                    }
-                    append_non_control_characters(&mut query, text, FIND_QUERY_CHARACTER_LIMIT);
-                }
-                if query != state.query {
-                    self.update_pane_find_query(query, cx);
-                }
-            }
+            _ => {}
         }
-        cx.stop_propagation();
-        cx.notify();
     }
 
     #[allow(clippy::too_many_lines)] // Floating Find bar keeps input, match status, and step buttons together.
@@ -435,27 +426,20 @@ impl RootView {
                     div()
                         .id("terminal-find-field")
                         .w(px(220.0))
-                        .h(px(26.0))
+                        .h(px(28.0))
                         .px_2()
-                        .rounded_sm()
+                        .rounded(px(theme::RADIUS_SM))
                         .border_1()
                         .border_color(theme::ACCENT)
                         .bg(theme::FIELD)
                         .flex()
                         .items_center()
                         .overflow_hidden()
-                        .text_sm()
-                        .text_color(if state.query.is_empty() {
-                            theme::TEXT_MUTED
-                        } else {
-                            theme::TEXT
-                        })
-                        .when(state.select_all, |el| el.bg(theme::SELECTED))
-                        .child(if state.query.is_empty() {
-                            "Find".to_owned()
-                        } else {
-                            format!("{}▏", state.query)
-                        }),
+                        .children(
+                            self.pane_find_input
+                                .as_ref()
+                                .map(|(input, _)| input.clone()),
+                        ),
                 )
                 .when_some(status, |bar, text| {
                     bar.child(

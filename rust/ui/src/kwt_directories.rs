@@ -11,7 +11,8 @@ use workspace::{
 
 use super::{
     NESTED_SESSION_ROW_INSET, ProjectDialog, RootView, SESSION_GROUP_ROW_HEIGHT, SESSION_ROW_INSET,
-    UI_MONOSPACE_FONT, WorktreeSocket, can_kill_directory_workspace, directory_row_can_open,
+    UI_MONOSPACE_FONT, WorktreeSocket, can_kill_directory_workspace, components,
+    directory_row_can_open,
     icons::{Icon, icon},
     kwt_selection_matches_presentation, sidebar, theme,
 };
@@ -272,29 +273,17 @@ impl RootView {
         let command = notice.trust_command.clone();
         let copied = notice.copied;
         Some(
-            div()
-                .occlude()
+            components::scrim(None)
                 .id("kwt-trust-notice-backdrop")
-                .absolute()
-                .inset_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(theme::SCRIM)
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.close_kwt_trust_notice(window, cx);
                 }))
                 .child(
-                    div()
+                    components::popover(560.0)
                         .id("kwt-trust-notice-dialog")
                         .track_focus(&self.kwt_trust_focus)
-                        .w(px(560.0))
-                        .rounded_lg()
-                        .border_1()
-                        .border_color(theme::OUTLINE)
-                        .bg(theme::RAISED)
-                        .shadow_lg()
                         .on_key_down(cx.listener(Self::kwt_trust_notice_key_down))
+                        .on_key_up(cx.listener(Self::forward_terminal_key_up))
                         .on_click(|_, _, cx| cx.stop_propagation())
                         .child(
                             div()
@@ -363,63 +352,42 @@ impl RootView {
                                                     .child(command),
                                             )
                                             .child(
-                                                div()
-                                                    .id("kwt-trust-copy-button")
-                                                    .px_3()
-                                                    .py_1()
-                                                    .rounded_sm()
-                                                    .border_1()
-                                                    .border_color(theme::OUTLINE)
-                                                    .bg(theme::CONTROL)
-                                                    .cursor_pointer()
-                                                    .text_xs()
-                                                    .text_color(theme::TEXT)
-                                                    .hover(|style| style.bg(theme::CONTROL_HOVER))
-                                                    .child(if copied { "Copied" } else { "Copy" })
-                                                    .on_click(cx.listener(
-                                                        move |this, _, _, cx| {
-                                                            cx.write_to_clipboard(
-                                                                ClipboardItem::new_string(
-                                                                    command_for_copy.clone(),
-                                                                ),
-                                                            );
-                                                            if let Some(notice) =
-                                                                &mut this.kwt_trust_notice
-                                                            {
-                                                                notice.copied = true;
-                                                            }
-                                                            cx.notify();
-                                                        },
-                                                    )),
+                                                components::button(
+                                                    "kwt-trust-copy-button",
+                                                    if copied { "Copied" } else { "Copy" },
+                                                    components::ButtonKind::Secondary,
+                                                    true,
+                                                )
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    cx.write_to_clipboard(
+                                                        ClipboardItem::new_string(
+                                                            command_for_copy.clone(),
+                                                        ),
+                                                    );
+                                                    if let Some(notice) = &mut this.kwt_trust_notice
+                                                    {
+                                                        notice.copied = true;
+                                                    }
+                                                    cx.notify();
+                                                })),
                                             ),
                                     )
                                 }),
                         )
                         .child(
-                            div()
-                                .px_4()
-                                .py_3()
-                                .border_t_1()
-                                .border_color(theme::LINE)
-                                .flex()
-                                .justify_end()
-                                .child(
-                                    div()
-                                        .id("kwt-trust-close-button")
-                                        .px_3()
-                                        .py_1()
-                                        .rounded_md()
-                                        .bg(theme::SELECTED)
-                                        .cursor_pointer()
-                                        .text_xs()
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(theme::TEXT)
-                                        .hover(|style| style.bg(theme::ACCENT_FILL_HOVER))
-                                        .child("Close")
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.close_kwt_trust_notice(window, cx);
-                                        })),
-                                ),
+                            components::dialog_footer().child(
+                                components::button(
+                                    "kwt-trust-close-button",
+                                    "Close",
+                                    components::ButtonKind::Primary,
+                                    true,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
+                                        this.close_kwt_trust_notice(window, cx);
+                                    },
+                                )),
+                            ),
                         ),
                 )
                 .into_any_element(),
@@ -1282,22 +1250,16 @@ impl RootView {
                         }),
                     )
                     .child(
-                        div()
-                            .id("directory-menu-surface")
-                            .absolute()
-                            .left(left)
-                            .top(top)
-                            .w(width)
-                            .p_1()
-                            .rounded_md()
-                            .border_1()
-                            .border_color(theme::OUTLINE)
-                            .bg(theme::RAISED)
-                            .shadow_lg()
-                            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
-                                cx.stop_propagation();
-                            })
-                            .children(items),
+                        components::menu_surface(
+                            "directory-menu-surface",
+                            f32::from(left),
+                            f32::from(top),
+                            f32::from(width),
+                        )
+                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                            cx.stop_propagation();
+                        })
+                        .children(items),
                     ),
             )
             .with_priority(3)
@@ -1311,26 +1273,7 @@ impl RootView {
         destructive: bool,
         on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
     ) -> gpui::AnyElement {
-        div()
-            .id(id)
-            .px_2()
-            .py_1()
-            .rounded_sm()
-            .cursor_pointer()
-            .text_xs()
-            .text_color(if destructive {
-                theme::DANGER
-            } else {
-                theme::TEXT
-            })
-            .hover(move |style| {
-                style.bg(if destructive {
-                    theme::DANGER_SOFT
-                } else {
-                    theme::HOVER
-                })
-            })
-            .child(label)
+        components::menu_row(id, None, label, false, destructive)
             .on_click(on_click)
             .into_any_element()
     }

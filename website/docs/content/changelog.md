@@ -843,6 +843,15 @@ from source; not yet packaged as public releases).
 
 ### Added
 
+- Redesigned the Command Palette, floating menus, and modal dialogs in the
+  Linux and Windows Rust app around shared surfaces and a real single-line text
+  input with native IME composition, shaped selection, word navigation, pointer
+  drag selection, horizontal scrolling, and a drawn accent caret across Search,
+  Find, session and Rex rename, New Session, Add Project, New Worktree, masked
+  SSH prompts, T3 Thread Finder, New T3 Thread, and Settings fields (removing
+  all fake Unicode bar carets). The Command Palette now groups **Sessions**
+  and **Commands** with icons, live configured shortcut keycaps, duplicate
+  host/backend disambiguation, and an **Open / Close** keyboard hint footer.
 - Redesigned the Linux and Windows main window: the title bar now shows the
   active session and host alongside a **Search** trigger with your live
   Command Palette shortcut (collapsing gracefully in narrow windows) and
