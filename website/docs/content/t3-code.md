@@ -9,8 +9,8 @@ icon: lucide/message-square
 # T3 Code
 
 > T3 Code support is experimental on macOS. The in-development Windows app
-> also opens local and SSH threads inside Ghosthub. Linux opens local threads
-> in your browser and SSH threads in separate windows. See
+> also opens local and SSH threads inside Ghosthub. Linux opens local and SSH
+> threads in separate Ghosthub windows. See
 > [Windows and Linux](#windows-and-linux).
 
 Ghosthub is not just a terminal—it is a native hub for local and remote
