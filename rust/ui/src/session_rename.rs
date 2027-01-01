@@ -1,13 +1,13 @@
-use super::{RootView, dialog_text, is_paste_shortcut, theme};
-use gpui::{Context, FontWeight, KeyDownEvent, Window, div, prelude::*, px};
+use super::{RootView, components, text_input, theme};
+use gpui::{Context, KeyDownEvent, MouseButton as GpuiMouseButton, Window, div, prelude::*, px};
 use workspace::SessionSelection;
 
-#[derive(Clone)]
 pub(super) struct Draft {
     request: workspace::SessionRenameRequest,
     name: String,
-    selected: bool,
-    submitting: bool,
+    pub(super) input: gpui::Entity<text_input::TextInput>,
+    _input_subscription: gpui::Subscription,
+    pub(super) submitting: bool,
     error: Option<String>,
 }
 
@@ -24,10 +24,37 @@ impl RootView {
         }
         match self.workspace.session_rename_request(selection) {
             Ok(request) => {
+                let initial = selection.session().to_owned();
+                let focus = self.create_focus.clone();
+                let input = cx.new(|cx| {
+                    let mut field = text_input::TextInput::with_focus_handle(
+                        focus,
+                        initial.clone(),
+                        "Session name",
+                        256,
+                        false,
+                        text_input::TextInputStyle::field(),
+                    );
+                    field.select_all(cx);
+                    field
+                });
+                let sub = cx.subscribe(&input, |this, _, event, cx| match event {
+                    text_input::TextInputEvent::Changed(value) => {
+                        if let Some(draft) = &mut this.renaming_session
+                            && !draft.submitting
+                        {
+                            draft.name.clone_from(value);
+                            draft.error = None;
+                            cx.notify();
+                        }
+                    }
+                    text_input::TextInputEvent::Focused => {}
+                });
                 self.renaming_session = Some(Draft {
                     request,
-                    name: selection.session().to_owned(),
-                    selected: true,
+                    name: initial,
+                    input,
+                    _input_subscription: sub,
                     submitting: false,
                     error: None,
                 });
@@ -39,7 +66,12 @@ impl RootView {
         cx.notify();
     }
 
-    pub(super) fn finish_session_rename(&mut self, id: u64, result: Result<(), String>) {
+    pub(super) fn finish_session_rename(
+        &mut self,
+        id: u64,
+        result: Result<(), String>,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(draft) = &mut self.renaming_session
             && draft.request.id() == id
         {
@@ -51,6 +83,9 @@ impl RootView {
                 Err(error) => {
                     draft.error = Some(error);
                     draft.submitting = false;
+                    draft
+                        .input
+                        .update(cx, |input, cx| input.set_disabled(false, cx));
                 }
             }
         }
@@ -79,6 +114,9 @@ impl RootView {
             Ok(()) => {
                 draft.submitting = true;
                 draft.error = None;
+                draft
+                    .input
+                    .update(cx, |input, cx| input.set_disabled(true, cx));
             }
             Err(error) => draft.error = Some(error.to_string()),
         }
@@ -91,57 +129,24 @@ impl RootView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        cx.stop_propagation();
-        let Some(draft) = &mut self.renaming_session else {
+        let Some(draft) = &self.renaming_session else {
             return;
         };
         if draft.submitting {
+            cx.stop_propagation();
             return;
         }
-        let key = event.keystroke.key.to_ascii_lowercase();
-        if key == "a" && (event.keystroke.modifiers.control || event.keystroke.modifiers.platform) {
-            draft.selected = true;
-        } else if is_paste_shortcut(&event.keystroke) {
-            if !event.is_held
-                && let Some(text) = cx.read_from_clipboard().and_then(|item| item.text())
-            {
-                if draft.selected {
-                    draft.name.clear();
-                }
-                draft.selected = false;
-                draft
-                    .name
-                    .extend(text.chars().filter(|character| !character.is_control()));
-                draft.error = None;
+        match event.keystroke.key.as_str() {
+            "escape" if !event.is_held => {
+                self.cancel_session_rename(window, cx);
+                cx.stop_propagation();
             }
-        } else {
-            match key.as_str() {
-                "escape" if !event.is_held => self.cancel_session_rename(window, cx),
-                "enter" if !event.is_held => self.submit_session_rename(cx),
-                "backspace" => {
-                    if draft.selected {
-                        draft.name.clear();
-                    } else {
-                        draft.name.pop();
-                    }
-                    draft.selected = false;
-                    draft.error = None;
-                }
-                _ => {
-                    if let Some(text) = dialog_text(&event.keystroke) {
-                        if draft.selected {
-                            draft.name.clear();
-                        }
-                        draft.selected = false;
-                        draft
-                            .name
-                            .extend(text.chars().filter(|character| !character.is_control()));
-                        draft.error = None;
-                    }
-                }
+            "enter" if !event.is_held => {
+                self.submit_session_rename(cx);
+                cx.stop_propagation();
             }
+            _ => {}
         }
-        cx.notify();
     }
 
     #[allow(clippy::too_many_lines)] // One modal's input, validation and action controls.
@@ -164,55 +169,31 @@ impl RootView {
                 .flatten()
         });
         let focused = self.create_focus.is_focused(window);
-        let text = if focused && !draft.selected {
-            format!("{}▏", draft.name)
-        } else {
-            draft.name.clone()
-        };
         Some(
-            div()
-                .occlude()
-                .absolute()
-                .inset_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(theme::SCRIM)
+            components::scrim(None)
+                .on_mouse_down(
+                    GpuiMouseButton::Left,
+                    cx.listener(|this, _, window, cx| this.cancel_session_rename(window, cx)),
+                )
                 .child(
-                    div()
+                    components::popover(420.0)
                         .id("rename-session-dialog")
                         .track_focus(&self.create_focus)
-                        .w(px(420.0))
-                        .flex()
-                        .flex_col()
-                        .rounded_lg()
-                        .border_1()
-                        .border_color(theme::OUTLINE)
-                        .bg(theme::RAISED)
-                        .shadow_lg()
+                        .on_mouse_down(GpuiMouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_key_down(cx.listener(|this, event, window, cx| {
                             this.session_rename_key_down(event, window, cx);
                         }))
-                        .child(
-                            div()
-                                .px_4()
-                                .py_3()
-                                .border_b_1()
-                                .border_color(theme::LINE)
-                                .text_sm()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme::TEXT)
-                                .child("Rename tmux session"),
-                        )
+                        .on_key_up(cx.listener(Self::forward_terminal_key_up))
+                        .child(components::dialog_header("Rename tmux session"))
                         .child(
                             div()
                                 .id("rename-session-name")
-                                .m_4()
+                                .m(px(theme::SPACE_4))
                                 .px_3()
-                                .h(px(38.0))
+                                .h(px(36.0))
                                 .flex()
                                 .items_center()
-                                .rounded_md()
+                                .rounded(px(theme::RADIUS_MD))
                                 .border_1()
                                 .border_color(if focused {
                                     theme::ACCENT
@@ -221,15 +202,7 @@ impl RootView {
                                 })
                                 .bg(theme::FIELD)
                                 .cursor_text()
-                                .text_sm()
-                                .text_color(theme::TEXT)
-                                .child(
-                                    div()
-                                        .when(focused && draft.selected, |el| {
-                                            el.bg(theme::SELECTED)
-                                        })
-                                        .child(text),
-                                )
+                                .child(draft.input.clone())
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     window.focus(&this.create_focus, cx);
                                     cx.notify();
@@ -237,65 +210,46 @@ impl RootView {
                         )
                         .children(error.map(|message| {
                             div()
-                                .px_4()
+                                .px(px(theme::SPACE_4))
                                 .pb_3()
                                 .text_xs()
                                 .text_color(theme::DANGER)
                                 .child(message)
                         }))
                         .child(
-                            div()
-                                .px_4()
-                                .py_3()
-                                .border_t_1()
-                                .border_color(theme::LINE)
-                                .flex()
-                                .justify_end()
-                                .gap_2()
+                            components::dialog_footer()
                                 .child(
-                                    div()
-                                        .id("cancel-session-rename")
-                                        .px_3()
-                                        .py_1()
-                                        .rounded_sm()
-                                        .text_sm()
-                                        .text_color(theme::TEXT_SOFT)
-                                        .when(!draft.submitting, |el| {
-                                            el.cursor_pointer()
-                                                .hover(|style| style.bg(theme::HOVER))
-                                                .on_click(cx.listener(|this, _, window, cx| {
-                                                    this.cancel_session_rename(window, cx);
-                                                }))
-                                        })
-                                        .child("Cancel"),
+                                    components::button(
+                                        "cancel-session-rename",
+                                        "Cancel",
+                                        components::ButtonKind::Ghost,
+                                        !draft.submitting,
+                                    )
+                                    .when(
+                                        !draft.submitting,
+                                        |el| {
+                                            el.on_click(cx.listener(|this, _, window, cx| {
+                                                this.cancel_session_rename(window, cx);
+                                            }))
+                                        },
+                                    ),
                                 )
                                 .child(
-                                    div()
-                                        .id("submit-session-rename")
-                                        .px_3()
-                                        .py_1()
-                                        .rounded_sm()
-                                        .text_sm()
-                                        .bg(if can_submit {
-                                            theme::ACCENT_FILL
-                                        } else {
-                                            theme::CONTROL
-                                        })
-                                        .text_color(if can_submit {
-                                            theme::ON_FILL
-                                        } else {
-                                            theme::TEXT_MUTED
-                                        })
-                                        .child(if draft.submitting {
+                                    components::button(
+                                        "submit-session-rename",
+                                        if draft.submitting {
                                             "Renaming…"
                                         } else {
                                             "Rename"
-                                        })
-                                        .when(can_submit, |el| {
-                                            el.cursor_pointer().on_click(cx.listener(
-                                                |this, _, _, cx| this.submit_session_rename(cx),
-                                            ))
-                                        }),
+                                        },
+                                        components::ButtonKind::Primary,
+                                        can_submit,
+                                    )
+                                    .when(can_submit, |el| {
+                                        el.on_click(cx.listener(|this, _, _, cx| {
+                                            this.submit_session_rename(cx);
+                                        }))
+                                    }),
                                 ),
                         ),
                 )

@@ -15,6 +15,7 @@ mod about_settings;
 mod agent_hooks_settings;
 mod agents_settings;
 mod command_palette;
+mod components;
 mod file_preview;
 mod icons;
 mod image_paste;
@@ -28,6 +29,7 @@ mod sidebar;
 mod t3_settings;
 mod t3_ui;
 mod terminal_links;
+mod text_input;
 mod theme;
 mod window_frame;
 mod worktrees_settings;
@@ -81,7 +83,6 @@ const UI_MONOSPACE_FONT: &str = if cfg!(target_os = "linux") {
 } else {
     "monospace"
 };
-const NAVIGATION_HEADER_HEIGHT: f32 = 32.0;
 const HOST_ROW_HEIGHT: f32 = 28.0;
 const SESSION_GROUP_ROW_HEIGHT: f32 = 24.0;
 const SESSION_GROUP_INSET: f32 = 12.0;
@@ -411,6 +412,7 @@ pub struct RootView {
     palette_focus: FocusHandle,
     pane_find_focus: FocusHandle,
     pane_find: pane_find::Controller,
+    pane_find_input: Option<(gpui::Entity<text_input::TextInput>, gpui::Subscription)>,
     palette: Option<command_palette::Dialog>,
     observed_keyboard: Option<workspace::KeyboardPreferences>,
     keyboard_bindings: Vec<(workspace::ShortcutAction, gpui::KeybindingKeystroke)>,
@@ -456,8 +458,10 @@ pub struct RootView {
     sidebar_menu_focus: FocusHandle,
     sidebar_preview_revision: u64,
     new_session: Option<NewSessionDraft>,
+    new_session_input: Option<(gpui::Entity<text_input::TextInput>, gpui::Subscription)>,
     renaming_session: Option<session_rename::Draft>,
     project_dialog: Option<ProjectDialog>,
+    project_input: Option<(gpui::Entity<text_input::TextInput>, gpui::Subscription)>,
     kwt_trust_notice: Option<kwt_directories::TrustNotice>,
     kwt_trust_focus: FocusHandle,
     directory_browser: kwt_directories::BrowserState,
@@ -465,6 +469,11 @@ pub struct RootView {
     settings_dialog: Option<SettingsDialog>,
     cached_monospace_fonts: Option<Vec<String>>,
     ssh_prompts: VecDeque<SshPromptDialog>,
+    ssh_prompt_input: Option<(
+        (String, u64),
+        gpui::Entity<text_input::TextInput>,
+        gpui::Subscription,
+    )>,
     pending_worktree_navigation: Option<u64>,
     session_action_menu: Option<SessionActionMenu>,
     t3: t3_ui::T3UiState,
@@ -1601,21 +1610,6 @@ fn append_non_control_characters(value: &mut String, text: &str, limit: usize) {
     );
 }
 
-fn ssh_prompt_input_text(value: &str, focused: bool) -> String {
-    if value.is_empty() {
-        return if focused {
-            "▏".to_owned()
-        } else {
-            "Password or passphrase".to_owned()
-        };
-    }
-    let mut displayed = "•".repeat(value.chars().count());
-    if focused {
-        displayed.push('▏');
-    }
-    displayed
-}
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct NewSessionDraft {
     host_id: String,
@@ -2483,6 +2477,7 @@ impl RootView {
             palette_focus: cx.focus_handle(),
             pane_find_focus: cx.focus_handle(),
             pane_find: pane_find::Controller::default(),
+            pane_find_input: None,
             palette: None,
             observed_keyboard: None,
             keyboard_bindings: Vec::new(),
@@ -2524,8 +2519,10 @@ impl RootView {
             sidebar_menu_focus: cx.focus_handle(),
             sidebar_preview_revision: 0,
             new_session: None,
+            new_session_input: None,
             renaming_session: None,
             project_dialog: None,
+            project_input: None,
             kwt_trust_notice: None,
             kwt_trust_focus: cx.focus_handle(),
             directory_browser: kwt_directories::BrowserState::default(),
@@ -2533,6 +2530,7 @@ impl RootView {
             settings_dialog: None,
             cached_monospace_fonts: None,
             ssh_prompts: VecDeque::new(),
+            ssh_prompt_input: None,
             pending_worktree_navigation: None,
             session_action_menu: None,
             t3: t3_ui::T3UiState::default(),
@@ -2902,6 +2900,7 @@ impl RootView {
                 }
             }
             self.ssh_prompts = retained;
+            self.sync_ssh_prompt_input(cx);
             self.diagnostic = None;
         }
         cx.notify();
@@ -3300,10 +3299,55 @@ impl RootView {
         cx.notify();
     }
 
+    fn sync_ssh_prompt_input(&mut self, cx: &mut Context<Self>) {
+        let Some(prompt) = self.ssh_prompts.front() else {
+            self.ssh_prompt_input = None;
+            return;
+        };
+        if !prompt.request.sensitive() {
+            self.ssh_prompt_input = None;
+            return;
+        }
+        let key = (
+            prompt.request.host_id().to_owned(),
+            prompt.request.generation(),
+        );
+        if self
+            .ssh_prompt_input
+            .as_ref()
+            .is_some_and(|(existing, _, _)| existing == &key)
+        {
+            return;
+        }
+        let focus = self.ssh_prompt_focus.clone();
+        let initial = prompt.value.clone();
+        let input = cx.new(|_| {
+            text_input::TextInput::with_focus_handle(
+                focus,
+                initial,
+                "Password or passphrase",
+                SSH_PROMPT_CHARACTER_LIMIT,
+                true,
+                text_input::TextInputStyle::field(),
+            )
+        });
+        let sub = cx.subscribe(&input, |this, _, event, cx| match event {
+            text_input::TextInputEvent::Changed(value) => {
+                if let Some(front) = this.ssh_prompts.front_mut() {
+                    front.value.clone_from(value);
+                }
+                cx.notify();
+            }
+            text_input::TextInputEvent::Focused => {}
+        });
+        self.ssh_prompt_input = Some((key, input, sub));
+    }
+
     fn cancel_ssh_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(prompt) = self.ssh_prompts.pop_front() {
             self.workspace.cancel_ssh_prompt(&prompt.request);
         }
+        self.sync_ssh_prompt_input(cx);
         self.focus_after_ssh_prompt(window, cx);
         cx.notify();
     }
@@ -3318,6 +3362,7 @@ impl RootView {
             "yes".to_owned()
         };
         prompt.request.respond(Some(response));
+        self.sync_ssh_prompt_input(cx);
         self.focus_after_ssh_prompt(window, cx);
         cx.notify();
     }
@@ -3544,26 +3589,13 @@ impl RootView {
             cx.stop_propagation();
             return;
         }
-        let Some(prompt) = self.ssh_prompts.front_mut() else {
-            return;
-        };
-        if !prompt.request.sensitive() {
+        if self
+            .ssh_prompts
+            .front()
+            .is_some_and(|prompt| !prompt.request.sensitive())
+        {
             cx.stop_propagation();
-            return;
         }
-        if is_paste_shortcut(&event.keystroke) {
-            if !event.is_held
-                && let Some(text) = cx.read_from_clipboard().and_then(|item| item.text())
-            {
-                append_non_control_characters(&mut prompt.value, &text, SSH_PROMPT_CHARACTER_LIMIT);
-            }
-        } else if key == "backspace" {
-            prompt.value.pop();
-        } else if let Some(text) = dialog_text(&event.keystroke) {
-            append_non_control_characters(&mut prompt.value, text, SSH_PROMPT_CHARACTER_LIMIT);
-        }
-        cx.notify();
-        cx.stop_propagation();
     }
 
     fn open_new_session(
@@ -3575,12 +3607,34 @@ impl RootView {
         cx: &mut Context<Self>,
     ) {
         self.pending_worktree_navigation = None;
+        let focus = self.create_focus.clone();
+        let input = cx.new(|_| {
+            text_input::TextInput::with_focus_handle(
+                focus,
+                String::new(),
+                "Session name",
+                256,
+                false,
+                text_input::TextInputStyle::field(),
+            )
+        });
+        let sub = cx.subscribe(&input, |this, _, event, cx| match event {
+            text_input::TextInputEvent::Changed(value) => {
+                if let Some(draft) = &mut this.new_session {
+                    draft.name.clone_from(value);
+                }
+                this.diagnostic = None;
+                cx.notify();
+            }
+            text_input::TextInputEvent::Focused => {}
+        });
         self.new_session = Some(NewSessionDraft {
             host_id: host_id.to_owned(),
             endpoint: endpoint.to_owned(),
             kind,
             name: String::new(),
         });
+        self.new_session_input = Some((input, sub));
         self.diagnostic = None;
         window.focus(&self.create_focus, cx);
         cx.notify();
@@ -3588,8 +3642,25 @@ impl RootView {
 
     fn cancel_new_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.new_session = None;
+        self.new_session_input = None;
         window.focus(&self.focus, cx);
         cx.notify();
+    }
+
+    fn add_project_placeholder(&self, host_id: &str, kind: AddProjectKind) -> &'static str {
+        let remote = self
+            .workspace
+            .snapshot()
+            .hosts()
+            .iter()
+            .any(|host| host.id() == host_id && host.is_ssh());
+        if remote {
+            "Absolute path on the SSH host"
+        } else if kind == AddProjectKind::Directory {
+            "Choose a folder or enter an absolute directory path"
+        } else {
+            "Choose a folder or enter an absolute path"
+        }
     }
 
     fn open_add_project(
@@ -3601,6 +3672,37 @@ impl RootView {
     ) {
         self.pending_worktree_navigation = None;
         self.directory_menu = None;
+        let placeholder = self.add_project_placeholder(host_id, AddProjectKind::Project);
+        let focus = self.project_focus.clone();
+        let input = cx.new(|_| {
+            text_input::TextInput::with_focus_handle(
+                focus,
+                String::new(),
+                placeholder,
+                1024,
+                false,
+                text_input::TextInputStyle::field(),
+            )
+        });
+        let sub = cx.subscribe(&input, |this, _, event, cx| match event {
+            text_input::TextInputEvent::Changed(value) => {
+                if let Some(ProjectDialog::Add {
+                    path,
+                    picked_path,
+                    submitting: false,
+                    error,
+                    ..
+                }) = &mut this.project_dialog
+                {
+                    path.clone_from(value);
+                    *picked_path = false;
+                    *error = None;
+                    cx.notify();
+                }
+            }
+            text_input::TextInputEvent::Focused => {}
+        });
+        self.project_input = Some((input, sub));
         self.project_dialog = Some(ProjectDialog::Add {
             host_id: host_id.to_owned(),
             endpoint: endpoint.to_owned(),
@@ -3651,9 +3753,13 @@ impl RootView {
                 match result {
                     Ok(Ok(Some(paths))) => {
                         if let Some(selected) = paths.into_iter().next() {
-                            *path = selected.to_string_lossy().into_owned();
+                            let chosen = selected.to_string_lossy().into_owned();
+                            path.clone_from(&chosen);
                             *picked_path = true;
                             *error = None;
+                            if let Some((input, _)) = &view.project_input {
+                                input.update(cx, |input, cx| input.set_text(chosen, false, cx));
+                            }
                         }
                     }
                     Ok(Ok(None)) | Err(_) => {}
@@ -3676,6 +3782,7 @@ impl RootView {
         cx: &mut Context<Self>,
     ) {
         self.pending_worktree_navigation = None;
+        self.project_input = None;
         self.project_dialog = Some(ProjectDialog::Remove {
             host_id: host_id.to_owned(),
             endpoint: endpoint.to_owned(),
@@ -3712,6 +3819,38 @@ impl RootView {
             Ok(operation_id) => (Some(operation_id), None),
             Err(error) => (None, Some(error.to_string())),
         };
+        let focus = self.project_focus.clone();
+        let input = cx.new(|_| {
+            text_input::TextInput::with_focus_handle(
+                focus,
+                String::new(),
+                "Branch name",
+                256,
+                false,
+                text_input::TextInputStyle::field(),
+            )
+        });
+        let sub = cx.subscribe(&input, |this, _, event, cx| match event {
+            text_input::TextInputEvent::Changed(value) => {
+                if let Some(ProjectDialog::NewWorktree {
+                    branch,
+                    selected_source,
+                    selected_pull_request,
+                    submitting: false,
+                    error,
+                    ..
+                }) = &mut this.project_dialog
+                {
+                    branch.clone_from(value);
+                    *selected_source = None;
+                    *selected_pull_request = None;
+                    *error = None;
+                    cx.notify();
+                }
+            }
+            text_input::TextInputEvent::Focused => {}
+        });
+        self.project_input = Some((input, sub));
         self.project_dialog = Some(ProjectDialog::NewWorktree {
             host_id: host_id.to_owned(),
             endpoint: endpoint.to_owned(),
@@ -3818,6 +3957,16 @@ impl RootView {
         *selected_source = None;
         *selected_pull_request = None;
         *error = None;
+        if let Some((input, _)) = &self.project_input {
+            let placeholder = match mode {
+                NewWorktreeMode::Branch => "Branch name",
+                NewWorktreeMode::PullRequest => "Pull request number, title, or URL",
+            };
+            input.update(cx, |input, cx| {
+                input.set_text(String::new(), false, cx);
+                input.set_placeholder(placeholder, cx);
+            });
+        }
         let result = match mode {
             NewWorktreeMode::Branch => self.workspace.load_kwt_branches(
                 host_id,
@@ -3879,6 +4028,7 @@ impl RootView {
             let _cancelled = self.workspace.cancel_kwt_worktree_listing(*operation_id);
         }
         self.project_dialog = None;
+        self.project_input = None;
         window.focus(&self.focus, cx);
         cx.notify();
     }
@@ -4220,7 +4370,44 @@ impl RootView {
                 self.set_project_dialog_error(error.to_string());
             }
         }
+        self.sync_modal_input_disabled(cx);
         cx.notify();
+    }
+
+    fn sync_modal_input_disabled(&self, cx: &mut Context<Self>) {
+        if let Some(draft) = &self.renaming_session {
+            draft
+                .input
+                .update(cx, |input, cx| input.set_disabled(draft.submitting, cx));
+        }
+        if let Some((input, _)) = &self.project_input {
+            let submitting = matches!(
+                self.project_dialog,
+                Some(
+                    ProjectDialog::Add {
+                        submitting: true,
+                        ..
+                    } | ProjectDialog::NewWorktree {
+                        submitting: true,
+                        ..
+                    }
+                )
+            );
+            input.update(cx, |input, cx| input.set_disabled(submitting, cx));
+        }
+        if let Some(inputs) = &self.t3.new_thread_inputs {
+            let submitting = self
+                .t3
+                .new_thread
+                .as_ref()
+                .is_some_and(|dialog| dialog.submitting);
+            inputs
+                .folder_input
+                .update(cx, |input, cx| input.set_disabled(submitting, cx));
+            inputs
+                .title_input
+                .update(cx, |input, cx| input.set_disabled(submitting, cx));
+        }
     }
 
     fn on_project_dialog_key_down(
@@ -4240,62 +4427,21 @@ impl RootView {
             cx.stop_propagation();
             return;
         }
-        let Some(dialog) = &mut self.project_dialog else {
-            return;
-        };
-        let (value, picked_path, error) = match dialog {
-            ProjectDialog::Add {
-                path,
-                picked_path,
-                submitting: false,
-                error,
-                ..
-            } => (path, Some(picked_path), error),
-            ProjectDialog::NewWorktree {
-                branch,
-                selected_source,
-                selected_pull_request,
-                submitting: false,
-                error,
-                ..
-            } => {
-                *selected_source = None;
-                *selected_pull_request = None;
-                (branch, None, error)
-            }
-            ProjectDialog::Remove { .. }
-            | ProjectDialog::RemoveDirectory { .. }
-            | ProjectDialog::Add { .. }
-            | ProjectDialog::NewWorktree { .. }
-            | ProjectDialog::RemoveWorktree { .. } => {
-                cx.stop_propagation();
-                return;
-            }
-        };
-        let mut edited = false;
-        if is_paste_shortcut(&event.keystroke) {
-            if !event.is_held
-                && let Some(text) = cx.read_from_clipboard().and_then(|item| item.text())
-            {
-                let before = value.len();
-                value.extend(text.chars().filter(|character| !character.is_control()));
-                edited = value.len() != before;
-            }
-        } else if key == "backspace" {
-            edited = value.pop().is_some();
-        } else if let Some(text) = dialog_text(&event.keystroke) {
-            let before = value.len();
-            value.extend(text.chars().filter(|character| !character.is_control()));
-            edited = value.len() != before;
+        let accepts_text = matches!(
+            self.project_dialog,
+            Some(
+                ProjectDialog::Add {
+                    submitting: false,
+                    ..
+                } | ProjectDialog::NewWorktree {
+                    submitting: false,
+                    ..
+                }
+            )
+        );
+        if !accepts_text {
+            cx.stop_propagation();
         }
-        if edited {
-            if let Some(picked) = picked_path {
-                *picked = false;
-            }
-            *error = None;
-            cx.notify();
-        }
-        cx.stop_propagation();
     }
 
     fn submit_new_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -4335,6 +4481,7 @@ impl RootView {
                 #[cfg(windows)]
                 self.dismiss_t3_view();
                 self.new_session = None;
+                self.new_session_input = None;
                 self.diagnostic = None;
                 self.observed_presentation_id = None;
                 self.clear_terminal_input();
@@ -4353,41 +4500,18 @@ impl RootView {
         cx: &mut Context<Self>,
     ) {
         self.diagnostic = None;
-        if is_paste_shortcut(&event.keystroke) {
-            if !event.is_held
-                && let Some(text) = cx.read_from_clipboard().and_then(|item| item.text())
-                && let Some(draft) = &mut self.new_session
-            {
-                draft
-                    .name
-                    .extend(text.chars().filter(|character| !character.is_control()));
-                cx.notify();
-            }
-            cx.stop_propagation();
-            return;
-        }
         let key = event.keystroke.key.to_ascii_lowercase();
         match key.as_str() {
-            "escape" if !event.is_held => self.cancel_new_session(window, cx),
-            "enter" if !event.is_held => self.submit_new_session(window, cx),
-            "backspace" => {
-                if let Some(draft) = &mut self.new_session {
-                    draft.name.pop();
-                }
-                cx.notify();
+            "escape" if !event.is_held => {
+                self.cancel_new_session(window, cx);
+                cx.stop_propagation();
             }
-            _ => {
-                if let Some(text) = dialog_text(&event.keystroke)
-                    && let Some(draft) = &mut self.new_session
-                {
-                    draft
-                        .name
-                        .extend(text.chars().filter(|character| !character.is_control()));
-                    cx.notify();
-                }
+            "enter" if !event.is_held => {
+                self.submit_new_session(window, cx);
+                cx.stop_propagation();
             }
+            _ => {}
         }
-        cx.stop_propagation();
     }
 
     fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -4609,6 +4733,7 @@ impl RootView {
                         request,
                         value: String::new(),
                     });
+                    self.sync_ssh_prompt_input(cx);
                     self.restore_focus = false;
                 }
                 WorkspaceEvent::SshPromptDismissed {
@@ -4621,6 +4746,7 @@ impl RootView {
                     }) && let Some(prompt) = self.ssh_prompts.remove(index)
                     {
                         prompt.request.respond(None);
+                        self.sync_ssh_prompt_input(cx);
                         self.restore_focus = index == 0 && self.ssh_prompts.is_empty();
                     }
                 }
@@ -4635,6 +4761,7 @@ impl RootView {
                         .is_some_and(|dialog| dialog.owns_mutation(operation_id, &host_id, action))
                     {
                         self.project_dialog = None;
+                        self.project_input = None;
                         self.restore_focus = true;
                     }
                     self.diagnostic = None;
@@ -4806,6 +4933,7 @@ impl RootView {
                         continue;
                     }
                     self.project_dialog = None;
+                    self.project_input = None;
                     self.restore_focus = true;
                     #[cfg(windows)]
                     self.dismiss_t3_view();
@@ -4833,6 +4961,7 @@ impl RootView {
                         )
                     }) {
                         self.project_dialog = None;
+                        self.project_input = None;
                         self.restore_focus = true;
                     }
                     self.diagnostic = None;
@@ -4854,6 +4983,7 @@ impl RootView {
                         })
                     {
                         self.project_dialog = None;
+                        self.project_input = None;
                         self.restore_focus = true;
                     }
                     self.diagnostic = Some(message);
@@ -4878,6 +5008,7 @@ impl RootView {
                         )
                     }) {
                         self.project_dialog = None;
+                        self.project_input = None;
                         self.restore_focus = true;
                     }
                     self.diagnostic = Some(message);
@@ -4934,7 +5065,7 @@ impl RootView {
                     operation_id,
                     result,
                     ..
-                } => self.finish_session_rename(operation_id, result),
+                } => self.finish_session_rename(operation_id, result, cx),
                 WorkspaceEvent::PaneFindFinished {
                     presentation_id,
                     generation,
@@ -4942,6 +5073,9 @@ impl RootView {
                 } => self.finish_pane_find(presentation_id, generation, result),
                 WorkspaceEvent::Error(error) => self.diagnostic = Some(error),
             }
+        }
+        if handled {
+            self.sync_modal_input_disabled(cx);
         }
         handled
     }
@@ -6389,48 +6523,29 @@ impl RootView {
         let focused = self.create_focus.is_focused(window);
 
         Some(
-            div()
-                .occlude()
-                .absolute()
-                .inset_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(theme::SCRIM)
+            components::scrim(None)
+                .on_mouse_down(
+                    GpuiMouseButton::Left,
+                    cx.listener(|this, _, window, cx| this.cancel_new_session(window, cx)),
+                )
                 .child(
-                    div()
+                    components::popover(460.0)
                         .id("new-session-dialog")
                         .track_focus(&self.create_focus)
-                        .w(px(460.0))
-                        .flex()
-                        .flex_col()
-                        .rounded_lg()
-                        .border_1()
-                        .border_color(theme::OUTLINE)
-                        .bg(theme::RAISED)
-                        .shadow_lg()
+                        .on_mouse_down(GpuiMouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_key_down(cx.listener(|this, event, window, cx| {
                             this.on_new_session_key_down(event, window, cx);
                         }))
-                        .child(
-                            div()
-                                .px_4()
-                                .py_3()
-                                .border_b_1()
-                                .border_color(theme::LINE)
-                                .text_sm()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme::TEXT)
-                                .child(match draft.kind {
-                                    NewSessionKind::Tmux => "New tmux session",
-                                    NewSessionKind::Herdr => "New Herdr session",
-                                    NewSessionKind::Zellij => "New Zellij session",
-                                }),
-                        )
-                        .child(Self::new_session_name_input(draft, focused, cx))
+                        .on_key_up(cx.listener(Self::forward_terminal_key_up))
+                        .child(components::dialog_header(match draft.kind {
+                            NewSessionKind::Tmux => "New tmux session",
+                            NewSessionKind::Herdr => "New Herdr session",
+                            NewSessionKind::Zellij => "New Zellij session",
+                        }))
+                        .child(self.new_session_name_input(focused, cx))
                         .children(validation.map(|message| {
                             div()
-                                .px_4()
+                                .px(px(theme::SPACE_4))
                                 .pb_3()
                                 .text_xs()
                                 .text_color(theme::DANGER)
@@ -6474,20 +6589,6 @@ impl RootView {
                 let valid = workspace::is_absolute_project_path_input(effective_path)
                     && (!remote || effective_path.starts_with('/'))
                     && !contains_dollar;
-                let text = if path.is_empty() && !focused {
-                    if remote {
-                        "Absolute path on the SSH host"
-                    } else if is_directory {
-                        "Choose a folder or enter an absolute directory path"
-                    } else {
-                        "Choose a folder or enter an absolute path"
-                    }
-                    .to_owned()
-                } else if path.is_empty() {
-                    "▏".to_owned()
-                } else {
-                    format!("{path}▏")
-                };
                 let segmented = div()
                     .flex()
                     .items_center()
@@ -6523,13 +6624,31 @@ impl RootView {
                                 element
                                     .cursor_pointer()
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        if let Some(ProjectDialog::Add { kind, error, .. }) =
-                                            &mut this.project_dialog
+                                        let host_id = if let Some(ProjectDialog::Add {
+                                            host_id,
+                                            kind,
+                                            error,
+                                            ..
+                                        }) = &mut this.project_dialog
                                         {
                                             *kind = AddProjectKind::Project;
                                             *error = None;
-                                            cx.notify();
+                                            Some(host_id.clone())
+                                        } else {
+                                            None
+                                        };
+                                        if let Some(host_id) = host_id
+                                            && let Some((input, _)) = &this.project_input
+                                        {
+                                            let placeholder = this.add_project_placeholder(
+                                                &host_id,
+                                                AddProjectKind::Project,
+                                            );
+                                            input.update(cx, |input, cx| {
+                                                input.set_placeholder(placeholder, cx);
+                                            });
                                         }
+                                        cx.notify();
                                     }))
                             }),
                     )
@@ -6559,13 +6678,31 @@ impl RootView {
                                 element
                                     .cursor_pointer()
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        if let Some(ProjectDialog::Add { kind, error, .. }) =
-                                            &mut this.project_dialog
+                                        let host_id = if let Some(ProjectDialog::Add {
+                                            host_id,
+                                            kind,
+                                            error,
+                                            ..
+                                        }) = &mut this.project_dialog
                                         {
                                             *kind = AddProjectKind::Directory;
                                             *error = None;
-                                            cx.notify();
+                                            Some(host_id.clone())
+                                        } else {
+                                            None
+                                        };
+                                        if let Some(host_id) = host_id
+                                            && let Some((input, _)) = &this.project_input
+                                        {
+                                            let placeholder = this.add_project_placeholder(
+                                                &host_id,
+                                                AddProjectKind::Directory,
+                                            );
+                                            input.update(cx, |input, cx| {
+                                                input.set_placeholder(placeholder, cx);
+                                            });
                                         }
+                                        cx.notify();
                                     }))
                             }),
                     );
@@ -6577,11 +6714,12 @@ impl RootView {
                 let input = div()
                     .id("kwt-project-path-input")
                     .px_3()
-                    .h(px(38.0))
+                    .h(px(36.0))
                     .flex_1()
+                    .min_w_0()
                     .flex()
                     .items_center()
-                    .rounded_md()
+                    .rounded(px(theme::RADIUS_MD))
                     .border_1()
                     .border_color(if focused {
                         theme::ACCENT
@@ -6590,13 +6728,7 @@ impl RootView {
                     })
                     .bg(theme::FIELD)
                     .cursor_text()
-                    .text_sm()
-                    .text_color(if path.is_empty() && !focused {
-                        theme::TEXT_MUTED
-                    } else {
-                        theme::TEXT
-                    })
-                    .child(text)
+                    .children(self.project_input.as_ref().map(|(input, _)| input.clone()))
                     .on_click(cx.listener(|this, _, window, cx| {
                         window.focus(&this.project_focus, cx);
                         cx.notify();
@@ -6777,18 +6909,6 @@ impl RootView {
             } => {
                 let visible_branches = visible_kwt_branch_candidates(branches, branch);
                 let visible_pull_requests = visible_kwt_pull_requests(pull_requests, branch);
-                let text = if branch.is_empty() && !focused {
-                    match mode {
-                        NewWorktreeMode::Branch => "Branch name".to_owned(),
-                        NewWorktreeMode::PullRequest => {
-                            "Pull request number, title, or URL".to_owned()
-                        }
-                    }
-                } else if branch.is_empty() {
-                    "▏".to_owned()
-                } else {
-                    format!("{branch}▏")
-                };
                 let tabs = div()
                     .flex()
                     .gap_1()
@@ -6832,10 +6952,10 @@ impl RootView {
                     div()
                         .id("kwt-worktree-branch-input")
                         .px_3()
-                        .h(px(38.0))
+                        .h(px(36.0))
                         .flex()
                         .items_center()
-                        .rounded_md()
+                        .rounded(px(theme::RADIUS_MD))
                         .border_1()
                         .border_color(if focused {
                             theme::ACCENT
@@ -6844,13 +6964,7 @@ impl RootView {
                         })
                         .bg(theme::FIELD)
                         .cursor_text()
-                        .text_sm()
-                        .text_color(if branch.is_empty() && !focused {
-                            theme::TEXT_MUTED
-                        } else {
-                            theme::TEXT
-                        })
-                        .child(text)
+                        .children(self.project_input.as_ref().map(|(input, _)| input.clone()))
                         .on_click(cx.listener(|this, _, window, cx| {
                             window.focus(&this.project_focus, cx);
                             cx.notify();
@@ -6912,6 +7026,11 @@ impl RootView {
                                         branch.clone_from(&name);
                                         *selected_source = Some(source.clone());
                                         *error = None;
+                                    }
+                                    if let Some((input, _)) = &this.project_input {
+                                        input.update(cx, |input, cx| {
+                                            input.set_text(name.clone(), false, cx);
+                                        });
                                     }
                                     window.focus(&this.project_focus, cx);
                                     cx.notify();
@@ -6981,6 +7100,11 @@ impl RootView {
                                         branch.clone_from(&id);
                                         *selected_pull_request = Some(id.clone());
                                         *error = None;
+                                    }
+                                    if let Some((input, _)) = &this.project_input {
+                                        input.update(cx, |input, cx| {
+                                            input.set_text(id.clone(), false, cx);
+                                        });
                                     }
                                     window.focus(&this.project_focus, cx);
                                     cx.notify();
@@ -7085,104 +7209,63 @@ impl RootView {
         };
 
         Some(
-            div()
-                .occlude()
-                .absolute()
-                .inset_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(theme::SCRIM)
+            components::scrim(None)
+                .on_mouse_down(
+                    GpuiMouseButton::Left,
+                    cx.listener(|this, _, window, cx| this.cancel_project_dialog(window, cx)),
+                )
                 .child(
-                    div()
+                    components::popover(460.0)
                         .id("kwt-project-dialog")
                         .track_focus(&self.project_focus)
-                        .w(px(460.0))
-                        .flex()
-                        .flex_col()
-                        .rounded_lg()
-                        .border_1()
-                        .border_color(theme::OUTLINE)
-                        .bg(theme::RAISED)
-                        .shadow_lg()
+                        .on_mouse_down(GpuiMouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_key_down(cx.listener(|this, event, window, cx| {
                             this.on_project_dialog_key_down(event, window, cx);
                         }))
-                        .child(
-                            div()
-                                .px_4()
-                                .py_3()
-                                .border_b_1()
-                                .border_color(theme::LINE)
-                                .text_sm()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme::TEXT)
-                                .child(title),
-                        )
+                        .on_key_up(cx.listener(Self::forward_terminal_key_up))
+                        .child(components::dialog_header(title))
                         .child(body)
                         .children(error.map(|message| {
                             div()
-                                .px_4()
+                                .px(px(theme::SPACE_4))
                                 .pb_3()
                                 .text_xs()
                                 .text_color(theme::DANGER)
                                 .child(message.to_owned())
                         }))
                         .child(
-                            div()
-                                .px_4()
-                                .py_3()
-                                .border_t_1()
-                                .border_color(theme::LINE)
-                                .flex()
-                                .items_center()
-                                .justify_end()
-                                .gap_2()
+                            components::dialog_footer()
                                 .child(
-                                    div()
-                                        .id("cancel-kwt-project")
-                                        .px_3()
-                                        .py_1()
-                                        .rounded_sm()
-                                        .text_sm()
-                                        .text_color(if submitting {
-                                            theme::TEXT_MUTED
-                                        } else {
-                                            theme::TEXT_SOFT
-                                        })
-                                        .child("Cancel")
-                                        .when(!submitting, |element| {
-                                            element
-                                                .cursor_pointer()
-                                                .hover(|style| style.bg(theme::HOVER))
-                                                .on_click(cx.listener(|this, _, window, cx| {
-                                                    this.cancel_project_dialog(window, cx);
-                                                }))
-                                        }),
+                                    components::button(
+                                        "cancel-kwt-project",
+                                        "Cancel",
+                                        components::ButtonKind::Ghost,
+                                        !submitting,
+                                    )
+                                    .when(
+                                        !submitting,
+                                        |element| {
+                                            element.on_click(cx.listener(|this, _, window, cx| {
+                                                this.cancel_project_dialog(window, cx);
+                                            }))
+                                        },
+                                    ),
                                 )
                                 .child(
-                                    div()
-                                        .id("submit-kwt-project")
-                                        .px_3()
-                                        .py_1()
-                                        .rounded_sm()
-                                        .bg(if can_submit {
-                                            theme::ACCENT_FILL
-                                        } else {
-                                            theme::CONTROL
-                                        })
-                                        .text_sm()
-                                        .text_color(if can_submit {
-                                            theme::ON_FILL
-                                        } else {
-                                            theme::TEXT_MUTED
-                                        })
-                                        .child(action_label)
-                                        .when(can_submit, |element| {
-                                            element.cursor_pointer().on_click(cx.listener(
-                                                |this, _, _, cx| this.submit_project_dialog(cx),
-                                            ))
-                                        }),
+                                    components::button(
+                                        "submit-kwt-project",
+                                        action_label,
+                                        components::ButtonKind::Primary,
+                                        can_submit,
+                                    )
+                                    .when(
+                                        can_submit,
+                                        |element| {
+                                            element.on_click(cx.listener(|this, _, _, cx| {
+                                                this.submit_project_dialog(cx);
+                                            }))
+                                        },
+                                    ),
                                 ),
                         ),
                 )
@@ -7214,13 +7297,6 @@ impl RootView {
             | SshField::Compression => "Optional",
             SshField::TmuxBinary => "Automatic",
         };
-        let display = if value.is_empty() {
-            if selected { "▏" } else { placeholder }.to_owned()
-        } else if selected {
-            format!("{value}▏")
-        } else {
-            value.to_owned()
-        };
         div()
             .flex()
             .flex_col()
@@ -7243,12 +7319,12 @@ impl RootView {
                     .bg(theme::FIELD)
                     .cursor_text()
                     .text_sm()
-                    .text_color(if value.is_empty() && !selected {
-                        theme::TEXT_MUTED
-                    } else {
-                        theme::TEXT
-                    })
-                    .child(display)
+                    .child(components::inline_field_text(
+                        value,
+                        placeholder,
+                        selected,
+                        false,
+                    ))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if let Some(dialog) = &mut this.settings_dialog {
                             dialog.sidebar_focus = None;
@@ -7713,11 +7789,6 @@ impl RootView {
         let selected = self.settings_dialog.as_ref().is_some_and(|dialog| {
             dialog.sidebar_focus.is_none() && dialog.appearance_editor.field == field
         });
-        let display = if selected {
-            format!("{value}▏")
-        } else {
-            value.to_owned()
-        };
         div()
             .flex()
             .flex_col()
@@ -7740,7 +7811,7 @@ impl RootView {
                     .bg(theme::FIELD)
                     .cursor_text()
                     .text_sm()
-                    .child(display)
+                    .child(components::inline_field_text(value, "", selected, false))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if let Some(dialog) = &mut this.settings_dialog {
                             dialog.sidebar_focus = None;
@@ -7993,9 +8064,15 @@ impl RootView {
                             .child(
                                 div()
                                     .flex()
+                                    .items_center()
                                     .gap_1()
                                     .child(div().text_color(theme::content(accent)).child("❯"))
-                                    .child("▏"),
+                                    .child(
+                                        div()
+                                            .w(px(2.0))
+                                            .h(px(font_size * 1.15))
+                                            .bg(theme::content(foreground)),
+                                    ),
                             ),
                     ),
             )
@@ -8919,11 +8996,6 @@ impl RootView {
         let prompt = self.ssh_prompts.front()?;
         let sensitive = prompt.request.sensitive();
         let focused = self.ssh_prompt_focus.is_focused(window);
-        let displayed = if sensitive {
-            ssh_prompt_input_text(&prompt.value, focused)
-        } else {
-            String::new()
-        };
         let mut body = div()
             .px_4()
             .py_4()
@@ -8968,11 +9040,11 @@ impl RootView {
             body = body.child(
                 div()
                     .id("ssh-prompt-input")
-                    .h(px(38.0))
+                    .h(px(36.0))
                     .px_3()
                     .flex()
                     .items_center()
-                    .rounded_md()
+                    .rounded(px(theme::RADIUS_MD))
                     .border_1()
                     .border_color(if focused {
                         theme::ACCENT
@@ -8981,12 +9053,11 @@ impl RootView {
                     })
                     .bg(theme::FIELD)
                     .cursor_text()
-                    .text_color(if prompt.value.is_empty() && !focused {
-                        theme::TEXT_MUTED
-                    } else {
-                        theme::TEXT
-                    })
-                    .child(displayed)
+                    .children(
+                        self.ssh_prompt_input
+                            .as_ref()
+                            .map(|(_, input, _)| input.clone()),
+                    )
                     .on_click(cx.listener(|this, _, window, cx| {
                         window.focus(&this.ssh_prompt_focus, cx);
                         cx.notify();
@@ -8994,76 +9065,49 @@ impl RootView {
             );
         }
         Some(
-            div()
-                .absolute()
-                .inset_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(theme::SCRIM)
+            components::scrim(None)
                 .child(
-                    div()
+                    components::popover(520.0)
                         .id("ssh-prompt-dialog")
                         .track_focus(&self.ssh_prompt_focus)
-                        .w(px(520.0))
-                        .flex()
-                        .flex_col()
-                        .rounded_lg()
-                        .border_1()
-                        .border_color(theme::OUTLINE)
-                        .bg(theme::RAISED)
-                        .shadow_lg()
+                        .on_mouse_down(GpuiMouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_key_down(cx.listener(|this, event, window, cx| {
                             this.on_ssh_prompt_key_down(event, window, cx);
                         }))
-                        .child(
-                            div()
-                                .px_4()
-                                .py_3()
-                                .border_b_1()
-                                .border_color(theme::LINE)
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(if sensitive {
-                                    "Authenticate SSH Connection"
-                                } else {
-                                    "Verify SSH Host"
-                                }),
-                        )
+                        .on_key_up(cx.listener(Self::forward_terminal_key_up))
+                        .child(components::dialog_header(if sensitive {
+                            "Authenticate SSH Connection"
+                        } else {
+                            "Verify SSH Host"
+                        }))
                         .child(body)
                         .child(
-                            div()
-                                .px_4()
-                                .py_3()
-                                .border_t_1()
-                                .border_color(theme::LINE)
-                                .flex()
-                                .justify_end()
-                                .gap_2()
+                            components::dialog_footer()
                                 .child(
-                                    div()
-                                        .id("cancel-ssh-prompt")
-                                        .px_3()
-                                        .py_1()
-                                        .cursor_pointer()
-                                        .child("Cancel")
-                                        .on_click(cx.listener(|this, _, window, cx| {
+                                    components::button(
+                                        "cancel-ssh-prompt",
+                                        "Cancel",
+                                        components::ButtonKind::Ghost,
+                                        true,
+                                    )
+                                    .on_click(cx.listener(
+                                        |this, _, window, cx| {
                                             this.cancel_ssh_prompt(window, cx);
-                                        })),
+                                        },
+                                    )),
                                 )
                                 .child(
-                                    div()
-                                        .id("submit-ssh-prompt")
-                                        .px_3()
-                                        .py_1()
-                                        .rounded_sm()
-                                        .cursor_pointer()
-                                        .bg(theme::ACCENT_FILL)
-                                        .hover(|style| style.bg(theme::ACCENT_FILL_HOVER))
-                                        .text_color(theme::ON_FILL)
-                                        .child(if sensitive { "Continue" } else { "Trust Host" })
-                                        .on_click(cx.listener(|this, _, window, cx| {
+                                    components::button(
+                                        "submit-ssh-prompt",
+                                        if sensitive { "Continue" } else { "Trust Host" },
+                                        components::ButtonKind::Primary,
+                                        true,
+                                    )
+                                    .on_click(cx.listener(
+                                        |this, _, window, cx| {
                                             this.submit_ssh_prompt(window, cx);
-                                        })),
+                                        },
+                                    )),
                                 ),
                         ),
                 )
@@ -9086,91 +9130,58 @@ impl RootView {
             kill_confirmation_title(confirmation.selection())
         };
         let description = kill_confirmation_description(confirmation.selection());
-        div()
-            .occlude()
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(theme::SCRIM)
+        components::scrim(None)
+            .on_mouse_down(
+                GpuiMouseButton::Left,
+                cx.listener(|this, _, window, cx| this.cancel_session_kill(window, cx)),
+            )
             .child(
-                div()
+                components::popover(460.0)
                     .id("kill-session-dialog")
                     .track_focus(&self.kill_focus)
-                    .w(px(460.0))
-                    .flex()
-                    .flex_col()
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(theme::OUTLINE)
-                    .bg(theme::RAISED)
-                    .shadow_lg()
+                    .on_mouse_down(GpuiMouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                         if event.keystroke.key.eq_ignore_ascii_case("escape") && !event.is_held {
                             this.cancel_session_kill(window, cx);
                             cx.stop_propagation();
                         }
                     }))
+                    .on_key_up(cx.listener(Self::forward_terminal_key_up))
+                    .child(components::dialog_header(title))
                     .child(
                         div()
-                            .px_4()
-                            .py_3()
-                            .border_b_1()
-                            .border_color(theme::LINE)
+                            .p(px(theme::SPACE_4))
                             .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme::TEXT)
-                            .child(title),
-                    )
-                    .child(
-                        div()
-                            .px_4()
-                            .py_4()
-                            .text_sm()
-                            .text_color(theme::TEXT_SOFT)
+                            .text_color(theme::TEXT_SECONDARY)
                             .child(description),
                     )
                     .child(
-                        div()
-                            .px_4()
-                            .py_3()
-                            .border_t_1()
-                            .border_color(theme::LINE)
-                            .flex()
-                            .items_center()
-                            .justify_end()
-                            .gap_2()
+                        components::dialog_footer()
                             .child(
-                                div()
-                                    .id("cancel-kill-session")
-                                    .px_3()
-                                    .py_1()
-                                    .rounded_sm()
-                                    .cursor_pointer()
-                                    .text_sm()
-                                    .text_color(theme::TEXT_SOFT)
-                                    .hover(|style| style.bg(theme::HOVER))
-                                    .child("Cancel")
-                                    .on_click(cx.listener(|this, _, window, cx| {
+                                components::button(
+                                    "cancel-kill-session",
+                                    "Cancel",
+                                    components::ButtonKind::Ghost,
+                                    true,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
                                         this.cancel_session_kill(window, cx);
-                                    })),
+                                    },
+                                )),
                             )
                             .child(
-                                div()
-                                    .id("confirm-kill-session")
-                                    .px_3()
-                                    .py_1()
-                                    .rounded_sm()
-                                    .cursor_pointer()
-                                    .bg(theme::DANGER_FILL)
-                                    .hover(|style| style.bg(theme::DANGER_FILL_HOVER))
-                                    .text_sm()
-                                    .text_color(theme::ON_FILL)
-                                    .child("Kill Session")
-                                    .on_click(cx.listener(|this, _, window, cx| {
+                                components::button(
+                                    "confirm-kill-session",
+                                    "Kill Session",
+                                    components::ButtonKind::Danger,
+                                    true,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
                                         this.confirm_session_kill(window, cx);
-                                    })),
+                                    },
+                                )),
                             ),
                     ),
             )
@@ -9295,7 +9306,7 @@ impl RootView {
         } else if self.t3.action_menu.is_some() {
             self.t3_menu_focus.clone()
         } else if self.t3.new_thread.is_some() {
-            self.t3_new_thread_focus.clone()
+            self.new_thread_focus_handle()
         } else if self.t3.finder.is_some() {
             self.t3_finder_focus.clone()
         } else if self.sidebar_menu.is_some() || self.session_action_menu.is_some() {
@@ -9346,25 +9357,12 @@ impl RootView {
         }
         let confirm = confirm_focused;
         Some(
-            div()
-                .absolute()
-                .inset_0()
-                .occlude()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(theme::SCRIM)
+            components::scrim(None)
                 .on_mouse_down(GpuiMouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(
-                    div()
+                    components::popover(420.0)
                         .id("quit-confirmation-dialog")
                         .track_focus(&self.quit_focus)
-                        .w(px(420.0))
-                        .p_5()
-                        .rounded_lg()
-                        .bg(theme::RAISED)
-                        .border_1()
-                        .border_color(theme::OUTLINE)
                         .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                             if !event.is_held {
                                 match event.keystroke.key.as_str() {
@@ -9399,55 +9397,41 @@ impl RootView {
                             cx.stop_propagation();
                         }))
                         .on_key_up(cx.listener(Self::forward_terminal_key_up))
-                        .child(div().text_lg().mb_3().child("Quit Ghosthub?"))
-                        .child(div().text_sm().text_color(theme::TEXT_SOFT).child(
-                            "Ghosthub will close its terminal presentations. Your multiplexer sessions will remain running.",
-                        ))
+                        .child(components::dialog_header("Quit Ghosthub?"))
                         .child(
                             div()
-                                .flex()
-                                .justify_end()
-                                .gap_3()
-                                .mt_5()
+                                .p(px(theme::SPACE_4))
+                                .text_sm()
+                                .text_color(theme::TEXT_SECONDARY)
                                 .child(
-                                    div()
-                                        .id("quit-confirmation-cancel")
-                                        .border_1()
-                                        .border_color(if confirm {
-                                            theme::OUTLINE
-                                        } else {
-                                            theme::ACCENT
-                                        })
-                                        .px_3()
-                                        .py_1()
-                                        .rounded_md()
-                                        .bg(theme::CONTROL)
-                                        .cursor_pointer()
-                                        .child("Cancel")
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.dismiss_quit_confirmation(window, cx);
-                                        })),
+                                    "Ghosthub will close its terminal presentations. Your multiplexer sessions will remain running.",
+                                ),
+                        )
+                        .child(
+                            components::dialog_footer()
+                                .child(
+                                    components::button(
+                                        "quit-confirmation-cancel",
+                                        "Cancel",
+                                        components::ButtonKind::Secondary,
+                                        true,
+                                    )
+                                    .when(!confirm, |el| el.border_color(theme::ACCENT))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.dismiss_quit_confirmation(window, cx);
+                                    })),
                                 )
                                 .child(
-                                    div()
-                                        .id("quit-confirmation-confirm")
-                                        .border_1()
-                                        .border_color(if confirm {
-                                            theme::DANGER
-                                        } else {
-                                            theme::DANGER_FILL
-                                        })
-                                        .px_3()
-                                        .py_1()
-                                        .rounded_md()
-                                        .bg(theme::DANGER_FILL)
-                                        .hover(|style| style.bg(theme::DANGER_FILL_HOVER))
-                                        .text_color(theme::ON_FILL)
-                                        .cursor_pointer()
-                                        .child("Quit")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.confirm_quit(cx);
-                                        })),
+                                    components::button(
+                                        "quit-confirmation-confirm",
+                                        "Quit",
+                                        components::ButtonKind::Danger,
+                                        true,
+                                    )
+                                    .when(confirm, |el| el.border_1().border_color(theme::DANGER))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.confirm_quit(cx);
+                                    })),
                                 ),
                         ),
                 )
@@ -9486,25 +9470,12 @@ impl RootView {
             pending.host_name
         );
         Some(
-            div()
-                .absolute()
-                .inset_0()
-                .occlude()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(theme::SCRIM)
+            components::scrim(None)
                 .on_mouse_down(GpuiMouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(
-                    div()
+                    components::popover(420.0)
                         .id("saved-tmux-dismiss-dialog")
                         .track_focus(&self.kill_focus)
-                        .w(px(420.0))
-                        .p_5()
-                        .rounded_lg()
-                        .bg(theme::RAISED)
-                        .border_1()
-                        .border_color(theme::OUTLINE)
                         .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                             if !event.is_held {
                                 match event.keystroke.key.as_str() {
@@ -9535,55 +9506,46 @@ impl RootView {
                             }
                             cx.stop_propagation();
                         }))
-                        .child(div().text_lg().mb_3().child(title))
-                        .child(div().text_sm().text_color(theme::TEXT_SOFT).child(body))
+                        .on_key_up(cx.listener(Self::forward_terminal_key_up))
+                        .child(components::dialog_header(title))
                         .child(
                             div()
-                                .flex()
-                                .justify_end()
-                                .gap_3()
-                                .mt_5()
+                                .p(px(theme::SPACE_4))
+                                .text_sm()
+                                .text_color(theme::TEXT_SECONDARY)
+                                .child(body),
+                        )
+                        .child(
+                            components::dialog_footer()
                                 .child(
-                                    div()
-                                        .id("saved-tmux-dismiss-cancel")
-                                        .border_1()
-                                        .border_color(if confirm {
-                                            theme::OUTLINE
-                                        } else {
-                                            theme::ACCENT
-                                        })
-                                        .px_3()
-                                        .py_1()
-                                        .rounded_md()
-                                        .bg(theme::CONTROL)
-                                        .cursor_pointer()
-                                        .child("Cancel")
-                                        .on_click(cx.listener(|this, _, window, cx| {
+                                    components::button(
+                                        "saved-tmux-dismiss-cancel",
+                                        "Cancel",
+                                        components::ButtonKind::Secondary,
+                                        true,
+                                    )
+                                    .when(!confirm, |el| el.border_color(theme::ACCENT))
+                                    .on_click(cx.listener(
+                                        |this, _, window, cx| {
                                             this.saved_tmux_dismiss = None;
                                             window.focus(&this.focus, cx);
                                             cx.notify();
-                                        })),
+                                        },
+                                    )),
                                 )
                                 .child(
-                                    div()
-                                        .id("saved-tmux-dismiss-confirm")
-                                        .border_1()
-                                        .border_color(if confirm {
-                                            theme::DANGER
-                                        } else {
-                                            theme::DANGER_FILL
-                                        })
-                                        .px_3()
-                                        .py_1()
-                                        .rounded_md()
-                                        .bg(theme::DANGER_FILL)
-                                        .hover(|style| style.bg(theme::DANGER_FILL_HOVER))
-                                        .text_color(theme::ON_FILL)
-                                        .cursor_pointer()
-                                        .child("Dismiss Session")
-                                        .on_click(cx.listener(|this, _, window, cx| {
+                                    components::button(
+                                        "saved-tmux-dismiss-confirm",
+                                        "Dismiss Session",
+                                        components::ButtonKind::Danger,
+                                        true,
+                                    )
+                                    .when(confirm, |el| el.border_1().border_color(theme::DANGER))
+                                    .on_click(cx.listener(
+                                        |this, _, window, cx| {
                                             this.confirm_dismiss_saved_tmux(window, cx);
-                                        })),
+                                        },
+                                    )),
                                 ),
                         ),
                 )
@@ -9597,91 +9559,58 @@ impl RootView {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let (verb, title, description) = herdr_lifecycle_copy(confirmation);
-        div()
-            .occlude()
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(theme::SCRIM)
+        components::scrim(None)
+            .on_mouse_down(
+                GpuiMouseButton::Left,
+                cx.listener(|this, _, window, cx| this.cancel_herdr_lifecycle(window, cx)),
+            )
             .child(
-                div()
+                components::popover(460.0)
                     .id("herdr-lifecycle-dialog")
                     .track_focus(&self.kill_focus)
-                    .w(px(460.0))
-                    .flex()
-                    .flex_col()
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(theme::OUTLINE)
-                    .bg(theme::RAISED)
-                    .shadow_lg()
+                    .on_mouse_down(GpuiMouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                         if event.keystroke.key.eq_ignore_ascii_case("escape") && !event.is_held {
                             this.cancel_herdr_lifecycle(window, cx);
                             cx.stop_propagation();
                         }
                     }))
+                    .on_key_up(cx.listener(Self::forward_terminal_key_up))
+                    .child(components::dialog_header(title))
                     .child(
                         div()
-                            .px_4()
-                            .py_3()
-                            .border_b_1()
-                            .border_color(theme::LINE)
+                            .p(px(theme::SPACE_4))
                             .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme::TEXT)
-                            .child(title),
-                    )
-                    .child(
-                        div()
-                            .px_4()
-                            .py_4()
-                            .text_sm()
-                            .text_color(theme::TEXT_SOFT)
+                            .text_color(theme::TEXT_SECONDARY)
                             .child(description),
                     )
                     .child(
-                        div()
-                            .px_4()
-                            .py_3()
-                            .border_t_1()
-                            .border_color(theme::LINE)
-                            .flex()
-                            .items_center()
-                            .justify_end()
-                            .gap_2()
+                        components::dialog_footer()
                             .child(
-                                div()
-                                    .id("cancel-herdr-lifecycle")
-                                    .px_3()
-                                    .py_1()
-                                    .rounded_sm()
-                                    .cursor_pointer()
-                                    .text_sm()
-                                    .text_color(theme::TEXT_SOFT)
-                                    .hover(|style| style.bg(theme::HOVER))
-                                    .child("Cancel")
-                                    .on_click(cx.listener(|this, _, window, cx| {
+                                components::button(
+                                    "cancel-herdr-lifecycle",
+                                    "Cancel",
+                                    components::ButtonKind::Ghost,
+                                    true,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
                                         this.cancel_herdr_lifecycle(window, cx);
-                                    })),
+                                    },
+                                )),
                             )
                             .child(
-                                div()
-                                    .id("confirm-herdr-lifecycle")
-                                    .px_3()
-                                    .py_1()
-                                    .rounded_sm()
-                                    .cursor_pointer()
-                                    .bg(theme::DANGER_FILL)
-                                    .hover(|style| style.bg(theme::DANGER_FILL_HOVER))
-                                    .text_sm()
-                                    .text_color(theme::ON_FILL)
-                                    .child(verb)
-                                    .on_click(cx.listener(|this, _, window, cx| {
+                                components::button(
+                                    "confirm-herdr-lifecycle",
+                                    verb,
+                                    components::ButtonKind::Danger,
+                                    true,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
                                         this.confirm_herdr_lifecycle(window, cx);
-                                    })),
+                                    },
+                                )),
                             ),
                     ),
             )
@@ -9734,28 +9663,19 @@ impl RootView {
             f32::from(bounds.size.height),
             menu.actions.len(),
         );
-        let mut items = div()
-            .id("session-action-menu")
-            .track_focus(&self.sidebar_menu_focus)
-            .absolute()
-            .left(px(left))
-            .top(px(top))
-            .w(px(SESSION_ACTION_MENU_WIDTH))
-            .py_1()
-            .rounded_md()
-            .border_1()
-            .border_color(theme::OUTLINE)
-            .bg(theme::RAISED)
-            .shadow_lg()
-            .on_mouse_down(GpuiMouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape" {
-                    this.session_action_menu = None;
-                    window.focus(&this.focus, cx);
-                    cx.notify();
-                }
-                cx.stop_propagation();
-            }));
+        let mut items =
+            components::menu_surface("session-action-menu", left, top, SESSION_ACTION_MENU_WIDTH)
+                .track_focus(&self.sidebar_menu_focus)
+                .on_mouse_down(GpuiMouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                    if event.keystroke.key == "escape" {
+                        this.session_action_menu = None;
+                        window.focus(&this.focus, cx);
+                        cx.notify();
+                    }
+                    cx.stop_propagation();
+                }))
+                .on_key_up(cx.listener(Self::forward_terminal_key_up));
         for action in menu.actions {
             items = items.child(Self::session_action_menu_item(
                 menu.selection.clone(),
@@ -9786,53 +9706,33 @@ impl RootView {
         action: SessionRowAction,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let (id, label, color) = match &action {
-            SessionRowAction::Detach => ("session-action-detach", "Detach", theme::TEXT),
-            SessionRowAction::Rename => ("session-action-rename", "Rename Session…", theme::TEXT),
-            SessionRowAction::KillSession => {
-                ("session-action-kill", "Kill Session…", theme::DANGER)
-            }
+        let (id, label, destructive) = match &action {
+            SessionRowAction::Detach => ("session-action-detach", "Detach", false),
+            SessionRowAction::Rename => ("session-action-rename", "Rename Session…", false),
+            SessionRowAction::KillSession => ("session-action-kill", "Kill Session…", true),
             SessionRowAction::RemoveWorktree(_) => {
-                ("worktree-action-remove", "Remove Worktree", theme::DANGER)
+                ("worktree-action-remove", "Remove Worktree", true)
             }
             SessionRowAction::Herdr(HerdrRowAction::Stop) => {
-                ("herdr-action-stop", "Stop Session…", theme::DANGER)
+                ("herdr-action-stop", "Stop Session…", true)
             }
             SessionRowAction::Herdr(HerdrRowAction::Restart) => {
-                ("herdr-action-restart", "Restart", theme::TEXT)
+                ("herdr-action-restart", "Restart", false)
             }
             SessionRowAction::Herdr(HerdrRowAction::Delete) => {
-                ("herdr-action-delete", "Delete Session…", theme::DANGER)
+                ("herdr-action-delete", "Delete Session…", true)
             }
             SessionRowAction::RestoreSavedTmux {
                 continuing: false, ..
-            } => ("saved-tmux-restore", "Restore Session", theme::TEXT),
+            } => ("saved-tmux-restore", "Restore Session", false),
             SessionRowAction::RestoreSavedTmux {
                 continuing: true, ..
-            } => (
-                "saved-tmux-restore-continue",
-                "Restore and Continue",
-                theme::TEXT,
-            ),
-            SessionRowAction::DismissSavedTmux { .. } => (
-                "saved-tmux-dismiss",
-                "Dismiss Saved Session…",
-                theme::DANGER,
-            ),
+            } => ("saved-tmux-restore-continue", "Restore and Continue", false),
+            SessionRowAction::DismissSavedTmux { .. } => {
+                ("saved-tmux-dismiss", "Dismiss Saved Session…", true)
+            }
         };
-        div()
-            .id(id)
-            .mx_1()
-            .h(px(26.0))
-            .px_2()
-            .flex()
-            .items_center()
-            .rounded_sm()
-            .cursor_pointer()
-            .text_sm()
-            .text_color(color)
-            .hover(|style| style.bg(theme::HOVER))
-            .child(label)
+        components::menu_row(id, None, label, false, destructive)
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.session_action_menu = None;
                 window.focus(&this.focus, cx);
@@ -9909,26 +9809,16 @@ impl RootView {
         }
     }
 
-    fn new_session_name_input(
-        draft: &NewSessionDraft,
-        focused: bool,
-        cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
-        let input_text = if draft.name.is_empty() && focused {
-            "▏".to_owned()
-        } else if draft.name.is_empty() {
-            "Session name".to_owned()
-        } else {
-            format!("{}▏", draft.name)
-        };
+    fn new_session_name_input(&self, focused: bool, cx: &mut Context<Self>) -> gpui::AnyElement {
         div()
             .id("new-session-name-input")
-            .m_4()
+            .m(px(theme::SPACE_4))
             .px_3()
-            .h(px(38.0))
+            .h(px(36.0))
             .flex()
             .items_center()
-            .rounded_md()
+            .gap_2()
+            .rounded(px(theme::RADIUS_MD))
             .border_1()
             .border_color(if focused {
                 theme::ACCENT
@@ -9937,21 +9827,12 @@ impl RootView {
             })
             .bg(theme::FIELD)
             .cursor_text()
-            .text_sm()
-            .text_color(if draft.name.is_empty() && !focused {
-                theme::TEXT_MUTED
-            } else {
-                theme::TEXT
-            })
-            .child(
-                div()
-                    .mr_2()
-                    .flex_none()
-                    .text_xs()
-                    .text_color(theme::TEXT_MUTED)
-                    .child(">_"),
+            .child(icon(Icon::Terminal, theme::ICON_SM, theme::TEXT_MUTED))
+            .children(
+                self.new_session_input
+                    .as_ref()
+                    .map(|(input, _)| input.clone()),
             )
-            .child(input_text)
             .on_click(cx.listener(|this, _, window, cx| {
                 window.focus(&this.create_focus, cx);
                 cx.notify();
@@ -9960,55 +9841,30 @@ impl RootView {
     }
 
     fn new_session_actions(can_create: bool, cx: &mut Context<Self>) -> gpui::AnyElement {
-        div()
-            .px_4()
-            .py_3()
-            .border_t_1()
-            .border_color(theme::LINE)
-            .flex()
-            .items_center()
-            .justify_end()
-            .gap_2()
+        components::dialog_footer()
             .child(
-                div()
-                    .id("cancel-new-session")
-                    .px_3()
-                    .py_1()
-                    .rounded_sm()
-                    .cursor_pointer()
-                    .text_sm()
-                    .text_color(theme::TEXT_SOFT)
-                    .hover(|style| style.bg(theme::HOVER))
-                    .child("Cancel")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.cancel_new_session(window, cx);
-                    })),
+                components::button(
+                    "cancel-new-session",
+                    "Cancel",
+                    components::ButtonKind::Ghost,
+                    true,
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.cancel_new_session(window, cx);
+                })),
             )
             .child(
-                div()
-                    .id("create-new-session")
-                    .px_3()
-                    .py_1()
-                    .rounded_sm()
-                    .bg(if can_create {
-                        theme::ACCENT_FILL
-                    } else {
-                        theme::CONTROL
-                    })
-                    .text_sm()
-                    .text_color(if can_create {
-                        theme::ON_FILL
-                    } else {
-                        theme::TEXT_MUTED
-                    })
-                    .child("Create")
-                    .when(can_create, |element| {
-                        element
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.submit_new_session(window, cx);
-                            }))
-                    }),
+                components::button(
+                    "create-new-session",
+                    "Create",
+                    components::ButtonKind::Primary,
+                    can_create,
+                )
+                .when(can_create, |element| {
+                    element.on_click(cx.listener(|this, _, window, cx| {
+                        this.submit_new_session(window, cx);
+                    }))
+                }),
             )
             .into_any_element()
     }
@@ -12002,26 +11858,23 @@ impl Render for RootView {
             self.resize_for_window(window);
         }
         if self.restore_focus {
-            window.focus(
-                if self.palette.is_some() {
-                    &self.palette_focus
-                } else if self.kwt_trust_notice.is_some() {
-                    &self.kwt_trust_focus
-                } else if self.rex_rename.is_some() {
-                    &self.create_focus
-                } else if self.rex_close.is_some() || self.quit_confirmation.is_prompting() {
-                    &self.kill_focus
-                } else if self.t3.finder.is_some() {
-                    &self.t3_finder_focus
-                } else if self.t3.new_thread.is_some() {
-                    &self.t3_new_thread_focus
-                } else if self.t3.action_menu.is_some() {
-                    &self.t3_menu_focus
-                } else {
-                    &self.focus
-                },
-                cx,
-            );
+            if self.palette.is_some() {
+                window.focus(&self.palette_focus, cx);
+            } else if self.kwt_trust_notice.is_some() {
+                window.focus(&self.kwt_trust_focus, cx);
+            } else if self.rex_rename.is_some() {
+                window.focus(&self.create_focus, cx);
+            } else if self.rex_close.is_some() || self.quit_confirmation.is_prompting() {
+                window.focus(&self.kill_focus, cx);
+            } else if self.t3.finder.is_some() {
+                window.focus(&self.t3_finder_focus, cx);
+            } else if self.t3.new_thread.is_some() {
+                self.focus_new_t3_thread_field(window, cx);
+            } else if self.t3.action_menu.is_some() {
+                window.focus(&self.t3_menu_focus, cx);
+            } else {
+                window.focus(&self.focus, cx);
+            }
             self.restore_focus = false;
         }
         if !self.quit_confirmation.is_prompting()
@@ -12512,22 +12365,7 @@ fn keycap_badges(chord: &workspace::KeyChord) -> gpui::Div {
         .flex()
         .items_center()
         .gap(px(3.0))
-        .children(keycap_tokens(chord).into_iter().map(|token| {
-            div()
-                .h(px(18.0))
-                .min_w(px(18.0))
-                .px(px(5.0))
-                .rounded(px(4.0))
-                .bg(theme::CONTROL)
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(px(theme::TEXT_CAPTION))
-                .line_height(px(theme::TEXT_CAPTION_LINE_HEIGHT))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme::TEXT_SECONDARY)
-                .child(token)
-        }))
+        .children(keycap_tokens(chord).into_iter().map(components::keycap))
 }
 
 fn window_control(id: &'static str, control: Icon, area: WindowControlArea) -> gpui::AnyElement {
@@ -13570,11 +13408,11 @@ mod tests {
         new_session_validation, normalize_cell_width, owns_created_worktree_navigation,
         pull_request_import_selector, queued_input_matches_presentation, retained_key_event_with,
         session_action_menu_position, session_creation_available, ssh_host_subtitle,
-        ssh_prompt_input_text, terminal_cell_at_with_offset, terminal_font_changed,
-        terminal_key_input, terminal_key_input_with_canonical, terminal_line_height,
-        terminal_wheel_steps, tmux_row_actions, transitioned_presentation, tree_herdr_sessions,
-        tree_sessions, tree_zellij_sessions, visible_kwt_branch_candidates,
-        visible_kwt_pull_requests, workspace_window_title, worktree_open_mode,
+        terminal_cell_at_with_offset, terminal_font_changed, terminal_key_input,
+        terminal_key_input_with_canonical, terminal_line_height, terminal_wheel_steps,
+        tmux_row_actions, transitioned_presentation, tree_herdr_sessions, tree_sessions,
+        tree_zellij_sessions, visible_kwt_branch_candidates, visible_kwt_pull_requests,
+        workspace_window_title, worktree_open_mode,
     };
     use model::DiagnosticKind;
     use std::sync::Arc;
@@ -16455,14 +16293,6 @@ mod tests {
     }
 
     #[test]
-    fn focused_ssh_password_field_has_a_visible_caret() {
-        assert_eq!(ssh_prompt_input_text("", false), "Password or passphrase");
-        assert_eq!(ssh_prompt_input_text("", true), "▏");
-        assert_eq!(ssh_prompt_input_text("secret", false), "••••••");
-        assert_eq!(ssh_prompt_input_text("secret", true), "••••••▏");
-    }
-
-    #[test]
     fn rex_terminal_pointer_mapping_accounts_for_visible_tab_strip() {
         let size = surface::GridSize::new(80, 20).expect("grid");
         let pane_surface = Arc::new(surface::SurfaceStore::new(surface::SurfaceFrame::blank(
@@ -16958,6 +16788,7 @@ mod tests {
             palette_focus: cx.focus_handle(),
             pane_find_focus: cx.focus_handle(),
             pane_find: super::pane_find::Controller::default(),
+            pane_find_input: None,
             palette: None,
             observed_keyboard: None,
             keyboard_bindings: Vec::new(),
@@ -17002,8 +16833,10 @@ mod tests {
             sidebar_menu_focus: cx.focus_handle(),
             sidebar_preview_revision: 0,
             new_session: None,
+            new_session_input: None,
             renaming_session: None,
             project_dialog: None,
+            project_input: None,
             kwt_trust_notice: None,
             kwt_trust_focus: cx.focus_handle(),
             directory_browser: super::kwt_directories::BrowserState::default(),
@@ -17011,6 +16844,7 @@ mod tests {
             settings_dialog: None,
             cached_monospace_fonts: None,
             ssh_prompts: std::collections::VecDeque::new(),
+            ssh_prompt_input: None,
             pending_worktree_navigation: None,
             session_action_menu: None,
             t3: super::t3_ui::T3UiState::default(),
