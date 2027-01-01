@@ -13,12 +13,44 @@ export interface Download {
   version: string;
 }
 
-const DMG_PATTERN = /^Ghosthub_.+_macos_(arm64|aarch64)\.dmg$/;
+export type PlatformDownloadKey =
+  | 'macos'
+  | 'linux-x64'
+  | 'linux-arm64'
+  | 'windows-msi-x64'
+  | 'windows-msi-arm64'
+  | 'windows-zip-x64'
+  | 'windows-zip-arm64';
+
+export type PlatformDownloads = Partial<Record<PlatformDownloadKey, string>> & {
+  version: string;
+};
+
+const ASSET_PATTERNS: Record<PlatformDownloadKey, RegExp> = {
+  macos: /^Ghosthub_.+_macos_(arm64|aarch64)\.dmg$/i,
+  'linux-x64': /^ghosthub[-_].+[-_]linux[-_](amd64|x86_64)\.tar\.gz$/i,
+  'linux-arm64': /^ghosthub[-_].+[-_]linux[-_](arm64|aarch64)\.tar\.gz$/i,
+  'windows-msi-x64': /^ghosthub[-_].+[-_]windows[-_](amd64|x64|x86_64)\.msi$/i,
+  'windows-msi-arm64': /^ghosthub[-_].+[-_]windows[-_](arm64|aarch64)\.msi$/i,
+  'windows-zip-x64': /^ghosthub[-_].+[-_]windows[-_](amd64|x64|x86_64)\.zip$/i,
+  'windows-zip-arm64': /^ghosthub[-_].+[-_]windows[-_](arm64|aarch64)\.zip$/i,
+};
+
+export function pickPlatformDownloads(release: Release): PlatformDownloads {
+  const result: PlatformDownloads = { version: release.tag_name };
+  for (const [key, pattern] of Object.entries(ASSET_PATTERNS) as [PlatformDownloadKey, RegExp][]) {
+    const asset = release.assets.find((a) => pattern.test(a.name));
+    if (asset !== undefined) {
+      result[key] = asset.browser_download_url;
+    }
+  }
+  return result;
+}
 
 export function pickDownload(release: Release): Download | null {
-  const asset = release.assets.find((a) => DMG_PATTERN.test(a.name));
-  if (asset === undefined) return null;
-  return { url: asset.browser_download_url, version: release.tag_name };
+  const url = pickPlatformDownloads(release).macos;
+  if (url === undefined) return null;
+  return { url, version: release.tag_name };
 }
 
 export function formatCount(count: number): string {

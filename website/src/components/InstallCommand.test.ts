@@ -41,4 +41,18 @@ describe('InstallCommand', () => {
     expect(overviewIndex).toBeGreaterThan(commandIndex);
     expect(html.slice(overviewIndex)).toContain('Learn More');
   });
+
+  it('renders Linux and Windows download panels alongside macOS', async () => {
+    const html = await container.renderToString(InstallCommand);
+
+    expect(html).toContain('data-install-tab="macos"');
+    expect(html).toContain('data-install-tab="linux"');
+    expect(html).toContain('data-install-tab="windows"');
+    expect(html).toContain('data-download="linux-x64"');
+    expect(html).toContain('data-download="linux-arm64"');
+    expect(html).toContain('data-download="windows-msi-x64"');
+    expect(html).toContain('data-download="windows-msi-arm64"');
+    expect(html).toContain('href="/docs/getting-started/#linux"');
+    expect(html).toContain('href="/docs/getting-started/#windows"');
+  });
 });

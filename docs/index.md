@@ -5,16 +5,17 @@ description: Build, maintain, and release Ghosthub.
 
 # Ghosthub engineering
 
-Ghosthub is a native hub for local and remote tmux, Herdr, and Zellij sessions
-(macOS Swift app, plus a Rust port for Windows and Linux). These pages are for
-Kenn engineers and approved contributors who build, test, and release it. For
-help using the app, see the [public user guides](https://ghosthub.ai/docs/).
+Ghosthub is a native hub for local and remote tmux, Herdr, Rex, Zellij, and T3
+Code sessions across macOS (SwiftUI/AppKit + `libghostty`), Linux, and Windows
+(Rust/GPUI + `libghostty-vt`). These pages are for Kenn engineers and approved
+contributors who build, test, and release it. For help using the app, see the
+[public user guides](https://ghosthub.ai/docs/).
 
 ## What do you need to do?
 
 | Task | Reference |
 | --- | --- |
-| Set up a Mac and build the app | [Quick start](quickstart.md) |
+| Set up a development machine and build the app | [Quick start](quickstart.md) |
 | Make, format, and test a change | [Development](development.md) |
 | Understand app architecture and state ownership | [Architecture](architecture.md) |
 | Change shell startup, attachment, or reconnect | [Terminal sessions](terminal-sessions.md) |

@@ -1,7 +1,7 @@
 ---
 type: Guide
 title: Ghosthub release playbook
-description: Build and publish a Ghosthub macOS release.
+description: Build and publish Ghosthub releases across macOS, Linux, and Windows.
 generated: { by: claude-code/claude-opus-5-6, at: "2026-12-23T14:48:26Z" }
 ---
 
@@ -64,8 +64,10 @@ a queued release run is not a published release.
   `KWT_REVISION` / `KWT_GO_VERSION` remote matrix for macOS/Linux (`x86_64`,
   `arm64`) via `make rust-build` / `tools/build_rust_kwt.ps1` (Cargo validates
   architecture, revision, and SHA-256; release builds reject missing helpers;
-  `GHOSTHUB_KWT_VARIANTS_DIR` overrides with a prebuilt matrix). Not yet
-  published as Linux release packages; see [Rust port](rust-port.md#native-linux-ssh-sessions).
+  `GHOSTHUB_KWT_VARIANTS_DIR` overrides with a prebuilt matrix). Windows builds
+  also require `ghostty-vt.dll` beside `ghosthub.exe`. See
+  [Windows and Linux releases (Rust)](#windows-and-linux-releases-rust) and
+  [Rust port](rust-port.md#native-linux-ssh-sessions).
 
 ## Reproducible inputs
 
@@ -186,6 +188,29 @@ Key release safeguards:
   and fails closed (never publishing an unnotarized artifact).
   Release automation retries stapling when Apple's ticket service fails, and
   requires ticket validation plus Gatekeeper assessment before publishing.
+
+### Windows and Linux releases (Rust)
+
+Starting with the first packaged cross-platform release, external release
+automation publishes Linux and Windows Rust desktop artifacts alongside the
+macOS DMG under the `vX.Y.Z` GitHub release and records all hashes in
+`SHA256SUMS`:
+
+- `ghosthub_X.Y.Z_linux_amd64.tar.gz` and `ghosthub_X.Y.Z_linux_arm64.tar.gz`
+  (native Wayland/X11 binary with bundled Inter/JetBrains Mono fonts and
+  embedded pinned kwt helper matrix)
+- `Ghosthub-X.Y.Z-windows-amd64.msi` and `Ghosthub-X.Y.Z-windows-arm64.msi`
+  (per-user Windows installer bundling `ghosthub.exe` and `ghostty-vt.dll`)
+- `ghosthub_X.Y.Z_windows_amd64.zip` and `ghosthub_X.Y.Z_windows_arm64.zip`
+  (portable Windows archive; keep `ghostty-vt.dll` beside `ghosthub.exe`)
+
+Packaged Rust builds check the public HTTPS update index at
+`https://dl.kenn.sh/channels/<channel>/install-index-v1` (verifying
+`manifest_sha256`, same-origin HTTPS redirects, byte size, and archive
+SHA-256). Before promoting Windows and Linux packages from preview (`unstable`)
+to `stable` release status, Windows installers must be Authenticode-signed and
+the updater must verify an offline client-pinned signature (see
+[Threat model](threat-model.md#windows-and-linux-preview-updater-rust-port)).
 
 ### Homebrew tap
 

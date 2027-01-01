@@ -13,20 +13,27 @@ new one straight from the sidebar without touching a local shell.
 
 ## Requirements
 
-To run the Mac app, you need:
+Ghosthub runs natively on macOS, Linux, and Windows:
 
-- an Apple Silicon Mac
-- macOS 15 (Sequoia) or newer
-- at least one supported multiplexer on the host where you work:
-  - tmux 3.2 or newer
-  - Herdr 0.8.0 or newer
-  - Rex 1.0 or newer
-  - Zellij 0.44 or newer
-  - Herdr Core (experimental)
+- **macOS:** Apple Silicon Mac running macOS 15 (Sequoia) or newer.
+- **Linux:** `x86_64` or `ARM64` with Wayland or X11, a Vulkan driver, and
+  `libfontconfig` (`libxkbcommon-x11` is also needed on X11).
+- **Windows:** `x64` or `ARM64` with Windows OpenSSH Client
+  (`C:\Windows\System32\OpenSSH\ssh.exe`) for remote SSH hosts, and optional
+  WSL 2 for local Linux multiplexer sessions.
 
-The **Cmd-D** and **Cmd-Shift-D** pane-splitting shortcuts require tmux 3.4 or
-newer or Herdr 0.8.0 or newer on the attached session. On older versions, use
-your multiplexer's normal split keys.
+You also need at least one supported multiplexer on the host where you work:
+
+- tmux 3.2 or newer
+- Herdr 0.8.0 or newer
+- Rex 1.0 or newer
+- Zellij 0.44 or newer
+- Herdr Core (experimental)
+
+The **Cmd-D** and **Cmd-Shift-D** (**Ctrl-Shift-D** / split shortcuts on
+Linux and Windows) pane-splitting shortcuts require tmux 3.4 or newer or Herdr
+0.8.0 or newer on the attached session. On older versions, use your
+multiplexer's normal split keys.
 
 You can use any supported multiplexer by itself or mix them on the same host.
 Each keeps its own panes, key bindings, and running programs. See
@@ -36,10 +43,9 @@ each backend.
 Connecting from macOS to a Windows host over SSH is experimental. See
 [Remote Hosts](remote-hosts.md#experimental-windows-hosts).
 
-Native Windows and Linux apps are in development and not packaged for release
-yet; see [Windows and Linux](#windows-and-linux).
-
 ## Install Ghosthub
+
+### macOS
 
 Install the signed, notarized app from the Kenn Homebrew tap:
 
@@ -50,8 +56,8 @@ brew install kenn-io/tap/ghosthub
 Then open **Ghosthub** from **Applications**.
 
 If you prefer a manual install, download the latest DMG from
-[GitHub Releases](https://github.com/kenn-io/ghosthub/releases), open it, and
-drag **Ghosthub** into **Applications**.
+[GitHub Releases](https://github.com/kenn-io/ghosthub/releases/latest), open
+it, and drag **Ghosthub** into **Applications**.
 
 If tmux is not installed on your Mac yet:
 
@@ -70,6 +76,63 @@ Install Zellij locally if you want Zellij sessions:
 ```sh
 brew install zellij
 ```
+
+### Linux
+
+!!! note "Unreleased"
+
+    Packaged Linux `.tar.gz` archives will ship on
+    [GitHub Releases](https://github.com/kenn-io/ghosthub/releases) starting
+    with the next release. Until then, build from source with the
+    [Rust development guide](https://github.com/kenn-io/ghosthub/blob/main/docs/rust-port.md#build-and-inspect-the-linux-application).
+
+1. Download the `ghosthub_*_linux_amd64.tar.gz` (x86_64) or
+   `ghosthub_*_linux_arm64.tar.gz` (ARM64) archive from
+   [GitHub Releases](https://github.com/kenn-io/ghosthub/releases).
+2. Extract the archive and place `ghosthub` on your `PATH`, for example:
+
+   ```sh
+   tar -xzf ghosthub_*_linux_amd64.tar.gz -C ~/.local/bin
+   ```
+
+3. Install a Vulkan driver and runtime libraries if your desktop does not
+   already include them. On Debian or Ubuntu:
+
+   ```sh
+   sudo apt-get install --no-install-recommends \
+     libfontconfig1 libvulkan1 libxkbcommon-x11-0 tmux
+   ```
+
+4. Optional: to open [T3 Code](t3-code.md#windows-and-linux) thread windows on
+   Linux, install Python 3 with PyGObject, GTK 3, and WebKitGTK 4.1
+   (`python3-gi`, `gir1.2-gtk-3.0`, and `gir1.2-webkit2-4.1` on Debian or
+   Ubuntu).
+
+5. Run `ghosthub`. The app bundles **Inter** and **JetBrains Mono** so terminal
+   and UI text render cleanly even on minimal desktops.
+
+### Windows
+
+!!! note "Unreleased"
+
+    Packaged Windows `.msi` installers and portable `.zip` archives will ship
+    on [GitHub Releases](https://github.com/kenn-io/ghosthub/releases)
+    starting with the next release. Until then, build from source with the
+    [Rust development guide](https://github.com/kenn-io/ghosthub/blob/main/docs/rust-port.md).
+
+1. Download the per-user `Ghosthub-*-windows-amd64.msi` (x64) or
+   `Ghosthub-*-windows-arm64.msi` (ARM64) installer from
+   [GitHub Releases](https://github.com/kenn-io/ghosthub/releases) and run it.
+2. If you prefer a portable install, download
+   `ghosthub_*_windows_<arch>.zip` and extract it into a folder, keeping
+   `ghostty-vt.dll` next to `ghosthub.exe`.
+3. Open **Ghosthub** from the Start menu (or run `ghosthub.exe`).
+4. Add remote macOS or Linux SSH hosts in **Settings → Hosts**. Native Windows
+   SSH uses `C:\Windows\System32\OpenSSH\ssh.exe` with SSH keys, Windows
+   `ssh-agent`, or non-interactive Tailscale SSH without requiring WSL.
+5. Optional: if WSL 2 is installed, Ghosthub also discovers tmux, Herdr, and
+   Zellij sessions in your WSL 2 distro automatically. Configure the distro or
+   tmux path under **Settings → WSL**.
 
 ## First launch
 
@@ -177,12 +240,15 @@ have not shipped in a stable release yet; the
 
 ## Windows and Linux
 
-Ghosthub currently ships packaged releases for macOS (Apple Silicon) only.
-Native Rust apps for Windows (connecting to remote SSH hosts via Windows
-OpenSSH Client, with optional WSL 2 for local Linux sessions) and Linux are in
-active development and are not ready for public package releases yet.
+See [Linux](#linux) and [Windows](#windows) above for installation steps,
+runtime requirements, and GitHub Releases package formats (`.tar.gz` on Linux;
+per-user `.msi` installer or portable `.zip` on Windows).
 
-If you want to follow progress or build from source, see the
+For platform-specific keyboard shortcuts, T3 Code viewers, and terminal config
+paths, see [Keyboard Shortcuts](keyboard-shortcuts.md#windows-and-linux),
+[T3 Code](t3-code.md#windows-and-linux), and
+[Terminal Configuration](terminal-configuration.md#windows-and-linux). To build
+from source or review remaining parity work, see the
 [Rust development guide](https://github.com/kenn-io/ghosthub/blob/main/docs/rust-port.md).
 
 ## What to do next

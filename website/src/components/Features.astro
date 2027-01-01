@@ -10,7 +10,7 @@ const features: Feature[] = [
     title: 'No local shell required',
     body: 'Skip opening tabs in a general-purpose terminal to SSH in, run tmux ls, '
       + 'and reattach after drops. Ghosthub connects straight to sessions on your '
-      + 'Mac, SSH hosts, and exe.dev VMs.',
+      + 'local machine, SSH hosts, and exe.dev VMs.',
     icon: 'M4 5h24v22H4Z M4 13h24 M16 13v14',
   },
   {
@@ -24,16 +24,15 @@ const features: Feature[] = [
     title: 'More than a terminal',
     body: 'Every backend stays in charge—tmux, Herdr, Rex, Zellij, experimental '
       + 'Herdr Core, and non-terminal agent multiplexers like T3 Code. '
-      + 'Run local and remote T3 Code threads in native macOS windows right '
-      + 'beside your terminal sessions, with isolated auth and automatic SSH '
-      + 'reconnect.',
+      + 'Run local and remote T3 Code threads right beside your terminal '
+      + 'sessions, with isolated auth and automatic SSH reconnect.',
     icon: 'M16 4a9 9 0 0 0-9 9v14l4-3 5 3 5-3 4 3V13a9 9 0 0 0-9-9Z M12 14h.01 M20 14h.01',
   },
   {
     title: 'Built with libghostty',
-    body: 'Native Swift UI with Mac windows, native tabs, and libghostty 1.4.0 '
-      + "rendering. Use Ghosthub's own ghostty.conf for fonts, colors, and "
-      + 'transparency while keeping Ghostty.app separate.',
+    body: 'Native Swift + libghostty 1.4.0 on macOS and native Rust + GPUI + '
+      + "libghostty-vt on Linux and Windows. Use Ghosthub's own terminal "
+      + 'settings while keeping Ghostty.app separate.',
     icon: 'M26 6C16 6 8 14 6 26c12-2 20-10 20-20Z M6 26 22 10',
   },
 ];

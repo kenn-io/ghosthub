@@ -9,37 +9,110 @@ const hasSecondary = Astro.slots.has('secondary');
   data-install-command
   data-command={HOMEBREW_INSTALL_COMMAND}
 >
-  <div class="bubble">
-    <span class="prompt" aria-hidden="true">$</span>
-    <code>{HOMEBREW_INSTALL_COMMAND}</code>
+  <div class="platform-tabs" role="tablist" aria-label="Choose your platform">
     <button
       type="button"
-      data-install-copy
-      aria-label="Copy Homebrew install command"
-      title="Copy Homebrew install command"
+      role="tab"
+      aria-selected="true"
+      tabindex="0"
+      data-install-tab="macos"
     >
-      <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
-        <rect x="5" y="5" width="8" height="8" rx="1"></rect>
-        <path d="M3 11H2a1 1 0 0 1-1-1V2a1 1 0 0 1 1-1h8a1 1 0 0 1 1 1v1"></path>
-      </svg>
+      macOS
+    </button>
+    <button
+      type="button"
+      role="tab"
+      aria-selected="false"
+      tabindex="-1"
+      data-install-tab="linux"
+    >
+      Linux
+    </button>
+    <button
+      type="button"
+      role="tab"
+      aria-selected="false"
+      tabindex="-1"
+      data-install-tab="windows"
+    >
+      Windows
     </button>
   </div>
-  <span class="status" data-install-status aria-live="polite"></span>
-  <div class:list={['secondary-actions', { 'button-row': hasSecondary }]}>
-    <a class="download" data-download href={RELEASES_URL}>
+
+  <div class="panel" role="tabpanel" data-install-panel="macos">
+    <div class="bubble">
+      <span class="prompt" aria-hidden="true">$</span>
+      <code>{HOMEBREW_INSTALL_COMMAND}</code>
+      <button
+        type="button"
+        data-install-copy
+        aria-label="Copy Homebrew install command"
+        title="Copy Homebrew install command"
+      >
+        <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+          <rect x="5" y="5" width="8" height="8" rx="1"></rect>
+          <path d="M3 11H2a1 1 0 0 1-1-1V2a1 1 0 0 1 1-1h8a1 1 0 0 1 1 1v1"></path>
+        </svg>
+      </button>
+    </div>
+    <span class="status" data-install-status aria-live="polite"></span>
+    <div class:list={['secondary-actions', { 'button-row': hasSecondary }]}>
+      <a class="download" data-download="macos" href={RELEASES_URL}>
+        {
+          hasSecondary
+            ? 'Download DMG'
+            : <>or download the DMG <span aria-hidden="true">&rarr;</span></>
+        }
+      </a>
       {
-        hasSecondary
-          ? 'Download DMG'
-          : <>or download the DMG <span aria-hidden="true">&rarr;</span></>
+        hasSecondary && (
+          <span class="secondary-action">
+            <slot name="secondary" />
+          </span>
+        )
       }
-    </a>
-    {
-      hasSecondary && (
-        <span class="secondary-action">
-          <slot name="secondary" />
-        </span>
-      )
-    }
+    </div>
+  </div>
+
+  <div class="panel" role="tabpanel" data-install-panel="linux" hidden>
+    <div class="download-row">
+      <a class="primary-download" data-download="linux-x64" href={RELEASES_URL}>
+        Linux x86_64 (.tar.gz)
+      </a>
+      <a class="primary-download" data-download="linux-arm64" href={RELEASES_URL}>
+        Linux ARM64 (.tar.gz)
+      </a>
+    </div>
+    <div class="panel-links">
+      <a class="download" href="/docs/getting-started/#linux">
+        Linux install guide <span aria-hidden="true">&rarr;</span>
+      </a>
+      <span class="panel-note">Wayland &amp; X11 &middot; GitHub Releases</span>
+    </div>
+  </div>
+
+  <div class="panel" role="tabpanel" data-install-panel="windows" hidden>
+    <div class="download-row">
+      <a class="primary-download" data-download="windows-msi-x64" href={RELEASES_URL}>
+        Windows x64 (.msi)
+      </a>
+      <a class="primary-download" data-download="windows-msi-arm64" href={RELEASES_URL}>
+        Windows ARM64 (.msi)
+      </a>
+    </div>
+    <div class="panel-links">
+      <a class="download" data-download="windows-zip-x64" href={RELEASES_URL}>
+        Portable x64 (.zip)
+      </a>
+      <span aria-hidden="true" class="dot">&middot;</span>
+      <a class="download" data-download="windows-zip-arm64" href={RELEASES_URL}>
+        Portable ARM64 (.zip)
+      </a>
+      <span aria-hidden="true" class="dot">&middot;</span>
+      <a class="download" href="/docs/getting-started/#windows">
+        Windows install guide <span aria-hidden="true">&rarr;</span>
+      </a>
+    </div>
   </div>
 </div>
 
@@ -49,6 +122,50 @@ const hasSecondary = Astro.slots.has('secondary');
     max-width: 100%;
     flex-direction: column;
     align-items: center;
+  }
+
+  .platform-tabs {
+    display: inline-flex;
+    gap: 0.25rem;
+    padding: 0.2rem;
+    margin-bottom: 0.85rem;
+    border: 1px solid var(--line);
+    border-radius: 9px;
+    background: color-mix(in srgb, var(--bg-raise) 82%, var(--bg));
+  }
+
+  .platform-tabs button {
+    padding: 0.34rem 0.8rem;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text-dim);
+    font-family: var(--font-mono);
+    font-size: 0.76rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background 0.15s, border-color 0.15s, color 0.15s;
+  }
+
+  .platform-tabs button:hover {
+    color: var(--text);
+  }
+
+  .platform-tabs button[aria-selected='true'] {
+    border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+    background: color-mix(in srgb, var(--accent) 12%, var(--bg));
+    color: var(--text);
+  }
+
+  .panel {
+    display: flex;
+    max-width: 100%;
+    flex-direction: column;
+    align-items: center;
+  }
+
+  .panel[hidden] {
+    display: none;
   }
 
   .bubble {
@@ -90,7 +207,7 @@ const hasSecondary = Astro.slots.has('secondary');
     text-align: left;
   }
 
-  button {
+  .bubble button {
     display: grid;
     width: 2.75rem;
     min-height: 2.75rem;
@@ -104,17 +221,65 @@ const hasSecondary = Astro.slots.has('secondary');
     transition: background 0.15s, color 0.15s;
   }
 
-  button:hover {
+  .bubble button:hover {
     background: color-mix(in srgb, var(--accent) 12%, var(--bg-raise));
     color: var(--accent);
   }
 
-  button svg {
+  .bubble button svg {
     fill: none;
     stroke: currentColor;
     stroke-linecap: round;
     stroke-linejoin: round;
     stroke-width: 1.35;
+  }
+
+  .download-row {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 0.65rem;
+  }
+
+  .primary-download {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.68rem 1.05rem;
+    border: 1px solid color-mix(in srgb, var(--accent) 44%, var(--line));
+    border-radius: 9px;
+    background: linear-gradient(180deg, #151a20, #0e1217);
+    box-shadow:
+      0 12px 28px rgb(0 0 0 / 0.4),
+      0 0 28px color-mix(in srgb, var(--accent) 7%, transparent);
+    color: var(--text);
+    font-family: var(--font-mono);
+    font-size: 0.82rem;
+    font-weight: 700;
+    text-decoration: none;
+    white-space: nowrap;
+    transition: border-color 0.15s, background 0.15s, color 0.15s;
+  }
+
+  .primary-download:hover {
+    border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 12%, #0e1217);
+    color: var(--accent);
+  }
+
+  .panel-links {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 0.45rem;
+    margin-top: 0.8rem;
+  }
+
+  .panel-note,
+  .dot {
+    color: var(--text-faint);
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
   }
 
   .status {

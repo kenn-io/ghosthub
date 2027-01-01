@@ -1,9 +1,10 @@
 import { GITHUB_REPO } from '../config';
 import {
   formatCount,
-  pickDownload,
+  pickPlatformDownloads,
   readCache,
   writeCache,
+  type PlatformDownloadKey,
   type Release,
 } from '../lib/github';
 import { copyInstallCommand } from '../lib/install';
@@ -52,13 +53,17 @@ async function renderDownload(): Promise<void> {
   );
   if (release === null) return;
   setFact('version', release.tag_name);
-  const download = pickDownload(release);
-  if (download === null) return;
+  const downloads = pickPlatformDownloads(release);
   for (const anchor of document.querySelectorAll('[data-download]')) {
-    if (anchor instanceof HTMLAnchorElement) anchor.href = download.url;
+    if (!(anchor instanceof HTMLAnchorElement)) continue;
+    const rawKey = anchor.dataset['download'];
+    const key: PlatformDownloadKey =
+      rawKey && rawKey.length > 0 ? (rawKey as PlatformDownloadKey) : 'macos';
+    const url = downloads[key];
+    if (url !== undefined) anchor.href = url;
   }
   const version = document.querySelector('[data-version]');
-  if (version !== null) version.textContent = `${download.version} · `;
+  if (version !== null) version.textContent = `${downloads.version} · `;
 }
 
 function ignoreNetworkFailure(err: unknown): void {
@@ -149,7 +154,48 @@ function setupInstallCommands(): void {
   }
 }
 
+function setupInstallTabs(): void {
+  for (const root of document.querySelectorAll('[data-install-command]')) {
+    if (!(root instanceof HTMLElement)) continue;
+    const tabs = [...root.querySelectorAll('[data-install-tab]')].filter(
+      (el): el is HTMLButtonElement => el instanceof HTMLButtonElement,
+    );
+    const panels = [...root.querySelectorAll('[data-install-panel]')].filter(
+      (el): el is HTMLElement => el instanceof HTMLElement,
+    );
+    if (tabs.length === 0 || panels.length === 0) continue;
+
+    const activate = (platform: string, focusTab = false): void => {
+      for (const tab of tabs) {
+        const selected = tab.dataset['installTab'] === platform;
+        tab.setAttribute('aria-selected', selected ? 'true' : 'false');
+        tab.tabIndex = selected ? 0 : -1;
+        if (selected && focusTab) tab.focus();
+      }
+      for (const panel of panels) {
+        panel.hidden = panel.dataset['installPanel'] !== platform;
+      }
+    };
+
+    for (const [index, tab] of tabs.entries()) {
+      tab.addEventListener('click', () => {
+        const platform = tab.dataset['installTab'];
+        if (platform) activate(platform);
+      });
+      tab.addEventListener('keydown', (event) => {
+        if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return;
+        event.preventDefault();
+        const delta = event.key === 'ArrowRight' ? 1 : -1;
+        const next = tabs[(index + delta + tabs.length) % tabs.length];
+        const platform = next?.dataset['installTab'];
+        if (platform) activate(platform, true);
+      });
+    }
+  }
+}
+
 setupImageLightbox();
 setupInstallCommands();
+setupInstallTabs();
 renderRepoFacts().catch(ignoreNetworkFailure);
 renderDownload().catch(ignoreNetworkFailure);
