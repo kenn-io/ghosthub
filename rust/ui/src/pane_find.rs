@@ -326,7 +326,7 @@ impl RootView {
         cx.notify();
     }
 
-    fn on_pane_find_key_down(
+    fn capture_pane_find_key_down(
         &mut self,
         event: &KeyDownEvent,
         window: &mut Window,
@@ -346,12 +346,23 @@ impl RootView {
                 }
                 cx.stop_propagation();
                 cx.notify();
-                return;
             }
-            // The other shortcuts act as they do with the terminal focused.
-            Some(action) if self.shortcut_applies_in_terminal(action) => return,
+            // The other shortcuts act as they do with the terminal focused,
+            // taking precedence over TextInput editing keys during capture.
+            Some(action) if self.shortcut_applies_in_terminal(action) => {
+                self.on_application_key_down(event, window, cx);
+            }
             _ => {}
         }
+    }
+
+    fn on_pane_find_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = &event.keystroke;
         match key.key.as_str() {
             "escape" if !event.is_held => {
                 self.close_pane_find(window, cx);
@@ -421,6 +432,7 @@ impl RootView {
                         cx.stop_propagation();
                     }),
                 )
+                .capture_key_down(cx.listener(Self::capture_pane_find_key_down))
                 .on_key_down(cx.listener(Self::on_pane_find_key_down))
                 .on_key_up(cx.listener(Self::forward_terminal_key_up))
                 .child(

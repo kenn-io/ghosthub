@@ -9306,7 +9306,7 @@ impl RootView {
         } else if self.t3.action_menu.is_some() {
             self.t3_menu_focus.clone()
         } else if self.t3.new_thread.is_some() {
-            self.t3_new_thread_focus.clone()
+            self.new_thread_focus_handle()
         } else if self.t3.finder.is_some() {
             self.t3_finder_focus.clone()
         } else if self.sidebar_menu.is_some() || self.session_action_menu.is_some() {
@@ -11858,26 +11858,23 @@ impl Render for RootView {
             self.resize_for_window(window);
         }
         if self.restore_focus {
-            window.focus(
-                if self.palette.is_some() {
-                    &self.palette_focus
-                } else if self.kwt_trust_notice.is_some() {
-                    &self.kwt_trust_focus
-                } else if self.rex_rename.is_some() {
-                    &self.create_focus
-                } else if self.rex_close.is_some() || self.quit_confirmation.is_prompting() {
-                    &self.kill_focus
-                } else if self.t3.finder.is_some() {
-                    &self.t3_finder_focus
-                } else if self.t3.new_thread.is_some() {
-                    &self.t3_new_thread_focus
-                } else if self.t3.action_menu.is_some() {
-                    &self.t3_menu_focus
-                } else {
-                    &self.focus
-                },
-                cx,
-            );
+            if self.palette.is_some() {
+                window.focus(&self.palette_focus, cx);
+            } else if self.kwt_trust_notice.is_some() {
+                window.focus(&self.kwt_trust_focus, cx);
+            } else if self.rex_rename.is_some() {
+                window.focus(&self.create_focus, cx);
+            } else if self.rex_close.is_some() || self.quit_confirmation.is_prompting() {
+                window.focus(&self.kill_focus, cx);
+            } else if self.t3.finder.is_some() {
+                window.focus(&self.t3_finder_focus, cx);
+            } else if self.t3.new_thread.is_some() {
+                self.focus_new_t3_thread_field(window, cx);
+            } else if self.t3.action_menu.is_some() {
+                window.focus(&self.t3_menu_focus, cx);
+            } else {
+                window.focus(&self.focus, cx);
+            }
             self.restore_focus = false;
         }
         if !self.quit_confirmation.is_prompting()

@@ -1002,16 +1002,23 @@ impl RootView {
         cx.notify();
     }
 
-    fn focus_new_t3_thread_field(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(dialog) = &self.t3.new_thread else {
+    pub(super) fn new_thread_focus_handle(&self) -> gpui::FocusHandle {
+        match (
+            self.t3.new_thread.as_ref().map(|dialog| dialog.field),
+            &self.t3.new_thread_inputs,
+        ) {
+            (Some(NewThreadField::CustomFolder), Some(inputs)) => inputs.folder_focus.clone(),
+            (Some(NewThreadField::Title), Some(inputs)) => inputs.title_focus.clone(),
+            _ => self.t3_new_thread_focus.clone(),
+        }
+    }
+
+    pub(super) fn focus_new_t3_thread_field(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.t3.new_thread.is_none() {
             return;
-        };
-        let target = match (dialog.field, &self.t3.new_thread_inputs) {
-            (NewThreadField::CustomFolder, Some(inputs)) => &inputs.folder_focus,
-            (NewThreadField::Title, Some(inputs)) => &inputs.title_focus,
-            _ => &self.t3_new_thread_focus,
-        };
-        window.focus(target, cx);
+        }
+        let target = self.new_thread_focus_handle();
+        window.focus(&target, cx);
     }
 
     pub(super) fn open_t3_thread_summary(
@@ -1969,6 +1976,16 @@ impl RootView {
             .occlude()
             .track_focus(&self.t3_finder_focus)
             .on_mouse_down(GpuiMouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .capture_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                this.sync_keyboard_bindings();
+                if !event.is_held
+                    && this.application_shortcut(&event.keystroke)
+                        == Some(ShortcutAction::T3ThreadFinder)
+                {
+                    this.toggle_t3_finder(window, cx);
+                    cx.stop_propagation();
+                }
+            }))
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                 this.handle_t3_finder_key(event, window, cx);
             }))
@@ -2106,14 +2123,6 @@ impl RootView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.sync_keyboard_bindings();
-        if !event.is_held
-            && self.application_shortcut(&event.keystroke) == Some(ShortcutAction::T3ThreadFinder)
-        {
-            self.toggle_t3_finder(window, cx);
-            cx.stop_propagation();
-            return;
-        }
         let key = event.keystroke.key.to_ascii_lowercase();
         let items = self.t3.finder.as_ref().map_or_else(Vec::new, |finder| {
             self.workspace
