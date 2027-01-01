@@ -328,7 +328,7 @@ jobs:
           echo "url=${url%%\?*}" >> "$GITHUB_OUTPUT"
 
       - name: Check that the page paints with its stylesheets and fonts
-        uses: kenn-io/actions/first-paint@01163b1c73bd683dd5249d7f3b0b5f3b90fd11a5 # main
+        uses: kenn-io/actions/first-paint@f774b676addd9adedc935acf58b09470b99e1d87 # main
         with:
           urls: ${{ steps.serve.outputs.url }}
           bearer-token: ${{ steps.serve.outputs.token }}
