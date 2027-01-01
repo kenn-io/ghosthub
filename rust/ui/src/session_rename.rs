@@ -5,9 +5,9 @@ use workspace::SessionSelection;
 pub(super) struct Draft {
     request: workspace::SessionRenameRequest,
     name: String,
-    input: gpui::Entity<text_input::TextInput>,
+    pub(super) input: gpui::Entity<text_input::TextInput>,
     _input_subscription: gpui::Subscription,
-    submitting: bool,
+    pub(super) submitting: bool,
     error: Option<String>,
 }
 
@@ -48,6 +48,7 @@ impl RootView {
                             cx.notify();
                         }
                     }
+                    text_input::TextInputEvent::Focused => {}
                 });
                 self.renaming_session = Some(Draft {
                     request,
@@ -65,7 +66,12 @@ impl RootView {
         cx.notify();
     }
 
-    pub(super) fn finish_session_rename(&mut self, id: u64, result: Result<(), String>) {
+    pub(super) fn finish_session_rename(
+        &mut self,
+        id: u64,
+        result: Result<(), String>,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(draft) = &mut self.renaming_session
             && draft.request.id() == id
         {
@@ -77,6 +83,9 @@ impl RootView {
                 Err(error) => {
                     draft.error = Some(error);
                     draft.submitting = false;
+                    draft
+                        .input
+                        .update(cx, |input, cx| input.set_disabled(false, cx));
                 }
             }
         }
@@ -105,6 +114,9 @@ impl RootView {
             Ok(()) => {
                 draft.submitting = true;
                 draft.error = None;
+                draft
+                    .input
+                    .update(cx, |input, cx| input.set_disabled(true, cx));
             }
             Err(error) => draft.error = Some(error.to_string()),
         }

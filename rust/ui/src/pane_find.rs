@@ -214,6 +214,7 @@ impl RootView {
                     this.update_pane_find_query(query.clone(), cx);
                     cx.notify();
                 }
+                text_input::TextInputEvent::Focused => {}
             });
             self.pane_find_input = Some((input, sub));
         }

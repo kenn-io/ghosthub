@@ -18,10 +18,11 @@ use crate::theme;
 const MASK_BULLET: char = '•';
 const CARET_WIDTH: f32 = 1.5;
 
-/// Events emitted by [`TextInput`] whenever its value changes.
+/// Events emitted by [`TextInput`] whenever its value changes or it takes focus.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum TextInputEvent {
     Changed(String),
+    Focused,
 }
 
 /// Pure, display-independent single-line text editing buffer with UTF-8
@@ -116,7 +117,7 @@ impl TextBuffer {
     }
 
     pub(crate) fn raw_to_display_offset(&self, raw: usize) -> usize {
-        let raw = self.clamp_boundary(raw);
+        let raw = self.clamp_char_boundary(raw);
         if !self.masked {
             return raw;
         }
@@ -125,14 +126,16 @@ impl TextBuffer {
 
     pub(crate) fn display_to_raw_offset(&self, display: usize) -> usize {
         if !self.masked {
-            return self.clamp_boundary(display);
+            return self.clamp_grapheme_boundary(display);
         }
         let bullet_len = MASK_BULLET.len_utf8();
         let target_chars = display / bullet_len;
-        self.text
+        let raw = self
+            .text
             .char_indices()
             .nth(target_chars)
-            .map_or(self.text.len(), |(idx, _)| idx)
+            .map_or(self.text.len(), |(idx, _)| idx);
+        self.clamp_grapheme_boundary(raw)
     }
 
     pub(crate) fn set_text(&mut self, value: impl Into<String>, select_all: bool) {
@@ -158,8 +161,11 @@ impl TextBuffer {
     }
 
     pub(crate) fn set_cursor(&mut self, raw_offset: usize, extend_selection: bool) {
-        let offset = self.clamp_boundary(raw_offset);
+        let offset = self.clamp_grapheme_boundary(raw_offset);
         self.marked_range = None;
+        if extend_selection && !self.has_selection() {
+            self.anchor = self.clamp_grapheme_boundary(self.anchor);
+        }
         self.cursor = offset;
         if !extend_selection {
             self.anchor = offset;
@@ -167,7 +173,7 @@ impl TextBuffer {
     }
 
     pub(crate) fn select_word_at(&mut self, raw_offset: usize) {
-        let offset = self.clamp_boundary(raw_offset);
+        let offset = self.clamp_grapheme_boundary(raw_offset);
         self.marked_range = None;
         if self.text.is_empty() {
             self.anchor = 0;
@@ -193,10 +199,13 @@ impl TextBuffer {
     pub(crate) fn move_left(&mut self, extend: bool) {
         self.marked_range = None;
         if !extend && self.has_selection() {
-            let start = self.selection_range().start;
+            let start = self.clamp_grapheme_boundary(self.selection_range().start);
             self.cursor = start;
             self.anchor = start;
             return;
+        }
+        if extend && !self.has_selection() {
+            self.anchor = self.clamp_grapheme_boundary(self.anchor);
         }
         let next = self.previous_grapheme(self.cursor);
         self.cursor = next;
@@ -208,10 +217,13 @@ impl TextBuffer {
     pub(crate) fn move_right(&mut self, extend: bool) {
         self.marked_range = None;
         if !extend && self.has_selection() {
-            let end = self.selection_range().end;
+            let end = self.clamp_grapheme_boundary(self.selection_range().end);
             self.cursor = end;
             self.anchor = end;
             return;
+        }
+        if extend && !self.has_selection() {
+            self.anchor = self.clamp_grapheme_boundary(self.anchor);
         }
         let next = self.next_grapheme(self.cursor);
         self.cursor = next;
@@ -222,6 +234,9 @@ impl TextBuffer {
 
     pub(crate) fn move_word_left(&mut self, extend: bool) {
         self.marked_range = None;
+        if extend && !self.has_selection() {
+            self.anchor = self.clamp_grapheme_boundary(self.anchor);
+        }
         let next = self.previous_word(self.cursor);
         self.cursor = next;
         if !extend {
@@ -231,6 +246,9 @@ impl TextBuffer {
 
     pub(crate) fn move_word_right(&mut self, extend: bool) {
         self.marked_range = None;
+        if extend && !self.has_selection() {
+            self.anchor = self.clamp_grapheme_boundary(self.anchor);
+        }
         let next = self.next_word(self.cursor);
         self.cursor = next;
         if !extend {
@@ -240,6 +258,9 @@ impl TextBuffer {
 
     pub(crate) fn move_home(&mut self, extend: bool) {
         self.marked_range = None;
+        if extend && !self.has_selection() {
+            self.anchor = self.clamp_grapheme_boundary(self.anchor);
+        }
         self.cursor = 0;
         if !extend {
             self.anchor = 0;
@@ -248,6 +269,9 @@ impl TextBuffer {
 
     pub(crate) fn move_end(&mut self, extend: bool) {
         self.marked_range = None;
+        if extend && !self.has_selection() {
+            self.anchor = self.clamp_grapheme_boundary(self.anchor);
+        }
         self.cursor = self.text.len();
         if !extend {
             self.anchor = self.cursor;
@@ -259,12 +283,12 @@ impl TextBuffer {
             .marked_range
             .take()
             .unwrap_or_else(|| self.selection_range());
-        self.replace_utf8_range(range, incoming, false, None)
+        self.replace_utf8_range(range, incoming, false, None, true)
     }
 
     pub(crate) fn backspace(&mut self) -> bool {
         if let Some(marked) = self.marked_range.take() {
-            return self.replace_utf8_range(marked, "", false, None);
+            return self.replace_utf8_range(marked, "", false, None, true);
         }
         let range = if self.has_selection() {
             self.selection_range()
@@ -275,7 +299,7 @@ impl TextBuffer {
             }
             prev..self.cursor
         };
-        self.replace_utf8_range(range, "", false, None)
+        self.replace_utf8_range(range, "", false, None, true)
     }
 
     pub(crate) fn delete_word_backward(&mut self) -> bool {
@@ -289,7 +313,7 @@ impl TextBuffer {
             }
             prev..self.cursor
         };
-        self.replace_utf8_range(range, "", false, None)
+        self.replace_utf8_range(range, "", false, None, true)
     }
 
     pub(crate) fn delete_forward(&mut self) -> bool {
@@ -303,13 +327,13 @@ impl TextBuffer {
             }
             self.cursor..next
         };
-        self.replace_utf8_range(range, "", false, None)
+        self.replace_utf8_range(range, "", false, None, true)
     }
 
     pub(crate) fn cut(&mut self) -> Option<String> {
         let selected = self.selected_text()?.to_owned();
         let range = self.selection_range();
-        self.replace_utf8_range(range, "", false, None);
+        self.replace_utf8_range(range, "", false, None, true);
         Some(selected)
     }
 
@@ -323,9 +347,10 @@ impl TextBuffer {
         incoming: &str,
         mark: bool,
         relative_selection_utf16: Option<Range<usize>>,
+        align_selection_to_grapheme: bool,
     ) -> bool {
-        let start = self.clamp_boundary(range.start);
-        let end = self.clamp_boundary(range.end).max(start);
+        let start = self.clamp_char_boundary(range.start);
+        let end = self.clamp_char_boundary(range.end).max(start);
         let existing_chars = self.text.chars().count();
         let removed_chars = self.text[start..end].chars().count();
         let remaining_budget = self
@@ -347,23 +372,28 @@ impl TextBuffer {
         if let Some(rel) = relative_selection_utf16 {
             let rel_start = utf16_to_utf8_in_str(&sanitized, rel.start);
             let rel_end = utf16_to_utf8_in_str(&sanitized, rel.end);
-            self.anchor = self.clamp_boundary(start + rel_start);
-            self.cursor = self.clamp_boundary(start + rel_end);
+            self.anchor = self.clamp_char_boundary(start + rel_start);
+            self.cursor = self.clamp_char_boundary(start + rel_end);
         } else {
-            self.anchor = inserted_end;
-            self.cursor = inserted_end;
+            let pos = if align_selection_to_grapheme {
+                self.clamp_grapheme_boundary(inserted_end)
+            } else {
+                self.clamp_char_boundary(inserted_end)
+            };
+            self.anchor = pos;
+            self.cursor = pos;
         }
 
         self.text != before || start != end
     }
 
     pub(crate) fn utf8_to_utf16(&self, offset: usize) -> usize {
-        let offset = self.clamp_boundary(offset);
+        let offset = self.clamp_char_boundary(offset);
         self.text[..offset].encode_utf16().count()
     }
 
     pub(crate) fn utf16_to_utf8(&self, utf16_offset: usize) -> usize {
-        self.clamp_boundary(utf16_to_utf8_in_str(&self.text, utf16_offset))
+        self.clamp_char_boundary(utf16_to_utf8_in_str(&self.text, utf16_offset))
     }
 
     pub(crate) fn range_to_utf16(&self, range: Range<usize>) -> Range<usize> {
@@ -395,8 +425,16 @@ impl TextBuffer {
         offset
     }
 
-    fn clamp_boundary(&self, byte_offset: usize) -> usize {
-        let target = byte_offset.min(self.text.len());
+    fn clamp_char_boundary(&self, byte_offset: usize) -> usize {
+        let mut idx = byte_offset.min(self.text.len());
+        while idx > 0 && !self.text.is_char_boundary(idx) {
+            idx -= 1;
+        }
+        idx
+    }
+
+    fn clamp_grapheme_boundary(&self, byte_offset: usize) -> usize {
+        let target = self.clamp_char_boundary(byte_offset);
         if self.text.is_empty() || target == 0 || target == self.text.len() {
             return target;
         }
@@ -414,7 +452,7 @@ impl TextBuffer {
     }
 
     fn previous_grapheme(&self, offset: usize) -> usize {
-        let offset = self.clamp_boundary(offset);
+        let offset = self.clamp_grapheme_boundary(offset);
         self.text[..offset]
             .grapheme_indices(true)
             .next_back()
@@ -422,7 +460,7 @@ impl TextBuffer {
     }
 
     fn next_grapheme(&self, offset: usize) -> usize {
-        let offset = self.clamp_boundary(offset);
+        let offset = self.clamp_grapheme_boundary(offset);
         if offset >= self.text.len() {
             return self.text.len();
         }
@@ -433,7 +471,7 @@ impl TextBuffer {
     }
 
     fn previous_word(&self, offset: usize) -> usize {
-        let offset = self.clamp_boundary(offset);
+        let offset = self.clamp_grapheme_boundary(offset);
         if offset == 0 {
             return 0;
         }
@@ -447,7 +485,7 @@ impl TextBuffer {
     }
 
     fn next_word(&self, offset: usize) -> usize {
-        let offset = self.clamp_boundary(offset);
+        let offset = self.clamp_grapheme_boundary(offset);
         if offset >= self.text.len() {
             return self.text.len();
         }
@@ -585,6 +623,17 @@ impl TextInput {
         cx.notify();
     }
 
+    pub(crate) fn set_disabled(&mut self, disabled: bool, cx: &mut Context<Self>) {
+        if self.disabled != disabled {
+            self.disabled = disabled;
+            if disabled {
+                self.selecting = false;
+                self.buffer.unmark();
+            }
+            cx.notify();
+        }
+    }
+
     pub(crate) fn select_all(&mut self, cx: &mut Context<Self>) {
         self.buffer.select_all();
         cx.notify();
@@ -626,6 +675,12 @@ impl TextInput {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus_handle, cx);
+        cx.emit(TextInputEvent::Focused);
+        if self.disabled {
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         let offset = self.offset_for_mouse(event.position);
         match event.click_count {
             0 | 1 => {
@@ -822,7 +877,10 @@ impl EntityInputHandler for TextInput {
             .map(|range| self.buffer.range_from_utf16(range))
             .or_else(|| self.buffer.marked_range())
             .unwrap_or_else(|| self.buffer.selection_range());
-        if self.buffer.replace_utf8_range(range, text, false, None) {
+        if self
+            .buffer
+            .replace_utf8_range(range, text, false, None, false)
+        {
             self.emit_change(cx);
         } else {
             cx.notify();
@@ -846,7 +904,7 @@ impl EntityInputHandler for TextInput {
             .unwrap_or_else(|| self.buffer.selection_range());
         if self
             .buffer
-            .replace_utf8_range(range, new_text, true, new_selected_range_utf16)
+            .replace_utf8_range(range, new_text, true, new_selected_range_utf16, false)
         {
             self.emit_change(cx);
         } else {
@@ -899,6 +957,7 @@ impl Render for TextInput {
         let prepaint_entity = entity.clone();
         let focus_handle = self.focus_handle.clone();
         let focused = self.focus_handle.is_focused(window);
+        let disabled = self.disabled;
         let style = self.style.clone();
 
         div()
@@ -994,7 +1053,10 @@ impl Render for TextInput {
                                         theme::ACCENT_SOFT,
                                     )
                                 });
-                            let caret_quad = (focused && !this.buffer.has_selection()).then(|| {
+                            let caret_quad = (focused
+                                && !this.disabled
+                                && !this.buffer.has_selection())
+                            .then(|| {
                                 fill(
                                     Bounds::new(
                                         point(
@@ -1017,11 +1079,13 @@ impl Render for TextInput {
                         })
                     },
                     move |bounds, paint_state, window, cx| {
-                        window.handle_input(
-                            &focus_handle,
-                            ElementInputHandler::new(bounds, entity.clone()),
-                            cx,
-                        );
+                        if !disabled {
+                            window.handle_input(
+                                &focus_handle,
+                                ElementInputHandler::new(bounds, entity.clone()),
+                                cx,
+                            );
+                        }
                         let line_height = px(style.line_height);
                         let top_pad = ((bounds.size.height - line_height) * 0.5).max(px(0.0));
                         let origin = point(
@@ -1173,13 +1237,54 @@ mod tests {
 
         buf.set_cursor("a😀".len(), false);
         let range = buf.selection_range();
-        buf.replace_utf8_range(range, "nihon", true, Some(5..5));
+        buf.replace_utf8_range(range, "nihon", true, Some(5..5), false);
         assert_eq!(buf.text(), "a😀nihonb");
         let marked = buf.marked_range().expect("marked composition range");
         assert_eq!(&buf.text()[marked.clone()], "nihon");
-        buf.replace_utf8_range(marked, "日本", false, None);
+        buf.replace_utf8_range(marked, "日本", false, None, false);
         assert_eq!(buf.text(), "a😀日本b");
         assert_eq!(buf.marked_range(), None);
+    }
+
+    #[test]
+    fn ime_combining_accent_preserves_committed_base_character() {
+        let mut buf = TextBuffer::new("e", 64, false);
+        let range = buf.selection_range();
+        buf.replace_utf8_range(range, "\u{0301}", true, Some(1..1), false);
+        assert_eq!(buf.text(), "e\u{0301}");
+        let marked = buf.marked_range().expect("marked combining accent");
+        assert_eq!(marked, 1..3);
+        assert_eq!(buf.range_to_utf16(marked.clone()), 1..2);
+
+        // Updating the marked combining mark replaces only the mark, never deleting 'e'.
+        let update_range = buf.range_from_utf16(1..2);
+        buf.replace_utf8_range(update_range, "\u{0302}", true, Some(1..1), false);
+        assert_eq!(buf.text(), "e\u{0302}");
+        let updated_marked = buf.marked_range().expect("updated combining mark");
+        assert_eq!(updated_marked, 1..3);
+
+        // Committing the combining mark preserves 'e' and clears marked state.
+        buf.replace_utf8_range(updated_marked, "\u{0301}", false, None, false);
+        assert_eq!(buf.text(), "e\u{0301}");
+        assert_eq!(buf.marked_range(), None);
+    }
+
+    #[test]
+    fn editing_that_joins_graphemes_keeps_selection_and_copy_aligned() {
+        let mut buf = TextBuffer::new("🇺x🇸", 64, false);
+        buf.move_home(false);
+        buf.move_right(false);
+        assert!(buf.delete_forward());
+        assert_eq!(buf.text(), "🇺🇸");
+
+        buf.move_right(true);
+        assert_eq!(buf.selection_range(), 0.."🇺🇸".len());
+        assert_eq!(buf.selected_text(), Some("🇺🇸"));
+        assert_eq!(buf.raw_to_display_offset(buf.selection_range().start), 0);
+        assert_eq!(
+            buf.raw_to_display_offset(buf.selection_range().end),
+            "🇺🇸".len()
+        );
     }
 
     #[test]

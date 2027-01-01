@@ -3338,6 +3338,7 @@ impl RootView {
                 }
                 cx.notify();
             }
+            text_input::TextInputEvent::Focused => {}
         });
         self.ssh_prompt_input = Some((key, input, sub));
     }
@@ -3625,6 +3626,7 @@ impl RootView {
                 this.diagnostic = None;
                 cx.notify();
             }
+            text_input::TextInputEvent::Focused => {}
         });
         self.new_session = Some(NewSessionDraft {
             host_id: host_id.to_owned(),
@@ -3698,6 +3700,7 @@ impl RootView {
                     cx.notify();
                 }
             }
+            text_input::TextInputEvent::Focused => {}
         });
         self.project_input = Some((input, sub));
         self.project_dialog = Some(ProjectDialog::Add {
@@ -3845,6 +3848,7 @@ impl RootView {
                     cx.notify();
                 }
             }
+            text_input::TextInputEvent::Focused => {}
         });
         self.project_input = Some((input, sub));
         self.project_dialog = Some(ProjectDialog::NewWorktree {
@@ -4366,7 +4370,44 @@ impl RootView {
                 self.set_project_dialog_error(error.to_string());
             }
         }
+        self.sync_modal_input_disabled(cx);
         cx.notify();
+    }
+
+    fn sync_modal_input_disabled(&self, cx: &mut Context<Self>) {
+        if let Some(draft) = &self.renaming_session {
+            draft
+                .input
+                .update(cx, |input, cx| input.set_disabled(draft.submitting, cx));
+        }
+        if let Some((input, _)) = &self.project_input {
+            let submitting = matches!(
+                self.project_dialog,
+                Some(
+                    ProjectDialog::Add {
+                        submitting: true,
+                        ..
+                    } | ProjectDialog::NewWorktree {
+                        submitting: true,
+                        ..
+                    }
+                )
+            );
+            input.update(cx, |input, cx| input.set_disabled(submitting, cx));
+        }
+        if let Some(inputs) = &self.t3.new_thread_inputs {
+            let submitting = self
+                .t3
+                .new_thread
+                .as_ref()
+                .is_some_and(|dialog| dialog.submitting);
+            inputs
+                .folder_input
+                .update(cx, |input, cx| input.set_disabled(submitting, cx));
+            inputs
+                .title_input
+                .update(cx, |input, cx| input.set_disabled(submitting, cx));
+        }
     }
 
     fn on_project_dialog_key_down(
@@ -4720,6 +4761,7 @@ impl RootView {
                         .is_some_and(|dialog| dialog.owns_mutation(operation_id, &host_id, action))
                     {
                         self.project_dialog = None;
+                        self.project_input = None;
                         self.restore_focus = true;
                     }
                     self.diagnostic = None;
@@ -4891,6 +4933,7 @@ impl RootView {
                         continue;
                     }
                     self.project_dialog = None;
+                    self.project_input = None;
                     self.restore_focus = true;
                     #[cfg(windows)]
                     self.dismiss_t3_view();
@@ -4918,6 +4961,7 @@ impl RootView {
                         )
                     }) {
                         self.project_dialog = None;
+                        self.project_input = None;
                         self.restore_focus = true;
                     }
                     self.diagnostic = None;
@@ -4939,6 +4983,7 @@ impl RootView {
                         })
                     {
                         self.project_dialog = None;
+                        self.project_input = None;
                         self.restore_focus = true;
                     }
                     self.diagnostic = Some(message);
@@ -4963,6 +5008,7 @@ impl RootView {
                         )
                     }) {
                         self.project_dialog = None;
+                        self.project_input = None;
                         self.restore_focus = true;
                     }
                     self.diagnostic = Some(message);
@@ -5019,7 +5065,7 @@ impl RootView {
                     operation_id,
                     result,
                     ..
-                } => self.finish_session_rename(operation_id, result),
+                } => self.finish_session_rename(operation_id, result, cx),
                 WorkspaceEvent::PaneFindFinished {
                     presentation_id,
                     generation,
@@ -5027,6 +5073,9 @@ impl RootView {
                 } => self.finish_pane_find(presentation_id, generation, result),
                 WorkspaceEvent::Error(error) => self.diagnostic = Some(error),
             }
+        }
+        if handled {
+            self.sync_modal_input_disabled(cx);
         }
         handled
     }

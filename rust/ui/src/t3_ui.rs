@@ -76,10 +76,10 @@ enum T3AsyncEvent {
 
 pub(super) struct T3NewThreadInputs {
     folder_focus: gpui::FocusHandle,
-    folder_input: gpui::Entity<text_input::TextInput>,
+    pub(super) folder_input: gpui::Entity<text_input::TextInput>,
     _folder_sub: gpui::Subscription,
     title_focus: gpui::FocusHandle,
-    title_input: gpui::Entity<text_input::TextInput>,
+    pub(super) title_input: gpui::Entity<text_input::TextInput>,
     _title_sub: gpui::Subscription,
 }
 
@@ -662,6 +662,7 @@ impl RootView {
             active_host_ids,
             result,
         ) {
+            self.t3.new_thread_inputs = None;
             if clear_diag {
                 self.diagnostic = None;
             }
@@ -669,6 +670,8 @@ impl RootView {
             if let Some(thread) = created {
                 self.open_t3_thread_summary(host_id, &thread, cx);
             }
+        } else {
+            self.sync_modal_input_disabled(cx);
         }
     }
 
@@ -860,6 +863,7 @@ impl RootView {
                     cx.notify();
                 }
             }
+            text_input::TextInputEvent::Focused => {}
         });
         self.t3.finder = Some(finder);
         self.t3.finder_input = Some((input, sub));
@@ -943,6 +947,14 @@ impl RootView {
                     cx.notify();
                 }
             }
+            text_input::TextInputEvent::Focused => {
+                if let Some(dialog) = &mut this.t3.new_thread
+                    && dialog.field != NewThreadField::CustomFolder
+                {
+                    dialog.field = NewThreadField::CustomFolder;
+                    cx.notify();
+                }
+            }
         });
         let title_focus = cx.focus_handle();
         let title_input = cx.new(|_| {
@@ -962,6 +974,14 @@ impl RootView {
                 {
                     dialog.title.clone_from(value);
                     dialog.error = None;
+                    cx.notify();
+                }
+            }
+            text_input::TextInputEvent::Focused => {
+                if let Some(dialog) = &mut this.t3.new_thread
+                    && dialog.field != NewThreadField::Title
+                {
+                    dialog.field = NewThreadField::Title;
                     cx.notify();
                 }
             }
@@ -1361,6 +1381,7 @@ impl RootView {
         dialog.submitting = true;
         dialog.request_id = request_id;
         dialog.error = None;
+        self.sync_modal_input_disabled(cx);
 
         let workspace = self.workspace.clone();
         let tx = self.t3.tx.clone();

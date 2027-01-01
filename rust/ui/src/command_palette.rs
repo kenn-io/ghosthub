@@ -767,12 +767,13 @@ impl RootView {
         });
         let subscription =
             cx.subscribe(&input, |this, _, event: &text_input::TextInputEvent, cx| {
-                let text_input::TextInputEvent::Changed(query) = event;
-                let rows = this.palette_entries();
-                if let Some(dialog) = &mut this.palette {
-                    dialog.set_query(query.clone(), &rows);
+                if let text_input::TextInputEvent::Changed(query) = event {
+                    let rows = this.palette_entries();
+                    if let Some(dialog) = &mut this.palette {
+                        dialog.set_query(query.clone(), &rows);
+                    }
+                    cx.notify();
                 }
-                cx.notify();
             });
         self.palette = Some(Dialog::with_input(&rows, input, subscription));
         window.focus(&self.palette_focus, cx);

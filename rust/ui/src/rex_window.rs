@@ -225,6 +225,7 @@ impl RootView {
                     cx.notify();
                 }
             }
+            text_input::TextInputEvent::Focused => {}
         });
         self.rex_rename = Some(RenameDraft {
             target: RenameTarget::Session {
@@ -272,6 +273,7 @@ impl RootView {
                     cx.notify();
                 }
             }
+            text_input::TextInputEvent::Focused => {}
         });
         self.rex_rename = Some(RenameDraft {
             target: RenameTarget::Window { window_id, title },
