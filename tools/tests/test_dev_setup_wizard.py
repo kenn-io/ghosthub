@@ -17,7 +17,8 @@ def wizard(tmp_path):
     apps.mkdir()
     tools = tmp_path / "mise-tools"
     tools.mkdir()
-    for tool in ("go", "uv", "zig"):
+    config = tomllib.loads((REPO_ROOT / "mise.toml").read_text())
+    for tool in {"go", "uv", "zig"} & config["tools"].keys():
         executable = tools / tool
         executable.write_text(
             f'#!/bin/bash\necho "{tool} $*" >> "$WIZARD_LOG"\n'
@@ -27,7 +28,6 @@ def wizard(tmp_path):
     # The mise stub runs the commands that mise.toml gives each task.
     tasks = tmp_path / "mise-tasks"
     tasks.mkdir()
-    config = tomllib.loads((REPO_ROOT / "mise.toml").read_text())
     for name, task in config["tasks"].items():
         commands = task["run"]
         if isinstance(commands, str):
