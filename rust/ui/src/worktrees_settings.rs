@@ -1,6 +1,6 @@
 use super::{
-    RootView, SETTINGS_FIELD_CHARACTER_LIMIT, UI_MONOSPACE_FONT, dialog_text, is_paste_shortcut,
-    theme,
+    RootView, SETTINGS_FIELD_CHARACTER_LIMIT, UI_MONOSPACE_FONT, components, dialog_text,
+    is_paste_shortcut, theme,
 };
 use gpui::{Context, FontWeight, KeyDownEvent, div, prelude::*, px};
 
@@ -120,24 +120,47 @@ impl RootView {
         let editor = &dialog.worktrees_editor;
         let focused = dialog.sidebar_focus.is_none();
         let patterns_focused = focused && !editor.clear_focused;
-        let display = if editor.text.is_empty() {
+        let content = if editor.text.is_empty() {
             if patterns_focused {
-                "▏".into()
+                div()
+                    .flex()
+                    .items_center()
+                    .child(components::drawn_caret(16.0))
             } else {
-                "scratch-*\nbuild-?".into()
+                div()
+                    .text_color(theme::TEXT_MUTED)
+                    .child("scratch-*\nbuild-?")
             }
-        } else if patterns_focused && !editor.selected {
-            format!("{}▏", editor.text)
+        } else if patterns_focused && editor.selected {
+            div()
+                .bg(theme::ACCENT_FILL)
+                .text_color(theme::ON_FILL)
+                .child(editor.text.clone())
         } else {
-            editor.text.clone()
+            let lines: Vec<&str> = editor.text.split('\n').collect();
+            let last_index = lines.len().saturating_sub(1);
+            let mut list = div().flex().flex_col();
+            for (index, line) in lines.into_iter().enumerate() {
+                list = list.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .min_h(px(18.0))
+                        .child(line.to_owned())
+                        .when(patterns_focused && index == last_index, |el| {
+                            el.child(components::drawn_caret(16.0))
+                        }),
+                );
+            }
+            list
         };
         div().flex_1().min_h_0().p_6().flex().flex_col().gap_3()
             .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("Hidden session patterns"))
             .child(div().id("hidden-session-patterns").min_h(px(140.0)).max_h(px(240.0)).overflow_y_scroll()
                 .p_3().rounded_md().border_1().border_color(if patterns_focused { theme::ACCENT } else { theme::OUTLINE })
                 .bg(theme::FIELD).text_sm().font_family(UI_MONOSPACE_FONT).cursor_text()
-                .text_color(if editor.text.is_empty() && !patterns_focused { theme::TEXT_MUTED } else { theme::TEXT })
-                .child(div().when(patterns_focused && editor.selected && !editor.text.is_empty(), |el| el.bg(theme::ACCENT_FILL).text_color(theme::ON_FILL)).child(display))
+                .text_color(theme::TEXT)
+                .child(content)
                 .on_click(cx.listener(|this, _, window, cx| {
                     if let Some(dialog) = &mut this.settings_dialog { dialog.sidebar_focus = None; dialog.worktrees_editor.clear_focused = false; }
                     window.focus(&this.settings_focus, cx); cx.notify();

@@ -7,8 +7,8 @@ use gpui::{Context, FontWeight, KeyDownEvent, div, prelude::*};
 use workspace::{LocalSettingsDraft, WslSettingsDraft};
 
 use super::{
-    RootView, SETTINGS_FIELD_CHARACTER_LIMIT, UI_MONOSPACE_FONT, dialog_text, is_paste_shortcut,
-    theme,
+    RootView, SETTINGS_FIELD_CHARACTER_LIMIT, UI_MONOSPACE_FONT, components, dialog_text,
+    is_paste_shortcut, theme,
 };
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -681,17 +681,6 @@ fn settings_input_row(
     selected: bool,
     on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> gpui::Div {
-    let display = if value.is_empty() {
-        if focused {
-            "▏".to_owned()
-        } else {
-            placeholder.to_owned()
-        }
-    } else if focused && !selected {
-        format!("{value}▏")
-    } else {
-        value.to_owned()
-    };
     div()
         .flex()
         .flex_col()
@@ -720,19 +709,13 @@ fn settings_input_row(
                 .text_sm()
                 .font_family(UI_MONOSPACE_FONT)
                 .cursor_text()
-                .text_color(if value.is_empty() && !focused {
-                    theme::TEXT_MUTED
-                } else {
-                    theme::TEXT
-                })
                 .on_click(on_click)
-                .child(
-                    div()
-                        .when(focused && selected && !value.is_empty(), |el| {
-                            el.bg(theme::ACCENT_SOFT)
-                        })
-                        .child(display),
-                ),
+                .child(components::inline_field_text(
+                    value,
+                    placeholder,
+                    focused,
+                    selected,
+                )),
         )
         .child(div().text_xs().text_color(theme::TEXT_MUTED).child(helper))
 }
