@@ -51,9 +51,10 @@ mise install
 mise run tool-versions
 ```
 
-`mise install` does not add these tools to your shell `PATH`. The build and test
-tasks below put them there and run the make target of the same name. `mise tasks`
-lists every task.
+`mise install` does not add these tools to your shell `PATH`. Each build and test
+task below puts them on its own `PATH` and runs the make target of the same
+name. `mise tasks` lists every task. To run a make target that has no task,
+[activate mise](https://mise.jdx.dev/getting-started.html) in your shell first.
 
 Finish Xcode's first-launch setup before bootstrapping:
 
