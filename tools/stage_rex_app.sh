@@ -8,7 +8,9 @@ disk_image="$(mise where http:rex-app)/Rex.dmg"
 mount_point="$(mktemp -d "${TMPDIR:-/tmp}/rex-app.XXXXXX")"
 cleanup() {
   hdiutil detach "$mount_point" -quiet 2>/dev/null || true
-  rmdir "$mount_point"
+  # Fails while the image is mounted. The copy may still be good, so only warn.
+  rmdir "$mount_point" 2>/dev/null ||
+    printf 'warning: the Rex disk image is still mounted; run: hdiutil detach %q\n' "$mount_point" >&2
 }
 trap cleanup EXIT
 
