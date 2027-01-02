@@ -56,11 +56,10 @@ jobs:
           DEVELOPER_DIR="$DEVELOPER_DIR" xcrun swift --version
 
       # Before Go and uv, so theirs stay first on PATH.
-      - name: Install pinned Zig
+      - name: Install the tools in mise.toml
         uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
           version: 2026.12.23
-          install_args: zig
 
       - name: Select pinned Zig
         shell: bash
