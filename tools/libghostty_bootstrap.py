@@ -1354,7 +1354,7 @@ def prepare_zig_build_environment(
             f"The active macOS SDK {active_sdk} advertises [{targets}], but the "
             f"selected Zig and XCFramework targets require [{required}]. No compatible "
             f"SDK was found under: {searched}. Install or select Xcode 26.0.1, "
-            "then rerun `make bootstrap-libghostty`."
+            "then rerun `mise run bootstrap-libghostty`."
         )
 
     shim_path = write_xcrun_sdk_shim(repo_root, xcrun_path, fallback_sdk)

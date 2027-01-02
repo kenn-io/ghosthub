@@ -83,11 +83,11 @@ mise run build
 mise run run-app
 ```
 
-- `make bootstrap-libghostty` is idempotent and exits immediately if staged
+- `mise run bootstrap-libghostty` is idempotent and exits immediately if staged
   artifacts already match `Vendor/ghostty.version.json`.
-- `make build` builds Ghosthub and its native dependencies only; the repo uses
+- `mise run build` builds Ghosthub and its native dependencies only; the repo uses
   no git submodules.
-- `make run-app` also builds and embeds the exact kwt commit from
+- `mise run run-app` also builds and embeds the exact kwt commit from
   `KWT_REVISION`. Set `KWT_BINARY_PATH` only when testing a separately built
   kwt binary.
 
