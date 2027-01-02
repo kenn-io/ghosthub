@@ -1,8 +1,8 @@
 use super::{
     BackendLabel, Context, FluentBuilder, GpuiMouseButton, HostHeaderAction, HostItem,
     InteractiveElement, IntoElement, KeyDownEvent, NewSessionKind, ParentElement, RootView,
-    SettingsPane, SidebarRowHeight, SidebarSort, StatefulInteractiveElement, Styled, Window, div,
-    host_header_action,
+    SettingsPane, SidebarRowHeight, SidebarSort, StatefulInteractiveElement, Styled, Window,
+    components, div, host_header_action,
     icons::{Icon, icon},
     popup_position, px, session_creation_available, theme, tooltip,
 };
@@ -651,19 +651,8 @@ impl RootView {
                 + if heading.is_some() { 28.0 } else { 0.0 }
                 + if is_options { 27.0 } else { 0.0 },
         );
-        let mut items = div()
-            .id("sidebar-menu")
+        let mut items = components::menu_surface("sidebar-menu", left, top, 224.0)
             .track_focus(&self.sidebar_menu_focus)
-            .absolute()
-            .left(px(left))
-            .top(px(top))
-            .w(px(224.0))
-            .p_1()
-            .rounded_md()
-            .border_1()
-            .border_color(theme::OUTLINE)
-            .bg(theme::RAISED)
-            .shadow_lg()
             .on_mouse_down(GpuiMouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                 let current_rows = this

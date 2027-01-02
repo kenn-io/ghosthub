@@ -1,14 +1,13 @@
 use std::sync::Arc;
 
 use gpui::{
-    Context, FontWeight, IntoElement, KeyDownEvent, MouseMoveEvent, MouseUpEvent, Window, div,
-    prelude::*, px,
+    Context, IntoElement, KeyDownEvent, MouseMoveEvent, MouseUpEvent, Window, div, prelude::*, px,
 };
 
 use super::{
-    CursorShape, CursorStyle, GpuiMouseButton, RootView, dialog_text,
+    CursorShape, CursorStyle, GpuiMouseButton, RootView, components,
     icons::{Icon, icon},
-    is_paste_shortcut, popup_position, sidebar, theme, workspace_canvas_origin,
+    popup_position, sidebar, text_input, theme, workspace_canvas_origin,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -121,11 +120,11 @@ pub(super) enum RenameTarget {
     },
 }
 
-#[derive(Clone, Debug)]
 pub(super) struct RenameDraft {
     pub(super) target: RenameTarget,
     label: String,
-    selected: bool,
+    input: gpui::Entity<text_input::TextInput>,
+    _input_subscription: gpui::Subscription,
     error: Option<String>,
 }
 
@@ -204,13 +203,38 @@ impl RootView {
             })
             .unwrap_or_else(|| (selection.session().to_owned(), String::new()));
         self.rex_tab_menu = None;
+        let focus = self.create_focus.clone();
+        let initial = raw_label.clone();
+        let input = cx.new(|cx| {
+            let mut field = text_input::TextInput::with_focus_handle(
+                focus,
+                initial,
+                "Session label",
+                256,
+                false,
+                text_input::TextInputStyle::field(),
+            );
+            field.select_all(cx);
+            field
+        });
+        let sub = cx.subscribe(&input, |this, _, event, cx| match event {
+            text_input::TextInputEvent::Changed(value) => {
+                if let Some(draft) = &mut this.rex_rename {
+                    draft.label.clone_from(value);
+                    draft.error = None;
+                    cx.notify();
+                }
+            }
+            text_input::TextInputEvent::Focused => {}
+        });
         self.rex_rename = Some(RenameDraft {
             target: RenameTarget::Session {
                 selection: selection.clone(),
                 title,
             },
             label: raw_label,
-            selected: true,
+            input,
+            _input_subscription: sub,
             error: None,
         });
         self.diagnostic = None;
@@ -227,10 +251,35 @@ impl RootView {
         cx: &mut Context<Self>,
     ) {
         self.rex_tab_menu = None;
+        let focus = self.create_focus.clone();
+        let initial = raw_label.clone();
+        let input = cx.new(|cx| {
+            let mut field = text_input::TextInput::with_focus_handle(
+                focus,
+                initial,
+                "Window label",
+                256,
+                false,
+                text_input::TextInputStyle::field(),
+            );
+            field.select_all(cx);
+            field
+        });
+        let sub = cx.subscribe(&input, |this, _, event, cx| match event {
+            text_input::TextInputEvent::Changed(value) => {
+                if let Some(draft) = &mut this.rex_rename {
+                    draft.label.clone_from(value);
+                    draft.error = None;
+                    cx.notify();
+                }
+            }
+            text_input::TextInputEvent::Focused => {}
+        });
         self.rex_rename = Some(RenameDraft {
             target: RenameTarget::Window { window_id, title },
             label: raw_label,
-            selected: true,
+            input,
+            _input_subscription: sub,
             error: None,
         });
         self.diagnostic = None;
@@ -356,15 +405,19 @@ impl RootView {
     }
 
     fn submit_rex_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(draft) = self.rex_rename.clone() else {
+        let Some((target, label)) = self
+            .rex_rename
+            .as_ref()
+            .map(|draft| (draft.target.clone(), draft.label.clone()))
+        else {
             return;
         };
-        let result = match &draft.target {
+        let result = match &target {
             RenameTarget::Session { selection, .. } => {
-                self.workspace.rename_rex_session(selection, &draft.label)
+                self.workspace.rename_rex_session(selection, &label)
             }
             RenameTarget::Window { window_id, .. } => {
-                self.workspace.rename_rex_window(window_id, &draft.label)
+                self.workspace.rename_rex_window(window_id, &label)
             }
         };
         match result {
@@ -387,60 +440,20 @@ impl RootView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        cx.stop_propagation();
-        let Some(draft) = &mut self.rex_rename else {
+        if self.rex_rename.is_none() {
             return;
-        };
-        let key = event.keystroke.key.to_ascii_lowercase();
-        if key == "a" && (event.keystroke.modifiers.control || event.keystroke.modifiers.platform) {
-            draft.selected = true;
-        } else if is_paste_shortcut(&event.keystroke) {
-            if !event.is_held
-                && let Some(text) = cx.read_from_clipboard().and_then(|item| item.text())
-            {
-                if draft.selected {
-                    draft.label.clear();
-                }
-                draft.selected = false;
-                draft
-                    .label
-                    .extend(text.chars().filter(|character| !character.is_control()));
-                draft.error = None;
-            }
-        } else {
-            match key.as_str() {
-                "escape" if !event.is_held => {
-                    self.cancel_rex_rename(window, cx);
-                    return;
-                }
-                "enter" if !event.is_held => {
-                    self.submit_rex_rename(window, cx);
-                    return;
-                }
-                "backspace" => {
-                    if draft.selected {
-                        draft.label.clear();
-                    } else {
-                        draft.label.pop();
-                    }
-                    draft.selected = false;
-                    draft.error = None;
-                }
-                _ => {
-                    if let Some(text) = dialog_text(&event.keystroke) {
-                        if draft.selected {
-                            draft.label.clear();
-                        }
-                        draft.selected = false;
-                        draft
-                            .label
-                            .extend(text.chars().filter(|character| !character.is_control()));
-                        draft.error = None;
-                    }
-                }
-            }
         }
-        cx.notify();
+        match event.keystroke.key.as_str() {
+            "escape" if !event.is_held => {
+                self.cancel_rex_rename(window, cx);
+                cx.stop_propagation();
+            }
+            "enter" if !event.is_held => {
+                self.submit_rex_rename(window, cx);
+                cx.stop_propagation();
+            }
+            _ => {}
+        }
     }
 
     #[allow(clippy::too_many_lines)]
@@ -450,122 +463,92 @@ impl RootView {
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
         let draft = self.rex_rename.as_ref()?;
-        let (heading, placeholder, current_name) = match &draft.target {
-            RenameTarget::Session { title, .. } => {
-                ("Rename Rex Session", "Session label", title.as_str())
-            }
-            RenameTarget::Window { title, .. } => {
-                ("Rename Rex Window", "Window label", title.as_str())
-            }
+        let (heading, current_name) = match &draft.target {
+            RenameTarget::Session { title, .. } => ("Rename Rex Session", title.as_str()),
+            RenameTarget::Window { title, .. } => ("Rename Rex Window", title.as_str()),
         };
         let focused = self.create_focus.is_focused(window);
-        let value = if draft.label.is_empty() {
-            div().text_color(theme::TEXT_MUTED).child(placeholder)
-        } else if draft.selected {
-            div()
-                .px_1()
-                .rounded_xs()
-                .bg(theme::ACCENT_FILL)
-                .text_color(theme::ON_FILL)
-                .child(draft.label.clone())
-        } else {
-            div().text_color(theme::TEXT).child(draft.label.clone())
-        };
         Some(
-            div()
-                .occlude()
-                .absolute()
-                .inset_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(theme::SCRIM)
-                .on_mouse_down(GpuiMouseButton::Left, |_, _, cx| cx.stop_propagation())
+            components::scrim(None)
+                .on_mouse_down(
+                    GpuiMouseButton::Left,
+                    cx.listener(|this, _, window, cx| this.cancel_rex_rename(window, cx)),
+                )
                 .child(
-                    div()
+                    components::popover(420.0)
                         .id("rex-rename-dialog")
                         .track_focus(&self.create_focus)
-                        .w(px(420.0))
-                        .p_5()
-                        .flex()
-                        .flex_col()
-                        .gap_3()
-                        .rounded_lg()
-                        .border_1()
-                        .border_color(theme::OUTLINE)
-                        .bg(theme::RAISED)
-                        .shadow_lg()
+                        .on_mouse_down(GpuiMouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_key_down(cx.listener(Self::rex_rename_key_down))
+                        .on_key_up(cx.listener(Self::forward_terminal_key_up))
+                        .child(components::dialog_header(heading))
                         .child(
                             div()
-                                .text_base()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme::TEXT)
-                                .child(heading),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(theme::TEXT_SECONDARY)
-                                .child(format!("Current: {current_name}")),
-                        )
-                        .child(
-                            div()
-                                .id("rex-rename-input")
-                                .h(px(34.0))
-                                .px_3()
+                                .p(px(theme::SPACE_4))
                                 .flex()
-                                .items_center()
-                                .rounded_md()
-                                .border_1()
-                                .border_color(if focused {
-                                    theme::ACCENT
-                                } else {
-                                    theme::OUTLINE
-                                })
-                                .bg(theme::FIELD)
-                                .text_sm()
-                                .child(value),
-                        )
-                        .when_some(draft.error.clone(), |el, message| {
-                            el.child(div().text_xs().text_color(theme::DANGER).child(message))
-                        })
-                        .child(
-                            div()
-                                .flex()
-                                .justify_end()
-                                .gap_2()
-                                .pt_1()
+                                .flex_col()
+                                .gap_3()
                                 .child(
                                     div()
-                                        .id("rex-rename-cancel")
-                                        .px_3()
-                                        .py_1()
-                                        .rounded_sm()
-                                        .cursor_pointer()
-                                        .text_sm()
-                                        .text_color(theme::TEXT_SOFT)
-                                        .hover(|style| style.bg(theme::HOVER))
-                                        .child("Cancel")
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.cancel_rex_rename(window, cx);
-                                        })),
+                                        .text_xs()
+                                        .text_color(theme::TEXT_SECONDARY)
+                                        .child(format!("Current: {current_name}")),
                                 )
                                 .child(
                                     div()
-                                        .id("rex-rename-submit")
+                                        .id("rex-rename-input")
+                                        .h(px(36.0))
                                         .px_3()
-                                        .py_1()
-                                        .rounded_sm()
-                                        .cursor_pointer()
-                                        .text_sm()
-                                        .bg(theme::ACCENT_FILL)
-                                        .text_color(theme::ON_FILL)
-                                        .hover(|style| style.bg(theme::ACCENT_FILL_HOVER))
-                                        .child("Rename")
+                                        .flex()
+                                        .items_center()
+                                        .rounded(px(theme::RADIUS_MD))
+                                        .border_1()
+                                        .border_color(if focused {
+                                            theme::ACCENT
+                                        } else {
+                                            theme::OUTLINE
+                                        })
+                                        .bg(theme::FIELD)
+                                        .cursor_text()
+                                        .child(draft.input.clone())
                                         .on_click(cx.listener(|this, _, window, cx| {
-                                            this.submit_rex_rename(window, cx);
+                                            window.focus(&this.create_focus, cx);
+                                            cx.notify();
                                         })),
+                                )
+                                .when_some(draft.error.clone(), |el, message| {
+                                    el.child(
+                                        div().text_xs().text_color(theme::DANGER).child(message),
+                                    )
+                                }),
+                        )
+                        .child(
+                            components::dialog_footer()
+                                .child(
+                                    components::button(
+                                        "rex-rename-cancel",
+                                        "Cancel",
+                                        components::ButtonKind::Ghost,
+                                        true,
+                                    )
+                                    .on_click(cx.listener(
+                                        |this, _, window, cx| {
+                                            this.cancel_rex_rename(window, cx);
+                                        },
+                                    )),
+                                )
+                                .child(
+                                    components::button(
+                                        "rex-rename-submit",
+                                        "Rename",
+                                        components::ButtonKind::Primary,
+                                        true,
+                                    )
+                                    .on_click(cx.listener(
+                                        |this, _, window, cx| {
+                                            this.submit_rex_rename(window, cx);
+                                        },
+                                    )),
                                 ),
                         ),
                 )
@@ -585,8 +568,8 @@ impl RootView {
             f32::from(menu.anchor.y),
             f32::from(viewport.width),
             f32::from(viewport.height),
-            176.0,
-            72.0,
+            196.0,
+            78.0,
         );
         let rename_id = menu.window_id.clone();
         let rename_title = menu.title.clone();
@@ -607,34 +590,18 @@ impl RootView {
                     }),
                 )
                 .child(
-                    div()
-                        .id("rex-tab-menu")
-                        .absolute()
-                        .left(px(x))
-                        .top(px(y))
-                        .w(px(176.0))
-                        .py_1()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(theme::OUTLINE)
-                        .bg(theme::RAISED)
-                        .shadow_lg()
+                    components::menu_surface("rex-tab-menu", x, y, 196.0)
                         .on_mouse_down(GpuiMouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(
-                            div()
-                                .id("rex-tab-action-rename")
-                                .mx_1()
-                                .h(px(26.0))
-                                .px_2()
-                                .flex()
-                                .items_center()
-                                .rounded_sm()
-                                .cursor_pointer()
-                                .text_sm()
-                                .text_color(theme::ACCENT)
-                                .hover(|style| style.bg(theme::HOVER))
-                                .child("Rename Window…")
-                                .on_click(cx.listener(move |this, _, window, cx| {
+                            components::menu_row(
+                                "rex-tab-action-rename",
+                                None,
+                                "Rename Window…",
+                                false,
+                                false,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| {
                                     this.open_rex_window_rename(
                                         rename_id.clone(),
                                         rename_title.clone(),
@@ -642,30 +609,27 @@ impl RootView {
                                         window,
                                         cx,
                                     );
-                                })),
+                                },
+                            )),
                         )
                         .child(
-                            div()
-                                .id("rex-tab-action-close")
-                                .mx_1()
-                                .h(px(26.0))
-                                .px_2()
-                                .flex()
-                                .items_center()
-                                .rounded_sm()
-                                .cursor_pointer()
-                                .text_sm()
-                                .text_color(theme::DANGER)
-                                .hover(|style| style.bg(theme::HOVER))
-                                .child("Close Window…")
-                                .on_click(cx.listener(move |this, _, window, cx| {
+                            components::menu_row(
+                                "rex-tab-action-close",
+                                None,
+                                "Close Window…",
+                                false,
+                                true,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| {
                                     this.request_rex_window_close(
                                         close_id.clone(),
                                         close_title.clone(),
                                         window,
                                         cx,
                                     );
-                                })),
+                                },
+                            )),
                         ),
                 )
                 .into_any_element(),
@@ -1308,25 +1272,12 @@ impl RootView {
                 }
             };
             container = container.child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .occlude()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .bg(theme::SCRIM)
+                components::scrim(None)
                     .on_mouse_down(GpuiMouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
-                        div()
+                        components::popover(400.0)
                             .id("rex-close-dialog")
                             .track_focus(&self.kill_focus)
-                            .w(px(380.0))
-                            .p_5()
-                            .rounded_lg()
-                            .bg(theme::RAISED)
-                            .border_1()
-                            .border_color(theme::OUTLINE)
                             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                                 if !event.is_held {
                                     match event.keystroke.key.as_str() {
@@ -1366,53 +1317,45 @@ impl RootView {
                                 }
                                 cx.stop_propagation();
                             }))
-                            .child(div().text_lg().mb_3().child(title))
-                            .child(div().text_sm().text_color(theme::TEXT_SOFT).child(detail))
+                            .on_key_up(cx.listener(Self::forward_terminal_key_up))
+                            .child(components::dialog_header(title))
                             .child(
                                 div()
-                                    .flex()
-                                    .justify_end()
-                                    .gap_3()
-                                    .mt_5()
+                                    .p(px(theme::SPACE_4))
+                                    .text_sm()
+                                    .text_color(theme::TEXT_SECONDARY)
+                                    .child(detail),
+                            )
+                            .child(
+                                components::dialog_footer()
                                     .child(
-                                        div()
-                                            .id("rex-close-cancel")
-                                            .border_1()
-                                            .border_color(if confirm {
-                                                theme::OUTLINE
-                                            } else {
-                                                theme::ACCENT
-                                            })
-                                            .px_3()
-                                            .py_1()
-                                            .rounded_md()
-                                            .bg(theme::CONTROL)
-                                            .cursor_pointer()
-                                            .child("Cancel")
-                                            .on_click(cx.listener(|this, _, window, cx| {
+                                        components::button(
+                                            "rex-close-cancel",
+                                            "Cancel",
+                                            components::ButtonKind::Secondary,
+                                            true,
+                                        )
+                                        .when(!confirm, |el| el.border_color(theme::ACCENT))
+                                        .on_click(
+                                            cx.listener(|this, _, window, cx| {
                                                 this.rex_close = None;
                                                 window.focus(&this.focus, cx);
                                                 cx.notify();
-                                            })),
+                                            }),
+                                        ),
                                     )
                                     .child(
-                                        div()
-                                            .id("rex-close-confirm")
-                                            .border_1()
-                                            .border_color(if confirm {
-                                                theme::DANGER
-                                            } else {
-                                                theme::DANGER_FILL
-                                            })
-                                            .px_3()
-                                            .py_1()
-                                            .rounded_md()
-                                            .bg(theme::DANGER_FILL)
-                                            .hover(|el| el.bg(theme::DANGER_FILL_HOVER))
-                                            .text_color(theme::ON_FILL)
-                                            .cursor_pointer()
-                                            .child(button_label)
-                                            .on_click(cx.listener(|this, _, window, cx| {
+                                        components::button(
+                                            "rex-close-confirm",
+                                            button_label,
+                                            components::ButtonKind::Danger,
+                                            true,
+                                        )
+                                        .when(confirm, |el| {
+                                            el.border_1().border_color(theme::DANGER)
+                                        })
+                                        .on_click(
+                                            cx.listener(|this, _, window, cx| {
                                                 if let Some(prompt) = this.rex_close.take() {
                                                     let result = match prompt {
                                                         ClosePrompt::Pane {
@@ -1434,7 +1377,8 @@ impl RootView {
                                                 }
                                                 window.focus(&this.focus, cx);
                                                 cx.notify();
-                                            })),
+                                            }),
+                                        ),
                                     ),
                             ),
                     ),

@@ -17,6 +17,7 @@ ghosthub-workspace.workspace = true
 hayro.workspace = true
 image.workspace = true
 serde_json.workspace = true
+unicode-segmentation.workspace = true
 url.workspace = true
 
 [target.'cfg(windows)'.dependencies]

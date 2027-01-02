@@ -45,6 +45,7 @@ icons! {
     ChevronUp => "chevron-up",
     ChevronsUpDown => "chevrons-up-down",
     Copy => "copy",
+    CornerDownLeft => "corner-down-left",
     Ellipsis => "ellipsis",
     Folder => "folder",
     GitBranch => "git-branch",

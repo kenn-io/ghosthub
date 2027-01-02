@@ -4,8 +4,8 @@ use gpui::{Context, FontWeight, KeyDownEvent, div, prelude::*, px};
 use workspace::{ExeAccountDraft, ExeAccountIdentity, ExeAccountStatus, ExeTagFilter};
 
 use super::{
-    RootView, SETTINGS_FIELD_CHARACTER_LIMIT, SettingsPane, UI_MONOSPACE_FONT, dialog_text,
-    is_paste_shortcut, theme,
+    RootView, SETTINGS_FIELD_CHARACTER_LIMIT, SettingsPane, UI_MONOSPACE_FONT, components,
+    dialog_text, is_paste_shortcut, theme,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -902,17 +902,6 @@ fn text_field(
     selected: bool,
     on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> gpui::Div {
-    let display = if value.is_empty() {
-        if focused {
-            "▏".to_owned()
-        } else {
-            placeholder.to_owned()
-        }
-    } else if focused && !selected {
-        format!("{value}▏")
-    } else {
-        value.to_owned()
-    };
     let mut input = div()
         .id(id)
         .w_full()
@@ -928,20 +917,11 @@ fn text_field(
         .bg(theme::FIELD)
         .text_sm()
         .cursor_text()
-        .text_color(if value.is_empty() && !focused {
-            theme::TEXT_MUTED
-        } else {
-            theme::TEXT
-        })
         .on_click(on_click);
     if monospace {
         input = input.font_family(UI_MONOSPACE_FONT);
     }
-    let content = div()
-        .when(focused && selected && !value.is_empty(), |el| {
-            el.bg(theme::ACCENT_SOFT)
-        })
-        .child(display);
+    let content = components::inline_field_text(value, placeholder, focused, selected);
     div()
         .flex_1()
         .min_w_0()
