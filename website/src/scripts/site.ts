@@ -56,11 +56,17 @@ async function renderDownload(): Promise<void> {
   const downloads = pickPlatformDownloads(release);
   for (const anchor of document.querySelectorAll('[data-download]')) {
     if (!(anchor instanceof HTMLAnchorElement)) continue;
-    const rawKey = anchor.dataset['download'];
-    const key: PlatformDownloadKey =
-      rawKey && rawKey.length > 0 ? (rawKey as PlatformDownloadKey) : 'macos';
-    const url = downloads[key];
+    const url = downloads[anchor.dataset['download'] as PlatformDownloadKey];
     if (url !== undefined) anchor.href = url;
+  }
+  for (const note of document.querySelectorAll('[data-install-pending]')) {
+    const anchors = note.parentElement?.querySelectorAll('[data-download]') ?? [];
+    const packaged = [...anchors].some(
+      (anchor) =>
+        anchor instanceof HTMLElement
+        && downloads[anchor.dataset['download'] as PlatformDownloadKey] !== undefined,
+    );
+    if (note instanceof HTMLElement) note.hidden = packaged;
   }
   const version = document.querySelector('[data-version]');
   if (version !== null) version.textContent = `${downloads.version} · `;

@@ -30,8 +30,11 @@ You also need at least one supported multiplexer on the host where you work:
 - Zellij 0.44 or newer
 - Herdr Core (experimental)
 
-The **Cmd-D** and **Cmd-Shift-D** (**Ctrl-Shift-D** / split shortcuts on
-Linux and Windows) pane-splitting shortcuts require tmux 3.4 or newer or Herdr
+The Linux app opens Rex sessions on SSH hosts only, not on the computer it runs
+on.
+
+The **Cmd-D** and **Cmd-Shift-D** pane-splitting shortcuts (**Ctrl-Shift-D** and
+**Ctrl-Shift-E** on Linux and Windows) require tmux 3.4 or newer or Herdr
 0.8.0 or newer on the attached session. On older versions, use your
 multiplexer's normal split keys.
 

@@ -83,6 +83,9 @@ const hasSecondary = Astro.slots.has('secondary');
         Linux ARM64 (.tar.gz)
       </a>
     </div>
+    <p class="pending" data-install-pending hidden>
+      The latest release has no Linux packages yet. These links open GitHub Releases.
+    </p>
     <div class="panel-links">
       <a class="download" href="/docs/getting-started/#linux">
         Linux install guide <span aria-hidden="true">&rarr;</span>
@@ -100,6 +103,9 @@ const hasSecondary = Astro.slots.has('secondary');
         Windows ARM64 (.msi)
       </a>
     </div>
+    <p class="pending" data-install-pending hidden>
+      The latest release has no Windows packages yet. These links open GitHub Releases.
+    </p>
     <div class="panel-links">
       <a class="download" data-download="windows-zip-x64" href={RELEASES_URL}>
         Portable x64 (.zip)
@@ -232,6 +238,12 @@ const hasSecondary = Astro.slots.has('secondary');
     stroke-linecap: round;
     stroke-linejoin: round;
     stroke-width: 1.35;
+  }
+
+  .pending {
+    margin: 0.7rem 0 0;
+    color: var(--text-dim);
+    font-size: 0.82rem;
   }
 
   .download-row {

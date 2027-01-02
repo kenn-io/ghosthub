@@ -66,12 +66,13 @@ requests in [GitHub issues](https://github.com/kenn-io/ghosthub/issues).
 - **Pick up after a reboot.** Bring tmux sessions back after a host reboot and
   resume Claude Code, Codex, and Antigravity CLI (`agy`) conversations inside
   them.
-- **Paste images.** Paste clipboard images with **Command-V** (**Ctrl-V** on
-  Linux and Windows) into local or remote tmux sessions.
-- **Preview files without `scp`.** **Command-click** (or **Ctrl-click**) local
-  or remote file paths to preview images, PDFs, and files in a Ghosthub preview
-  window.
-- **Search scrollback.** Find text in a session with **Command-F** (**Ctrl-F**
+- **Paste images.** Paste clipboard images with **Command-V** (**Ctrl-Shift-V**
+  on Linux and Windows) into local or remote tmux sessions.
+- **Preview files without `scp`.** On macOS, **Command-click** local or remote
+  file paths to preview images, PDFs, and files. On Linux and Windows,
+  **Ctrl-click** a file link that a program prints as a terminal hyperlink
+  (OSC 8); plain paths do not open there.
+- **Search scrollback.** Find text in a session with **Command-F** (**Ctrl-Shift-F**
   on Linux and Windows).
 - **Preview tmux sessions.** See what a session is showing from the sidebar.
 - **Manage worktrees and directories.** Create Git worktrees from branches or
