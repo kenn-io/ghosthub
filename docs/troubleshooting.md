@@ -14,7 +14,7 @@ Common local bootstrap, build, and runtime failures and how to fix them.
 Rerun bootstrap:
 
 ```bash
-make bootstrap-libghostty
+mise run bootstrap-libghostty
 ```
 
 It is idempotent and exits immediately if staged artifacts already match the
@@ -39,7 +39,7 @@ sudo xcodebuild -runFirstLaunch
 xcodebuild -downloadComponent MetalToolchain
 xcrun --kill-cache
 xcrun --sdk macosx --find metal
-make bootstrap-libghostty
+mise run bootstrap-libghostty
 ```
 
 If that still fails, point `xcode-select` at a full Xcode install rather than
@@ -47,7 +47,7 @@ Command Line Tools alone:
 
 ```bash
 sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
-make bootstrap-libghostty
+mise run bootstrap-libghostty
 ```
 
 ## Bootstrap reports that the active macOS SDK is incompatible
@@ -63,7 +63,7 @@ If no compatible SDK is found, install or select the supported Xcode baseline
 named in the error and rerun:
 
 ```bash
-make bootstrap-libghostty
+mise run bootstrap-libghostty
 ```
 
 Do not work around this by adding `--sysroot` to `LIBGHOSTTY_ZIG_BUILD_ARGS`:
@@ -73,7 +73,7 @@ that fails first.
 ## Check bootstrap state without rebuilding
 
 ```bash
-make check-libghostty
+mise run check-libghostty
 ```
 
 Reports whether staged `libghostty` artifacts match the pinned revision.

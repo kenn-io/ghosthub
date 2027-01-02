@@ -7,7 +7,7 @@ docs_root="$website_root/docs"
 output_root="$website_root/public"
 
 if ! command -v uv >/dev/null 2>&1; then
-  printf 'uv is required to build the docs; install it with mise install\n' >&2
+  printf 'uv is not on PATH, and the docs build needs it. Run mise install, then activate mise in your shell: https://mise.jdx.dev/getting-started.html\n' >&2
   exit 1
 fi
 
