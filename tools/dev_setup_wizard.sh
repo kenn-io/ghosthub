@@ -259,18 +259,18 @@ main() {
 
   # ── 1. Command-line tools ────────────────────────────────────────────────
   stage "Command-line tools"
-  say "Ghosthub needs git, xcodebuild, uv, Go, and the pinned Zig (mise.toml)."
+  say "Ghosthub needs git, xcodebuild, and the uv, Go, and Zig versions in mise.toml."
   missing=()
-  for tool in git xcodebuild xcrun uv; do
+  for tool in git xcodebuild xcrun; do
     command -v "$tool" >/dev/null 2>&1 || missing+=("$tool")
   done
   if ((${#missing[@]})); then
     warn "Not on PATH: ${missing[*]}"
-    say "Install uv from https://docs.astral.sh/uv/ and Xcode from the App Store, then re-run."
+    say "Install Xcode from the App Store, then re-run."
     exit 1
   fi
   if command -v mise >/dev/null 2>&1; then
-    say "Running mise install for the Zig and Go versions in mise.toml…"
+    say "Running mise install for the tools in mise.toml…"
     ( cd "$REPO_ROOT" && mise install )
   else
     warn "Install mise from https://mise.jdx.dev, then re-run this wizard."

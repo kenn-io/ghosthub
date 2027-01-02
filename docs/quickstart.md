@@ -43,7 +43,7 @@ What the wizard checks:
   newer minor release).
 - **`git`**, **`xcodebuild`**, and **`xcrun`**.
 
-Install [mise](https://mise.jdx.dev), then install the pinned Zig and Go
+Install [mise](https://mise.jdx.dev), then install the pinned Zig, Go, and uv
 versions from the repository root:
 
 ```bash
@@ -55,6 +55,10 @@ mise run tool-versions
 task below puts them on its own `PATH` and runs the make target of the same
 name. `mise tasks` lists every task. To run a make target that has no task,
 [activate mise](https://mise.jdx.dev/getting-started.html) in your shell first.
+
+With current mise releases, a personal mise tool that no lockfile covers stops
+every `mise run` here, even if it is installed; run
+`mise settings set locked_scopes project` once to exempt your own tools.
 
 Finish Xcode's first-launch setup before bootstrapping:
 

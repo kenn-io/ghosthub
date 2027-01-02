@@ -17,7 +17,7 @@ def wizard(tmp_path):
     apps.mkdir()
     tools = tmp_path / "mise-tools"
     tools.mkdir()
-    for tool in ("go", "zig"):
+    for tool in ("go", "uv", "zig"):
         executable = tools / tool
         executable.write_text(
             f'#!/bin/bash\necho "{tool} $*" >> "$WIZARD_LOG"\n'
@@ -51,7 +51,6 @@ APPLICATIONS_DIR="$APPLICATIONS_FIXTURE"
 xcode_version() { cat "$1/version"; }
 compatible_sdk() { echo /fixture/CommandLineTools/SDKs/MacOSX.sdk; }
 git() { :; }
-uv() { :; }
 defaults() { return 1; }
 xcrun() { :; }
 xcodebuild() {
@@ -75,7 +74,7 @@ mise() (
   source "$TASKS_FIXTURE/$2"
 )
 make() {
-  command -v go >/dev/null && command -v zig >/dev/null || return 93
+  for tool in go uv zig; do command -v "$tool" >/dev/null || return 93; done
   version=$(xcode_version "${DEVELOPER_DIR%/Contents/Developer}")
   [[ "$version" == "$XCODE_VERSION" ]] || return 94
   echo "build $*" >> "$WIZARD_LOG"
