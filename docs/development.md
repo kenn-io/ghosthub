@@ -11,6 +11,10 @@ Commands for building, formatting, testing, and packaging Ghosthub locally. For
 first-time machine setup, see [Quick start](quickstart.md). Coding agents use
 these same commands alongside `AGENTS.md`.
 
+These `make` commands need the mise tools on your `PATH`.
+[Activate mise](https://mise.jdx.dev/getting-started.html) in your shell first,
+or use `mise run <task>`.
+
 ## Swift app
 
 Build the macOS app:

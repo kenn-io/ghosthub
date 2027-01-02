@@ -32,7 +32,7 @@ public struct LibghosttyBootstrapStatus: Equatable, Sendable {
 
 public enum LibghosttyBootstrapSupport {
     public static let artifactRoot = ".build/libghostty"
-    public static let bootstrapCommand = "make bootstrap-libghostty"
+    public static let bootstrapCommand = "mise run bootstrap-libghostty"
     public static let missingArtifactsMessage =
         "libghostty bootstrap artifacts are missing or stale. Run `\(bootstrapCommand)` from the repo root."
 }

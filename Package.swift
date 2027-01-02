@@ -43,7 +43,7 @@ let libghosttyProblem: String? = {
 }()
 
 if let libghosttyProblem {
-    fatalError("libghostty \(libghosttyProblem). Run `make bootstrap-libghostty`.")
+    fatalError("libghostty \(libghosttyProblem). Run `mise run bootstrap-libghostty`.")
 }
 
 var products: [Product] = [
