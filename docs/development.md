@@ -11,6 +11,10 @@ Commands for building, formatting, testing, and packaging Ghosthub locally. For
 first-time machine setup, see [Quick start](quickstart.md). Coding agents use
 these same commands alongside `AGENTS.md`.
 
+These `make` commands need the mise tools on your `PATH`.
+[Activate mise](https://mise.jdx.dev/getting-started.html) in your shell first,
+or use `mise run <task>`.
+
 ## Swift app
 
 Build the macOS app:
@@ -56,21 +60,29 @@ and run the Swift compiler warning check on macOS (macOS CI also runs
 `make swift-warning-check`). Linux commits need no hook exceptions. Do not
 install a second per-repository hook.
 
-Install the pinned SwiftFormat through mise so hooks can find it:
+Install the pinned SwiftFormat through mise, and
+[activate mise](https://mise.jdx.dev/getting-started.html) in your shell so Git
+hooks can find it:
 
 ```bash
-mise install swiftformat
-mise exec swiftformat -- git commit
+mise install
 ```
 
-CI verifies the `mise.toml` SwiftFormat version against
-`.github/swiftformat.sha256`. To bump SwiftFormat in one PR:
+CI installs the SwiftFormat release that `mise.lock` records and checks its
+SHA-256. To bump SwiftFormat in one PR:
 
 1. Update `swiftformat` in `mise.toml` to the new release number (such as
    `0.63.1`).
-2. Update `.github/swiftformat.sha256` with the SHA-256 of `swiftformat.zip`
-   from that release, named `swiftformat-<version>.zip`.
-3. Run `mise exec -- make format` and commit the diff.
+2. Run `mise lock` to record the new download and checksum.
+3. Run `mise run format` and commit the diff.
+
+### Tool versions
+
+`mise.toml` names every tool, and `mise.lock` holds the exact version, download
+URL, and checksum for each platform. mise refuses to install a tool that
+`mise.lock` does not cover. A tool that only one job needs, such as
+`cargo-deny`, is listed under that job's task; `mise run <task>` installs it.
+After you change `mise.toml`, run `mise lock` and commit both files.
 
 Run Swift tests:
 

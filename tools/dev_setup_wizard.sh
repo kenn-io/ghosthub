@@ -226,9 +226,9 @@ find_xcode() {
   return 1
 }
 
-mise_exec() (
+mise_run() (
   cd "$REPO_ROOT"
-  mise exec -- "$@"
+  mise run "$@"
 )
 
 install_xcode_app() {
@@ -259,25 +259,24 @@ main() {
 
   # ── 1. Command-line tools ────────────────────────────────────────────────
   stage "Command-line tools"
-  say "Ghosthub needs git, xcodebuild, uv, Go, and the pinned Zig (mise.toml)."
+  say "Ghosthub needs git, xcodebuild, and the uv, Go, and Zig versions in mise.toml."
   missing=()
-  for tool in git xcodebuild xcrun uv; do
+  for tool in git xcodebuild xcrun; do
     command -v "$tool" >/dev/null 2>&1 || missing+=("$tool")
   done
   if ((${#missing[@]})); then
     warn "Not on PATH: ${missing[*]}"
-    say "Install uv from https://docs.astral.sh/uv/ and Xcode from the App Store, then re-run."
+    say "Install Xcode from the App Store, then re-run."
     exit 1
   fi
   if command -v mise >/dev/null 2>&1; then
-    say "Running mise install for the Zig and Go versions in mise.toml…"
+    say "Running mise install for the tools in mise.toml…"
     ( cd "$REPO_ROOT" && mise install )
   else
     warn "Install mise from https://mise.jdx.dev, then re-run this wizard."
     exit 1
   fi
-  mise_exec go version
-  mise_exec zig version
+  mise_run tool-versions
   say "✓ tools present."
 
   # ── 2. A supported Xcode ─────────────────────────────────────────────────
@@ -321,7 +320,7 @@ main() {
   say "✓ remaining stages use Xcode $XCODE_VERSION at $XCODE."
   printf -v XCODE_EXPORT 'export DEVELOPER_DIR=%q' "$DEVELOPER_DIR"
   note "For later builds in your own shell: $XCODE_EXPORT"
-  SKIPPED+=("$XCODE_EXPORT before mise exec -- make build / mise exec -- make swift-test")
+  SKIPPED+=("$XCODE_EXPORT before mise run build / mise run swift-test")
   # SDK compatibility is a separate bootstrap requirement, not Xcode selection.
   if SDK=$(compatible_sdk); then
     say "✓ $SDK advertises arm64-macos; the bootstrap can use it."
@@ -350,15 +349,15 @@ main() {
 
   # ── 4. libghostty ────────────────────────────────────────────────────────
   stage "Bootstrap libghostty"
-  say "mise exec -- make bootstrap-libghostty builds the pinned Ghostty source with Zig (several minutes)."
-  mise_exec make bootstrap-libghostty
-  mise_exec make check-libghostty
+  say "mise run bootstrap-libghostty builds the pinned Ghostty source with Zig (several minutes)."
+  mise_run bootstrap-libghostty
+  mise_run check-libghostty
   say "✓ libghostty artifacts staged."
 
   # ── 5. Build ─────────────────────────────────────────────────────────────
   stage "Build Ghosthub"
-  mise_exec make build
-  say "✓ make build passed. Next: mise exec -- make run-app, mise exec -- make swift-test, mise exec -- make test-essential-workflows."
+  mise_run build
+  say "✓ mise run build passed. Next: mise run run-app, mise run swift-test, mise run test-essential-workflows."
 
   finish
 }

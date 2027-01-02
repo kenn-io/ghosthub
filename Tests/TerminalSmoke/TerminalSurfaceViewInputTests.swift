@@ -1119,6 +1119,7 @@ final class TerminalSurfaceViewInputTests: XCTestCase {
         pane_frames false
         show_release_notes false
         show_startup_tips false
+        show_setup_screen false
         """.write(to: root.appendingPathComponent("config.kdl"), atomically: true, encoding: .utf8)
         let executable = root.appendingPathComponent("zellij")
         let launch = [

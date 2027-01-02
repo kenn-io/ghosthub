@@ -511,7 +511,7 @@ public final class LibghosttyRuntime: ObservableObject,
     private func initializeLibghostty() {
         guard Self.ensureLibraryInitialized() else {
             bootstrapStatus = .missing(
-                message: "libghostty failed to initialize. Re-run `make bootstrap-libghostty` and relaunch Ghosthub."
+                message: "libghostty failed to initialize. Re-run `mise run bootstrap-libghostty` and relaunch Ghosthub."
             )
             phase = .failed("ghostty_init failed")
             diagnostics = ["ghostty_init failed"]

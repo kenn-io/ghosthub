@@ -7,11 +7,13 @@ on:
       - 'website/**'
       - 'rust/web/assets/**'
       - '.github/workflows/website.yml'
+      - 'mise.lock'
   pull_request:
     paths:
       - 'website/**'
       - 'rust/web/assets/**'
       - '.github/workflows/website.yml'
+      - 'mise.lock'
   workflow_dispatch:
 
 permissions: {}
@@ -33,6 +35,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
+      - name: Install the tools in mise.toml
+        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          version: 2026.12.23
       - uses: step-security/action-setup@8beec6731697ff7a074963eaa56f6d8e02e1c399  # v6.1.0
         with:
           package_json_file: website/package.json

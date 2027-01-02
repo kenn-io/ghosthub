@@ -20,7 +20,8 @@ on:
       - tools/run_rust_windows_ssh_fixture.ps1
       - tools/build_libghostty_vt.py
       - Vendor/libghostty-vt.version.json
-      - .github/zig.sha256
+      - mise.toml
+      - mise.lock
   pull_request:
     branches: [main]
     paths:
@@ -40,7 +41,8 @@ on:
       - tools/run_rust_windows_ssh_fixture.ps1
       - tools/build_libghostty_vt.py
       - Vendor/libghostty-vt.version.json
-      - .github/zig.sha256
+      - mise.toml
+      - mise.lock
   workflow_dispatch:
 
 permissions:
@@ -76,15 +78,12 @@ jobs:
           persist-credentials: false
 
       - name: Install the pinned Rust toolchain
-        run: rustup toolchain install 1.101.0 --profile minimal --component clippy,rustfmt
+        run: rustup toolchain install
 
-      # Linux also keeps the pinned Zellij helper. A changed revision is a
-      # different git source, so `cargo install` rebuilds it.
       - name: Restore Rust cache
         uses: step-security/rust-cache@1b3ee6282a8cf15b5a9f6e7dca8f9c522280ff34 # v2.9.3
         with:
           workspaces: rust
-          cache-directories: ${{ runner.os == 'Linux' && '.build/zellij-test' || '' }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
@@ -173,31 +172,17 @@ jobs:
           path: .build/kwt
           key: ${{ steps.kwt-cache.outputs.cache-primary-key }}
 
-      - name: Stage Herdr for Linux acceptance
+      # The tasks that need tools install them. No shims on PATH: they would
+      # replace the Go and uv that the steps above set up.
+      - name: Set up mise
         if: runner.os == 'Linux'
-        run: |
-          mkdir -p "$RUNNER_TEMP/ghosthub-herdr"
-          curl --fail --location --retry 3 \
-            https://github.com/herdrdev/herdr/releases/download/v0.9.5/herdr-linux-x86_64 \
-            --output "$RUNNER_TEMP/ghosthub-herdr/herdr"
-          echo "14d9e8bc8b4a9e0118d77c32266f76d461f09b40342eb23752960bd89f59929d  $RUNNER_TEMP/ghosthub-herdr/herdr" | sha256sum --check
-          chmod +x "$RUNNER_TEMP/ghosthub-herdr/herdr"
-          echo "HERDR_BINARY_PATH=$RUNNER_TEMP/ghosthub-herdr/herdr" >> "$GITHUB_ENV"
-
-      - name: Build the pinned Zellij test helper
-        if: runner.os == 'Linux'
-        run: make -C .. bootstrap-zellij-test
-
-      - name: Stage Rex for Linux acceptance
-        if: runner.os == 'Linux'
-        run: |
-          mkdir -p "$RUNNER_TEMP/ghosthub-rex"
-          curl --fail --location --retry 3 \
-            https://blob.superlogical.com/download/rex/preview/202b1b3fc0219883112258a8d0f9f95e2d47daa9/rex-linux-amd64.tar.gz \
-            --output "$RUNNER_TEMP/ghosthub-rex/rex.tar.gz"
-          echo "41988e86e87e8b0b47c8bca7652d9959178360f7789785232090784e38e23cb5  $RUNNER_TEMP/ghosthub-rex/rex.tar.gz" | sha256sum --check
-          tar -xzf "$RUNNER_TEMP/ghosthub-rex/rex.tar.gz" -C "$RUNNER_TEMP/ghosthub-rex"
-          echo "REX_BINARY_PATH=$RUNNER_TEMP/ghosthub-rex/rex" >> "$GITHUB_ENV"
+        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          version: 2026.12.23
+          install: false
+          cache: false
+          env: false
+          add_shims_to_path: false
 
       - name: Test and lint on Linux
         if: runner.os == 'Linux'
@@ -209,10 +194,7 @@ jobs:
             cargo test --locked -p ghosthub-host --test kwt_ssh_live -- --ignored --nocapture
           xvfb-run -a make -C .. rust-test-fonts-live
           make -C .. rust-test-kwt-live KWT_BINARY_PATH=.build/kwt/kwt
-          make -C .. rust-test-herdr-live
-          make -C .. rust-test-zellij-live
-          make -C .. rust-test-ssh-live
-          make -C .. rust-test-rex-live
+          mise run rust-test-multiplexers-live
 
       - name: Test Linux protected pull-request worktrees
         if: runner.os == 'Linux'
@@ -263,10 +245,16 @@ jobs:
           persist-credentials: false
 
       - name: Install the pinned Rust toolchain
-        run: rustup toolchain install 1.101.0 --profile minimal
+        run: rustup toolchain install
 
-      - name: Install cargo-deny
-        run: cargo install cargo-deny --version 0.20.2 --locked
+      - name: Set up mise
+        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          version: 2026.12.23
+          install: false
+          cache: false
+          env: false
+          add_shims_to_path: false
 
       - name: Check dependency policy
         run: make -C .. rust-deny
@@ -285,7 +273,7 @@ jobs:
           persist-credentials: false
 
       - name: Install the pinned Rust toolchain
-        run: rustup toolchain install 1.101.0 --profile minimal
+        run: rustup toolchain install
 
       - name: Restore Rust cache
         uses: step-security/rust-cache@1b3ee6282a8cf15b5a9f6e7dca8f9c522280ff34 # v2.9.3
@@ -340,7 +328,7 @@ jobs:
           echo "url=${url%%\?*}" >> "$GITHUB_OUTPUT"
 
       - name: Check that the page paints with its stylesheets and fonts
-        uses: kenn-io/actions/first-paint@6a8b4227ec7ce3c28c6b042b735781b1601211f4 # authenticated system-font pages
+        uses: kenn-io/actions/first-paint@7747a78d459fad0b7e690ea04e9b3fb74f37bacd # main
         with:
           urls: ${{ steps.serve.outputs.url }}
           bearer-token: ${{ steps.serve.outputs.token }}

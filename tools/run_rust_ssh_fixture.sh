@@ -129,6 +129,7 @@ default_layout "test"
 pane_frames false
 show_release_notes false
 show_startup_tips false
+show_setup_screen false
 EOF
     printf 'layout { pane; }\n' > "$XDG_CONFIG_HOME/zellij/layouts/test.kdl"
 fi

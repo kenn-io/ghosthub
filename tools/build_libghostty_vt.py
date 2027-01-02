@@ -11,12 +11,14 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import tomllib
 import urllib.request
 import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PIN = ROOT / "Vendor/libghostty-vt.version.json"
+MISE_LOCK = ROOT / "mise.lock"
 
 
 def fetch_file(url: str, checksum: str, cache: Path) -> Path:
@@ -60,24 +62,29 @@ def fetch_archive(url: str, checksum: str, cache: Path) -> Path:
 
 
 def install_zig(cache: Path, version: str) -> Path:
+    """Stage the Zig release that mise.lock records for this machine."""
     architecture = {
-        "amd64": "x86_64",
-        "x86_64": "x86_64",
-        "arm64": "aarch64",
-        "aarch64": "aarch64",
+        "amd64": "x64",
+        "x86_64": "x64",
+        "arm64": "arm64",
+        "aarch64": "arm64",
     }[platform.machine().lower()]
     system = {"Windows": "windows", "Linux": "linux", "Darwin": "macos"}[
         platform.system()
     ]
-    extension = "zip" if system == "windows" else "tar.xz"
-    filename = f"zig-{architecture}-{system}-{version}.{extension}"
-    checksums = dict(
-        line.split()[::-1]
-        for line in (ROOT / ".github/zig.sha256").read_text().splitlines()
-    )
+    locked = {
+        tool["version"]: tool
+        for tool in tomllib.loads(MISE_LOCK.read_text())["tools"]["zig"]
+    }
+    if version not in locked:
+        raise ValueError(
+            f"libghostty-vt requires Zig {version}, but mise.lock has "
+            f"{', '.join(locked)}. Update zig in mise.toml and run mise lock."
+        )
+    release = locked[version][f"platforms.{system}-{architecture}"]
     cache.mkdir(parents=True, exist_ok=True)
     prefix = fetch_archive(
-        f"https://ziglang.org/download/{version}/{filename}", checksums[filename], cache
+        release["url"], release["checksum"].removeprefix("sha256:"), cache
     )
     return prefix / ("zig.exe" if system == "windows" else "zig")
 

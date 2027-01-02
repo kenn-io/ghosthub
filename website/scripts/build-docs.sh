@@ -6,10 +6,14 @@ website_root="$(cd "$script_dir/.." && pwd)"
 docs_root="$website_root/docs"
 output_root="$website_root/public"
 
+if ! command -v uv >/dev/null 2>&1; then
+  printf 'uv is not on PATH, and the docs build needs it. Run mise install, then activate mise in your shell: https://mise.jdx.dev/getting-started.html\n' >&2
+  exit 1
+fi
+
 (
   cd "$website_root"
-  "$script_dir/run-uv.sh" \
-    run --project docs --frozen \
+  uv run --project docs --frozen \
     zensical build --strict --config-file zensical.toml
 )
 

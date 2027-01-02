@@ -47,12 +47,19 @@
         "tools/rust_capture/Dockerfile",
         "tools/ssh_fixture/Dockerfile"
       ],
+      "matchPackageNames": ["ubuntu"],
       "enabled": false
     },
     {
       "matchManagers": ["mise"],
       "groupName": "Developer tools",
       "groupSlug": "dev-tools"
+    },
+    {
+      "description": ["mise installs the Go in KWT_GO_VERSION, the oldest release that the pinned kwt accepts. Change both by hand when kwt needs a newer one."],
+      "matchManagers": ["mise"],
+      "matchDepNames": ["go"],
+      "enabled": false
     },
     {
       "description": ["Group kenn-io releases. The shared release-age preset lets them skip the wait and the weekly window."],

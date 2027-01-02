@@ -7,12 +7,13 @@
 
 # Multi-architecture index, so arm64 and x86_64 hosts build the same release.
 ARG UBUNTU_BASE=ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
+FROM ghcr.io/astral-sh/uv:0.13.12@sha256:9a080616fc96583cc7014041433121eec66b0e00d255a25b4d9ba81397716fbb AS uv
+
 FROM ${UBUNTU_BASE}
 
 # Must be no older than the base image, or its packages are ahead of the archive.
 ARG APT_SNAPSHOT=20261201T000000Z
 ARG RUST_TOOLCHAIN
-ARG UV_VERSION=0.13.12
 
 # The base image has no CA certificates yet. apt still checks the snapshot's
 # signed Release files, so only TLS peer checks are skipped, as in
@@ -42,9 +43,9 @@ RUN set -eux; \
     curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | \
       CARGO_HOME=/usr/local/cargo sh -s -- -y --no-modify-path --profile minimal \
         --default-toolchain "$RUST_TOOLCHAIN" --component clippy,rustfmt; \
-    curl -LsSf "https://astral.sh/uv/$UV_VERSION/install.sh" | \
-      env UV_INSTALL_DIR=/usr/local/bin UV_NO_MODIFY_PATH=1 sh; \
     chmod -R a+rX /usr/local/rustup /usr/local/cargo
+
+COPY --from=uv /uv /usr/local/bin/uv
 
 # A new cache volume copies this directory's mode, so the uid that runs
 # captures can write to it.

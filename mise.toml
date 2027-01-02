@@ -1,9 +1,91 @@
-# Tools for local builds and commit checks.
-# Zig must match `required_zig_version` in Vendor/ghostty.version.json;
-# CI installs the same release from the official archive.
+# Tools for local builds, commit checks, and CI. mise.lock records the exact
+# version and checksum of each one; run `mise lock` after changing this file.
+min_version = "2026.11.16"
+
+# Zig must match `required_zig_version` in Vendor/ghostty.version.json and
+# `zig` in Vendor/libghostty-vt.version.json.
 [tools]
 zig = "0.17.0"
-go = "latest"
-node = "lts"
+# Keep this the same as KWT_GO_VERSION, which the kwt builds select.
+go = "1.27.4"
+node = "26.15.1"
 prek = "0.6.1"
 swiftformat = "0.63.1"
+uv = "0.14.0"
+
+[settings]
+# Refuse a tool that mise.lock does not cover.
+locked = true
+lockfile = true
+lockfile_platforms = ["linux-x64", "linux-arm64", "macos-x64", "macos-arm64", "windows-x64", "windows-arm64"]
+
+[tasks.tool-versions]
+description = "Print the Go and Zig versions that builds use"
+run = ["go version", "zig version"]
+
+[tasks.bootstrap-libghostty]
+description = "Build and stage the pinned libghostty"
+run = "make bootstrap-libghostty"
+
+[tasks.check-libghostty]
+description = "Check the staged libghostty artifacts"
+run = "make check-libghostty"
+
+[tasks.build]
+description = "Build the debug app and its native dependencies (macOS)"
+run = "make build"
+
+[tasks.run-app]
+description = "Build the debug app and open it (macOS)"
+run = "make run-app"
+
+[tasks.swift-warning-check]
+description = "Fail on Swift compiler warnings (macOS)"
+run = "make swift-warning-check"
+
+[tasks.swift-test]
+description = "Run the Swift tests (macOS)"
+run = "make swift-test"
+
+[tasks.test-essential-workflows]
+description = "Run the essential workflow tests (macOS)"
+run = "make test-essential-workflows"
+
+[tasks.python-test]
+description = "Run the Python tests"
+run = "make python-test"
+
+[tasks.docs-build]
+description = "Build the internal docs site"
+run = "make docs-build"
+
+[tasks.format]
+description = "Format Swift code in place"
+run = "make format"
+
+[tasks.format-check]
+description = "Check Swift formatting without changing files"
+run = "make format-check"
+
+[tasks.rust-deny]
+description = "Check the Windows/Linux Rust dependency graph with cargo-deny"
+dir = "rust"
+tools = { cargo-deny = "0.20.2" }
+run = "cargo deny check"
+
+[tasks.rust-test-multiplexers-live]
+description = "Run the Rust tests that attach to real Herdr, Zellij, and Rex servers"
+run = "make rust-test-herdr-live rust-test-zellij-live rust-test-ssh-live rust-test-rex-live"
+
+[tasks.rust-test-multiplexers-live.tools]
+herdr = { version = "0.9.5", os = ["linux"] }
+zellij = { version = "0.46.2", os = ["linux"] }
+# The Linux server build that Rex publishes for each commit.
+"http:rex" = { version = "202b1b3fc0219883112258a8d0f9f95e2d47daa9", url = "https://blob.superlogical.com/download/rex/preview/{% raw %}{{ version }}{% endraw %}/rex-linux-amd64.tar.gz", os = ["linux/x64"] }
+
+[tasks.stage-rex-app]
+description = "Copy the signed Rex server out of its disk image into a directory (macOS)"
+run = "tools/stage_rex_app.sh"
+
+[tasks.stage-rex-app.tools]
+"http:rex-app" = { version = "1.0.0-2275", format = "raw", bin = "Rex.dmg", url = "https://dl.superlogical.com/public/rex-app/stable/Rex-{% raw %}{{ version }}{% endraw %}.dmg", os = ["macos/arm64"] }
