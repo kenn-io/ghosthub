@@ -6,7 +6,8 @@ min_version = "2026.11.16"
 # `zig` in Vendor/libghostty-vt.version.json.
 [tools]
 zig = "0.17.0"
-go = "1.27.5"
+# Keep this the same as KWT_GO_VERSION, which the kwt builds select.
+go = "1.27.4"
 node = "26.15.1"
 prek = "0.6.1"
 # SwiftFormat ships only an installer for Windows, which mise cannot use.

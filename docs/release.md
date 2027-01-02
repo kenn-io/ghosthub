@@ -80,7 +80,7 @@ Pinned release inputs live in `RELEASE_VERSION`, `KWT_REVISION`,
 
 - release version in `RELEASE_VERSION`
 - full `kenn-io/kwt` commit in `KWT_REVISION`
-- Go compiler in `KWT_GO_VERSION`
+- Go compiler in `KWT_GO_VERSION` (plus matching `mise.toml` and `mise.lock`)
 - Sparkle `2.10.0` (exact SwiftPM dependency)
 - Xcode `26.0.1`
 - libghostty from Ghostty `1.4.0` and Zig `0.17.0` in
