@@ -1,1 +1,6 @@
 *.patch -whitespace
+
+# Lockfiles. GitHub collapses them in pull request diffs.
+*.lock linguist-generated=true
+**/.mise/locks/** linguist-generated=true
+pnpm-lock.yaml linguist-generated=true
