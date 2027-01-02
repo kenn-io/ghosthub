@@ -719,6 +719,10 @@ rust-lint:
 	@cd "$(RUST_DIR)" && $(CARGO) clippy --workspace --all-targets --locked -- -D warnings
 
 rust-deny:
+	@if ! command -v mise >/dev/null 2>&1; then \
+		echo "mise not found. Install it from https://mise.jdx.dev, then run 'make rust-deny' again. It installs the locked cargo-deny." >&2; \
+		exit 1; \
+	fi
 	@mise run rust-deny
 
 rust-check: rust-format-check rust-test rust-lint
