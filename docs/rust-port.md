@@ -63,8 +63,11 @@ rules live in [architecture.md](architecture.md) and
 
 ### Package availability
 
-Packaged Windows and Linux releases are not published yet. Developers testing
-the Rust port can build from source using the instructions below.
+Packaged Linux (`.tar.gz` for `amd64` and `arm64`) and Windows (per-user `.msi`
+and portable `.zip` for `amd64` and `arm64`) builds are slated to ship on
+GitHub Releases starting with the next release; preview archives are published
+on `dl.kenn.sh`'s `unstable` channel for verification. Developers testing the
+Rust port can also build from source using the instructions below.
 
 ## 1. Product and Dependency Boundary
 

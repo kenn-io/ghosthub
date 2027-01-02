@@ -8,10 +8,9 @@ icon: lucide/message-square
 
 # T3 Code
 
-> T3 Code support is experimental on macOS. The in-development Windows app
-> also opens local and SSH threads inside Ghosthub. Linux opens local and SSH
-> threads in separate Ghosthub windows. See
-> [Windows and Linux](#windows-and-linux).
+> T3 Code support is experimental. macOS and Windows open local and SSH threads
+> inside Ghosthub; Linux opens local and SSH threads in separate Ghosthub
+> windows. See [Windows and Linux](#windows-and-linux).
 
 Ghosthub is not just a terminal—it is a native hub for local and remote
 multiplexers. [T3 Code](https://github.com/pingdotgg/t3code) multiplexes
@@ -206,10 +205,9 @@ reserves your new binding automatically.
 
 ## Windows and Linux
 
-The in-development Windows and Linux app finds T3 Code servers on your
-computer and on connected SSH hosts the same way as the Mac app. It pairs
-with each server and lists threads under each host in the sidebar. WSL hosts
-are not checked.
+The Windows and Linux app finds T3 Code servers on your computer and on
+connected SSH hosts the same way as the Mac app. It pairs with each server and
+lists threads under each host in the sidebar. WSL hosts are not checked.
 
 - Press ++ctrl+shift+t++, click **T3** in the sidebar header, or run **T3
   Thread Finder** from the Command Palette (++ctrl+shift+p++) to search

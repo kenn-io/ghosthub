@@ -14,7 +14,6 @@ import t3Finder from '../assets/guide-t3-finder.png';
 import terminal from '../assets/guide-terminal.png';
 import worktree from '../assets/guide-worktree.png';
 import worktreeChanges from '../assets/guide-worktree-changes.png';
-import { RELEASES_URL } from '../config';
 
 const title = 'Ghosthub overview';
 const description =
@@ -54,9 +53,10 @@ const imageAlt = {
       <p class="eyebrow">Five-minute tour</p>
       <h1>Meet Ghosthub</h1>
       <p class="lead">
-        Ghosthub is a dedicated Mac hub for local and remote multiplexers—both
-        terminal multiplexers (tmux, Herdr, Rex, Zellij, and experimental Herdr
-        Core) and non-terminal agent multiplexers like T3 Code.
+        Ghosthub is a dedicated native hub for local and remote multiplexers on
+        macOS, Linux, and Windows—both terminal multiplexers (tmux, Herdr, Rex,
+        Zellij, and experimental Herdr Core) and non-terminal agent multiplexers
+        like T3 Code.
       </p>
       <p>
         Ghosthub isn't just a terminal. Instead of opening a local shell, typing{' '}
@@ -79,8 +79,9 @@ const imageAlt = {
         <span>Exact session reattach</span>
       </p>
       <div class="requirements" aria-label="Requirements">
-        <span>Apple Silicon</span>
-        <span>macOS 15+</span>
+        <span>macOS 15+ (Apple Silicon)</span>
+        <span>Linux (x86_64 &amp; ARM64)</span>
+        <span>Windows (x64 &amp; ARM64)</span>
         <span>tmux 3.2+, Herdr 0.8+, Rex 1.0+, or Zellij 0.44+</span>
         <span>Experimental: T3 Code &amp; Herdr Core</span>
       </div>
@@ -92,7 +93,7 @@ const imageAlt = {
     <a href="#sessions"><b>01</b> Sessions</a>
     <a href="#t3-code"><b>02</b> T3 Code</a>
     <a href="#session-previews"><b>03</b> Previews</a>
-    <a href="#hosts"><b>04</b> Mac and SSH</a>
+    <a href="#hosts"><b>04</b> Local and SSH</a>
     <a href="#worktrees"><b>05</b> Worktrees</a>
     <a href="#command-palette"><b>06</b> Quick jump</a>
     <a href="#command-center"><b>07</b> Windows &amp; tabs</a>
@@ -106,12 +107,12 @@ const imageAlt = {
         <div>
           <h2>Every host and session in one sidebar</h2>
           <p>
-            Ghosthub connects to your Mac and remote hosts and lists every tmux,
-            Herdr, Rex, and Zellij session in one sidebar, along with
-            experimental support for Herdr Core terminals and any registered Git
-            projects and worktrees. Click a session to attach straight to it, or
-            click the plus button next to a host to create one, with no local
-            shell needed.
+            Ghosthub connects to your local machine and remote hosts and lists
+            every tmux, Herdr, Rex, and Zellij session in one sidebar, along
+            with experimental support for Herdr Core terminals and any
+            registered Git projects and worktrees. Click a session to attach
+            straight to it, or click the plus button next to a host to create
+            one, with no local shell needed.
           </p>
           <p>
             Sessions started elsewhere by a shell or a coding agent show up
@@ -372,11 +373,11 @@ const imageAlt = {
         <div>
           <h2>libghostty rendering with your own config</h2>
           <p>
-            Ghosthub uses libghostty 1.4.0 to render each attached session with
-            GPU acceleration while keeping its settings separate from
-            Ghostty.app. Set fonts, colors, background opacity, and blur in
-            Ghosthub's own <code>ghostty.conf</code>, and pick a default theme
-            for new tmux sessions in Settings.
+            Ghosthub uses libghostty 1.4.0 on macOS and libghostty-vt on Linux
+            and Windows to render each attached session with GPU acceleration
+            while keeping its settings separate from Ghostty.app. Set fonts,
+            colors, background opacity, and blur in Ghosthub's own config, and
+            pick a default theme for new tmux sessions in Settings.
           </p>
           <p><a href="/docs/terminal-configuration/">Terminal configuration guide</a>.</p>
         </div>
@@ -404,7 +405,7 @@ const imageAlt = {
         over. They keep running when Ghosthub is closed and stay reachable from
         their own CLI and desktop clients.
       </p>
-      <a data-download href={RELEASES_URL}>Download Ghosthub <span aria-hidden="true">&rarr;</span></a>
+      <a href="/#install">Download Ghosthub <span aria-hidden="true">&rarr;</span></a>
     </div>
   </section>
 </SiteLayout>
